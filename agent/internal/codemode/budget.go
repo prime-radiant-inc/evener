@@ -23,6 +23,8 @@ const (
 	// (uncached input + cache writes + output + 0.1x cache reads) across nested
 	// llm.query, child delegate, and auxiliary calls in a root session tree.
 	DefaultMaxTreeTokens int64 = 2_000_000
+
+	defaultRequestMaxOutputTokens int64 = 4096
 )
 
 var (
@@ -289,6 +291,36 @@ func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens 
 	return reconcile, err
 }
 
+// ReserveRequestTokens atomically reserves one outbound request's estimated
+// prompt tokens plus its completion allowance against the tree budget. When
+// clampCompletion is true, admittedCompletion is tightened to the remaining
+// room after the prompt estimate and req.MaxTokens carries that admitted cap
+// to the wire, so a descendant call cannot reserve a small prompt and then
+// spend an unconstrained provider output allowance. countQuery reserves one
+// logical LLM query slot alongside the tokens.
+func (b *RootCodeBudget) ReserveRequestTokens(req *llm.Request, defaultMaxOutput int64, clampCompletion, countQuery bool) (func(llm.Usage), error) {
+	if b == nil {
+		return func(llm.Usage) {}, nil
+	}
+	promptEst := EstimateLLMRequestTokens(*req)
+	maxComp := max(defaultMaxOutput, 0)
+	if req.MaxTokens != nil && *req.MaxTokens > 0 {
+		maxComp = int64(*req.MaxTokens)
+	}
+	admittedComp, reconcile, err := b.ReserveTokensCapped(promptEst, maxComp, clampCompletion, countQuery)
+	if err != nil {
+		return nil, err
+	}
+	if clampCompletion && admittedComp > 0 &&
+		(req.MaxTokens == nil || int64(*req.MaxTokens) > admittedComp) {
+		clamped := int(admittedComp)
+		req.MaxTokens = &clamped
+	}
+	return func(u llm.Usage) {
+		reconcile(UsageBudgetTokens(u))
+	}, nil
+}
+
 // RecordTokens adds actualTokens spent by an un-gated caller (such as the
 // root session's own outer synthesis turn) to tokensSpent without failing when
 // maxTokens is already reached. That spend still counts against subsequent
@@ -375,6 +407,49 @@ func ChargeRootBudget(ctx context.Context, estTokens int64) (func(actualTokens i
 		return func(int64) {}, nil
 	}
 	return b.ReserveModelTokens(estTokens)
+}
+
+// RouteMaxOutputTokens returns a conservative completion-token cap for a target
+// route. When target differs from the fallback session model (e.g. a cheap
+// summarizer whose catalog cap is smaller than the session model's), it resolves
+// target's own capability and bounds it by fallbackCap when both are positive;
+// if a distinct target model has no known catalog cap, it falls back to
+// min(defaultRequestMaxOutputTokens, fallbackCap) so a large session cap is
+// never stamped onto a smaller auxiliary model.
+func RouteMaxOutputTokens(client *llm.Client, targetProvider, targetModel string, sameAsFallback bool, fallbackCap int) int64 {
+	var routeCap int64
+	if client != nil && targetProvider != "" && targetModel != "" {
+		if res, err := client.Resolve(targetProvider + "/" + targetModel); err == nil && res.Caps.MaxOutputTokens != nil && *res.Caps.MaxOutputTokens > 0 {
+			routeCap = int64(*res.Caps.MaxOutputTokens)
+		}
+	}
+	fb := int64(max(fallbackCap, 0))
+	if !sameAsFallback && routeCap == 0 {
+		routeCap = defaultRequestMaxOutputTokens
+	}
+	switch {
+	case routeCap > 0 && fb > 0:
+		return min(routeCap, fb)
+	case routeCap > 0:
+		return routeCap
+	case fb > 0:
+		return fb
+	default:
+		return defaultRequestMaxOutputTokens
+	}
+}
+
+// ChargeRootBudgetRequest atomically reserves one outbound request's prompt
+// estimate plus completion allowance against any RootCodeBudget carried on
+// ctx, clamping req.MaxTokens to the admitted completion room. Descendant
+// summarization and auxiliary calls use it so they cannot overspend the
+// remaining tree budget through an unconstrained output allowance.
+func ChargeRootBudgetRequest(ctx context.Context, req *llm.Request, defaultMaxOutput int64) (func(llm.Usage), error) {
+	b := RootBudgetFromContext(ctx)
+	if b == nil {
+		return func(llm.Usage) {}, nil
+	}
+	return b.ReserveRequestTokens(req, defaultMaxOutput, true, false)
 }
 
 // EstimateTextTokens returns a conservative pre-dispatch token estimate from

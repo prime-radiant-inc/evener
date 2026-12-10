@@ -65,6 +65,13 @@ func PromptCacheKey(activeRoute string, req BridgeLLMRequest) string {
 	_, _ = h.Write(lenBuf[:])
 	if req.Schema != nil {
 		_, _ = h.Write([]byte{1})
+		// Schema repair changes the outbound request: a false policy forbids
+		// the one-shot repair resample that an omitted or true policy allows.
+		repair := byte(1)
+		if req.Repair != nil && !*req.Repair {
+			repair = 0
+		}
+		_, _ = h.Write([]byte{repair})
 		rawSchema, _ := json.Marshal(req.Schema)
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(rawSchema)))
 		_, _ = h.Write(lenBuf[:])

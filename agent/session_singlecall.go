@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -28,22 +27,7 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	var reserveAttempt singlecall.AttemptReserver
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
 		reserveAttempt = func(builtReq *llm.Request, explicitMaxTokens, isRepair bool) (func(llm.Usage), error) {
-			promptEst := codemode.EstimateLLMRequestTokens(*builtReq)
-			var maxComp int64
-			if builtReq.MaxTokens != nil && *builtReq.MaxTokens > 0 {
-				maxComp = int64(*builtReq.MaxTokens)
-			}
-			admittedComp, reconcile, err := budget.ReserveTokensCapped(promptEst, maxComp, !explicitMaxTokens, !isRepair)
-			if err != nil {
-				return nil, err
-			}
-			if !explicitMaxTokens && builtReq.MaxTokens != nil && admittedComp > 0 && admittedComp < maxComp {
-				clamped := int(admittedComp)
-				builtReq.MaxTokens = &clamped
-			}
-			return func(u llm.Usage) {
-				reconcile(codemode.UsageBudgetTokens(u))
-			}, nil
+			return budget.ReserveRequestTokens(builtReq, 0, !explicitMaxTokens, !isRepair)
 		}
 	}
 

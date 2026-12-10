@@ -283,3 +283,31 @@ func TestPromptCacheKey_DistinguishesMissingVsEmptySchema(t *testing.T) {
 		t.Fatalf("identical empty schemas produced different keys: %q vs %q", emptySchemaKey, emptySchemaKey2)
 	}
 }
+
+func TestPromptCacheKey_RepairPolicyShapesSchemaKeys(t *testing.T) {
+	t.Parallel()
+
+	bp := func(v bool) *bool { return &v }
+	schema := map[string]any{"type": "object"}
+	base := BridgeLLMRequest{Prompt: "score", Schema: schema}
+
+	omitted := PromptCacheKey("openai/gpt-5.2", base)
+	explicitTrue := base
+	explicitTrue.Repair = bp(true)
+	if got := PromptCacheKey("openai/gpt-5.2", explicitTrue); got != omitted {
+		t.Fatalf("schema repair omitted vs explicit true keys differ: %q vs %q", omitted, got)
+	}
+
+	explicitFalse := base
+	explicitFalse.Repair = bp(false)
+	if got := PromptCacheKey("openai/gpt-5.2", explicitFalse); got == omitted {
+		t.Fatalf("schema repair false collided with omitted repair policy: both %q", got)
+	}
+
+	text := BridgeLLMRequest{Prompt: "score"}
+	textFalse := text
+	textFalse.Repair = bp(false)
+	if got, want := PromptCacheKey("openai/gpt-5.2", textFalse), PromptCacheKey("openai/gpt-5.2", text); got != want {
+		t.Fatalf("non-schema repair false changed the key: %q vs %q", got, want)
+	}
+}

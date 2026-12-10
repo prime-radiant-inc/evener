@@ -167,6 +167,8 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		AdapterTimeout: cm.AdapterTimeout,
 		RequireNoTools: true,
 	}
+	cheapMaxOut := codemode.RouteMaxOutputTokens(cm.client, routes[0].provider, routes[0].model, routes[0] == sessionRoute, profile.MaxOutputTokens())
+	sessionMaxOut := codemode.RouteMaxOutputTokens(cm.client, sessionRoute.provider, sessionRoute.model, true, profile.MaxOutputTokens())
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 
 	// samplesByRoute budgets each route's samples across the whole resolution.
@@ -230,15 +232,16 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// rung ends without a success.
 	cheapRejected := false
 	for {
-		reconcileBudget, budgetErr := codemode.ChargeRootBudget(callCtx, codemode.EstimateLLMRequestTokens(req))
+		attemptReq := req
+		reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, cheapMaxOut)
 		if budgetErr != nil {
 			apiErr = budgetErr
 			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
 			break
 		}
 		var previous []cheapmodel.AttemptFailure
-		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, req)
-		reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
+		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, attemptReq)
+		reconcileBudget(resp.Usage)
 		if ranSessionModel {
 			recordSample(sessionRoute, "session", resp, apiErr, previous)
 		} else {
@@ -257,14 +260,15 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		// from the configured cheap one; the caller ran only the cheap one.
 		for {
 			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
-			reconcileBudget, budgetErr := codemode.ChargeRootBudget(callCtx, codemode.EstimateLLMRequestTokens(req))
+			attemptReq := req
+			reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, sessionMaxOut)
 			if budgetErr != nil {
 				apiErr = budgetErr
 				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)
 				break
 			}
-			resp, apiErr = cm.client.Complete(callCtx, req)
-			reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
+			resp, apiErr = cm.client.Complete(callCtx, attemptReq)
+			reconcileBudget(resp.Usage)
 			recordSample(sessionRoute, "session", resp, apiErr, nil)
 			if !resample(route, rejected) {
 				break

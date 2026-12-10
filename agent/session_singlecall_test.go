@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -357,6 +356,7 @@ type blockingListModelsProtocol struct {
 	armBlock   bool
 	listedCh   chan struct{}
 	canceledCh chan struct{}
+	listErrCh  chan error
 	once       sync.Once
 }
 
@@ -383,6 +383,12 @@ func (p *blockingListModelsProtocol) ListModels(ctx context.Context, _ registry.
 	}
 	p.once.Do(func() { close(p.listedCh) })
 	<-ctx.Done()
+	if p.listErrCh != nil {
+		select {
+		case p.listErrCh <- ctx.Err():
+		default:
+		}
+	}
 	close(p.canceledCh)
 	return nil, ctx.Err()
 }
@@ -393,6 +399,7 @@ func TestCompleteSingleShot_CancelsLiveModelListingPromptlyOnContextCancel(t *te
 		id:         protoID,
 		listedCh:   make(chan struct{}),
 		canceledCh: make(chan struct{}),
+		listErrCh:  make(chan error, 1),
 	}
 	if existing, ok := llm.ProtocolFor(protoID); ok {
 		p := existing.(*blockingListModelsProtocol)
@@ -400,6 +407,7 @@ func TestCompleteSingleShot_CancelsLiveModelListingPromptlyOnContextCancel(t *te
 		p.armBlock = false
 		p.listedCh = make(chan struct{})
 		p.canceledCh = make(chan struct{})
+		p.listErrCh = make(chan error, 1)
 		p.once = sync.Once{}
 		p.mu.Unlock()
 		proto = p
@@ -457,16 +465,28 @@ func TestCompleteSingleShot_CancelsLiveModelListingPromptlyOnContextCancel(t *te
 		})
 	}()
 
+	hangGuard := tripwireCtx(t)
 	select {
 	case <-proto.listedCh:
-	case <-time.After(5 * time.Second):
+	case <-hangGuard.Done():
 		t.Fatal("timed out waiting for ListModels to start")
 	}
 	cancel()
 
 	select {
+	case listErr := <-proto.listErrCh:
+		if !errors.Is(listErr, context.Canceled) {
+			t.Fatalf("ListModels observed %v, want context.Canceled (not the enumeration deadline)", listErr)
+		}
+		if errors.Is(listErr, context.DeadlineExceeded) {
+			t.Fatalf("ListModels observed %v, want caller cancellation, not context.DeadlineExceeded", listErr)
+		}
+	case <-hangGuard.Done():
+		t.Fatal("ListModels did not observe its context canceled")
+	}
+	select {
 	case <-proto.canceledCh:
-	case <-time.After(2 * time.Second):
+	case <-hangGuard.Done():
 		t.Fatal("ListModels context was not canceled promptly when cell context canceled")
 	}
 	res := <-done

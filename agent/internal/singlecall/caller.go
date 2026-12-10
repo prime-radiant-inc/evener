@@ -235,7 +235,16 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			return Result{RequestedRoute: requestedRoute, Err: rErr}
 		}
 	}
-	resp, groupID, actualRoute, callErr := c.executeAttempt(ctx, base, target, requestedRoute, llmReq)
+	// One logical group spans the query and its optional schema repair, so the
+	// canonical attempt log links both dispatches to the combined usage.
+	groupID := identifier.MustNewAgentCallID()
+	group := llm.NewAPIAttemptGroup(groupID)
+	callCtx := llm.WithAPIAttemptGroup(ctx, group)
+	var lastAPIErr error
+	defer func() { group.SettleResult(callCtx, lastAPIErr) }()
+
+	resp, actualRoute, callErr := c.executeAttempt(callCtx, base, target, requestedRoute, llmReq)
+	lastAPIErr = callErr
 	if reconcileAttempt != nil {
 		reconcileAttempt(resp.Usage)
 	}
@@ -273,15 +282,13 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 					return res
 				}
 			}
-			repairResp, repairGroupID, repairRoute, repairErr := c.executeAttempt(ctx, base, target, requestedRoute, repairReq)
+			repairResp, repairRoute, repairErr := c.executeAttempt(callCtx, base, target, requestedRoute, repairReq)
 			if reconcileRepair != nil {
 				reconcileRepair(repairResp.Usage)
 			}
+			lastAPIErr = repairErr
 			res.Usage = res.Usage.Add(repairResp.Usage)
 			res.DurationMS = max(c.now().Sub(start).Milliseconds(), 0)
-			if repairGroupID != "" {
-				res.AttemptGroupID = repairGroupID
-			}
 			if repairRoute != "" {
 				res.ActualRoute = repairRoute
 			}
@@ -301,13 +308,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	return res
 }
 
-func (c *Caller) executeAttempt(ctx context.Context, base *provider.Profile, target resolvedRoute, requestedRoute string, llmReq llm.Request) (llm.Response, string, string, error) {
-	// Detach any inherited APIAttemptGroup so concurrent queries and repair
-	// follow-ups get distinct attempt groups and never settle a parent turn's group.
-	groupID := identifier.MustNewAgentCallID()
-	group := llm.NewAPIAttemptGroup(groupID)
-	callCtx := llm.WithAPIAttemptGroup(ctx, group)
-
+func (c *Caller) executeAttempt(ctx context.Context, base *provider.Profile, target resolvedRoute, requestedRoute string, llmReq llm.Request) (llm.Response, string, error) {
 	var (
 		resp        llm.Response
 		actualRoute = requestedRoute
@@ -315,15 +316,14 @@ func (c *Caller) executeAttempt(ctx context.Context, base *provider.Profile, tar
 	)
 	if target.fast {
 		var ranSession bool
-		resp, ranSession, callErr = c.cheap.CompleteRouted(callCtx, base, target.provider, target.model, llmReq)
+		resp, ranSession, callErr = c.cheap.CompleteRouted(ctx, base, target.provider, target.model, llmReq)
 		if ranSession {
 			actualRoute = base.ID() + "/" + base.Model()
 		}
 	} else {
-		resp, callErr = c.client.Complete(callCtx, llmReq)
+		resp, callErr = c.client.Complete(ctx, llmReq)
 	}
-	group.SettleResult(callCtx, callErr)
-	return resp, groupID, actualRoute, callErr
+	return resp, actualRoute, callErr
 }
 
 func compileSchema(schema map[string]any) (*jsonschema.Schema, map[string]any, error) {

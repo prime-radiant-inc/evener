@@ -211,3 +211,107 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		}
 	})
 }
+
+func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clamps completion allowance to remaining room", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
+		b.RecordTokens(900)
+		maxOut := 500
+		req := llm.Request{
+			Messages:  []llm.Message{llm.User("hello world")},
+			MaxTokens: &maxOut,
+		}
+		promptEst := EstimateLLMRequestTokens(req)
+		reconcile, err := b.ReserveRequestTokens(&req, 4_096, true, false)
+		if err != nil {
+			t.Fatalf("ReserveRequestTokens: %v", err)
+		}
+		want := 100 - promptEst
+		if req.MaxTokens == nil || int64(*req.MaxTokens) != want {
+			t.Fatalf("req.MaxTokens = %v, want clamped %d", req.MaxTokens, want)
+		}
+		reconcile(llm.Usage{InputTokens: 20, OutputTokens: 30, TotalTokens: 50})
+		if got := b.Snapshot().TokensUsed; got != 950 {
+			t.Fatalf("TokensUsed = %d, want 950", got)
+		}
+	})
+
+	t.Run("keeps a cap already below the admitted room", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
+		maxOut := 10
+		req := llm.Request{Messages: []llm.Message{llm.User("hi")}, MaxTokens: &maxOut}
+		if _, err := b.ReserveRequestTokens(&req, 4_096, true, false); err != nil {
+			t.Fatalf("ReserveRequestTokens: %v", err)
+		}
+		if req.MaxTokens == nil || *req.MaxTokens != 10 {
+			t.Fatalf("req.MaxTokens = %v, want untouched 10", req.MaxTokens)
+		}
+	})
+
+	t.Run("rejects when input alone leaves no completion room", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 10})
+		b.RecordTokens(10)
+		req := llm.Request{Messages: []llm.Message{llm.User("hello world")}}
+		if _, err := b.ReserveRequestTokens(&req, 4_096, true, false); !errors.Is(err, ErrBudgetTokensExceeded) {
+			t.Fatalf("ReserveRequestTokens err = %v, want ErrBudgetTokensExceeded", err)
+		}
+		if req.MaxTokens != nil {
+			t.Fatalf("req.MaxTokens after refusal = %v, want untouched nil", req.MaxTokens)
+		}
+	})
+
+	t.Run("reserves a query slot when asked", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxLLMQueries: 1, MaxTokens: 10_000})
+		req := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := b.ReserveRequestTokens(&req, 100, true, true); err != nil {
+			t.Fatalf("first ReserveRequestTokens: %v", err)
+		}
+		req2 := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := b.ReserveRequestTokens(&req2, 100, true, true); !errors.Is(err, ErrBudgetLLMQueriesExceeded) {
+			t.Fatalf("second ReserveRequestTokens err = %v, want ErrBudgetLLMQueriesExceeded", err)
+		}
+	})
+
+	t.Run("nil budget and empty context are no-ops", func(t *testing.T) {
+		t.Parallel()
+		var b *RootCodeBudget
+		req := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		reconcile, err := b.ReserveRequestTokens(&req, 4_096, true, false)
+		if err != nil {
+			t.Fatalf("nil ReserveRequestTokens: %v", err)
+		}
+		reconcile(llm.Usage{TotalTokens: 50})
+		if req.MaxTokens != nil {
+			t.Fatalf("nil budget set req.MaxTokens = %v", *req.MaxTokens)
+		}
+
+		ctxReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		ctxReconcile, err := ChargeRootBudgetRequest(context.Background(), &ctxReq, 4_096)
+		if err != nil {
+			t.Fatalf("ChargeRootBudgetRequest on empty context: %v", err)
+		}
+		ctxReconcile(llm.Usage{TotalTokens: 50})
+
+		budgeted := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
+		budgeted.RecordTokens(900)
+		ctx := WithRootBudget(context.Background(), budgeted)
+		ctxReq2 := llm.Request{Messages: []llm.Message{llm.User("hello")}}
+		ctxReconcile2, err := ChargeRootBudgetRequest(ctx, &ctxReq2, 4_096)
+		if err != nil {
+			t.Fatalf("ChargeRootBudgetRequest: %v", err)
+		}
+		if ctxReq2.MaxTokens == nil || *ctxReq2.MaxTokens <= 0 || int64(*ctxReq2.MaxTokens) >= 100 {
+			t.Fatalf("ChargeRootBudgetRequest MaxTokens = %v, want clamped into (0,100)", ctxReq2.MaxTokens)
+		}
+		ctxReconcile2(llm.Usage{TotalTokens: 50})
+		if got := budgeted.Snapshot().TokensUsed; got != 950 {
+			t.Fatalf("TokensUsed = %d, want 950", got)
+		}
+	})
+}

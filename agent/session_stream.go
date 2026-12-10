@@ -228,7 +228,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
-		finishBudget, rbErr := s.beginModelBudget(ctx, dispatchReq)
+		finishBudget, rbErr := s.beginModelBudget(ctx, &dispatchReq)
 		if rbErr != nil {
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
@@ -297,7 +297,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
-		finishBudget, rbErr := s.beginModelBudget(ctx, dispatchReq)
+		finishBudget, rbErr := s.beginModelBudget(ctx, &dispatchReq)
 		if rbErr != nil {
 			return llm.Response{}, rbErr
 		}
@@ -316,19 +316,19 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 // dispatch: gated sessions atomically reserve estimated tokens before the call
 // and reconcile actual usage afterward, while ungated root turns record actual
 // usage without refusing.
-func (s *Session) beginModelBudget(ctx context.Context, req llm.Request) (func(llm.Usage), error) {
+func (s *Session) beginModelBudget(ctx context.Context, req *llm.Request) (func(llm.Usage), error) {
 	rootBudget := s.effectiveRootCodeBudget(ctx)
 	if rootBudget == nil {
 		return func(llm.Usage) {}, nil
 	}
 	if s.shouldGateRootCodeBudget(ctx) {
-		reconcile, err := rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(req))
-		if err != nil {
-			return nil, err
+		var defaultMaxOut int64
+		if p := s.currentProfile(); p != nil {
+			defaultMaxOut = codemode.RouteMaxOutputTokens(s.client, p.ID(), p.Model(), true, p.MaxOutputTokens())
+		} else {
+			defaultMaxOut = codemode.RouteMaxOutputTokens(s.client, "", "", true, 0)
 		}
-		return func(u llm.Usage) {
-			reconcile(codemode.UsageBudgetTokens(u))
-		}, nil
+		return rootBudget.ReserveRequestTokens(req, defaultMaxOut, true, false)
 	}
 	return func(u llm.Usage) {
 		rootBudget.RecordTokens(codemode.UsageBudgetTokens(u))

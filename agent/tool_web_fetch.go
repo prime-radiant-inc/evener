@@ -397,17 +397,35 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		},
 	}
 
-	var reconcileBudget func(int64)
+	var reconcileBudget func(llm.Usage)
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+		var cheapProv, cheapModel string
+		var sessionCap int
+		sameAsSession := true
+		if p != nil {
+			cheapProv, cheapModel = p.CheapModelRef()
+			sessionCap = p.MaxOutputTokens()
+			sameAsSession = strings.EqualFold(cheapProv, p.ID()) && cheapModel == p.Model()
+		}
+		defaultMaxOut := codemode.RouteMaxOutputTokens(s.client, cheapProv, cheapModel, sameAsSession, sessionCap)
 		var budgetErr error
-		reconcileBudget, budgetErr = budget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(cheapReq))
+		reconcileBudget, budgetErr = budget.ReserveRequestTokens(&cheapReq, defaultMaxOut, true, false)
 		if budgetErr != nil {
-			return nil, fmt.Errorf("cheap model call blocked by root code budget: %w", budgetErr)
+			return webFetchRawFallbackResult(webFetchFallback{
+				reason:      "root_code_budget_exceeded",
+				content:     readableContent,
+				contentType: contentType,
+				sizeBytes:   sizeBytes,
+				rawPath:     rawPath,
+				mdPath:      mdPath,
+				rawURL:      rawURL,
+				question:    question,
+			}), nil
 		}
 	}
 	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
 	if reconcileBudget != nil {
-		reconcileBudget(codemode.UsageBudgetTokens(cheapResp.Usage))
+		reconcileBudget(cheapResp.Usage)
 	}
 	if err != nil {
 		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
@@ -415,27 +433,16 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 			if errors.Is(err, llm.ErrToolsForbidden) {
 				fallbackReason = "tools_forbidden"
 			}
-			fallbackContent, truncated := truncateWebFetchContent(readableContent, webFetchRawFallbackMaxContent)
-			result := map[string]any{
-				"fallback":          "raw",
-				"fallback_reason":   fallbackReason,
-				"content":           fallbackContent,
-				"content_source":    "raw",
-				"content_truncated": truncated,
-				"content_limit":     webFetchRawFallbackMaxContent,
-				"content_untrusted": true,
-				"raw_file":          rawPath,
-				"url":               rawURL,
-				"source_url":        rawURL,
-				"question":          question,
-				"content_type":      contentType,
-				"size_bytes":        sizeBytes,
-			}
-			if mdPath != "" {
-				result["content_source"] = "converted_markdown"
-				result["markdown_file"] = mdPath
-			}
-			return result, nil
+			return webFetchRawFallbackResult(webFetchFallback{
+				reason:      fallbackReason,
+				content:     readableContent,
+				contentType: contentType,
+				sizeBytes:   sizeBytes,
+				rawPath:     rawPath,
+				mdPath:      mdPath,
+				rawURL:      rawURL,
+				question:    question,
+			}), nil
 		}
 		return nil, fmt.Errorf("cheap model call failed: %w", err)
 	}
@@ -452,6 +459,47 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	}
 
 	return result, nil
+}
+
+// webFetchFallback describes the bounded raw-content result returned when the
+// cheap summarizer cannot produce an answer.
+type webFetchFallback struct {
+	reason      string
+	content     string
+	contentType string
+	sizeBytes   int
+	rawPath     string
+	mdPath      string
+	rawURL      string
+	question    string
+}
+
+// webFetchRawFallbackResult emits the converted page itself, bounded for the
+// model context, whenever summarization is refused or skipped: both models
+// refused, the request forbade tools, or RootCodeBudget refused the auxiliary
+// call before dispatch. mdPath is included when the page was converted.
+func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
+	fallbackContent, truncated := truncateWebFetchContent(f.content, webFetchRawFallbackMaxContent)
+	result := map[string]any{
+		"fallback":          "raw",
+		"fallback_reason":   f.reason,
+		"content":           fallbackContent,
+		"content_source":    "raw",
+		"content_truncated": truncated,
+		"content_limit":     webFetchRawFallbackMaxContent,
+		"content_untrusted": true,
+		"raw_file":          f.rawPath,
+		"url":               f.rawURL,
+		"source_url":        f.rawURL,
+		"question":          f.question,
+		"content_type":      f.contentType,
+		"size_bytes":        f.sizeBytes,
+	}
+	if f.mdPath != "" {
+		result["content_source"] = "converted_markdown"
+		result["markdown_file"] = f.mdPath
+	}
+	return result
 }
 
 // truncateWebFetchContent bounds fallback content by Unicode characters so the
