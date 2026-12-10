@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -69,10 +68,11 @@ type wakeRevisionGate struct {
 	last      navigationSourceRevision
 	completed bool
 	// Retained from the completed wake: the inputs project resolution runs
-	// over and the resolution a fresh one is compared against.
-	metas    []schema.SessionMeta
-	live     []hubcore.LiveEntry
-	resolved map[string]identifier.Project
+	// over and the resolution a fresh one is compared against. Resolution
+	// reads working directories and carried live identities, so the gate
+	// keeps that projection rather than every session row it came from.
+	projectInputs hubcore.ProjectMapInputs
+	resolved      map[string]identifier.Project
 }
 
 // replay serves a wake whose revision matches the last completed one. It
@@ -85,7 +85,7 @@ func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) 
 	// Project identity is the one wake input that lives on the filesystem
 	// rather than a hub store, so no change hook can bump for it: a checkout
 	// moved under a live session shows up only here.
-	if !maps.Equal(web.cfg.ProjectMapCache.ResolveProjectMap(g.metas, g.live), g.resolved) {
+	if !maps.Equal(web.cfg.ProjectMapCache.ResolveProjectMapInputs(g.projectInputs), g.resolved) {
 		return false
 	}
 	// The broker confirms a disappeared roster row on the publish after the
@@ -99,8 +99,7 @@ func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) 
 // leaves a mismatch on the next wake, which then rebuilds.
 func (g *wakeRevisionGate) complete(rev navigationSourceRevision, snapshot navigationSnapshot) {
 	g.last, g.completed = rev, true
-	g.metas = snapshot.metas
-	g.live = snapshot.resolvedLive
+	g.projectInputs = hubcore.ProjectMapInputsFor(snapshot.metas, snapshot.resolvedLive)
 	g.resolved = snapshot.resolvedProjects
 }
 

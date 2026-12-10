@@ -411,14 +411,9 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		live = roster.Live
 		unconfirmedOwnership = len(roster.Unconfirmed) > 0
 	}
-	var metas []schema.SessionMeta
 	var pastEntries []hubcore.PastEntry
 	if s.cfg.Past != nil {
 		pastEntries = s.cfg.Past.All()
-		metas = make([]schema.SessionMeta, 0, len(pastEntries))
-		for _, entry := range pastEntries {
-			metas = append(metas, entry.Row().Meta())
-		}
 	}
 	// The indexed harness label is the row-scope ownership fact the archived
 	// read also labels with; a snapshot walks every row, so it pays no journal
@@ -467,6 +462,13 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 
 	}
 	fetch := s.remoteThreadFetch(ctx)
+	// One metas value per past row and per remote thread, built at the size
+	// the capture will read: a slice sized before the fetch would grow once
+	// the remote rows land, copying every past row on every capture.
+	metas := make([]schema.SessionMeta, 0, len(pastEntries)+len(fetch.threads))
+	for _, entry := range pastEntries {
+		metas = append(metas, entry.Row().Meta())
+	}
 	tombstoned := func(sourceID string) bool {
 		_, isTombstone := fetch.tombstones[strings.TrimSpace(sourceID)]
 		return isTombstone
