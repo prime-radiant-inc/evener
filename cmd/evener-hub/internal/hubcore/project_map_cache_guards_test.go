@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -122,12 +121,11 @@ func TestSameStatStateStampsEveryDimension(t *testing.T) {
 	})
 }
 
-// TestProjectMapCacheDoesNotRetryAMissingPathWhileItsAncestorHolds pins the
-// negative-cache contract: a resolution that fails because its working
-// directory is missing is retried only when the nearest existing ancestor's
-// identity changes. A memoized failure answers only its own path, so another
-// missing path under the same ancestor still resolves.
-func TestProjectMapCacheDoesNotRetryAMissingPathWhileItsAncestorHolds(t *testing.T) {
+// TestProjectMapCacheDoesNotRetryAMissingPath pins the negative-cache
+// contract: a resolution that fails because its working directory is missing
+// is retried only when the path itself stops being absent. A memoized failure
+// answers only its own path, so another missing path still resolves.
+func TestProjectMapCacheDoesNotRetryAMissingPath(t *testing.T) {
 	base := testfs.CanonicalTempDir(t)
 	ancestor := filepath.Join(base, "ancestor")
 	if err := os.MkdirAll(ancestor, 0o755); err != nil {
@@ -189,17 +187,6 @@ func TestProjectMapCacheDoesNotMemoizeUnreachableMissingPaths(t *testing.T) {
 	}
 }
 
-// TestNearestExistingProjectMapDirRefusesUnstattablePrefixes pins the walk's
-// admission rule: a component that cannot be statted is not the same as a
-// missing component, and the directory above it cannot guard the failure.
-func TestNearestExistingProjectMapDirRefusesUnstattablePrefixes(t *testing.T) {
-	base := testfs.CanonicalTempDir(t)
-	path := filepath.Join(base, strings.Repeat("x", 300), "leaf")
-	if ancestor, info, ok := nearestExistingProjectMapDir(path); ok {
-		t.Fatalf("ancestor scan admitted %q as the guard for %q (%v) past a component it could not stat", ancestor, path, info)
-	}
-}
-
 // TestProjectMapCacheDoesNotMemoizeFailuresOnExistingPaths pins the failure
 // class the ancestor guard can answer: only a path that does not exist. A
 // directory that exists and still fails resolution (a malformed worktree
@@ -246,124 +233,103 @@ func TestProjectMapCacheDoesNotMemoizeFailuresOnExistingPaths(t *testing.T) {
 	}
 }
 
-// TestProjectMapCacheRetriesAMissingPathWhenTheAncestorChanges pins every
-// ancestor dimension the negative entry stamps: a change in any one of them
-// invalidates the memoized failure and the next call resolves again. The
-// mtime and mode devices move ctime too; the ctime device holds mtime and mode
-// still, which is the only privilege-free inode mutation that moves just the
-// change time.
-func TestProjectMapCacheRetriesAMissingPathWhenTheAncestorChanges(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(t *testing.T, ancestor string)
-	}{
-		{
-			name: "mtime",
-			mutate: func(t *testing.T, ancestor string) {
-				t.Helper()
-				before, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chtimes(ancestor, before.ModTime(), before.ModTime().Add(time.Hour)); err != nil {
-					t.Fatal(err)
-				}
-				after, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if after.ModTime().Equal(before.ModTime()) {
-					t.Fatal("fixture did not move the ancestor's mtime")
-				}
-			},
-		},
-		{
-			name: "mode",
-			mutate: func(t *testing.T, ancestor string) {
-				t.Helper()
-				before, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(ancestor, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				after, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if after.Mode() == before.Mode() {
-					t.Fatal("fixture did not move the ancestor's mode")
-				}
-			},
-		},
-		{
-			name: "ctime",
-			mutate: func(t *testing.T, ancestor string) {
-				t.Helper()
-				// The kernel stamps inode times from a tick-granular clock;
-				// separate the mutation from the admission read.
-				time.Sleep(20 * time.Millisecond)
-				before, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chtimes(ancestor, before.ModTime().Add(time.Hour), before.ModTime()); err != nil {
-					t.Fatal(err)
-				}
-				after, err := os.Stat(ancestor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !after.ModTime().Equal(before.ModTime()) || after.Mode() != before.Mode() {
-					t.Fatal("ctime fixture moved mtime or mode")
-				}
-				if apptranscript.FileChangeIdentity(after) == "" {
-					t.Skip("platform exposes no file change time")
-				}
-				if apptranscript.FileChangeIdentity(after) == apptranscript.FileChangeIdentity(before) {
-					t.Fatal("fixture did not move the ancestor's ctime")
-				}
-			},
-		},
+// TestProjectMapCacheDoesNotMemoizeFailuresWhenThePathIsNotAbsent pins the
+// admission discipline in its direct form: a resolution error that wraps
+// fs.ErrNotExist is memoized only when the path itself is absent. A dangling
+// symlink resolves with ErrNotExist while it exists, and a non-directory
+// prefix fails with ENOTDIR; both retry every call.
+func TestProjectMapCacheDoesNotMemoizeFailuresWhenThePathIsNotAbsent(t *testing.T) {
+	t.Run("dangling-symlink", func(t *testing.T) {
+		base := testfs.CanonicalTempDir(t)
+		target := filepath.Join(base, "target")
+		link := filepath.Join(base, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		cache := NewProjectMapCache()
+		counter := &resolveCounter{}
+		counter.install(cache)
+		for attempt := 1; attempt <= 2; attempt++ {
+			if _, err := cache.ResolveProject(link); err == nil {
+				t.Fatalf("call %d resolved a dangling symlink", attempt)
+			}
+		}
+		if counter.attempts != 2 {
+			t.Fatalf("resolution attempts = %d for two calls on a dangling symlink, want 2: a path that exists as a link is not absence", counter.attempts)
+		}
+		cache.mu.Lock()
+		failures := len(cache.failures)
+		cache.mu.Unlock()
+		if failures != 0 {
+			t.Fatalf("memoized failures = %d for a dangling symlink, want 0: the resolution must agree the path is absent", failures)
+		}
+		if err := makeRepoRootAt(target); err != nil {
+			t.Fatal(err)
+		}
+		project, err := cache.ResolveProject(link)
+		if err != nil {
+			t.Fatalf("call after the link target appeared: %v", err)
+		}
+		if want := identifier.ProjectFromCanonicalPath(target); project != want {
+			t.Fatalf("link resolved %#v, want %#v", project, want)
+		}
+		if counter.attempts != 3 {
+			t.Fatalf("resolution attempts = %d after the link target appeared, want 3", counter.attempts)
+		}
+	})
+	t.Run("non-directory-prefix", func(t *testing.T) {
+		base := testfs.CanonicalTempDir(t)
+		file := filepath.Join(base, "file")
+		if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cache := NewProjectMapCache()
+		counter := &resolveCounter{}
+		counter.install(cache)
+		for attempt := 1; attempt <= 2; attempt++ {
+			if _, err := cache.ResolveProject(filepath.Join(file, "leaf")); err == nil {
+				t.Fatalf("call %d resolved a path below a regular file", attempt)
+			}
+		}
+		if counter.attempts != 2 {
+			t.Fatalf("resolution attempts = %d for two calls below a non-directory, want 2: ENOTDIR is not absence", counter.attempts)
+		}
+	})
+}
+
+// TestProjectMapCacheResolvesAMissingPathThatAppears pins the negative entry's
+// invalidation: a memoized failure is served only while the path stays absent,
+// so a recreated working directory resolves on the next call and its answer
+// replaces the failure.
+func TestProjectMapCacheResolvesAMissingPathThatAppears(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	missing := filepath.Join(base, "worktree")
+	cache := NewProjectMapCache()
+	counter := &resolveCounter{}
+	counter.install(cache)
+
+	if _, err := cache.ResolveProject(missing); err == nil {
+		t.Fatal("resolved a missing path")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			base := testfs.CanonicalTempDir(t)
-			ancestor := filepath.Join(base, "ancestor")
-			if err := os.MkdirAll(ancestor, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			missing := filepath.Join(ancestor, "gone", "leaf")
-			cache := NewProjectMapCache()
-			counter := &resolveCounter{}
-			counter.install(cache)
+	if _, err := cache.ResolveProject(missing); err == nil {
+		t.Fatal("resolved a missing path")
+	}
+	if counter.attempts != 1 {
+		t.Fatalf("resolution attempts = %d for two calls on one missing path, want 1: the failure was retried while the path stayed absent", counter.attempts)
+	}
 
-			if _, err := cache.ResolveProject(missing); err == nil {
-				t.Fatal("resolved a missing path")
-			}
-			if _, err := cache.ResolveProject(missing); err == nil {
-				t.Fatal("resolved a missing path")
-			}
-			if counter.attempts != 1 {
-				t.Fatalf("resolution attempts = %d before the mutation, want 1", counter.attempts)
-			}
-
-			tc.mutate(t, ancestor)
-
-			if _, err := cache.ResolveProject(missing); err == nil {
-				t.Fatal("resolved a missing path")
-			}
-			if counter.attempts != 2 {
-				t.Fatalf("resolution attempts = %d after the ancestor's %s changed, want 2: the negative entry must revalidate every dimension", counter.attempts, tc.name)
-			}
-			if _, err := cache.ResolveProject(missing); err == nil {
-				t.Fatal("resolved a missing path")
-			}
-			if counter.attempts != 2 {
-				t.Fatalf("resolution attempts = %d for two calls after the retry, want 2: the retried failure must be memoized under the new identity", counter.attempts)
-			}
-		})
+	if err := makeRepoRootAt(missing); err != nil {
+		t.Fatal(err)
+	}
+	project, err := cache.ResolveProject(missing)
+	if err != nil {
+		t.Fatalf("call after recreating the path: %v", err)
+	}
+	if want := identifier.ProjectFromCanonicalPath(missing); project != want {
+		t.Fatalf("recreated path resolved %#v, want %#v", project, want)
+	}
+	if counter.attempts != 2 {
+		t.Fatalf("resolution attempts = %d after the path appeared, want 2: the negative entry must not outlive the path's absence", counter.attempts)
 	}
 }
 

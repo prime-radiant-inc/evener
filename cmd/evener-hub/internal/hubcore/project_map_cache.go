@@ -60,51 +60,14 @@ type projectMapCacheEntry struct {
 	guards         []projectMapGuard
 }
 
-// projectMapFailure memoizes a resolution that failed because its path does
-// not exist. ancestor is the nearest existing directory on the path's own
-// chain, and its stat snapshot proves the failure still answers the same
-// question: creating any missing component changes that ancestor's entries,
-// and any mutation of the ancestor itself moves a stamped dimension. A path
-// whose existing prefix is a symlink or a non-directory is not memoized,
-// because the failure then depends on where that entry points. A component
-// that cannot be statted at all (an unreachable mount, a permissions failure)
-// is not absence either: the failure is not memoized, because the ancestor's
-// stat cannot describe the repair.
-type projectMapFailure struct {
-	ancestor string
-	info     os.FileInfo
-	err      error
-}
-
-// nearestExistingProjectMapDir returns the nearest ancestor of path that
-// exists as a real directory, with its stat snapshot, when path itself does
-// not exist. Only fs.ErrNotExist walks up; any other Lstat error refuses
-// admission, because the path's existence is unknown rather than absent.
-// It uses Lstat so a symlink anywhere in the existing prefix
-// refuses admission: a failure behind a link depends on the link's target,
-// which this stat identity cannot express. ok is false when path exists in any
-// form, when a prefix cannot be statted or is not a directory, or when no
-// directory prefix exists.
-func nearestExistingProjectMapDir(path string) (string, os.FileInfo, bool) {
-	cleanPath := filepath.Clean(path)
-	dir := cleanPath
-	for {
-		info, err := os.Lstat(dir)
-		if err == nil {
-			if dir == cleanPath || !info.IsDir() {
-				return "", nil, false
-			}
-			return dir, info, true
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", nil, false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", nil, false
-		}
-		dir = parent
-	}
+// pathIsAbsent reports whether path itself is absent, without following a
+// symlink at the leaf. A missing working directory cannot resolve to a
+// canonical form; while it stays absent, that failure answers the same
+// question. Any other stat error (an unreachable mount, a permission
+// failure) is not absence and never pins a failure.
+func pathIsAbsent(path string) bool {
+	_, err := os.Lstat(filepath.Clean(path))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // projectMapInputs is the resolvable read set of one working directory:
@@ -154,8 +117,8 @@ func projectMapInputsEqual(a, b projectMapInputs) bool {
 // gitdir pointers whose meaning moves with the worktree, and pointer shapes
 // that fall through to the git binary (submodules) are never cached, so they
 // keep capture-by-capture freshness. A failure because the working directory
-// is missing is memoized, guarded by the nearest existing ancestor
-// directory's stat identity; every other failure retries on the next call.
+// itself is absent is memoized while the path stays absent; every other
+// failure retries on the next call.
 // A cached answer is guarded by the paths the resolution read — the working
 // directory, its .git entry (a pointer file by content), the resolved
 // canonical root, the root's .git, and the admin directory a worktree pointer
@@ -169,7 +132,7 @@ func projectMapInputsEqual(a, b projectMapInputs) bool {
 type ProjectMapCache struct {
 	mu       sync.Mutex
 	entries  map[string]projectMapCacheEntry
-	failures map[string]projectMapFailure
+	failures map[string]error
 	group    singleflight.Group
 	// resolve is the resolution the cache memoizes. Tests replace it to count
 	// attempts; production always runs identifier.ResolveProject.
@@ -186,7 +149,7 @@ type ProjectMapCache struct {
 func NewProjectMapCache() *ProjectMapCache {
 	return &ProjectMapCache{
 		entries:    make(map[string]projectMapCacheEntry),
-		failures:   make(map[string]projectMapFailure),
+		failures:   make(map[string]error),
 		resolve:    identifier.ResolveProject,
 		maxEntries: projectMapCacheMaxEntries,
 	}
@@ -213,8 +176,8 @@ func (c *ProjectMapCache) ResolveProject(path string) (identifier.Project, error
 	if entry, ok := c.lookup(path); ok {
 		return entry.project, nil
 	}
-	if failure, ok := c.lookupFailure(path); ok {
-		return identifier.Project{}, failure.err
+	if ok, failure := c.lookupFailure(path); ok {
+		return identifier.Project{}, failure
 	}
 	project, err, _ := c.group.Do(path, func() (any, error) {
 		// Recheck under the flight: a concurrent capture may have stored the
@@ -223,22 +186,21 @@ func (c *ProjectMapCache) ResolveProject(path string) (identifier.Project, error
 		if entry, ok := c.lookup(path); ok {
 			return entry.project, nil
 		}
-		if failure, ok := c.lookupFailure(path); ok {
-			return identifier.Project{}, failure.err
+		if ok, failure := c.lookupFailure(path); ok {
+			return identifier.Project{}, failure
 		}
 		before, okBefore := readProjectMapGuardInputs(path)
 		// The nearest existing ancestor is the state a missing-path failure
 		// depends on. Read it before and after the resolution, like the
 		// answer's inputs: a path created mid-resolution must not be pinned
 		// as missing.
-		ancestor, ancestorInfo, okAncestor := nearestExistingProjectMapDir(path)
 		project, err := c.resolve(path)
 		if err != nil {
-			if okAncestor && errors.Is(err, fs.ErrNotExist) {
-				afterAncestor, afterInfo, okAfter := nearestExistingProjectMapDir(path)
-				if okAfter && afterAncestor == ancestor && sameStat(afterInfo, ancestorInfo) {
-					c.storeFailure(path, projectMapFailure{ancestor: ancestor, info: afterInfo, err: err})
-				}
+			// A failure is memoized only when the path itself is absent and the
+			// resolution agrees: a path that exists (a dangling symlink, a
+			// malformed pointer, an unreachable mount) retries every call.
+			if errors.Is(err, fs.ErrNotExist) && pathIsAbsent(path) {
+				c.storeFailure(path, err)
 			}
 			return project, err
 		}
@@ -299,21 +261,20 @@ func (c *ProjectMapCache) lookup(path string) (projectMapCacheEntry, bool) {
 	return entry, true
 }
 
-// lookupFailure serves a memoized failure while the nearest existing
-// ancestor's identity holds. A miss deletes nothing: the next resolution
-// overwrites the entry with a fresh identity or a fresh answer.
-func (c *ProjectMapCache) lookupFailure(path string) (projectMapFailure, bool) {
+// lookupFailure serves a memoized failure while its path stays absent. A miss
+// deletes nothing: the next resolution overwrites the entry with a fresh
+// answer or a fresh failure.
+func (c *ProjectMapCache) lookupFailure(path string) (bool, error) {
 	c.mu.Lock()
 	failure, ok := c.failures[path]
 	c.mu.Unlock()
 	if !ok {
-		return projectMapFailure{}, false
+		return false, nil
 	}
-	info, err := os.Lstat(failure.ancestor)
-	if err != nil || !sameStat(info, failure.info) {
-		return projectMapFailure{}, false
+	if !pathIsAbsent(path) {
+		return false, nil
 	}
-	return failure, true
+	return true, failure
 }
 
 func (c *ProjectMapCache) store(path string, entry projectMapCacheEntry) {
@@ -324,7 +285,7 @@ func (c *ProjectMapCache) store(path string, entry projectMapCacheEntry) {
 	c.entries[path] = entry
 }
 
-func (c *ProjectMapCache) storeFailure(path string, failure projectMapFailure) {
+func (c *ProjectMapCache) storeFailure(path string, failure error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, path)
