@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -627,7 +626,7 @@ func TestDelegateWorktree_HardenedGitFlagsSuppressHooksAndLFS(t *testing.T) {
 func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 	t.Parallel()
 
-	spawnAndInspect := func(t *testing.T, r *wtRepo, makeDirty bool, isolation string) (delegateResult, string, bool, string, string) {
+	spawnAndInspect := func(t *testing.T, r *wtRepo, makeDirty bool, isolation string) (delegateResult, []string, string, bool, string, string) {
 		t.Helper()
 		if makeDirty {
 			if err := os.WriteFile(filepath.Join(r.mainRoot, "README"), []byte("dirty modification\n"), 0o644); err != nil {
@@ -653,11 +652,14 @@ func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 		sub.sess.mu.Lock()
 		frozen := sub.sess.systemPromptFrozen
 		cachedPrompt := sub.sess.cachedSystemPrompt
+		var envTurns []string
 		var userInput string
-		for _, turn := range slices.Backward(sub.sess.history) {
-			if turn.Kind == schema.TurnUserInput {
+		for _, turn := range sub.sess.history {
+			switch turn.Kind {
+			case schema.TurnEnvironment:
+				envTurns = append(envTurns, turn.Message.Text())
+			case schema.TurnUserInput:
 				userInput = turn.Message.Text()
-				break
 			}
 		}
 		sub.sess.mu.Unlock()
@@ -665,7 +667,7 @@ func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 		if aggregate.Descriptor.Task != task {
 			t.Fatalf("descriptor.Task = %q, want unchanged %q", aggregate.Descriptor.Task, task)
 		}
-		return result, userInput, frozen, cachedPrompt, task
+		return result, envTurns, userInput, frozen, cachedPrompt, task
 	}
 
 	newPromptRepo := func(t *testing.T) *wtRepo {
@@ -684,9 +686,12 @@ func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 	}
 
 	cleanRepo := newPromptRepo(t)
-	cleanRes, cleanInput, cleanFrozen, cleanPrompt, task := spawnAndInspect(t, cleanRepo, false, "worktree")
+	cleanRes, cleanEnvTurns, cleanInput, cleanFrozen, cleanPrompt, task := spawnAndInspect(t, cleanRepo, false, "worktree")
 	if len(cleanRes.Warnings) != 0 {
 		t.Fatalf("clean parent worktree spawn emitted unexpected warnings: %v", cleanRes.Warnings)
+	}
+	if len(cleanEnvTurns) != 1 {
+		t.Fatalf("clean parent worktree spawn environment turns = %d (%v), want only the initial envctx turn", len(cleanEnvTurns), cleanEnvTurns)
 	}
 	if cleanInput != task {
 		t.Fatalf("clean parent child input = %q, want exact task %q", cleanInput, task)
@@ -699,18 +704,22 @@ func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 	t.Run("dirty parent worktree isolation", func(t *testing.T) {
 		t.Parallel()
 		r := newPromptRepo(t)
-		dirtyRes, dirtyInput, dirtyFrozen, dirtyPrompt, task := spawnAndInspect(t, r, true, "worktree")
+		dirtyRes, dirtyEnvTurns, dirtyInput, dirtyFrozen, dirtyPrompt, task := spawnAndInspect(t, r, true, "worktree")
 		if len(dirtyRes.Warnings) != 1 {
 			t.Fatalf("dirty parent worktree spawn warnings = %v, want 1 advisory warning", dirtyRes.Warnings)
 		}
 		if !strings.Contains(dirtyRes.Warnings[0], "2") {
 			t.Fatalf("dirty parent warning = %q, want porcelain entry count 2", dirtyRes.Warnings[0])
 		}
-		if !strings.HasPrefix(dirtyInput, "<environment_context>") || !strings.Contains(dirtyInput, "</environment_context>") {
-			t.Fatalf("dirty parent child input missing <environment_context> block: %q", dirtyInput)
+		if len(dirtyEnvTurns) != len(cleanEnvTurns)+1 {
+			t.Fatalf("dirty parent child environment turns = %d (%v), want %d", len(dirtyEnvTurns), dirtyEnvTurns, len(cleanEnvTurns)+1)
 		}
-		if !strings.HasSuffix(dirtyInput, task) {
-			t.Fatalf("dirty parent child input did not preserve task suffix %q: %q", task, dirtyInput)
+		addedEnv := dirtyEnvTurns[len(dirtyEnvTurns)-1]
+		if !strings.HasPrefix(addedEnv, "<environment_context>") || !strings.HasSuffix(addedEnv, "</environment_context>") || !strings.Contains(addedEnv, "2") {
+			t.Fatalf("dirty parent child environment turn = %q, want <environment_context> block with count 2", addedEnv)
+		}
+		if dirtyInput != task {
+			t.Fatalf("dirty parent child input = %q, want untouched task %q", dirtyInput, task)
 		}
 		if !dirtyFrozen {
 			t.Fatal("dirty parent child systemPromptFrozen = false, want true")
@@ -724,15 +733,66 @@ func TestDelegateWorktree_DirtyParentCheckoutNotice(t *testing.T) {
 	t.Run("dirty parent non-worktree isolation unaffected", func(t *testing.T) {
 		t.Parallel()
 		r := newPromptRepo(t)
-		sharedRes, sharedInput, sharedFrozen, _, task := spawnAndInspect(t, r, true, "")
+		sharedRes, sharedEnvTurns, sharedInput, sharedFrozen, _, task := spawnAndInspect(t, r, true, "")
 		if len(sharedRes.Warnings) != 0 {
 			t.Fatalf("non-worktree dirty parent spawn emitted unexpected warnings: %v", sharedRes.Warnings)
+		}
+		if len(sharedEnvTurns) != len(cleanEnvTurns) {
+			t.Fatalf("non-worktree dirty parent environment turns = %d (%v), want %d", len(sharedEnvTurns), sharedEnvTurns, len(cleanEnvTurns))
 		}
 		if sharedInput != task {
 			t.Fatalf("non-worktree dirty parent child input = %q, want exact task %q", sharedInput, task)
 		}
 		if !sharedFrozen {
 			t.Fatal("non-worktree child systemPromptFrozen = false, want true")
+		}
+	})
+
+	t.Run("dirty parent preserves slash command expansion", func(t *testing.T) {
+		t.Parallel()
+		pluginDir := makePluginDir(t, "probe-plugin")
+		skillDir := filepath.Join(pluginDir, "skills", "probe")
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir skill dir: %v", err)
+		}
+		const skillBody = "SKILL_SENTINEL_BODY"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: probe\ndescription: probe skill\n---\n"+skillBody+"\n"), 0o644); err != nil {
+			t.Fatalf("write SKILL.md: %v", err)
+		}
+		cfg := worktreeTestSessionConfig()
+		cfg.testOnly.minimalWorktreeToolRegistry = false
+		cfg.PluginDirs = []string{pluginDir}
+		var sawSkill, sawDirtyEnv bool
+		r := newWorktreeRepoWithConfig(t, cfg, withSteps(func(req llm.Request) llm.Response {
+			for _, m := range req.Messages {
+				text := m.Text()
+				if strings.Contains(text, skillBody) {
+					sawSkill = true
+				}
+				if strings.HasPrefix(text, "<environment_context>") && strings.HasSuffix(text, "</environment_context>") && !strings.Contains(text, "cwd:") {
+					sawDirtyEnv = true
+				}
+			}
+			return agenttest.FinalResponse("done")
+		}))
+		if err := os.WriteFile(filepath.Join(r.mainRoot, "untracked.txt"), []byte("dirty\n"), 0o644); err != nil {
+			t.Fatalf("write untracked.txt: %v", err)
+		}
+		res := r.s.createDelegate(context.Background(), delegateArgs{
+			Task:      "/probe check",
+			Isolation: "worktree",
+		})
+		if res.Err != nil {
+			t.Fatalf("createDelegate: %v", res.Err)
+		}
+		if sub := r.s.getSub(res.ChildSessionID); sub != nil {
+			<-sub.done
+		}
+		if !sawSkill {
+			t.Fatal("child LLM request did not receive expanded slash-command skill body on dirty parent checkout")
+		}
+		if !sawDirtyEnv {
+			t.Fatal("child LLM request did not receive <environment_context> dirty-parent notice")
 		}
 	})
 }

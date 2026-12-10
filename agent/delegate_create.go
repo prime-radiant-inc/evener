@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oklog/ulid/v2"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -191,7 +193,6 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	if isolation.worktreePath != "" {
 		dirtyParentEntries = s.parentWorktreeDirtyCount(ctx)
 	}
-	childInput := formatDelegateInitialInput(task, dirtyParentEntries)
 	// The arms reached from here own the rename, because they are where a
 	// rollback actually starts.
 	isolation.laneAdmission, isolation.laneFenced = laneAdmission, laneFenced
@@ -252,10 +253,6 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		removeArtifacts()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "construction_failed"))
 	}
-	if childInput != task {
-		prepared.input = childInput
-		prepared.runCtx = context.WithValue(prepared.runCtx, delegatePreseededInputContextKey{}, delegatePreseededInput{sessionID: prepared.sub.id, input: childInput})
-	}
 	if err := s.delegateController.AttachRuntime(started.lease, prepared.sub.sess); err != nil {
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, false, err, "construction_failed"))
 	}
@@ -266,7 +263,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	if err != nil {
 		return createResult(runtime.failAdoptedStart(started, isolation, prepared, err, "input_admission_failed"))
 	}
-	preseedErr := runtime.preseedInput(prepared.sub.sess, childInput, started.transcriptPath, s.transcriptAuthor())
+	preseedErr := runtime.preseedInputWithDirtyParent(prepared.sub.sess, task, started.transcriptPath, s.transcriptAuthor(), dirtyParentEntries)
 	if preseedErr != nil {
 		finish := delegatePermanentStartFailure(preseedErr, "input_persist_failed")
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
@@ -723,8 +720,22 @@ func (runtime delegateRuntime) adopt(prepared *preparedSubagentRun) error {
 }
 
 func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPath string, author schema.TranscriptAuthor) error {
+	return runtime.preseedInputWithDirtyParent(child, input, transcriptPath, author, 0)
+}
+
+func (runtime delegateRuntime) preseedInputWithDirtyParent(child *Session, input, transcriptPath string, author schema.TranscriptAuthor, dirtyParentEntries int) error {
 	if err := child.maybeAppendEnvironmentContext(); err != nil {
 		return fmt.Errorf("append environment context: %w", err)
+	}
+	if dirtyParentEntries > 0 {
+		envTurn := schema.NewTurn(schema.TurnEnvironment, llm.UserMachinery(dirtyParentContextBlock(dirtyParentEntries)))
+		envTurn.StableTurnID = "turn_environment_" + ulid.Make().String()
+		if err := child.appendTurnAfterTranscriptWrite(envTurn,
+			func() error { return child.writeTranscriptSyncedLocked(envTurn) },
+			func() { child.history = append(child.history, envTurn) },
+		); err != nil {
+			return fmt.Errorf("append dirty parent environment context: %w", err)
+		}
 	}
 	message := buildUserInputMessage(input, nil, nil)
 	if observer := child.cfg.testOnly.delegateInitialInputAppend; observer != nil {
@@ -951,13 +962,9 @@ func dirtyParentWorktreeAdvisory(dirtyCount int) string {
 	)
 }
 
-func formatDelegateInitialInput(task string, dirtyParentEntries int) string {
-	if dirtyParentEntries <= 0 {
-		return task
-	}
+func dirtyParentContextBlock(dirtyParentEntries int) string {
 	return fmt.Sprintf(
-		"<environment_context>\nparent checkout has %d uncommitted change(s); this isolated worktree was branched from committed HEAD and does not include those uncommitted changes.\n</environment_context>\n\n%s",
+		"<environment_context>\nparent checkout has %d uncommitted change(s); this isolated worktree was branched from committed HEAD and does not include those uncommitted changes.\n</environment_context>",
 		dirtyParentEntries,
-		task,
 	)
 }
