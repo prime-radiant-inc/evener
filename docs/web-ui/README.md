@@ -320,55 +320,29 @@ closes it.
 
 ## Browser transcript cache
 
-The browser loads a session's transcript from the durable outline cache, which
-is the source of truth for what it holds. The server transcript stays
-authoritative, and the [outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
-is the browser's single owner of recorded-history ingestion and persistence; it
-writes the session outline, turn scalars and item bodies to the
-`evener-session-cache` IndexedDB through
+The [outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
+writes recorded changes by key to `evener-session-cache` through
 [`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
-A cached outline paints before the confirming read; the hydrator restores the
-bodies its rows need in batches while the read supplies live session fields.
-Older history beyond the cached outline comes from the source. Releasing the
-last foreground reader reclaims ended bodies under the existing resident and
-pending byte budgets. A local reopen restores the required range, including
-complete tool payloads and explicit-empty bodies, while a newer accepted
-version wins over the opening cut. A second foreground owner shares the
-established reader without opening again.
+Unfinished replies stay in memory. Messages up to 16 KiB live in the outline.
+Longer messages keep a preview of up to 512 bytes there and one full copy
+on disk once received. The reader loads that copy when it needs the message.
+The outline keeps tool intent and outcome; opening a tool can cache its
+arguments and output.
 
-The thread store owns the bounded local-opening hold and automatic source
-recovery. A complete cached outline paints without waiting on the source read;
-usable retained bodies may also avoid a read under the existing authority rules
-even without a committed snapshot. Body restoration alone creates no currentness
-or server cursor. Missing required bodies or metadata that cannot be
-reconstructed from
-retained history, failed writes and opening deadline expiry fall back to source
-recovery. An established view, whose last accepted local open still holds with
-no invalidation since, restores on remount without that deadline: the local
-restore keeps waiting, and only a genuinely stalled storage read settles the
-opening early. A settled stall keeps the loaded range only while its required
-bodies stay resident; a view whose release reclaimed them hands the open to
-source recovery, so the display recovers even though storage never answered.
-The late result of a settled stall acts only while its opening still owns the
-route, a live pane and the newest opening: it republishes the range when usable
-and falls back to source recovery when it cannot restore the required range,
-merging into whatever the sync published in the meantime (local older pages and
-accepted updates) instead of replacing it with the opening's captured snapshot,
-and the older-page continuation derives from bodies still missing after the
-merge, so paging that already exhausted stays exhausted. The
-accepted baseline
-supplies the display and
-cursor for subsequent older paging and live updates. Reconnect and source changes
-still reconcile, retiring obsolete cursors. Clear, deletion, final release and
-superseded openings fence late publication, and the opening hold settles on
-success, recovery or cancellation. The pane's read view and scroll owner retain
-reading placement across responsive remounts; a genuine close and new pane still
-starts at latest.
+Readers of the same session share its live display. When a reader needs a hub
+read, it starts alongside the cache lookup. An early disk result can paint
+confirmed history; a late one cannot replace a newer reply or undo a Clear or
+deletion. Offline, the reader can show the pages still on disk. The hub supplies
+missing history and live session fields. The pane holds paging and scroll
+placement while the display opens. Responsive remounts keep reading placement;
+a new pane starts at latest.
 
-The legacy client-side cache is not migrated: old
-cached transcripts are discarded on upgrade and rebuilt from the server. Active
-unfinished output stays in memory and may exceed the background budget, and
-charged ended-body overage is an accepted exception. Clear from Settings
+The browser checks its 512 MiB soft target during idle work after cache
+growth. Cold tool details go first; old conversations can remain offline for
+as long as space permits. A quota denial can reclaim cold sessions. Schema
+upgrades can discard cached history and refetch it without touching drafts,
+the outbox or deletion fences. Active unfinished output and retained ended
+bodies can exceed the background memory budget. Clear from Settings
 suppresses persistence for the existing cache lifetime; a new explicit
 foreground acquisition and authoritative read, or a new browser lifetime, can
 then establish a fresh one. The affected surfaces are the session transcript

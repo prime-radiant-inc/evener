@@ -4,7 +4,7 @@ The cache makes a second visit faster. The hub owns recorded history. A streamin
 
 ## Content
 
-Keep unfinished replies and running tools in memory. A cold offline open can show confirmed history, stable tool descriptions and durable notices. Store one local record for each user or assistant message. A wire preview can paint immediately; a fetched complete message replaces that preview at the same version. A later preview cannot downgrade matching complete text. Persist optional tool detail on reader demand, not because bytes passed through a live subscription.
+Keep unfinished replies and running tools in memory. A cold offline open can show confirmed history, stable tool descriptions and durable notices. Store one full copy of each confirmed chat message. Messages up to 16 KiB fit in the outline. For longer messages, keep the wire preview (up to 512 bytes) in the outline and the received full text separately. Reopening a session need not read offscreen full text. A later preview cannot downgrade matching complete text. Show a tool call and its result together; cache full tool detail only when a reader requests it.
 
 ## Writes and reclamation
 

@@ -395,19 +395,19 @@ retired together.
 
 ## Browser transcript cache
 
-The browser keeps an outline-oriented cache of recorded history: one record per
-session holds the session header, the outline of turns and items, and
-separately hydrated item bodies. The
+The browser caches recorded history by session, turn and item. The
 [outline sync seam](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
 accepts recorded updates, publishes them to open panes, and owns the
 asynchronous IndexedDB writes through
 [`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
-The server transcript stays authoritative; the cache is derived storage that a
-fresh server read can always refill. Nothing from the v4 entry cache is
-migrated: the schema upgrade to v5 discards its stores and their sessions
-refetch from the server. The outline is written per snapshot while item bodies
-hydrate in batches, so a browser never rewrites a live session model to record
-one update.
+The hub owns the transcript. Unfinished replies and running-tool updates stay
+in memory; a cold offline open shows the confirmed pages still on disk. A
+recorded chat message up to 16 KiB lives in its outline row. For longer
+messages the outline keeps a preview of up to 512 bytes. The browser keeps
+one full copy separately once it receives the text, so opening a session
+doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
+The journal records tool calls and results separately; one outline row shows
+the intent and outcome. Opening the tool can cache its full detail.
 
 A background-held outline session keeps its slim outline in memory while the
 body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized
@@ -430,34 +430,31 @@ bridge: one SQLite database in the backup-excluded
 `transcriptCacheDirectory()`, holding every hub under a single 512 MiB
 two-tier LRU budget that evicts item bodies before whole sessions.
 
-Publication precedes persistence. An accepted update folds into the published
-model synchronously, then queues the cache write; a reader sees new history
-before the database commit. A snapshot is readable only while its fence matches
-the current Clear epoch and ref generation, so a crash between publication and
-commit leaves the server refetch to refill the cache. Publication also survives
-cache failures that persistence cannot: an accepted update whose bodies no
-longer fit the cache is refused for caching while the published model keeps its
-content, and an oversize recorded window takes the one exclusive immediate
-batch rather than starting an unbounded write.
+Publication precedes persistence. Confirmed changes are batched by key: a
+delta reads and writes the affected records, and a header change leaves the
+history rows alone. If a tab closes before a batch commits, a hub read can
+refill the missing history.
 
 Two durable fences bound every write. A Clear for one hub bumps that hub's
 `clearEpoch`, and deleting a session bumps the ref's generation in
 `refGenerations`. A writer reads the fence before it writes, and the port
 refuses a write whose fence no longer holds, so a late write cannot resurrect
-cleared rows. Fences survive eviction. The default budget is 256 MiB with a
-30-day session TTL. Unarchived sessions never expire on the TTL; archived
-sessions and their bodies go first under budget pressure, with archived bodies
-evicted before unarchived bodies and archived outlines before unarchived
-outlines. One oversized write deletes exactly what it needs, never the active
-session's outline, and reports the resulting total so optional bodies that
-still do not fit are skipped.
+cleared rows. Fences survive eviction and schema resets. A reset drops only
+reconstructible transcript data. Drafts and the outbox are separate.
+
+The browser targets **512 MiB per origin**. After growth, an infrequent idle
+pass checks small per-session estimates. It drops cold sessions' optional
+detail by key range without loading the payloads. Reading a body never writes
+it back. Conversation has no time-based expiry. A quota denial can trigger
+early reclamation of whole cold sessions and a pause in optional writes; the
+live transcript remains usable.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
-Opening a session paints the cached outline first: it reads the session by ref
-and re-reads the fence before returning rows, so a Clear or deletion that
-committed during the lookup discards the open and the network read proceeds. A
-cache miss or stalled lookup yields to the network read instead of painting
-stale rows. An empty `deltaOnly` response confirms the held snapshot in place,
+An online session open starts the hub read without waiting for disk. A cached
+page that arrives first can paint after a second fence check. A late page
+cannot displace newer history or cross a Clear or deletion. Only a window
+the client already holds can be a baseline for the hub request. An empty
+`deltaOnly` response confirms the held snapshot in place,
 a non-empty delta merges from the committed outline, and a replaced or first
 history writes a fresh outline. A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
@@ -494,9 +491,9 @@ leaves the outline row readable and retries on the next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees.
 
-Reopen honors an explicit older-page demand. A caught-up pane paints its cached
-outline before the confirming read; the read still runs to supply live session
-fields and to confirm or extend the stored window. A reopen with missing older
+Reopen honors an explicit older-page demand. A caught-up pane may paint its
+cached outline while the hub supplies live session fields and confirms or
+extends the stored window. A reopen with missing older
 history may fetch it through the retained server cursor or position-based
 paging, and a usable cached snapshot or dropped opening work requires
 reconciliation. A rendered retained-items flag alone does not prove a usable

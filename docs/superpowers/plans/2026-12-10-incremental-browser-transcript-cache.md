@@ -6,7 +6,7 @@
 
 ## Global constraints
 
-TDD against real cache and store behavior. Keep existing scope/authority/fence and partial-window rules. No native storage redesign, new dependency, migrations, deployment, unrelated edits or changes to drafts/outbox. Budget: 250 added or substantially rewritten production lines; tests/docs excluded. Report out-of-scope defects. Run the four existing cache suites and web gates, and verify real browser behavior separately from Safari CPU measurements.
+TDD against real cache and store behavior. Keep existing scope/authority/fence and partial-window rules. No native storage redesign, new dependency, migrations, deployment, unrelated edits or changes to drafts/outbox. Size the combined design against 400 added or substantially rewritten production lines; tests/docs excluded. Report out-of-scope defects. Run the four existing cache suites and web gates, and verify real browser behavior separately from Safari CPU measurements.
 
 ### Task 1: Open without waiting for disk
 
@@ -14,11 +14,11 @@ Own `cmd/evener-hub/frontend/src/stores/threads.ts` opening/foreground paths and
 
 ### Task 2: Persist confirmed changes, not transient payloads
 
-Own `outlineTranscriptSync.ts` and the live/merge cache tests. Filter volatile overlays at every durable-header construction; reuse the notice projection. A streamed token changes the displayed model but never initiates a disk operation. Keep full recorded chat in the cached outline, including long messages, and preserve that text on same-version preview replay. Don't enqueue full chat again or closed-tool bodies as optional writes. Test live delivery, offline reopen, page read/refresh and open tool demand. Keep native wire compatibility; the web cache may reset. Budget: 45 production lines (prefer deletions); report everything else.
+Own `outlineTranscriptSync.ts` and the live/merge cache tests. Filter volatile overlays at every durable-header construction; reuse the notice projection. A streamed token changes the displayed model but never initiates a disk operation. Pass complete confirmed chat to the store once, including long messages. Don't enqueue it again or persist closed-tool bodies as optional writes. Test live delivery, offline reopen, page read/refresh and open tool demand. Keep the native wire unchanged; the web cache may reset. Prefer deletions; report everything else.
 
 ### Task 3: Change only touched IndexedDB records
 
-Own the shared planner and IndexedDB adapter's write path and tests. Point-read changed keys; apply versioned writes and keep full same-version chat across refresh. A fetched complete message upgrades its matching position in the one conversation row. Optional detail remains separate. Header changes must not rewrite history, rebind unchanged refs, read unrelated bodies or compute global totals. Verify actual IndexedDB calls and held rows at 10 and 100 pairs, replacement/prepend, local hydration, and cross-tab fences. Keep the SQL and memory contracts where possible; exact backend eviction parity is not required. Budget: 75 production lines; report unrelated work.
+Own the shared planner and IndexedDB adapter's write path and tests. Point-read changed keys; apply versioned writes and keep full same-version chat across refresh. Store ordinary chat inline, and keep a long message's preview separate from its single retained full text. Optional tool detail remains separate. Header changes must not rewrite history, rebind unchanged refs, read unrelated bodies or compute global totals. Verify actual IndexedDB calls and held rows at 10 and 100 pairs, replacement/prepend, local hydration, and cross-tab fences. Keep the SQL and memory contracts where possible; exact backend eviction parity is not required. Report unrelated work.
 
 ### Task 4: Reclaim cold detail off the write path
 

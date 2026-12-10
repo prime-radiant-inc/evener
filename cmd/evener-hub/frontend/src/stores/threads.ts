@@ -8243,9 +8243,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // hydration, and the re-arm loop below replaces an attempt whose
     // publish was refused. A held model arms at the current epoch, since a
     // ready pass has already gone by and nothing would replace a stale
-    // arming that serves it. The cached-outline lookup itself runs inside
-    // the attempt (readThreadHydration), serial before the network read and
-    // bounded by its own deadline; the creator alone publishes and arms,
+    // arming that serves it. The cached-outline lookup runs alongside the
+    // network read in readThreadHydration; the creator alone publishes and arms,
     // and a joiner sees the shell (threads.has) or the hydration
     // (inflightHydrates) and joins that instead.
     const currentBeforeRead = needsClearLifetimeReconciliation(ref)
