@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -105,7 +107,7 @@ type Store struct {
 	// include the bytes that append had just made durable, or changed the length
 	// without moving the modification time.
 	//
-	// It is separate from cursor.disabled on purpose. The cursor is one consumer
+	// It is separate from fileCursor.mtimeUseless on purpose. The cursor is one
 	// of that judgement, and it can be invalidated for unrelated reasons —
 	// including by the very lagging sample that establishes this — so inferring
 	// the judgement from the cursor's survival loses it exactly when it was just
@@ -140,10 +142,11 @@ type Store struct {
 // Because that identity leans on mtime, the store CALIBRATES it: if one of its
 // own appends changes the file's length without moving its mtime, this
 // filesystem's timestamps cannot resolve a change (a coarse-granularity or
-// attribute-caching mount), and the cursor is disabled for the store's lifetime —
-// every load re-reads the whole file, exactly as before this cursor existed. The
-// degradation is in the safe direction: slower, never stale. See
-// disabled/TestStoreCursorDisablesItselfWhenMTimeCannotResolveWrites.
+// attribute-caching mount). The cursor then keeps its decoded prefix but
+// verifies that prefix against the file's bytes on every trust check, so a
+// same-length rewrite is still seen without re-decoding the journal. The
+// calibration clears once a later write moves the modification time again. See
+// TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites.
 //
 // The residual: a foreign writer that rewrote the log to the SAME length AND
 // restored its mtime afterwards is indistinguishable from no write at all. The
@@ -170,10 +173,16 @@ type fileCursor struct {
 	size   int64
 	mod    time.Time
 	valid  bool
-	// disabled is sticky: set when this filesystem proved it cannot tell one of
-	// the store's own writes from no write at all, after which the store always
-	// re-reads the whole file.
-	disabled bool
+	// mtimeUseless records that this filesystem proved it cannot tell one of the
+	// store's own writes from no write at all. While it is set, the cursor keeps
+	// its decoded prefix but vouches for that prefix's bytes on every trust
+	// check instead of trusting size and mtime. A later write that moves the
+	// modification time clears it.
+	mtimeUseless bool
+	// prefixSum is the SHA-256 of the file's bytes [0, offset) as the cursor
+	// decoded them. It is the content half of the cursor's identity while
+	// mtimeUseless is set; nil means the prefix has not been hashed.
+	prefixSum hash.Hash
 }
 
 // foldCache caches the last fold of each kind, keyed on the cursor's identity
@@ -440,8 +449,9 @@ type CommittedJournalState struct {
 	// length while the filesystem reported the same modification time twice, or
 	// report a length that did not include the bytes just made durable:
 	// timestamps there cannot resolve a write, which is exactly what makes an
-	// incremental reader unsafe. The store answers its own question by
-	// re-reading (see fileCursor.disabled); a reader outside the store has no
+	// incremental reader unsafe. The store answers its own question by verifying
+	// its decoded prefix's bytes (see fileCursor.mtimeUseless); a reader outside
+	// the store has no
 	// cursor to disable, and its cache compares a size and a generation. On such
 	// a filesystem neither moves for a same-length rewrite that lands in the
 	// same timestamp tick, so a reader holding that flag must not reuse a cached
@@ -737,7 +747,7 @@ func (s *Store) CommittedJournal(ctx context.Context) (CommittedJournalState, er
 func (s *Store) boundaryStateLocked(size int64) CommittedJournalState {
 	return CommittedJournalState{
 		Path: s.path, Size: size, Generation: s.journalGen,
-		MetadataResolvesWrites: !s.cursor.disabled && !s.metadataLagging,
+		MetadataResolvesWrites: !s.cursor.mtimeUseless && !s.metadataLagging,
 	}
 }
 
@@ -945,6 +955,13 @@ func (s *Store) refreshCursorLocked() ([]Event, error) {
 		}
 		return nil, fmt.Errorf("jobstore: stat %s: %w", s.path, err)
 	}
+	if s.cursor.mtimeUseless && !info.ModTime().Equal(s.cursor.mod) {
+		// A write moved the modification time again: this filesystem's
+		// timestamps do resolve changes, so size and mtime can vouch for the
+		// prefix once more. The digest stays; a later calibration reuses it
+		// without re-reading the file.
+		s.cursor.mtimeUseless = false
+	}
 	trusted := s.cursorTrustedLocked(info)
 	if !trusted {
 		s.resetCursorLocked()
@@ -984,13 +1001,46 @@ func (s *Store) refreshCursorLocked() ([]Event, error) {
 // foreign append, which is cheap enough to reread whole — is not accounted for,
 // so the cursor is dropped rather than extended over unverified bytes.
 func (s *Store) cursorTrustedLocked(info os.FileInfo) bool {
-	return s.cursor.valid && !s.cursor.disabled &&
-		info.Size() == s.cursor.size && info.ModTime().Equal(s.cursor.mod)
+	if !s.cursor.valid ||
+		info.Size() != s.cursor.size || !info.ModTime().Equal(s.cursor.mod) {
+		return false
+	}
+	if !s.cursor.mtimeUseless {
+		return true
+	}
+	ok, err := s.cursorPrefixMatchesLocked()
+	return err == nil && ok
+}
+
+// cursorPrefixMatchesLocked compares the file's bytes [0, offset) with the
+// bytes the cursor decoded. It is the trust check for a filesystem whose
+// timestamps cannot resolve a write: a same-length rewrite changes the digest
+// even though size and mtime do not move, so the caller drops the cursor and
+// re-reads the file rather than serving the rewritten prefix.
+func (s *Store) cursorPrefixMatchesLocked() (bool, error) {
+	if s.cursor.prefixSum == nil {
+		return false, nil
+	}
+	f, err := s.fs.Open(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s.cursor.offset == 0, nil
+		}
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if s.cursor.offset > 0 {
+		if _, err := io.CopyN(h, f, s.cursor.offset); err != nil {
+			return false, err
+		}
+	}
+	return bytes.Equal(h.Sum(nil), s.cursor.prefixSum.Sum(nil)), nil
 }
 
 func (s *Store) resetCursorLocked() {
-	disabled := s.cursor.disabled
-	s.cursor = fileCursor{disabled: disabled}
+	mtimeUseless := s.cursor.mtimeUseless
+	s.cursor = fileCursor{mtimeUseless: mtimeUseless}
 	// The journal the cursor described is gone (foreign rewrite, truncation,
 	// deleted log, decode error, or a disabled cursor re-reading from zero):
 	// no fold cached against it may be served again. Loads that observe new
@@ -1022,6 +1072,14 @@ func (s *Store) verifyCursorBeforeAppendLocked() {
 		return
 	}
 	info, err := s.fs.Stat(s.path)
+	if err == nil && s.cursor.mtimeUseless &&
+		!info.ModTime().Equal(s.cursor.mod) {
+		// The file's modification time moved since the calibration: this
+		// filesystem does resolve writes with its timestamps after all, so
+		// size and mtime can vouch for the prefix once more. The digest stays;
+		// a later calibration reuses it without re-reading the file.
+		s.cursor.mtimeUseless = false
+	}
 	if err != nil || !s.cursorTrustedLocked(info) {
 		s.cursor.valid = false
 		// The bytes the cached folds describe may not be the file's bytes
@@ -1071,10 +1129,22 @@ func (s *Store) noteAppendedLocked(startOffset, endOffset int64) {
 		// This append changed the file's length and the filesystem reported the
 		// same modification time as before it: timestamps here cannot resolve a
 		// write, so they cannot be used to tell the store's own bytes from
-		// someone else's. Give the cursor up for good rather than trust it.
-		s.cursor.disabled = true
-		s.cursor.valid = false
+		// someone else's. Keep the decoded prefix, but vouch for it by content
+		// from now on: every later trust check compares the file with the digest
+		// of the bytes this cursor decoded, so a same-length rewrite is still
+		// seen without re-decoding the journal. The digest is maintained at
+		// decode time (advanceCursorLocked), never taken from the file here: a
+		// rewrite that landed before this append must not be adopted.
+		s.cursor.mtimeUseless = true
+		s.cursor.size = info.Size()
+		s.cursor.mod = info.ModTime()
 		return
+	}
+	if s.cursor.mtimeUseless {
+		// This append moved the modification time: timestamps resolve writes
+		// again, so size and mtime can vouch for the prefix once more. The
+		// digest stays; a later calibration reuses it without a re-read.
+		s.cursor.mtimeUseless = false
 	}
 	s.cursor.size = info.Size()
 	s.cursor.mod = info.ModTime()
@@ -1319,6 +1389,11 @@ func (s *Store) advanceCursorLocked() (tail []Event, err error) {
 	sc := bufio.NewScanner(f)
 	sc.Split(scanLinesKeepingTerminator)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	if s.cursor.prefixSum == nil {
+		// A reset dropped the digest along with the events it described, and a
+		// scan that starts here starts at byte zero.
+		s.cursor.prefixSum = sha256.New()
+	}
 	for sc.Scan() {
 		raw := sc.Bytes()
 		terminated := raw[len(raw)-1] == '\n'
@@ -1340,6 +1415,7 @@ func (s *Store) advanceCursorLocked() (tail []Event, err error) {
 		}
 		s.cursor.lines = lineNo
 		s.cursor.offset += int64(len(raw))
+		_, _ = s.cursor.prefixSum.Write(raw)
 		if decoded {
 			s.cursor.events = append(s.cursor.events, e)
 		}
@@ -1803,11 +1879,11 @@ func (s *Store) Close() error {
 // requires the cursor to have consumed through the reported size — the same
 // condition readAllLocked uses to skip its rescan — so any such divergence
 // forces the full read-and-fold.
-// A store whose cursor is disabled (see fileCursor) never reports a hit:
-// its filesystem cannot resolve a write by size and mtime, so a stat cannot
-// prove the bytes are unchanged and every load re-reads, as before.
+// A store whose cursor cannot vouch for its prefix with size and mtime alone
+// (see fileCursor.mtimeUseless) never reports a fold hit; loads still verify
+// the prefix by content and decode only the delta.
 func (s *Store) foldCurrentLocked() (bool, error) {
-	if s.cursor.disabled {
+	if s.cursor.mtimeUseless {
 		return false, nil
 	}
 	info, err := s.fs.Stat(s.path)
