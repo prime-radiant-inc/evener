@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 const (
@@ -20,12 +19,10 @@ const (
 	// DefaultMaxTreeAgentRuns caps nested agent runs across a root session tree.
 	DefaultMaxTreeAgentRuns = 128
 
-	// DefaultMaxTreeTokens caps aggregate cost-weighted billed + reserved tokens
-	// (uncached input + cache writes + output + 0.1x cache reads) across nested
+	// DefaultMaxTreeTokens caps aggregate cost-weighted billed tokens (uncached
+	// input + cache writes + output + 0.1x cache reads) across nested
 	// llm.query, child delegate, and auxiliary calls in a root session tree.
 	DefaultMaxTreeTokens int64 = 2_000_000
-
-	defaultRequestMaxOutputTokens int64 = 4096
 )
 
 var (
@@ -42,7 +39,7 @@ var (
 )
 
 // BudgetError is a structured limit error returned when RootCodeBudget refuses
-// an atomic reservation.
+// admission.
 type BudgetError struct {
 	Resource string // "llm_queries" | "agent_runs" | "tokens" | "deadline"
 	Limit    int64
@@ -97,7 +94,6 @@ type BudgetSnapshot struct {
 	AgentRunsRemaining  int    `json:"agent_runs_remaining"`
 	MaxAgentRuns        int    `json:"max_agent_runs"`
 	TokensUsed          int64  `json:"tokens_used"`
-	TokensReserved      int64  `json:"tokens_reserved"`
 	TokensRemaining     int64  `json:"tokens_remaining"`
 	MaxTokens           int64  `json:"max_tokens"`
 	DeadlineUnixMS      int64  `json:"deadline_unix_ms,omitempty"`
@@ -105,9 +101,10 @@ type BudgetSnapshot struct {
 }
 
 // RootCodeBudget atomically tracks and enforces tree-wide single-shot LLM
-// queries, nested agent runs, aggregate outbound model tokens (including
-// simultaneous in-flight reservations), and an optional wall-clock deadline
-// across a root session and all its descendants.
+// queries, nested agent runs, aggregate outbound model tokens, and an optional
+// wall-clock deadline across a root session and all its descendants. Token
+// spend is recorded after each call returns, so admission refuses a call once
+// the aggregate recorded spend has reached the cap.
 type RootCodeBudget struct {
 	maxLLMQueries int
 	maxAgentRuns  int
@@ -119,7 +116,6 @@ type RootCodeBudget struct {
 	llmQueriesUsed int
 	agentRunsUsed  int
 	tokensSpent    int64
-	tokensReserved int64
 }
 
 // NewRootCodeBudget constructs a RootCodeBudget with defaults applied.
@@ -159,81 +155,72 @@ func (b *RootCodeBudget) checkDeadlineLocked() error {
 	return nil
 }
 
-// ReserveTokensCapped atomically reserves promptEst + completion tokens against
-// the tree budget. When clampCompletion is true, maxCompletion is reduced to
-// the remaining budget after promptEst (requiring at least 1 completion token
-// when maxCompletion > 0) so defaulted wire caps neither starve tight remaining
-// budgets nor let providers exceed them. When countQuery is true, one LLM query
-// slot is reserved alongside the tokens.
-func (b *RootCodeBudget) ReserveTokensCapped(promptEst, maxCompletion int64, clampCompletion, countQuery bool) (int64, func(actualTokens int64), error) {
-	maxCompletion = max(maxCompletion, 0)
-	if b == nil {
-		return maxCompletion, func(int64) {}, nil
+func (b *RootCodeBudget) checkTokensLocked() error {
+	if b.maxTokens > 0 && b.tokensSpent >= b.maxTokens {
+		return &BudgetError{
+			Resource: "tokens",
+			Limit:    b.maxTokens,
+			Used:     b.tokensSpent,
+			Sentinel: ErrBudgetTokensExceeded,
+		}
 	}
-	promptEst = max(promptEst, 0)
+	return nil
+}
 
-	b.mu.Lock()
-	if err := b.checkDeadlineLocked(); err != nil {
-		b.mu.Unlock()
-		return 0, nil, err
+// ResetTurn zeroes the per-turn query, agent-run, and token counters so a new
+// root user turn starts from a fresh budget. Configured limits and the deadline
+// survive: they are tree-scoped, not turn-scoped. Safe on a nil receiver.
+func (b *RootCodeBudget) ResetTurn() {
+	if b == nil {
+		return
 	}
-	if countQuery && b.maxLLMQueries > 0 && b.llmQueriesUsed+1 > b.maxLLMQueries {
-		used := int64(b.llmQueriesUsed)
-		limit := int64(b.maxLLMQueries)
-		b.mu.Unlock()
-		return 0, nil, &BudgetError{
+	b.mu.Lock()
+	b.llmQueriesUsed = 0
+	b.agentRunsUsed = 0
+	b.tokensSpent = 0
+	b.mu.Unlock()
+}
+
+// AdmitLLMQuery admits one logical llm.query against the tree budget and marks
+// it used. A schema-repair follow-up shares the admitted query's slot, so it
+// calls CheckTokens instead of consuming another one.
+func (b *RootCodeBudget) AdmitLLMQuery() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.checkDeadlineLocked(); err != nil {
+		return err
+	}
+	if err := b.checkTokensLocked(); err != nil {
+		return err
+	}
+	if b.maxLLMQueries > 0 && b.llmQueriesUsed+1 > b.maxLLMQueries {
+		return &BudgetError{
 			Resource: "llm_queries",
-			Limit:    limit,
-			Used:     used,
+			Limit:    int64(b.maxLLMQueries),
+			Used:     int64(b.llmQueriesUsed),
 			Sentinel: ErrBudgetLLMQueriesExceeded,
 		}
 	}
-	admittedCompletion := maxCompletion
-	if b.maxTokens > 0 {
-		used := b.tokensSpent + b.tokensReserved
-		avail := b.maxTokens - used
-		if clampCompletion && maxCompletion > 0 {
-			room := avail - promptEst
-			if room < 1 {
-				limit := b.maxTokens
-				b.mu.Unlock()
-				return 0, nil, &BudgetError{
-					Resource: "tokens",
-					Limit:    limit,
-					Used:     used,
-					Sentinel: ErrBudgetTokensExceeded,
-				}
-			}
-			admittedCompletion = min(maxCompletion, room)
-		}
-		if used+promptEst+admittedCompletion > b.maxTokens {
-			limit := b.maxTokens
-			b.mu.Unlock()
-			return 0, nil, &BudgetError{
-				Resource: "tokens",
-				Limit:    limit,
-				Used:     used,
-				Sentinel: ErrBudgetTokensExceeded,
-			}
-		}
-	}
-	estTokens := promptEst + admittedCompletion
-	if countQuery {
-		b.llmQueriesUsed++
-	}
-	b.tokensReserved += estTokens
-	b.mu.Unlock()
+	b.llmQueriesUsed++
+	return nil
+}
 
-	var once sync.Once
-	return admittedCompletion, func(actualTokens int64) {
-		once.Do(func() {
-			actualTokens = max(actualTokens, 0)
-			b.mu.Lock()
-			b.tokensReserved = max(b.tokensReserved-estTokens, 0)
-			b.tokensSpent += actualTokens
-			b.mu.Unlock()
-		})
-	}, nil
+// CheckTokens reports whether the tree token budget still has room for one more
+// outbound call. Spend is accounted after a call returns, so this refuses only
+// once already-recorded spend has reached the cap.
+func (b *RootCodeBudget) CheckTokens() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.checkDeadlineLocked(); err != nil {
+		return err
+	}
+	return b.checkTokensLocked()
 }
 
 // ReserveAgentRun atomically reserves one descendant agent run slot. The
@@ -275,57 +262,9 @@ func (b *RootCodeBudget) ReserveAgentRun() (func(), error) {
 	}, nil
 }
 
-// ReserveRequestTokens atomically reserves one outbound request's estimated
-// prompt tokens plus its completion allowance against the tree budget. A route
-// whose wire adapter honors req.MaxTokens can be clamped to the remaining room:
-// admittedCompletion is tightened when !explicitMaxTokens and req.MaxTokens
-// carries that admitted cap to the wire. A route that drops the cap cannot be
-// bounded by lowering req.MaxTokens, so its full output ceiling is reserved and
-// the call is refused when even that does not fit. countQuery reserves one
-// logical LLM query slot alongside the tokens.
-func (b *RootCodeBudget) ReserveRequestTokens(req *llm.Request, policy RouteOutputPolicy, explicitMaxTokens, countQuery bool) (func(llm.Usage), error) {
-	if b == nil {
-		return func(llm.Usage) {}, nil
-	}
-	promptEst := EstimateLLMRequestTokens(*req)
-	maxOutput := policy.MaxOutput
-	if maxOutput <= 0 {
-		maxOutput = defaultRequestMaxOutputTokens
-	}
-	if !policy.HonorsCap {
-		_, reconcile, err := b.ReserveTokensCapped(promptEst, maxOutput, false, countQuery)
-		if err != nil {
-			return nil, err
-		}
-		return func(u llm.Usage) {
-			reconcile(UsageBudgetTokens(u))
-		}, nil
-	}
-	maxComp := maxOutput
-	if req.MaxTokens != nil && *req.MaxTokens > 0 {
-		maxComp = int64(*req.MaxTokens)
-		if !explicitMaxTokens {
-			maxComp = minPositiveInt64(maxComp, maxOutput)
-		}
-	}
-	admittedComp, reconcile, err := b.ReserveTokensCapped(promptEst, maxComp, !explicitMaxTokens, countQuery)
-	if err != nil {
-		return nil, err
-	}
-	if !explicitMaxTokens && admittedComp > 0 &&
-		(req.MaxTokens == nil || int64(*req.MaxTokens) > admittedComp) {
-		clamped := int(admittedComp)
-		req.MaxTokens = &clamped
-	}
-	return func(u llm.Usage) {
-		reconcile(UsageBudgetTokens(u))
-	}, nil
-}
-
-// RecordTokens adds actualTokens spent by an un-gated caller (such as the
-// root session's own outer synthesis turn) to tokensSpent without failing when
-// maxTokens is already reached. That spend still counts against subsequent
-// child delegate, llm.query, and auxiliary reservations.
+// RecordTokens adds actualTokens spent by a caller to tokensSpent without
+// failing when maxTokens is already reached. That spend still counts against
+// subsequent child delegate, llm.query, and auxiliary admissions.
 func (b *RootCodeBudget) RecordTokens(actualTokens int64) {
 	if b == nil || actualTokens <= 0 {
 		return
@@ -333,6 +272,11 @@ func (b *RootCodeBudget) RecordTokens(actualTokens int64) {
 	b.mu.Lock()
 	b.tokensSpent += actualTokens
 	b.mu.Unlock()
+}
+
+// RecordUsage records one completed call's cost-weighted usage.
+func (b *RootCodeBudget) RecordUsage(u llm.Usage) {
+	b.RecordTokens(UsageBudgetTokens(u))
 }
 
 // Snapshot returns a consistent point-in-time view of effective budget usage
@@ -345,7 +289,6 @@ func (b *RootCodeBudget) Snapshot() BudgetSnapshot {
 	queriesUsed := b.llmQueriesUsed
 	agentsUsed := b.agentRunsUsed
 	tokensSpent := b.tokensSpent
-	tokensReserved := b.tokensReserved
 	b.mu.Unlock()
 
 	snap := BudgetSnapshot{
@@ -354,7 +297,6 @@ func (b *RootCodeBudget) Snapshot() BudgetSnapshot {
 		AgentRunsUsed:  agentsUsed,
 		MaxAgentRuns:   b.maxAgentRuns,
 		TokensUsed:     tokensSpent,
-		TokensReserved: tokensReserved,
 		MaxTokens:      b.maxTokens,
 	}
 	if b.maxLLMQueries > 0 {
@@ -364,7 +306,7 @@ func (b *RootCodeBudget) Snapshot() BudgetSnapshot {
 		snap.AgentRunsRemaining = max(b.maxAgentRuns-agentsUsed, 0)
 	}
 	if b.maxTokens > 0 {
-		snap.TokensRemaining = max(b.maxTokens-tokensSpent-tokensReserved, 0)
+		snap.TokensRemaining = max(b.maxTokens-tokensSpent, 0)
 	}
 	if !b.deadline.IsZero() {
 		snap.DeadlineUnixMS = b.deadline.UnixMilli()
@@ -399,106 +341,16 @@ func RootBudgetFromContext(ctx context.Context) *RootCodeBudget {
 	return b
 }
 
-// RouteOutputPolicy states a route's effective output ceiling and whether its
-// wire adapter honors req.MaxTokens. A route that drops the field can still
-// produce up to MaxOutput, so budget admission must reserve that whole ceiling.
-type RouteOutputPolicy struct {
-	MaxOutput int64
-	HonorsCap bool
+// CheckRootBudgetTokens reports whether the budget carried on ctx still has
+// token room. No budget on ctx admits.
+func CheckRootBudgetTokens(ctx context.Context) error {
+	return RootBudgetFromContext(ctx).CheckTokens()
 }
 
-// ResolveRouteOutputPolicy reads a route's catalog capabilities. sameAsFallback
-// names the case where targetProvider/targetModel is the session route whose
-// fallbackCap is already on hand; an unresolved or cap-less row then uses that
-// known cap instead of the generic default.
-func ResolveRouteOutputPolicy(client *llm.Client, targetProvider, targetModel string, sameAsFallback bool, fallbackCap int) RouteOutputPolicy {
-	policy := RouteOutputPolicy{MaxOutput: defaultRequestMaxOutputTokens, HonorsCap: true}
-	var res registry.Resolved
-	resolved := false
-	if client != nil && targetProvider != "" && targetModel != "" {
-		if r, err := client.Resolve(targetProvider + "/" + targetModel); err == nil {
-			res, resolved = r, true
-		}
-	}
-	switch {
-	case resolved && res.Caps.MaxOutputTokens != nil && *res.Caps.MaxOutputTokens > 0:
-		policy.MaxOutput = int64(*res.Caps.MaxOutputTokens)
-	case sameAsFallback && fallbackCap > 0:
-		policy.MaxOutput = int64(fallbackCap)
-	}
-	if resolved {
-		policy.HonorsCap = routeHonorsOutputCap(res)
-	}
-	return policy
-}
-
-// routeHonorsOutputCap applies each protocol adapter's own field rules: a route
-// whose output-token field is explicitly disabled drops req.MaxTokens at the
-// wire and therefore cannot be cap-clamped.
-func routeHonorsOutputCap(res registry.Resolved) bool {
-	disabled := func(field string) bool {
-		enabled, set := res.Caps.Fields[field]
-		return set && !enabled
-	}
-	switch res.Protocol {
-	case registry.ProtocolOpenAIResponses:
-		return !disabled("max_output_tokens")
-	case registry.ProtocolOpenAIChat:
-		if disabled(registry.FieldMaxTokens) {
-			return false
-		}
-		if res.Caps.MaxTokensField != nil && *res.Caps.MaxTokensField != "" && disabled(*res.Caps.MaxTokensField) {
-			return false
-		}
-		return true
-	case registry.ProtocolAnthropic:
-		return !disabled("max_tokens")
-	case registry.ProtocolGoogle:
-		return !disabled("generation_config.max_output_tokens")
-	default:
-		return true
-	}
-}
-
-// CombineFallbackOutputPolicy folds the primary dispatch route and the route a
-// cheap caller may fall back to onto one policy. Only a pair that both honor the
-// cap can be clamped to the smaller ceiling; if either drops it, the combined
-// worst case is the larger ceiling and cannot be clamped.
-func CombineFallbackOutputPolicy(primary, fallback RouteOutputPolicy) RouteOutputPolicy {
-	if primary.HonorsCap && fallback.HonorsCap {
-		return RouteOutputPolicy{MaxOutput: minPositiveInt64(primary.MaxOutput, fallback.MaxOutput), HonorsCap: true}
-	}
-	return RouteOutputPolicy{MaxOutput: max(primary.MaxOutput, fallback.MaxOutput), HonorsCap: false}
-}
-
-func minPositiveInt64(a, b int64) int64 {
-	switch {
-	case a <= 0:
-		return max(b, 0)
-	case b <= 0:
-		return a
-	default:
-		return min(a, b)
-	}
-}
-
-// ChargeRootBudgetRequest atomically reserves one outbound request's prompt
-// estimate plus completion allowance against any RootCodeBudget carried on
-// ctx, clamping req.MaxTokens to the admitted completion room when the route
-// honors it. Descendant summarization and auxiliary calls use it so they cannot
-// overspend the remaining tree budget through an unconstrained output allowance.
-func ChargeRootBudgetRequest(ctx context.Context, req *llm.Request, policy RouteOutputPolicy) (func(llm.Usage), error) {
-	b := RootBudgetFromContext(ctx)
-	if b == nil {
-		return func(llm.Usage) {}, nil
-	}
-	return b.ReserveRequestTokens(req, policy, false, false)
-}
-
-// EstimateLLMRequestTokens estimates input tokens for an outbound llm.Request
-// before dispatch so concurrent requests cannot race past MaxTokens.
-func EstimateLLMRequestTokens(req llm.Request) int64 {
-	return max(int64(llm.EstimateInputTokens(req).Tokens), 1)
+// RecordRootBudgetUsage records one completed call's usage against the budget
+// carried on ctx. No budget on ctx records nothing.
+func RecordRootBudgetUsage(ctx context.Context, u llm.Usage) {
+	RootBudgetFromContext(ctx).RecordUsage(u)
 }
 
 // UsageTotalTokens extracts total wire tokens from llm.Usage consistently

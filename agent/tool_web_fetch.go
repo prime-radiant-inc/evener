@@ -16,7 +16,6 @@ import (
 	"golang.org/x/net/html"
 
 	"primeradiant.com/evener/agent/internal/cheapmodel"
-	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/internal/shorthash"
@@ -397,28 +396,9 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		},
 	}
 
-	var reconcileBudget func(llm.Usage)
-	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		var (
-			cheapProv, cheapModel     string
-			sessionProv, sessionModel string
-			sessionCap                int
-		)
-		sameAsSession := true
-		if p != nil {
-			cheapProv, cheapModel = p.CheapModelRef()
-			sessionProv, sessionModel = p.ID(), p.Model()
-			sessionCap = p.MaxOutputTokens()
-			sameAsSession = strings.EqualFold(cheapProv, sessionProv) && cheapModel == sessionModel
-		}
-		policy := codemode.ResolveRouteOutputPolicy(s.client, cheapProv, cheapModel, sameAsSession, sessionCap)
-		if cheapProv != "" && cheapModel != "" && !sameAsSession {
-			sessionPolicy := codemode.ResolveRouteOutputPolicy(s.client, sessionProv, sessionModel, true, sessionCap)
-			policy = codemode.CombineFallbackOutputPolicy(policy, sessionPolicy)
-		}
-		var budgetErr error
-		reconcileBudget, budgetErr = budget.ReserveRequestTokens(&cheapReq, policy, false, false)
-		if budgetErr != nil {
+	budget := s.effectiveRootCodeBudget(ctx)
+	if budget != nil {
+		if budgetErr := budget.CheckTokens(); budgetErr != nil {
 			return webFetchRawFallbackResult(webFetchFallback{
 				reason:      "root_code_budget_exceeded",
 				content:     readableContent,
@@ -432,8 +412,8 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		}
 	}
 	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
-	if reconcileBudget != nil {
-		reconcileBudget(cheapResp.Usage)
+	if budget != nil {
+		budget.RecordUsage(cheapResp.Usage)
 	}
 	if err != nil {
 		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {

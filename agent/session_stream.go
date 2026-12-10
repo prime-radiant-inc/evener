@@ -10,7 +10,6 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -228,7 +227,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
-		finishBudget, rbErr := s.beginModelBudget(ctx, &dispatchReq)
+		finishBudget, rbErr := s.beginModelBudget(ctx)
 		if rbErr != nil {
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
@@ -297,7 +296,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
-		finishBudget, rbErr := s.beginModelBudget(ctx, &dispatchReq)
+		finishBudget, rbErr := s.beginModelBudget(ctx)
 		if rbErr != nil {
 			return llm.Response{}, rbErr
 		}
@@ -313,31 +312,20 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 }
 
 // beginModelBudget prepares RootCodeBudget accounting for one outbound model
-// dispatch: gated sessions atomically reserve estimated tokens before the call
-// and reconcile actual usage afterward, while ungated root turns record actual
-// usage without refusing.
-func (s *Session) beginModelBudget(ctx context.Context, req *llm.Request) (func(llm.Usage), error) {
+// dispatch: gated sessions refuse once the tree's recorded token spend has
+// reached the cap, while ungated root turns never refuse. Every dispatch
+// records its actual usage afterward; the request itself is never altered.
+func (s *Session) beginModelBudget(ctx context.Context) (func(llm.Usage), error) {
 	rootBudget := s.effectiveRootCodeBudget(ctx)
 	if rootBudget == nil {
 		return func(llm.Usage) {}, nil
 	}
 	if s.shouldGateRootCodeBudget(ctx) {
-		provider, model := req.Provider, req.Model
-		sameAsSession := false
-		var sessionCap int
-		if p := s.currentProfile(); p != nil {
-			if provider == "" || model == "" {
-				provider, model = p.ID(), p.Model()
-			}
-			sameAsSession = strings.EqualFold(provider, p.ID()) && model == p.Model()
-			sessionCap = p.MaxOutputTokens()
+		if err := rootBudget.CheckTokens(); err != nil {
+			return nil, err
 		}
-		policy := codemode.ResolveRouteOutputPolicy(s.client, provider, model, sameAsSession, sessionCap)
-		return rootBudget.ReserveRequestTokens(req, policy, false, false)
 	}
-	return func(u llm.Usage) {
-		rootBudget.RecordTokens(codemode.UsageBudgetTokens(u))
-	}, nil
+	return rootBudget.RecordUsage, nil
 }
 
 func isTurnCancellation(ctx context.Context, err error) bool {

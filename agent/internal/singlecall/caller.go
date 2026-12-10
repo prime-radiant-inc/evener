@@ -101,14 +101,11 @@ type Result struct {
 // "model") relative to the active session profile.
 type RouteResolver func(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error)
 
-// AttemptReserver optionally reserves token/query budget against an assembled
-// single-shot request right before dispatch. fallbackProvider and
-// fallbackModel name the route a fast-tier refusal can fall back to, or are
-// empty when the attempt has no fallback. When explicitMaxTokens is false, the
-// reserver may tighten req.MaxTokens to fit inside remaining budget. isRepair
-// is true on the 1-shot schema-repair follow-up so callers can charge tokens
-// without burning a second logical query slot.
-type AttemptReserver func(req *llm.Request, fallbackProvider, fallbackModel string, explicitMaxTokens bool, isRepair bool) (reconcile func(llm.Usage), err error)
+// AttemptAdmitter optionally admits budget for one single-shot attempt right
+// before dispatch. isRepair is true on the 1-shot schema-repair follow-up,
+// which shares the query slot of the attempt it repairs. The returned record
+// function accounts the attempt's actual usage.
+type AttemptAdmitter func(isRepair bool) (record func(llm.Usage), err error)
 
 // Config configures a singlecall Caller.
 type Config struct {
@@ -117,7 +114,7 @@ type Config struct {
 	Cheap          *cheapmodel.Caller
 	DefaultModel   string
 	ResolveRoute   RouteResolver
-	ReserveAttempt AttemptReserver
+	AdmitAttempt   AttemptAdmitter
 	AdapterTimeout func() *llm.AdapterTimeout
 	ApplyMetadata  func(req *llm.Request)
 	Now            func() time.Time
@@ -130,7 +127,7 @@ type Caller struct {
 	profileFn      func() *provider.Profile
 	cheap          *cheapmodel.Caller
 	resolveRoute   RouteResolver
-	reserveAttempt AttemptReserver
+	admitAttempt   AttemptAdmitter
 	adapterTimeout func() *llm.AdapterTimeout
 	applyMetadata  func(*llm.Request)
 	now            func() time.Time
@@ -152,7 +149,7 @@ func New(cfg Config) *Caller {
 		profileFn:      cfg.Profile,
 		cheap:          cheap,
 		resolveRoute:   cfg.ResolveRoute,
-		reserveAttempt: cfg.ReserveAttempt,
+		admitAttempt:   cfg.AdmitAttempt,
 		adapterTimeout: cfg.AdapterTimeout,
 		applyMetadata:  cfg.ApplyMetadata,
 		now:            nowFn,
@@ -232,17 +229,12 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)
 
 	start := c.now()
-	explicitMaxTokens := req.MaxTokens > 0
-	fallbackProvider, fallbackModel := "", ""
-	if target.fast && (target.provider != base.ID() || target.model != base.Model()) {
-		fallbackProvider, fallbackModel = base.ID(), base.Model()
-	}
-	var reconcileAttempt func(llm.Usage)
-	if c.reserveAttempt != nil {
-		var rErr error
-		reconcileAttempt, rErr = c.reserveAttempt(&llmReq, fallbackProvider, fallbackModel, explicitMaxTokens, false)
-		if rErr != nil {
-			return Result{RequestedRoute: requestedRoute, Err: rErr}
+	var recordAttempt func(llm.Usage)
+	if c.admitAttempt != nil {
+		var aErr error
+		recordAttempt, aErr = c.admitAttempt(false)
+		if aErr != nil {
+			return Result{RequestedRoute: requestedRoute, Err: aErr}
 		}
 	}
 	// One logical group spans the query and its optional schema repair, so the
@@ -255,8 +247,8 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 
 	resp, actualRoute, callErr := c.executeAttempt(callCtx, base, target, requestedRoute, llmReq)
 	lastAPIErr = callErr
-	if reconcileAttempt != nil {
-		reconcileAttempt(resp.Usage)
+	if recordAttempt != nil {
+		recordAttempt(resp.Usage)
 	}
 
 	res := Result{
@@ -287,18 +279,18 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			)
 			repairReq.Messages = repairMsgs
 
-			var reconcileRepair func(llm.Usage)
-			if c.reserveAttempt != nil {
-				var rErr error
-				reconcileRepair, rErr = c.reserveAttempt(&repairReq, fallbackProvider, fallbackModel, explicitMaxTokens, true)
-				if rErr != nil {
-					res.Err = rErr
+			var recordRepair func(llm.Usage)
+			if c.admitAttempt != nil {
+				var aErr error
+				recordRepair, aErr = c.admitAttempt(true)
+				if aErr != nil {
+					res.Err = aErr
 					return res
 				}
 			}
 			repairResp, repairRoute, repairErr := c.executeAttempt(callCtx, base, target, requestedRoute, repairReq)
-			if reconcileRepair != nil {
-				reconcileRepair(repairResp.Usage)
+			if recordRepair != nil {
+				recordRepair(repairResp.Usage)
 			}
 			lastAPIErr = repairErr
 			res.Usage = res.Usage.Add(repairResp.Usage)

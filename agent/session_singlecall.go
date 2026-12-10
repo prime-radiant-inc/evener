@@ -3,10 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -26,21 +24,19 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	}
 	ctx = s.apiLogContext(ctx)
 
-	var reserveAttempt singlecall.AttemptReserver
+	var admitAttempt singlecall.AttemptAdmitter
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		reserveAttempt = func(builtReq *llm.Request, fallbackProvider, fallbackModel string, explicitMaxTokens, isRepair bool) (func(llm.Usage), error) {
-			sameAsSession := false
-			var sessionCap int
-			if p := s.currentProfile(); p != nil {
-				sameAsSession = strings.EqualFold(builtReq.Provider, p.ID()) && builtReq.Model == p.Model()
-				sessionCap = p.MaxOutputTokens()
+		admitAttempt = func(isRepair bool) (func(llm.Usage), error) {
+			var err error
+			if isRepair {
+				err = budget.CheckTokens()
+			} else {
+				err = budget.AdmitLLMQuery()
 			}
-			policy := codemode.ResolveRouteOutputPolicy(s.client, builtReq.Provider, builtReq.Model, sameAsSession, sessionCap)
-			if fallbackProvider != "" && fallbackModel != "" {
-				fallback := codemode.ResolveRouteOutputPolicy(s.client, fallbackProvider, fallbackModel, true, sessionCap)
-				policy = codemode.CombineFallbackOutputPolicy(policy, fallback)
+			if err != nil {
+				return nil, err
 			}
-			return budget.ReserveRequestTokens(builtReq, policy, explicitMaxTokens, !isRepair)
+			return budget.RecordUsage, nil
 		}
 	}
 
@@ -50,7 +46,7 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 		Cheap:          s.cheap,
 		DefaultModel:   s.cfg.CodeLLMModel,
 		ResolveRoute:   s.resolveSingleCallRoute,
-		ReserveAttempt: reserveAttempt,
+		AdmitAttempt:   admitAttempt,
 		AdapterTimeout: s.providerAdapterTimeout,
 		ApplyMetadata:  s.applyModelRequestMetadata,
 		Now:            s.sclock().Now,
