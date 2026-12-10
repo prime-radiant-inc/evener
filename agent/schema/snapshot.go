@@ -639,6 +639,69 @@ func ListSessionMetas(dir string) ([]SessionMeta, error) {
 	return metas, err
 }
 
+// SessionMetaFile is one meta-suffixed, non-directory entry in a sessions
+// directory: the id its filename names, the directory listing's FileInfo
+// (Lstat-based on the OS filesystem, so a symlink is never followed), and
+// whether the entry is eligible to decode.
+type SessionMetaFile struct {
+	ID       string
+	Info     os.FileInfo
+	Eligible bool
+}
+
+// ListSessionMetaFiles lists dir's session meta entries with the directory
+// listing's FileInfo, without reading or decoding any meta. Eligible is the
+// same filter ListSessionMetas applies, so decoding exactly the eligible
+// entries yields the sessions that listing returns; the refused entries stay
+// listed so a caller can name the paths the listing dropped. A directory
+// named like a meta is not a meta entry: both listings leave it out.
+func ListSessionMetaFiles(dir string) ([]SessionMetaFile, error) {
+	return listSessionMetaFilesFS(sessionMetaFS, dir)
+}
+
+func listSessionMetaFilesFS(fs afero.Fs, dir string) ([]SessionMetaFile, error) {
+	entries, err := afero.ReadDir(fs, SessionsDir(dir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions dir: %w", err)
+	}
+	files := make([]SessionMetaFile, 0, len(entries))
+	for _, e := range entries {
+		id, isMeta, eligible, _ := classifySessionMetaEntry(e)
+		if !isMeta {
+			continue
+		}
+		files = append(files, SessionMetaFile{ID: id, Info: e, Eligible: eligible})
+	}
+	return files, nil
+}
+
+// classifySessionMetaEntry is the one definition of a session meta entry both
+// listings share: the meta suffix, a valid session id, and a regular file
+// (a symlinked meta would be read through its link). A directory named like a
+// meta is not an entry at all, so neither listing refuses or reports one.
+// nonRegular reports a valid-id entry refused only for its file type, the
+// refusal the forensic listing names instead of dropping the session silently.
+func classifySessionMetaEntry(info os.FileInfo) (id string, isMeta, eligible, nonRegular bool) {
+	name := info.Name()
+	if !strings.HasSuffix(name, SessionMetaSuffix) {
+		return "", false, false, false
+	}
+	if info.IsDir() {
+		return "", false, false, false
+	}
+	id = strings.TrimSuffix(name, SessionMetaSuffix)
+	if identifier.ValidateSessionID(id) != nil {
+		return id, true, false, false
+	}
+	if !info.Mode().IsRegular() {
+		return id, true, false, true
+	}
+	return id, true, true, false
+}
+
 // saveSessionMetaLocked performs the write with the session's write lock already
 // held. Callers must not re-enter any of the session-meta write entry points
 // from within it: re-entering for the same session self-deadlocks, and now that
@@ -941,13 +1004,8 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if !strings.HasSuffix(e.Name(), SessionMetaSuffix) {
-			continue
-		}
-		id := strings.TrimSuffix(e.Name(), SessionMetaSuffix)
-		// A filename that is not a valid session identity is not a session this
-		// sweep can name or address, so both listings skip it.
-		if identifier.ValidateSessionID(id) != nil {
+		id, isMeta, eligible, nonRegular := classifySessionMetaEntry(e)
+		if !isMeta {
 			continue
 		}
 		// Reject non-regular files: a symlinked .meta.json pointing outside the
@@ -956,8 +1014,13 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		// symlinks carry ModeSymlink and IsRegular returns false. Never open the
 		// leaf here; record the refusal so the forensic sweep names the session
 		// instead of silently dropping it.
-		if !e.Mode().IsRegular() {
+		if nonRegular {
 			failures = append(failures, SessionMetaLoadError{ID: id, Error: fmt.Errorf("session meta %s is not a regular file", id)})
+			continue
+		}
+		// A filename that is not a valid session identity is not a session this
+		// sweep can name or address, so both listings skip it.
+		if !eligible {
 			continue
 		}
 		meta, err := loadSessionMetaFS(fs, dir, id)

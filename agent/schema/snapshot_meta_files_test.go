@@ -1,0 +1,125 @@
+package schema
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"primeradiant.com/evener/identifier"
+)
+
+// TestListSessionMetaFilesAppliesTheListingsEligibility pins the one
+// eligibility definition both listings share: the file listing returns the
+// id and the directory listing's FileInfo for exactly the entries
+// ListSessionMetas would decode, names the refused meta entries without
+// decoding them, and leaves a directory named like a meta out of both.
+func TestListSessionMetaFilesAppliesTheListingsEligibility(t *testing.T) {
+	dir := t.TempDir()
+	sessionsDir := SessionsDir(dir)
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		validID   = "02wMz5Txv1C3Hut0M8GCeB"
+		corruptID = "02wMz5Txv2enqVTitaig6F"
+		invalidID = "not-a-session"
+	)
+	linkID := identifier.MustNewSessionID()
+	dirID := identifier.MustNewSessionID()
+	if err := SaveSessionMetaWithFS(sessionMetaFS, dir, SessionMeta{ID: validID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionsDir, corruptID+SessionMetaSuffix), []byte("{ not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget := filepath.Join(t.TempDir(), linkID+SessionMetaSuffix)
+	if err := os.WriteFile(linkTarget, []byte(`{"id":"`+linkID+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(sessionsDir, linkID+SessionMetaSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(sessionsDir, dirID+SessionMetaSuffix), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionsDir, invalidID+SessionMetaSuffix), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionsDir, "not-a-meta.txt"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ListSessionMetaFiles(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetaFiles: %v", err)
+	}
+	byID := make(map[string]SessionMetaFile, len(files))
+	for _, f := range files {
+		byID[f.ID] = f
+	}
+	if _, ok := byID[dirID]; ok {
+		t.Fatalf("a directory named like a meta was listed: %+v", byID[dirID])
+	}
+	link, ok := byID[linkID]
+	if !ok {
+		t.Fatal("the symlinked meta's id is not listed")
+	}
+	if link.Eligible {
+		t.Fatalf("symlinked meta = %+v, want it listed but not eligible", link)
+	}
+	if link.Info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlinked meta's FileInfo followed the link (mode %v); the listing must Lstat", link.Info.Mode())
+	}
+	invalid, ok := byID[invalidID]
+	if !ok || invalid.Eligible {
+		t.Fatalf("invalid-id meta = %+v, present=%v; want it listed but not eligible so the skip report can name it", invalid, ok)
+	}
+
+	var gotEligible []string
+	for _, f := range files {
+		if f.Eligible {
+			gotEligible = append(gotEligible, f.ID)
+		}
+	}
+	// Eligibility is the filter, not decode success: the corrupt meta is
+	// eligible (so the rebuild decodes it and reports the failure), while the
+	// tolerant listing drops it. The decoder listing attempts exactly the
+	// eligible files: each one either loads or is named as a failure.
+	metas, failures, err := ListSessionMetasWithErrors(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetasWithErrors: %v", err)
+	}
+	attempted := make(map[string]bool, len(metas)+len(failures))
+	for _, meta := range metas {
+		attempted[meta.ID] = true
+	}
+	for _, failure := range failures {
+		attempted[failure.ID] = true
+		if _, ok := byID[failure.ID]; !ok {
+			t.Fatalf("decoder listing refused %s, which the file listing does not carry", failure.ID)
+		}
+	}
+	for _, id := range gotEligible {
+		if !attempted[id] {
+			t.Fatalf("eligible file %s was never decoded, got %v", id, attempted)
+		}
+	}
+	for _, meta := range metas {
+		if !byID[meta.ID].Eligible {
+			t.Fatalf("decoder listing loaded %s, which the file listing calls ineligible", meta.ID)
+		}
+	}
+	if !attempted[validID] || !attempted[corruptID] || !attempted[linkID] {
+		t.Fatalf("fixture not exercised: decoder listing attempted %v", attempted)
+	}
+	if attempted[invalidID] {
+		t.Fatalf("decoder listing attempted the invalid id %s", invalidID)
+	}
+
+	// A project with no sessions dir lists as empty, like ListSessionMetas.
+	empty, err := ListSessionMetaFiles(filepath.Join(dir, "absent-project"))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("absent sessions dir = %v, %v; want none, nil", empty, err)
+	}
+}

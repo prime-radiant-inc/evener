@@ -1654,6 +1654,7 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	// must not fire onRootChange — nothing on disk is changing.
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
+	decodes := countRebuildDecodes(t)
 	for range 3 {
 		idx.UpdateMeta(dupID, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 		if _, err := idx.Rebuild(); err != nil {
@@ -1662,6 +1663,25 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	}
 	if fired != 0 {
 		t.Fatalf("onRootChange fired %d times over steady-state rounds on unchanged disk, want 0", fired)
+	}
+	// The identity cache keys to the same winner the index serves: the losing
+	// project's copy has no retained identity, so each round decodes it, while
+	// the winner's row is reused.
+	if got := decodes.Load(); got != 3 {
+		t.Fatalf("steady-state rounds decoded %d metas, want 3 (only the losing project's copy)", got)
+	}
+	if entry, ok := idx.Lookup(dupID); !ok || entry.StateDir != projB {
+		t.Fatalf("duplicate id served %q's entry, want the last project's %q", entry.StateDir, projB)
+	}
+	// A rewrite in the losing project moves its identity but must not take the
+	// win: the next rebuild still serves the last project's row.
+	writeMeta(t, projA, schema.SessionMeta{ID: dupID, Name: "from-a2", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := idx.Lookup(dupID)
+	if !ok || entry.Row().Name != "from-b" || entry.StateDir != projB {
+		t.Fatalf("after a losing-project rewrite the index serves %q (%q), want the last project's %q", entry.Row().Name, entry.StateDir, "from-b")
 	}
 }
 
