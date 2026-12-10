@@ -367,14 +367,8 @@ type Roster struct {
 	// projection per call. Both are replaced whole under mu, listing after the
 	// maps and fingerprint, so a reader that takes them together can never
 	// label old entries with a new publication or see a half-built list.
-	publication uint64
-	listing     []LiveEntry
-	// listingBuilds counts builds of the live listing from the published
-	// projection: a publication builds the one listing its readers share, and
-	// List builds a defensive copy per call. It is the observation seam for the
-	// shared-publication contract: readers inside one publication must not
-	// rebuild the listing.
-	listingBuilds           int
+	publication             uint64
+	listing                 []LiveEntry
 	unconfirmedDisk         map[int]rendezvous.Entry
 	ownershipRefreshRunning bool
 	queuedOwnershipRefresh  *rosterRefreshBatch
@@ -1194,7 +1188,6 @@ func (r *Roster) confirmedLocked() []LiveEntry {
 // per session, in display order, cloned so the entries share nothing editable
 // with the roster's own state.
 func (r *Roster) listLocked() []LiveEntry {
-	r.listingBuilds++
 	bySession := make(map[string]LiveEntry, len(r.byPID))
 	out := make([]LiveEntry, 0, len(r.byPID))
 	for _, e := range r.byPID {

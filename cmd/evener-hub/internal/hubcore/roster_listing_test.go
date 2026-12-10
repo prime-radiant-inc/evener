@@ -9,27 +9,62 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// TestRosterReadersDoNotWriteUnderTheReadLock pins that concurrent readers -
+// including the defensive-copy List - only read roster state. The race
+// detector is the oracle: a reader that writes a roster field under the read
+// lock races every other reader.
+func TestRosterReadersDoNotWriteUnderTheReadLock(t *testing.T) {
+	roster := NewRosterWithEntries(
+		LiveEntry{Entry: rendezvous.Entry{PID: 1, SessionID: "a", ThreadID: "a"}, SessionID: "a"},
+		LiveEntry{Entry: rendezvous.Entry{PID: 2, SessionID: "b", ThreadID: "b"}, SessionID: "b"},
+	)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 25 {
+				_ = roster.List()
+				_ = roster.Listing()
+				_ = roster.Snapshot()
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // TestRosterListingIsOneBuildPerPublication pins the shared-listing contract:
 // every reader of a publication derives from the one listing that publication
 // installed, instead of rebuilding and re-cloning it per read. The readers
 // named here are the navigation shape (Snapshot) and the shared list shape
-// (Listing) the hub's thread-list, attention and relay paths take.
+// (Listing) the hub's thread-list, attention and relay paths take; the two
+// must be the same storage, and eight later reads must not replace it.
 func TestRosterListingIsOneBuildPerPublication(t *testing.T) {
 	roster := NewRosterWithEntries(
 		LiveEntry{Entry: rendezvous.Entry{PID: 1, SessionID: "a", ThreadID: "a"}, SessionID: "a", Status: appwire.ThreadStatusIdle},
 		LiveEntry{Entry: rendezvous.Entry{PID: 2, SessionID: "b", ThreadID: "b"}, SessionID: "b", Status: appwire.ThreadStatusIdle},
 	)
-	before := roster.listingBuilds
-	for range 8 {
-		if got := len(roster.Listing()); got != 2 {
-			t.Fatalf("Listing() returned %d entries, want 2", got)
-		}
-		if got := len(roster.Snapshot().Live); got != 2 {
-			t.Fatalf("Snapshot().Live returned %d entries, want 2", got)
-		}
+	listing := roster.Listing()
+	snapshot := roster.Snapshot().Live
+	if len(listing) != 2 || len(snapshot) != 2 {
+		t.Fatalf("Listing() and Snapshot().Live returned %d and %d entries, want 2 each", len(listing), len(snapshot))
 	}
-	if built := roster.listingBuilds - before; built != 0 {
-		t.Fatalf("Listing and Snapshot rebuilt the publication's listing %d times across 16 reads, want 0", built)
+	if &listing[0] != &snapshot[0] {
+		t.Fatal("Listing and Snapshot answered with different storage, so they did not share the publication's listing")
+	}
+	for range 8 {
+		again := roster.Listing()
+		if len(again) != 2 {
+			t.Fatalf("Listing() returned %d entries, want 2", len(again))
+		}
+		if &again[0] != &listing[0] {
+			t.Fatal("Listing rebuilt the publication's listing between reads")
+		}
+		live := roster.Snapshot().Live
+		if len(live) != 2 {
+			t.Fatalf("Snapshot().Live returned %d entries, want 2", len(live))
+		}
+		if &live[0] != &snapshot[0] {
+			t.Fatal("Snapshot rebuilt the publication's listing between reads")
+		}
 	}
 }
 
