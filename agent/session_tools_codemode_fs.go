@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +29,10 @@ import (
 const codeFSMaxReadBytes = 2 << 20
 
 const (
-	codeFSMaxReaddirEntries   = 10000
+	// One below execenv's 10,000 DirListBudget retention clamp so
+	// NewDirListBudget(0, codeFSMaxReaddirEntries, 0) keeps limit+1 lookahead
+	// and detects overflow in a single walk.
+	codeFSMaxReaddirEntries   = 9_999
 	codeFSMaxReaddirNameBytes = 2 << 20
 )
 
@@ -168,107 +170,6 @@ func codeFSDirentFrom(e execenv.DirEntry) codeFSDirent {
 		Kind: kind,
 		Mode: codeFSModeBits(kind, e.Mode),
 	}
-}
-
-// utf8String decodes bytes using WHATWG maximal-valid-prefix UTF-8 replacement
-// so fs.readFileSync(path, "utf8") matches Buffer.toString("utf8") and produces
-// valid UTF-8 before JSON serialization.
-func utf8String(data []byte) string {
-	if utf8.Valid(data) {
-		return string(data)
-	}
-	var b strings.Builder
-	b.Grow(len(data))
-	for i := 0; i < len(data); {
-		c := data[i]
-		if c < 0x80 {
-			b.WriteByte(c)
-			i++
-			continue
-		}
-		var size int
-		lo, hi := byte(0x80), byte(0xbf)
-		switch {
-		case c < 0xc2:
-			b.WriteRune(utf8.RuneError)
-			i++
-			continue
-		case c < 0xe0:
-			size = 2
-		case c < 0xf0:
-			size = 3
-			switch c {
-			case 0xe0:
-				lo = 0xa0
-			case 0xed:
-				hi = 0x9f
-			}
-		case c < 0xf5:
-			size = 4
-			switch c {
-			case 0xf0:
-				lo = 0x90
-			case 0xf4:
-				hi = 0x8f
-			}
-		default:
-			b.WriteRune(utf8.RuneError)
-			i++
-			continue
-		}
-		k := 1
-		bad := false
-		for ; k < size; k++ {
-			if i+k >= len(data) {
-				bad = true
-				break
-			}
-			cb := data[i+k]
-			clo, chi := byte(0x80), byte(0xbf)
-			if k == 1 {
-				clo, chi = lo, hi
-			}
-			if cb < clo || cb > chi {
-				bad = true
-				break
-			}
-		}
-		if bad {
-			b.WriteRune(utf8.RuneError)
-			i += k
-			continue
-		}
-		b.Write(data[i : i+size])
-		i += size
-	}
-	return b.String()
-}
-
-// latin1String decodes bytes as Node's latin1/binary — one byte, one code
-// point — into UTF-8 text.
-func latin1String(data []byte) string {
-	var b strings.Builder
-	b.Grow(len(data))
-	for _, c := range data {
-		if c < 0x80 {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte(0xc0 | c>>6)
-			b.WriteByte(0x80 | c&0x3f)
-		}
-	}
-	return b.String()
-}
-
-// asciiString decodes bytes as Node's ascii: every byte masked to its seven
-// low bits.
-func asciiString(data []byte) string {
-	var b strings.Builder
-	b.Grow(len(data))
-	for _, c := range data {
-		b.WriteByte(c & 0x7f)
-	}
-	return b.String()
 }
 
 // codeFSEncoding validates the text encoding one readFile asked for, before
@@ -558,21 +459,13 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 			return nil, fsReadTooBig(int64(len(data)))
 		}
 		var result map[string]any
-		switch enc {
-		case "":
-			result = map[string]any{"dataB64": base64.StdEncoding.EncodeToString(data)}
-		case "utf8", "utf-8":
-			result = map[string]any{"data": utf8String(data)}
-		case "base64":
+		switch {
+		case (enc == "utf8" || enc == "utf-8") && utf8.Valid(data):
+			result = map[string]any{"data": string(data)}
+		case enc == "base64":
 			result = map[string]any{"data": base64.StdEncoding.EncodeToString(data)}
-		case "base64url":
-			result = map[string]any{"data": base64.RawURLEncoding.EncodeToString(data)}
-		case "hex":
-			result = map[string]any{"data": hex.EncodeToString(data)}
-		case "latin1", "binary":
-			result = map[string]any{"data": latin1String(data)}
-		case "ascii":
-			result = map[string]any{"data": asciiString(data)}
+		default:
+			result = map[string]any{"dataB64": base64.StdEncoding.EncodeToString(data)}
 		}
 		// The reply must fit a single host-response frame: JSON string escapes
 		// can expand text well past the raw cap, so the encoded result is
@@ -615,19 +508,10 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
-		// Bound the listing before serializing entries. Because DirListBudget
-		// clamps its retained window at maxListDirWalkEntries (10,000), a
-		// truncated walk at the cap probes one entry past it to distinguish an
-		// exact-cap directory from an overflowing one.
-		overflow := len(entries) > codeFSMaxReaddirEntries
-		if !overflow && listBudgeted != nil && budget.TruncatedAt() > 0 {
-			probe, pErr := listBudgeted(ctx, path, 1, execenv.NewDirListBudget(codeFSMaxReaddirEntries, 1, 0))
-			if pErr != nil {
-				return nil, fsHostErr(req.Op, path, pErr)
-			}
-			overflow = len(probe) > 0
-		}
-		if overflow {
+		// Bound the listing before serializing entries. With codeFSMaxReaddirEntries
+		// below DirListBudget's 10,000 retention clamp, the single walk's +1
+		// lookahead distinguishes exact-cap directories from overflowing ones.
+		if len(entries) > codeFSMaxReaddirEntries || (budget != nil && budget.TruncatedAt() > 0) {
 			return nil, &codemode.FSHostError{
 				Code:    "EFBIG",
 				Message: fmt.Sprintf("EFBIG: directory exceeds %d entries; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", codeFSMaxReaddirEntries, codeFSMaxReaddirEntries),

@@ -370,6 +370,12 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workDir, "trunc-utf8.bin"), []byte{0x61, 0xe1, 0x80}, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(workDir, "bytes.bin"), []byte{0x80, 0x41, 0xe9}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "b64u.bin"), []byte{0xfb, 0xff}, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		hasRawDir := false
 		if runtime.GOOS == "linux" {
 			rawDir := filepath.Join(workDir, "rawbytes")
@@ -427,6 +433,21 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 				procOK: Array.isArray(process.argv) && process.argv[0] === 'evener' && process.version === 'v22.0.0',
 				rawOK: ` + rawCheck + `,
 				utf8ParityOK: fs.readFileSync('trunc-utf8.bin', 'utf8') === 'a\ufffd' && fs.readFileSync('trunc-utf8.bin', 'utf8') === fs.readFileSync('trunc-utf8.bin').toString('utf8'),
+				encSyncOK: fs.readFileSync('bytes.bin', 'latin1') === '\u0080A\u00e9' &&
+					fs.readFileSync('bytes.bin', 'binary') === '\u0080A\u00e9' &&
+					fs.readFileSync('bytes.bin', 'ascii') === '\x00Ai' &&
+					fs.readFileSync('bytes.bin', 'hex') === '8041e9' &&
+					fs.readFileSync('bytes.bin', 'base64') === 'gEHp' &&
+					fs.readFileSync('b64u.bin', 'base64url') === '-_8' &&
+					Buffer.isBuffer(fs.readFileSync('bytes.bin')) && fs.readFileSync('bytes.bin').toString('hex') === '8041e9',
+				encPromisesOK: (await fs.promises.readFile('bytes.bin', 'latin1')) === '\u0080A\u00e9' &&
+					(await fs.promises.readFile('bytes.bin', 'binary')) === '\u0080A\u00e9' &&
+					(await fs.promises.readFile('bytes.bin', 'ascii')) === '\x00Ai' &&
+					(await fs.promises.readFile('bytes.bin', 'hex')) === '8041e9' &&
+					(await fs.promises.readFile('bytes.bin', 'base64')) === 'gEHp' &&
+					(await fs.promises.readFile('b64u.bin', 'base64url')) === '-_8' &&
+					(await fs.promises.readFile('trunc-utf8.bin', 'utf8')) === 'a\ufffd' &&
+					Buffer.isBuffer(await fs.promises.readFile('bytes.bin')),
 			};
 		`
 		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
@@ -524,7 +545,7 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 			`"namesOK":true`, `"statOK":true`, `"promisesOK":true`,
 			`"pathNsOK":true`, `"reqSame":true`, `"pathOK":true`, `"bufOK":true`,
 			`"utf8OK":true`, `"cwdOK":true`, `"platOK":true`, `"procOK":true`,
-			`"rawOK":true`, `"utf8ParityOK":true`,
+			`"rawOK":true`, `"utf8ParityOK":true`, `"encSyncOK":true`, `"encPromisesOK":true`,
 		} {
 			if !strings.Contains(out1, want) {
 				t.Fatalf("cell 1 output = %q, missing %s", out1, want)

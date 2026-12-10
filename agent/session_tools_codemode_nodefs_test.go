@@ -231,12 +231,16 @@ func TestCodeFSOpPreservesLiteralPathBytes(t *testing.T) {
 
 // TestCodeFSOpReadFileValidatesEncodingBeforeReading pins the encoding
 // contract: the codec surface is validated BEFORE the filesystem is touched
-// (an unsupported encoding on a missing file answers EINVAL, not ENOENT), and
-// binary/ascii are accepted — ascii as Node's masked 7-bit decode.
+// (an unsupported encoding on a missing file answers EINVAL, not ENOENT);
+// valid UTF-8 and base64 travel as direct "data" strings while all other
+// encodings and invalid-UTF-8 bytes ride as "dataB64" for bootstrap.js's
+// single Buffer codec to decode.
 func TestCodeFSOpReadFileValidatesEncodingBeforeReading(t *testing.T) {
 	t.Parallel()
 	_, host, root := fsTestSession(t)
-	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte{0x80, 0x41, 0xe9}, 0o644); err != nil {
+	rawBytes := []byte{0x80, 0x41, 0xe9}
+	wantB64 := base64.StdEncoding.EncodeToString(rawBytes)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), rawBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,62 +248,57 @@ func TestCodeFSOpReadFileValidatesEncodingBeforeReading(t *testing.T) {
 		t.Fatalf("readFile(missing, utf16le) code = %q, want EINVAL before any read", got)
 	}
 
-	latin, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "binary"})
-	if err != nil {
-		t.Fatalf("readFile(binary): %v", err)
-	}
-	if got, _ := latin["data"].(string); got != "\u0080A\u00e9" {
-		t.Fatalf("readFile(binary) = %q, want latin1 decoding", got)
-	}
-	ascii, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "ascii"})
-	if err != nil {
-		t.Fatalf("readFile(ascii): %v", err)
-	}
-	if got, _ := ascii["data"].(string); got != "\x00Ai" {
-		t.Fatalf("readFile(ascii) = %q, want 7-bit masked decoding", got)
-	}
-
-	if err := os.WriteFile(filepath.Join(root, "b64u.bin"), []byte{0xfb, 0xff}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	b64url, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "b64u.bin", Encoding: "base64url"})
-	if err != nil {
-		t.Fatalf("readFile(base64url): %v", err)
-	}
-	if got, _ := b64url["data"].(string); got != "-_8" {
-		t.Fatalf("readFile(base64url) = %q, want %q", got, "-_8")
+	// Non-UTF-8/non-base64 encodings ride as raw base64 ("dataB64") for the
+	// worker's Buffer.toString(enc) codec to decode.
+	for _, enc := range []string{"", "latin1", "binary", "ascii", "hex", "base64url"} {
+		res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: enc})
+		if err != nil {
+			t.Fatalf("readFile(%q): %v", enc, err)
+		}
+		if _, hasData := res["data"]; hasData {
+			t.Fatalf("readFile(%q) unexpectedly returned direct data field: %#v", enc, res)
+		}
+		if got, _ := res["dataB64"].(string); got != wantB64 {
+			t.Fatalf("readFile(%q) dataB64 = %q, want %q", enc, got, wantB64)
+		}
 	}
 
-	// Invalid UTF-8 sequences must decode with WHATWG maximal-valid-prefix
-	// replacement so fs.readFileSync(p, 'utf8') matches Buffer.toString('utf8').
+	// base64 rides directly as "data".
+	b64Res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "base64"})
+	if err != nil {
+		t.Fatalf("readFile(base64): %v", err)
+	}
+	if got, _ := b64Res["data"].(string); got != wantB64 {
+		t.Fatalf("readFile(base64) data = %q, want %q", got, wantB64)
+	}
+
+	// Invalid UTF-8 bytes under utf8/utf-8 also fall back to "dataB64" so
+	// bootstrap.js's single WHATWG UTF-8 decoder handles replacement.
 	utf8Cases := []struct {
 		name string
 		raw  []byte
-		want string
 	}{
-		{name: "trunc3.bin", raw: []byte{0x61, 0xe1, 0x80}, want: "a\ufffd"},
-		{name: "overlong3.bin", raw: []byte{0xe0, 0x80, 0x80}, want: "\ufffd\ufffd\ufffd"},
-		{name: "surrogate.bin", raw: []byte{0xed, 0xa0, 0x80}, want: "\ufffd\ufffd\ufffd"},
-		{name: "trunc4_ascii.bin", raw: []byte{0xf0, 0x90, 0x80, 0x41}, want: "\ufffdA"},
+		{name: "trunc3.bin", raw: []byte{0x61, 0xe1, 0x80}},
+		{name: "overlong3.bin", raw: []byte{0xe0, 0x80, 0x80}},
+		{name: "surrogate.bin", raw: []byte{0xed, 0xa0, 0x80}},
+		{name: "trunc4_ascii.bin", raw: []byte{0xf0, 0x90, 0x80, 0x41}},
 	}
 	for _, tc := range utf8Cases {
 		if err := os.WriteFile(filepath.Join(root, tc.name), tc.raw, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: tc.name, Encoding: "utf8"})
-		if err != nil {
-			t.Fatalf("readFile(%s, utf8): %v", tc.name, err)
-		}
-		wire, err := codemodewire.MarshalNoEscapeHTML(res)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", tc.name, err)
-		}
-		var decoded map[string]string
-		if err := json.Unmarshal(wire, &decoded); err != nil {
-			t.Fatalf("unmarshal %s: %v", tc.name, err)
-		}
-		if decoded["data"] != tc.want {
-			t.Fatalf("readFile(%s, utf8) = %q (%x), want %q (%x)", tc.name, decoded["data"], []byte(decoded["data"]), tc.want, []byte(tc.want))
+		for _, enc := range []string{"utf8", "utf-8"} {
+			res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: tc.name, Encoding: enc})
+			if err != nil {
+				t.Fatalf("readFile(%s, %s): %v", tc.name, enc, err)
+			}
+			if _, hasData := res["data"]; hasData {
+				t.Fatalf("readFile(%s, %s) unexpectedly returned data field: %#v", tc.name, enc, res)
+			}
+			want := base64.StdEncoding.EncodeToString(tc.raw)
+			if got, _ := res["dataB64"].(string); got != want {
+				t.Fatalf("readFile(%s, %s) dataB64 = %q, want %q", tc.name, enc, got, want)
+			}
 		}
 	}
 }
@@ -416,7 +415,7 @@ func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 		t.Fatalf("readdir entry sub = %+v, want kind dir", d)
 	}
 
-	// A directory with exactly the cap succeeds completely.
+	// A directory with exactly the cap (9,999 entries) succeeds in a single walk.
 	big := filepath.Join(root, "bigdir")
 	if err := os.MkdirAll(big, 0o755); err != nil {
 		t.Fatal(err)
@@ -426,6 +425,7 @@ func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	beforeExact := env.budgetedCalls
 	exactEntries, err := fsReaddir(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"})
 	if err != nil {
 		t.Fatalf("readdir(exact-cap dir): %v", err)
@@ -433,13 +433,24 @@ func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 	if len(exactEntries) != codeFSMaxReaddirEntries {
 		t.Fatalf("readdir(exact-cap dir) returned %d entries, want %d", len(exactEntries), codeFSMaxReaddirEntries)
 	}
+	if calls := env.budgetedCalls - beforeExact; calls != 1 {
+		t.Fatalf("readdir(exact-cap dir) invoked budgeted lister %d times, want 1", calls)
+	}
+	if codeFSMaxReaddirEntries != 9_999 {
+		t.Fatalf("codeFSMaxReaddirEntries = %d, want 9999 (one below DirListBudget's 10,000 clamp for single-walk lookahead)", codeFSMaxReaddirEntries)
+	}
 
-	// Adding one more entry crosses the cap and must surface EFBIG rather than truncating silently.
+	// Adding one more entry (10,000 total) crosses the cap and must surface EFBIG
+	// in a single walk rather than truncating silently or probing a second time.
 	if err := os.WriteFile(filepath.Join(big, "e_overflow"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	beforeOverflow := env.budgetedCalls
 	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"}); got != "EFBIG" {
 		t.Fatalf("readdir(over-cap dir) code = %q, want EFBIG", got)
+	}
+	if calls := env.budgetedCalls - beforeOverflow; calls != 1 {
+		t.Fatalf("readdir(over-cap dir) invoked budgeted lister %d times, want 1", calls)
 	}
 }
 

@@ -569,16 +569,16 @@
   }
 
   function __evenerDecodeReadFile(filePath, enc, res) {
-    if (enc === null) {
-      const bytes = base64ToU8(String((res && res.dataB64) || ""));
+    if (res && typeof res.data === "string") {
+      return res.data;
+    }
+    if (res && typeof res.dataB64 === "string") {
       // The decoded bytes are a fresh exactly-sized ArrayBuffer: building
       // the Buffer over it directly shares the storage with no copy.
-      return new Buffer(bytes.buffer);
+      const buf = new Buffer(base64ToU8(res.dataB64).buffer);
+      return enc === null ? buf : buf.toString(enc);
     }
-    if (!res || typeof res.data !== "string") {
-      throw new Error("fs read of " + filePath + " returned no text payload");
-    }
-    return res.data;
+    throw new Error("fs read of " + filePath + " returned no payload");
   }
 
   const __evenerKindSym = Symbol("kind");
@@ -605,6 +605,11 @@
 
   function __evenerReaddirRequest(dirPath, opts) {
     const o = opts && typeof opts === "object" ? opts : {};
+    if (o.recursive) {
+      const err = new Error("EINVAL: fs.readdir recursive option is not supported in run_code; use tools.list_dir or walk subdirectories");
+      err.code = "EINVAL";
+      throw err;
+    }
     const withTypes = !!(o.withFileTypes === true || o.withTypes === true);
     const encStr = typeof opts === "string" ? opts : o.encoding == null ? "" : String(o.encoding);
     const asBuffer = encStr.toLowerCase() === "buffer";

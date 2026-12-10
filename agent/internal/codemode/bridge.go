@@ -766,7 +766,6 @@ type hostReply struct {
 	toolName    string
 	artifactRef string
 	payload     codemodewire.HostResponsePayload
-	onTooLarge  func() codemodewire.HostResponsePayload
 }
 
 type blobUploadResult struct {
@@ -1033,16 +1032,11 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 		err = req.Lease.WriteFrame(frame)
 		if errors.Is(err, codemodewire.ErrFrameTooLarge) {
-			var fallback codemodewire.HostResponsePayload
-			if rep.onTooLarge != nil {
-				fallback = rep.onTooLarge()
-			} else {
-				msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
-				if rep.artifactRef != "" {
-					msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
-				}
-				fallback = toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
+			msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
+			if rep.artifactRef != "" {
+				msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
 			}
+			fallback := toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
 			frame, err = codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, fallback)
 			if err != nil {
 				return err
@@ -1506,18 +1500,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return
 				}
-				payload := okJSONResponse(val)
-				resultLen := len(payload.Result)
-				sendHostReply(hostReply{
-					reqID:   frame.ReqID,
-					payload: payload,
-					onTooLarge: func() codemodewire.HostResponsePayload {
-						return fsErrorResponse(&FSHostError{
-							Code:    "EFBIG",
-							Message: fmt.Sprintf("EFBIG: fs.%s result (%d bytes) exceeds the single-response frame cap; read it via the read_file, list_dir, or shell tool instead", fsReq.Op, resultLen),
-						})
-					},
-				})
+				sendReply(frame.ReqID, okJSONResponse(val))
 			})
 
 		default:
