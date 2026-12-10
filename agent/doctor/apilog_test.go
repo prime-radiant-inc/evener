@@ -1984,14 +1984,14 @@ func TestAPILogCacheMissCauseClassification(t *testing.T) {
 					wantGapMs: nil,
 				},
 				{
-					// Model change during clock skew -> model_changed with nil GapMs.
+					// Reversed timestamps (e.g., concurrent request started later and persisted first) with different model -> unexplained, nil GapMs.
 					provider:  "anthropic-primary",
 					model:     "claude-sonnet-5",
 					ts:        t0.Add(3 * time.Minute),
 					input:     2000,
 					cacheRead: 0,
 					body:      apilog.EncodeBody([]byte(`{"system":"s3","tools":[]}`)),
-					wantCause: CacheMissModelChanged,
+					wantCause: CacheMissUnexplained,
 					wantGapMs: nil,
 				},
 			},
@@ -2108,6 +2108,34 @@ func TestAPILogCacheMissCauseClassification(t *testing.T) {
 		}
 		if res.Calls[1].CacheMissCause != CacheMissFirstRequest || res.Calls[1].GapMs != nil {
 			t.Errorf("first completion after listing = (%q, %v), want (%q, nil)", res.Calls[1].CacheMissCause, res.Calls[1].GapMs, CacheMissFirstRequest)
+		}
+	})
+
+	t.Run("custom_spike_threshold_below_1024_receives_attribution", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		a1 := cacheSpikeAttempt("openai-primary", "gpt-5.2", t0, 372, 0, apilog.EncodeBody([]byte(`{"instructions":"v1"}`)))
+		a2 := cacheSpikeAttempt("openai-primary", "gpt-5.2", t0.Add(12*time.Second), 372, 100, apilog.EncodeBody([]byte(`{"instructions":"v2"}`)))
+		writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{a1, doctorSettlement(a1, 1), a2, doctorSettlement(a2, 1)}, schema.SessionMeta{})
+
+		opts := APILogOpts{CacheSpikes: true, SpikeThreshold: 300}
+		res, err := APILog(context.Background(), base, sidA, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Calls) != 2 {
+			t.Fatalf("calls = %d, want 2", len(res.Calls))
+		}
+		if res.Calls[0].CacheMissCause != CacheMissFirstRequest || res.Calls[0].GapMs != nil {
+			t.Errorf("call 0 = (%q, %v), want (%q, nil)", res.Calls[0].CacheMissCause, res.Calls[0].GapMs, CacheMissFirstRequest)
+		}
+		if res.Calls[1].CacheMissCause != CacheMissPrefixChanged || res.Calls[1].GapMs == nil || *res.Calls[1].GapMs != 12000 {
+			t.Errorf("call 1 = (%q, %v), want (%q, 12000)", res.Calls[1].CacheMissCause, res.Calls[1].GapMs, CacheMissPrefixChanged)
+		}
+		rendered := RenderAPILog(res, opts)
+		if got := apilogHumanColumn(t, rendered, a2.AttemptID, "miss_cause"); got != CacheMissPrefixChanged {
+			t.Errorf("rendered miss_cause = %q, want %q\n%s", got, CacheMissPrefixChanged, rendered)
 		}
 	})
 }

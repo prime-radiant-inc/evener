@@ -39,7 +39,8 @@ func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRo
 	}
 	prev, hasPrev := t[record.ProviderInstance]
 	t[record.ProviderInstance] = cacheMissPredecessor{timestamp: record.Timestamp, model: model, body: record.Request.Body}
-	if !matched || row.UncachedInput == nil || *row.UncachedInput < cacheMissMinUncachedTokens || (row.CacheRead != nil && *row.CacheRead > 0 && *row.UncachedInput < threshold) {
+	if !matched || row.UncachedInput == nil || *row.UncachedInput <= 0 ||
+		(*row.UncachedInput < threshold && (*row.UncachedInput < cacheMissMinUncachedTokens || (row.CacheRead != nil && *row.CacheRead > 0))) {
 		return
 	}
 	if !hasPrev {
@@ -51,11 +52,11 @@ func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRo
 		row.GapMs = new(record.Timestamp.Sub(prev.timestamp).Milliseconds())
 	}
 	row.CacheMissCause = CacheMissUnexplained
-	if prev.model != "" && model != "" && model != prev.model {
-		row.CacheMissCause = CacheMissModelChanged
+	if bothTS && row.GapMs == nil {
 		return
 	}
-	if bothTS && row.GapMs == nil {
+	if prev.model != "" && model != "" && model != prev.model {
+		row.CacheMissCause = CacheMissModelChanged
 		return
 	}
 	if prevHash, prevOK := extractStaticPrefixHash(prev.body); prevOK {
