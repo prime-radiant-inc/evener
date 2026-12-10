@@ -13,7 +13,7 @@
 // does nothing to surface it - see SystemNoticeItem.tsx's RoundTimingsLine
 // for the summary/detail split this produces.
 
-import { formatDurationMs } from "@evener/appwire-client";
+import { formatDurationMs, isRecord } from "@evener/appwire-client";
 
 const NS_PER_MS = 1_000_000;
 
@@ -60,10 +60,6 @@ const PHASE_FIELDS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "after_action_ns", label: "After action" },
   { key: "loop_overhead_ns", label: "Overhead" },
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 export function roundTimingsSummary(raw: unknown): RoundTimingsSummary | undefined {
   if (!isRecord(raw)) return undefined;
