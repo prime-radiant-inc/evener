@@ -470,7 +470,7 @@ export async function openCachedOutline(
   if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
   const captured = await withTimeout(
-    port.getSessionByRef(hubScope, ref).catch(() => undefined),
+    port.getSessionByRef(hubScope, ref, options.readerOpened === true).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
   );
