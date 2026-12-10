@@ -442,6 +442,11 @@ func (c *delegateTreeController) completeDeliveryAckLocked(token delegateDeliver
 			c.restoreHeldClaimLocked(receipt.heldClaim)
 		}
 		untrackStopLocked(c, func(s *delegateStopState) map[delegateDeliveryToken]struct{} { return s.deliveries }, token)
+		if receipt.inline {
+			if n, _ := c.dismissInlineOnlyPendingDeliveriesLocked(receipt.delegateID, 0); n > 0 {
+				c.signalStopProgressLocked()
+			}
+		}
 		c.evidenceVersion++
 		return delegateDeliveryAck{}, nil
 	}

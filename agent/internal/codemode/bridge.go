@@ -956,6 +956,10 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	if req.Budget != nil {
 		cellCtx = WithRootBudget(cellCtx, req.Budget)
 	}
+	// reacquireCtx wakes a goroutine blocked reacquiring the CPU permit as soon
+	// as the cell stops, times out, or a hook asks it to stop.
+	reacquireCtx, reacquireCancel := context.WithCancel(cellCtx)
+	defer reacquireCancel()
 
 	hookStopCh := make(chan string, 1)
 	var hookStopOnce sync.Once
@@ -968,6 +972,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			hookStopReasonText = reason
 			hookStopReasonMu.Unlock()
 			hookStoppedFlag.Store(true)
+			reacquireCancel()
 			hookStopCh <- reason
 		})
 	}
@@ -994,6 +999,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	var timeoutOnce sync.Once
 	timer := newPauseableTimer(clk, time.Duration(timeoutMS)*time.Millisecond, func() {
 		timedOutFlag.Store(true)
+		reacquireCancel()
 		timeoutOnce.Do(func() {
 			close(timeoutCh)
 		})
@@ -1078,6 +1084,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		return out, omittedPhases
 	}
 	inFlightLabels := make(map[string]string)
+	var agentWaitCalls atomic.Int32
 	trackInFlight := func(reqID, label string) func() {
 		stateMu.Lock()
 		inFlightLabels[reqID] = label
@@ -1086,6 +1093,17 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			stateMu.Lock()
 			delete(inFlightLabels, reqID)
 			stateMu.Unlock()
+		}
+	}
+	// trackAgentWaitCall counts agent_run and agent_wait host calls: both pause
+	// the cell timer while waiting on a child delegate that may itself need a
+	// CPU permit from the shared worker pool.
+	trackAgentWaitCall := func(reqID, label string) func() {
+		agentWaitCalls.Add(1)
+		untrack := trackInFlight(reqID, label)
+		return func() {
+			untrack()
+			agentWaitCalls.Add(-1)
 		}
 	}
 	snapshotInFlightLabels := func() []string {
@@ -1150,6 +1168,11 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	writeHostResponse := func(rep hostReply) error {
+		if !req.Lease.HasCPUPermit() {
+			if err := req.Lease.AcquireCPUPermit(reacquireCtx); err != nil {
+				return err
+			}
+		}
 		frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, rep.payload)
 		if err != nil {
 			return err
@@ -1662,8 +1685,13 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			}
 			agentRunCount++
 			inFlight++
+			var untrack func()
+			if isSpawn {
+				untrack = trackInFlight(frame.ReqID, opName)
+			} else {
+				untrack = trackAgentWaitCall(frame.ReqID, opName)
+			}
 			hostCallWG.Go(func() {
-				untrack := trackInFlight(frame.ReqID, opName)
 				defer untrack()
 				select {
 				case agentSem <- struct{}{}:
@@ -1724,8 +1752,8 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				return
 			}
 			inFlight++
+			untrack := trackAgentWaitCall(frame.ReqID, "agents.wait")
 			hostCallWG.Go(func() {
-				untrack := trackInFlight(frame.ReqID, "agents.wait")
 				defer untrack()
 				timer.Pause(true)
 				defer timer.Pause(false)
@@ -1754,8 +1782,8 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				return
 			}
 			inFlight++
+			untrack := trackInFlight(frame.ReqID, "agents.stop")
 			hostCallWG.Go(func() {
-				untrack := trackInFlight(frame.ReqID, "agents.stop")
 				defer untrack()
 				timer.Pause(true)
 				defer timer.Pause(false)
@@ -1859,6 +1887,14 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 
 loop:
 	for {
+		// Release the CPU permit while the worker VM is suspended awaiting an
+		// agent_run or agent_wait reply and no inbound/outbound frames are
+		// immediately ready, so a recursive run_code child on the same pool can
+		// acquire it instead of deadlocking.
+		if agentWaitCalls.Load() > 0 && inFlight > 0 && len(frameCh) == 0 && len(replyCh) == 0 && req.Lease.HasCPUPermit() {
+			req.Lease.ReleaseCPUPermit()
+		}
+
 		select {
 		case fr := <-frameCh:
 			if fr.err != nil {
@@ -1909,6 +1945,9 @@ loop:
 			}
 			if err := writeHostResponse(rep); err != nil {
 				switch {
+				case hookStoppedFlag.Load():
+					hookStopped = true
+					hookReason = readHookStopReason()
 				case timedOutFlag.Load():
 					timedOut = true
 				case outerTurnCtx.Err() != nil:

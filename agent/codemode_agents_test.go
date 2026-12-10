@@ -1022,7 +1022,29 @@ try {
 	if !strings.Contains(got1, "[torn_down_agents]") || !strings.Contains(got1, "await handle.wait()") {
 		t.Fatalf("cell 1 output missing [torn_down_agents] notice:\n%s", got1)
 	}
-	if gotErr2 || !strings.Contains(got2, "stopped when its spawning cell exited") || !strings.Contains(got2, "await handle.wait()") {
-		t.Fatalf("cell 2 cross-cell wait error missing actionable guidance (isErr=%v):\n%s", gotErr2, got2)
+	const spawnedPrefix = `"spawned":"`
+	_, after, found := strings.Cut(got1, spawnedPrefix)
+	if !found {
+		t.Fatalf("cell 1 output missing spawned handle id:\n%s", got1)
+	}
+	end := strings.Index(after, `"`)
+	if end <= 0 {
+		t.Fatalf("cell 1 output has an empty spawned handle id:\n%s", got1)
+	}
+	spawnedID := after[:end]
+	if gotErr2 {
+		t.Fatalf("cell 2 cross-cell wait reported a tool error instead of a caught JS error:\n%s", got2)
+	}
+	var waitOut struct {
+		Threw   bool   `json:"threw"`
+		Message string `json:"message"`
+	}
+	// Cell output may carry a trailing workspace notice; decode the leading
+	// JSON value only.
+	if err := json.NewDecoder(strings.NewReader(got2)).Decode(&waitOut); err != nil {
+		t.Fatalf("cell 2 output is not JSON (err=%v):\n%s", err, got2)
+	}
+	if !waitOut.Threw || !strings.Contains(waitOut.Message, spawnedID) {
+		t.Fatalf("cell 2 cross-cell wait did not throw an error naming handle %s: %+v", spawnedID, waitOut)
 	}
 }

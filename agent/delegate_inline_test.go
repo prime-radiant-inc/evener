@@ -230,6 +230,49 @@ func TestInlineDelegate_PacketUpdateNeverLeaksL1WakeOrDeadlocks(t *testing.T) {
 	}
 }
 
+// TestInlineDelegate_AbortedCommitAfterSettleDismissesInlinePendingDelivery
+// proves that a turn interrupted after an inline child settled but before
+// appendToolResults persisted its tool round does not strand the child's
+// InlineOnly PendingDelivery at the head of the queue, where it would block
+// tree retirement and later delegate_send deliveries.
+func TestInlineDelegate_AbortedCommitAfterSettleDismissesInlinePendingDelivery(t *testing.T) {
+	t.Parallel()
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			func(_ context.Context, _ llm.Request) (llm.Response, error) {
+				return communicateOutputResponse("final", "settled-report", map[string]any{"answer": 42}), nil
+			},
+		},
+	}
+	root := newInlineTestSession(t, adapter, nil)
+
+	// TRIPWIRE: scripted in-process provider settles in milliseconds; 15s only fires on a hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	res, err := root.codeAgents.Run(ctx, ctx, "outer-aborted-commit", "cell-aborted-commit", codemode.BridgeAgentRunRequest{
+		Prompt: "settle then abandon",
+	})
+	if err != nil {
+		t.Fatalf("codeAgents.Run: %v", err)
+	}
+	settled := delegateAggregateSnapshot(t, root.delegateController, res.DelegateID)
+	if len(settled.PendingDeliveries) != 1 {
+		t.Fatalf("PendingDeliveries after settle = %d, want 1", len(settled.PendingDeliveries))
+	}
+
+	// Cell teardown skips the settled handle, so its commit stays queued for
+	// appendToolResults. Simulate the turn being interrupted before the tool
+	// round is persisted.
+	root.codeAgents.TeardownCell(context.Background(), "cell-aborted-commit")
+	root.abortDelegateDeliveryCommits()
+
+	agg := delegateAggregateSnapshot(t, root.delegateController, res.DelegateID)
+	if len(agg.PendingDeliveries) != 0 {
+		t.Fatalf("PendingDeliveries after aborted commit = %+v, want empty", agg.PendingDeliveries)
+	}
+}
+
 // TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDeadlock
 // spawns 3 parallel children; child A settles and queues its commit under
 // outerCallID, then the cell times out while B and C are still running.

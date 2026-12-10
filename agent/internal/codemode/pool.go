@@ -994,6 +994,63 @@ func (l *WorkerLease) StderrTail() string { return l.worker.stderrTail.String() 
 // RSSKilled reports whether the subtree RSS watchdog killed this worker.
 func (l *WorkerLease) RSSKilled() bool { return l.worker.rssKilled.Load() }
 
+// HasCPUPermit reports whether this lease currently holds a CPU permit.
+func (l *WorkerLease) HasCPUPermit() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.hasCPUPermit
+}
+
+// ReleaseCPUPermit releases this lease's CPU permit while the worker VM is
+// suspended awaiting a host RPC reply, letting a recursive run_code child
+// acquire it. Safe and idempotent.
+func (l *WorkerLease) ReleaseCPUPermit() {
+	l.mu.Lock()
+	if l.closed || !l.hasCPUPermit {
+		l.mu.Unlock()
+		return
+	}
+	l.hasCPUPermit = false
+	l.mu.Unlock()
+	l.pool.releaseCPUPermit()
+}
+
+// AcquireCPUPermit reacquires a CPU permit before pumping a host response into
+// the suspended VM. Safe and idempotent; respects ctx cancellation and pool
+// Close.
+func (l *WorkerLease) AcquireCPUPermit(ctx context.Context) error {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return ErrWorkerDead
+	}
+	if l.hasCPUPermit {
+		l.mu.Unlock()
+		return nil
+	}
+	l.mu.Unlock()
+
+	if err := l.pool.acquireCPUPermit(ctx); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		l.pool.releaseCPUPermit()
+		return ErrWorkerDead
+	}
+	if l.hasCPUPermit {
+		// Another goroutine concurrently reacquired for the same lease.
+		l.mu.Unlock()
+		l.pool.releaseCPUPermit()
+		return nil
+	}
+	l.hasCPUPermit = true
+	l.mu.Unlock()
+	return nil
+}
+
 // ReadFrame reads the next NDJSON-RPC frame from the worker. If the worker was
 // killed by the subtree RSS watchdog, it returns an error matching ErrWorkerRSSExceeded.
 func (l *WorkerLease) ReadFrame() (codemodewire.Frame, error) {

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -300,58 +297,28 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	return handle, nil
 }
 
-const maxRememberedClosedHandles = 512
-
 // sessionCodeAgentHost is the Session's canonical codeAgentHost wired into
 // Session.codeAgents for run_code cells.
 type sessionCodeAgentHost struct {
-	session        *Session
-	mu             sync.Mutex
-	cells          map[string][]*InlineDelegateHandle
-	byID           map[string]*InlineDelegateHandle
-	tornDown       map[string]bool
-	settledHandles map[string]bool
-	closedOrder    []string
+	session *Session
+	mu      sync.Mutex
+	cells   map[string][]*InlineDelegateHandle
+	byID    map[string]*InlineDelegateHandle
 }
 
 func newSessionCodeAgentHost(s *Session) *sessionCodeAgentHost {
 	return &sessionCodeAgentHost{
-		session:        s,
-		cells:          make(map[string][]*InlineDelegateHandle),
-		byID:           make(map[string]*InlineDelegateHandle),
-		tornDown:       make(map[string]bool),
-		settledHandles: make(map[string]bool),
+		session: s,
+		cells:   make(map[string][]*InlineDelegateHandle),
+		byID:    make(map[string]*InlineDelegateHandle),
 	}
 }
 
-func (h *sessionCodeAgentHost) recordClosedHandleLocked(id string, tornDown bool) {
-	if id == "" {
-		return
-	}
-	if tornDown {
-		h.tornDown[id] = true
-		delete(h.settledHandles, id)
-	} else {
-		h.settledHandles[id] = true
-		delete(h.tornDown, id)
-	}
-	h.closedOrder = append(h.closedOrder, id)
-	for len(h.closedOrder) > maxRememberedClosedHandles {
-		oldest := h.closedOrder[0]
-		h.closedOrder = h.closedOrder[1:]
-		delete(h.tornDown, oldest)
-		delete(h.settledHandles, oldest)
-	}
-}
-
-func (h *sessionCodeAgentHost) missingHandleErrorLocked(id string) error {
-	if h.tornDown[id] {
-		return fmt.Errorf("inline agent handle %q was stopped when its spawning cell exited; always await handle.wait() inside the same cell or use agents.run()", id)
-	}
-	if h.settledHandles[id] {
-		return fmt.Errorf("inline agent handle %q already settled in an earlier cell; read its result from that cell's output", id)
-	}
-	return fmt.Errorf("unknown inline agent handle %q", id)
+// unknownInlineHandleError reports a handle id this host does not know. Inline
+// handles live only for their spawning cell, so a lookup from another cell can
+// never resolve one.
+func unknownInlineHandleError(id string) error {
+	return fmt.Errorf("unknown inline agent handle %q: inline handles live only for their spawning cell; await handle.wait() inside the same cell or use agents.run()", id)
 }
 
 func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) inlineDelegateArgs {
@@ -437,7 +404,7 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 	handle := h.byID[id]
 	var missingErr error
 	if handle == nil || handle.state == nil {
-		missingErr = h.missingHandleErrorLocked(id)
+		missingErr = unknownInlineHandleError(id)
 	}
 	h.mu.Unlock()
 	if missingErr != nil {
@@ -585,7 +552,7 @@ func (h *sessionCodeAgentHost) Stop(ctx context.Context, id string) (any, error)
 	handle := h.byID[id]
 	var missingErr error
 	if handle == nil || handle.state == nil {
-		missingErr = h.missingHandleErrorLocked(id)
+		missingErr = unknownInlineHandleError(id)
 	}
 	h.mu.Unlock()
 	if missingErr != nil {
@@ -609,7 +576,7 @@ func (h *sessionCodeAgentHost) Stop(ctx context.Context, id string) (any, error)
 	}
 	worktreeInfo := ""
 	if outcome == inlineStopCompleted && handle.Isolation == "worktree" {
-		worktreeInfo = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID)
+		worktreeInfo = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
 	}
 	out := map[string]any{
 		"delegate_id": handle.DelegateID,
@@ -665,18 +632,12 @@ func (h *sessionCodeAgentHost) TeardownCell(ctx context.Context, cellID string) 
 		handle.state.mu.Unlock()
 		if isSettled {
 			handle.state.releaseSlotOnce()
-			h.mu.Lock()
-			h.recordClosedHandleLocked(handle.DelegateID, false)
-			h.mu.Unlock()
 			continue
 		}
 		aborted = append(aborted, handle)
 		if !wasExplicitlyStopped {
 			unawaitedID = append(unawaitedID, handle.DelegateID)
 		}
-		h.mu.Lock()
-		h.recordClosedHandleLocked(handle.DelegateID, true)
-		h.mu.Unlock()
 	}
 	if len(aborted) == 0 {
 		return nil
@@ -717,7 +678,7 @@ func (h *sessionCodeAgentHost) TeardownCell(ctx context.Context, cellID string) 
 		if skipDispose[handle.DelegateID] || handle.Isolation != "worktree" {
 			continue
 		}
-		_ = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID)
+		_ = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
 	}
 	slices.Sort(unawaitedID)
 	return unawaitedID
@@ -951,118 +912,24 @@ func (s *Session) inspectDelegateWorktree(delegateID string) *delegateWorktreeRe
 	return s.descriptorWorktreeReport(snap.descriptor)
 }
 
-// releaseResidentInlineRuntime explicitly unhooks and closes an idle resident
-// child *Session via ClaimIdleRuntimeRelease + teardownChildSession before any
-// mid-session worktree lane disposal runs.
-func (s *Session) releaseResidentInlineRuntime(ctx context.Context, delegateID string) {
-	if s == nil || s.delegateController == nil || delegateID == "" {
-		return
-	}
-	claim, _, err := s.delegateController.ClaimIdleRuntimeRelease(delegateID)
-	if err != nil || claim == nil {
-		return
-	}
-	s.delegateController.beginRuntimeReleaseInFlight(claim.entries)
-	defer s.delegateController.endRuntimeReleaseInFlight(claim.entries)
-
-	closed := make(map[string]*Session, len(claim.entries))
-	for _, entry := range claim.entries {
-		closed[entry.delegateID] = entry.runtime
-		unhookReclaimedRuntimeRecord(entry)
-	}
-	if err := s.delegateController.CompleteRuntimeReclamation(claim, closed); err != nil {
-		_ = s.delegateController.AbortRuntimeReclamation(claim)
-		return
-	}
-	for _, entry := range claim.entries {
-		teardownChildSession(ctx, entry.runtime)
-	}
-}
-
-// disposeAbortedInlineWorktree safely disposes an aborted/stopped InlineOnly
-// child's worktree lane mid-session:
-//  1. Unhooks and closes the idle resident child *Session via
-//     ClaimIdleRuntimeRelease + teardownChildSession.
-//  2. Acquires the subtree lane handoff fence and evaluates laneAutoCollectible.
-//  3. If dirty or ahead (not collectible), preserves the lane and returns its
-//     path so the caller surfaces the preserved worktree info.
-//  4. If unchanged/clean, closes resumability with allowControllerClose=false
-//     and runs disposeUnchangedLaneMechanics (downgradeRelockKeep, force=false);
-//     a late dirty write downgrades safely to kept and returns the path.
-func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID string) string {
-	if s == nil || s.delegateController == nil || delegateID == "" {
+// disposeAbortedInlineWorktree retires an aborted/stopped InlineOnly child's
+// worktree lane mid-session through the canonical dispose ladder. It returns
+// the lane path when the lane survives (dirty, ahead, or a late write
+// downgraded the removal to kept) so the caller can surface it.
+func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, fallbackPath string) string {
+	if s == nil || delegateID == "" {
 		return ""
 	}
-	// Step 1: explicitly unhook and close the idle resident child *Session.
-	s.releaseResidentInlineRuntime(ctx, delegateID)
-
-	// Step 2: fence subtree lane handoff and inspect worktree state.
-	if s.delegateController.beginSubtreeLaneHandoff(delegateID) != laneHandoffAcquired {
+	res, err := s.worktreeDispose(ctx, delegateID, false, false)
+	if err == nil && !laneWorktreePresent(res.LanePath) {
 		return ""
 	}
-	defer s.delegateController.endSubtreeLaneHandoff(delegateID)
-
-	state, err := s.delegateController.stableWorktreeSnapshotForOwner(s, delegateID)
-	if err != nil {
-		return ""
+	path := res.LanePath
+	if path == "" {
+		path = fallbackPath
 	}
-	lanePath := filepath.Clean(strings.TrimSpace(state.descriptor.WorkingDir))
-	if lanePath == "" || lanePath == "." || !laneWorktreePresent(lanePath) {
-		return ""
-	}
-	metaDir := metaDirForLane(lanePath)
-	sc, scErr := worktree.ReadSidecar(metaDir, delegateID)
-	if scErr != nil {
-		return lanePath
-	}
-	originalRoot := strings.TrimSpace(sc.OriginalRoot)
-	if originalRoot == "" {
-		return lanePath
-	}
-	controlEnv, envErr := s.delegateDisposeControlEnv(originalRoot)
-	if envErr != nil {
-		return lanePath
-	}
-	defer endEnvironmentScratch(controlEnv)
-
-	run := s.newWorktreeGitRunner(ctx, controlEnv)
-	locked, reason, lockErr := lockStateOf(run, lanePath)
-	if lockErr != nil {
-		return lanePath
-	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, delegateID)
-	}
-	if worktree.Decide(worktree.EvDisposeUnchanged, st) == worktree.ActRefuse {
-		return lanePath
-	}
-
-	collectible, evalErr := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
-	if evalErr != nil || !collectible {
-		// Preserve dirty or ahead worktree and surface its path.
-		return lanePath
-	}
-
-	// Unchanged/clean lane: close resumability (allowControllerClose = false)
-	// before removing the worktree via disposeUnchangedLaneMechanics.
-	_, _, plans, closeErr := s.delegateController.closeStableWorktreeResumability(s, delegateID, stableWorktreeDisposalReason, false)
-	if closeErr != nil {
-		return lanePath
-	}
-	s.delegateController.emitDelegateUpdates(plans)
-
-	lane := isolationLane{
-		delegateID: delegateID,
-		path:       lanePath,
-		branch:     sc.BranchOrName(),
-	}
-	outcome, _ := s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeRelockKeep, false)
-	if outcome != laneDisposed {
-		// Late dirty write or declined lock: preserve and report path.
-		if _, statErr := os.Stat(filepath.Join(lanePath, ".git")); statErr == nil {
-			return lanePath
-		}
+	if path != "" && laneWorktreePresent(path) {
+		return path
 	}
 	return ""
 }
