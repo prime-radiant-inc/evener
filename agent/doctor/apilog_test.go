@@ -1654,3 +1654,393 @@ func TestAPIHealth_RefusalBoundsAndCategorySanitization(t *testing.T) {
 		t.Fatalf("RenderAPIHealth broke two-line invariant on newline category:\n%s", human)
 	}
 }
+
+func cacheSpikeAttempt(provider, model string, ts time.Time, input, cacheRead int, reqBody apilog.EncodedBody) apilog.APIAttemptRecord {
+	a := doctorAttempt("ag_"+identifier.MustNewAPIAttemptID(), 1, apilog.AttemptSuccess, 100, input, 50, cacheRead, 10, 0)
+	a.Timestamp = ts
+	a.ProviderInstance = provider
+	a.RequestModel = model
+	a.Request.Model = model
+	a.Request.Body = reqBody
+	a.Response.Model = model
+	return a
+}
+
+func TestAPILogCacheMissCauseClassification(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	type step struct {
+		provider  string
+		model     string
+		ts        time.Time
+		input     int
+		cacheRead int
+		body      apilog.EncodedBody
+		wantCause string
+		wantGapMs *int64
+	}
+
+	cases := []struct {
+		name  string
+		opts  APILogOpts
+		steps []step
+	}{
+		{
+			name: "first_request_per_provider_instance_and_model_changed",
+			opts: APILogOpts{CacheSpikes: true},
+			steps: []step{
+				{
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0,
+					input:     60000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"sys","tools":[{"name":"bash"}]}`)),
+					wantCause: CacheMissFirstRequest,
+					wantGapMs: nil,
+				},
+				{
+					provider:  "openai-primary",
+					model:     "gpt-5.2-codex",
+					ts:        t0.Add(10 * time.Second),
+					input:     60000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"sys","tools":[{"name":"bash"}]}`)),
+					wantCause: CacheMissFirstRequest,
+					wantGapMs: nil,
+				},
+				{
+					provider:  "anthropic-primary",
+					model:     "claude-sonnet-5",
+					ts:        t0.Add(25 * time.Second),
+					input:     60000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"sys","tools":[{"name":"bash"}]}`)),
+					wantCause: CacheMissModelChanged,
+					wantGapMs: new(int64(25000)),
+				},
+			},
+		},
+		{
+			name: "anthropic_prefix_growth_and_mutation",
+			opts: APILogOpts{},
+			steps: []step{
+				{
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0,
+					input:     4000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":[{"type":"text","text":"be concise"}],"tools":[{"name":"read"}],"messages":[{"role":"user","content":"hi"}]}`)),
+					wantCause: CacheMissFirstRequest,
+					wantGapMs: nil,
+				},
+				{
+					// Normal cache hit: growing messages with identical prefix is not stamped.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(5 * time.Second),
+					input:     1500,
+					cacheRead: 4000,
+					body:      apilog.EncodeBody([]byte(`{"system":[{"type":"text","text":"be concise"}],"tools":[{"name":"read"}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"},{"role":"user","content":"more"}]}`)),
+					wantCause: "",
+					wantGapMs: nil,
+				},
+				{
+					// Cache miss with identical static prefix and <5m gap -> unexplained.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(10 * time.Second),
+					input:     4000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":[{"type":"text","text":"be concise"}],"tools":[{"name":"read"}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"},{"role":"user","content":"more"}]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(5000)),
+				},
+				{
+					// Mutated tools -> prefix_changed.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(20 * time.Second),
+					input:     4000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":[{"type":"text","text":"be concise"}],"tools":[{"name":"read"},{"name":"write"}],"messages":[{"role":"user","content":"hi"}]}`)),
+					wantCause: CacheMissPrefixChanged,
+					wantGapMs: new(int64(10000)),
+				},
+			},
+		},
+		{
+			name: "responses_and_google_prefix_mutations",
+			opts: APILogOpts{},
+			steps: []step{
+				{
+					provider:  "openai-responses",
+					model:     "gpt-5.2",
+					ts:        t0,
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"v1","tools":[{"name":"a"}],"input":[{"role":"user","content":"1"}]}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					provider:  "openai-responses",
+					model:     "gpt-5.2",
+					ts:        t0.Add(15 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"v2","tools":[{"name":"a"}],"input":[{"role":"user","content":"1"}]}`)),
+					wantCause: CacheMissPrefixChanged,
+					wantGapMs: new(int64(15000)),
+				},
+				{
+					provider:  "google",
+					model:     "gemini-4-neon",
+					ts:        t0,
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system_instruction":"g1","tools":[{"name":"t1"}],"input":"hi"}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					provider:  "google",
+					model:     "gemini-4-neon",
+					ts:        t0.Add(20 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system_instruction":"g2","tools":[{"name":"t1"}],"input":"hi"}`)),
+					wantCause: CacheMissPrefixChanged,
+					wantGapMs: new(int64(20000)),
+				},
+			},
+		},
+		{
+			name: "chat_completions_leading_system_developer_messages",
+			opts: APILogOpts{},
+			steps: []step{
+				{
+					provider:  "chat-compat",
+					model:     "glm-5",
+					ts:        t0,
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"messages":[{"role":"developer","content":"dev1"},{"role":"user","content":"u1"}],"tools":[{"type":"function"}]}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					// User turn appended, leading developer message unchanged, gap < 5m -> unexplained (not prefix_changed).
+					provider:  "chat-compat",
+					model:     "glm-5",
+					ts:        t0.Add(10 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"messages":[{"role":"developer","content":"dev1"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}],"tools":[{"type":"function"}]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(10000)),
+				},
+				{
+					// Leading system/developer message mutated -> prefix_changed.
+					provider:  "chat-compat",
+					model:     "glm-5",
+					ts:        t0.Add(20 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"messages":[{"role":"developer","content":"dev2"},{"role":"user","content":"u1"}],"tools":[{"type":"function"}]}`)),
+					wantCause: CacheMissPrefixChanged,
+					wantGapMs: new(int64(10000)),
+				},
+			},
+		},
+		{
+			name: "idle_gap_threshold_and_spike_above_threshold",
+			opts: APILogOpts{CacheSpikes: true, SpikeThreshold: 50000},
+			steps: []step{
+				{
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0,
+					input:     55000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"stable","tools":[]}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					// 4m59.999s is under 5m -> unexplained.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(5*time.Minute - time.Millisecond),
+					input:     55000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"stable","tools":[]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(299999)),
+				},
+				{
+					// Exactly 5m after previous attempt, even with small partial cache read if >= SpikeThreshold -> idle_gap.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(10*time.Minute - time.Millisecond),
+					input:     55000,
+					cacheRead: 500,
+					body:      apilog.EncodeBody([]byte(`{"system":"stable","tools":[]}`)),
+					wantCause: CacheMissIdleGap,
+					wantGapMs: new(int64(300000)),
+				},
+			},
+		},
+		{
+			name: "missing_redacted_undecodable_body_and_clock_skew_fallback_to_unexplained",
+			opts: APILogOpts{},
+			steps: []step{
+				{
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(2 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"s1","tools":[]}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					// Redacted body -> cannot compare prefixes, must fall back to unexplained.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(3 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodedBody{CredentialValuesExcluded: true},
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(60000)),
+				},
+				{
+					// Undecodable base64 body -> must not panic, falls back to unexplained.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(4 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodedBody{Encoding: apilog.BodyBase64, Data: "!!!bad", ByteCount: 3, Exact: true},
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(60000)),
+				},
+				{
+					// Valid JSON body after undecodable predecessor -> still unexplained (no false prefix_changed).
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(5 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"s2","tools":[]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(60000)),
+				},
+				{
+					// Clock skew (t_N < t_{N-1}) even with mutated body -> omit negative GapMs, fall back to unexplained.
+					provider:  "anthropic-primary",
+					model:     "claude-opus-5",
+					ts:        t0.Add(4 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"s3","tools":[]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: nil,
+				},
+				{
+					// Model change during clock skew -> model_changed with nil GapMs.
+					provider:  "anthropic-primary",
+					model:     "claude-sonnet-5",
+					ts:        t0.Add(3 * time.Minute),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"system":"s3","tools":[]}`)),
+					wantCause: CacheMissModelChanged,
+					wantGapMs: nil,
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			var records []apilog.APILogRecord
+			var attemptIDs []string
+			for _, st := range tc.steps {
+				a := cacheSpikeAttempt(st.provider, st.model, st.ts, st.input, st.cacheRead, st.body)
+				attemptIDs = append(attemptIDs, a.AttemptID)
+				records = append(records, a, doctorSettlement(a, 1))
+			}
+			writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+			res, err := APILog(context.Background(), base, sidA, tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Calls) != len(tc.steps) {
+				t.Fatalf("calls = %d, want %d", len(res.Calls), len(tc.steps))
+			}
+			for i, st := range tc.steps {
+				got := res.Calls[i]
+				if got.CacheMissCause != st.wantCause {
+					t.Errorf("step %d (%s): cache_miss_cause = %q, want %q", i, attemptIDs[i], got.CacheMissCause, st.wantCause)
+				}
+				switch {
+				case st.wantGapMs == nil && got.GapMs != nil:
+					t.Errorf("step %d: gap_ms = %d, want nil", i, *got.GapMs)
+				case st.wantGapMs != nil && (got.GapMs == nil || *got.GapMs != *st.wantGapMs):
+					t.Errorf("step %d: gap_ms = %v, want %d", i, got.GapMs, *st.wantGapMs)
+				}
+			}
+
+			if tc.opts.CacheSpikes {
+				rendered := RenderAPILog(res, tc.opts)
+				for i, st := range tc.steps {
+					wantGap := "-"
+					if st.wantGapMs != nil {
+						wantGap = fmt.Sprintf("%dms", *st.wantGapMs)
+					}
+					if gotGap := apilogHumanColumn(t, rendered, attemptIDs[i], "gap"); gotGap != wantGap {
+						t.Errorf("step %d: rendered gap = %q, want %q\n%s", i, gotGap, wantGap, rendered)
+					}
+					wantCause := dash(st.wantCause)
+					if gotCause := apilogHumanColumn(t, rendered, attemptIDs[i], "miss_cause"); gotCause != wantCause {
+						t.Errorf("step %d: rendered miss_cause = %q, want %q\n%s", i, gotCause, wantCause, rendered)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("json_fields_and_sub_threshold_omission", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		small := cacheSpikeAttempt("anthropic-primary", "claude-opus-5", t0, 512, 0, apilog.EncodeBody([]byte(`{"system":"s"}`)))
+		miss := cacheSpikeAttempt("anthropic-primary", "claude-opus-5", t0.Add(time.Minute), 2048, 0, apilog.EncodeBody([]byte(`{"system":"s2"}`)))
+		writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{small, doctorSettlement(small, 1), miss, doctorSettlement(miss, 1)}, schema.SessionMeta{})
+
+		res, err := APILog(context.Background(), base, sidA, APILogOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Calls []map[string]json.RawMessage `json:"calls"`
+		}
+		if err := json.Unmarshal(encoded, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := doc.Calls[0]["cache_miss_cause"]; ok {
+			t.Errorf("sub-1024 attempt unexpectedly stamped cache_miss_cause: %s", encoded)
+		}
+		if string(doc.Calls[1]["cache_miss_cause"]) != `"`+CacheMissPrefixChanged+`"` || string(doc.Calls[1]["gap_ms"]) != "60000" {
+			t.Errorf("call[1] JSON = %v, want cache_miss_cause=%q gap_ms=60000", doc.Calls[1], CacheMissPrefixChanged)
+		}
+	})
+}

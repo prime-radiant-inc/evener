@@ -90,8 +90,10 @@ type APICallRow struct {
 	// a value for this row (regardless of whether that value is itself
 	// zero) -- their presence, not their value, is what distinguishes
 	// "recomputed and still empty" from "not attempted".
-	RecomputedTextLength *int `json:"recomputed_text_length,omitempty"`
-	RecomputedToolCalls  *int `json:"recomputed_tool_calls,omitempty"`
+	RecomputedTextLength *int   `json:"recomputed_text_length,omitempty"`
+	RecomputedToolCalls  *int   `json:"recomputed_tool_calls,omitempty"`
+	GapMs                *int64 `json:"gap_ms,omitempty"`
+	CacheMissCause       string `json:"cache_miss_cause,omitempty"`
 }
 
 // APIGroupSettlementRow is one outer model-call settlement. It remains
@@ -191,6 +193,7 @@ func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apil
 	}
 	var retainedCalls apiCallRetention
 	var retainedSettlements apiGroupSettlementRetention
+	cacheMisses := cacheMissTracker{}
 	partialTail := false
 	var latencySum int64
 	var inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, totalTokens optionalIntSum
@@ -232,7 +235,9 @@ func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apil
 				res.Totals.RecomputedNonEmpty++
 			}
 			recordContinuationHistoryMode(&res.Totals, record.Request.EndpointFamily, llm.HistoryMode(record.Request.HistoryMode))
-			if rowMatchesFilter(row, opts, threshold) {
+			matched := rowMatchesFilter(row, opts, threshold)
+			cacheMisses.observe(record, &row, threshold, matched)
+			if matched {
 				retainedCalls.add(row)
 			}
 		case apilog.APIAttemptGroupSettlement:
@@ -1039,12 +1044,19 @@ func RenderAPILog(r APILogResult, opts APILogOpts) string {
 	} else {
 		header := "%-26s %-26s %-8s %-18s %-18s %-25s %6s %-24s %-7s %-24s %-19s %-19s %8s %8s %8s %9s %6s %-5s"
 		row := "%-26s %-26s %-8d %-18s %-18s %-25s %6s %-24s %-7t %-24s %-19s %-19t %7dms %8s %8s %9s %6s %-5s"
+		if opts.CacheSpikes {
+			header += " %-12s %-15s"
+			row += " %-12s %-15s"
+		}
 		if opts.Recompute {
 			header += " %-15s %-16s"
 			row += " %-15s %-16s"
 		}
 		headerArgs := []any{
 			"attempt_id", "attempt_group_id", "index", "provider", "model", "outcome", "status", "error_class", "empty", "settlement", "final_attempt_count", "forensic_incomplete", "latency", "in_tok", "out_tok", "uncached", "txt", "tools",
+		}
+		if opts.CacheSpikes {
+			headerArgs = append(headerArgs, "gap", "miss_cause")
 		}
 		if opts.Recompute {
 			headerArgs = append(headerArgs, "recomputed_txt", "recomputed_tools")
@@ -1069,6 +1081,13 @@ func RenderAPILog(r APILogResult, opts APILogOpts) string {
 				Truncate(c.Model, 18), c.Outcome, status, Truncate(errorClass, 24), c.Empty, Truncate(settlement, 24), finalAttemptCount,
 				c.ForensicIncomplete, c.LatencyMs, optionalIntString(c.InputTokens), optionalIntString(c.OutputTokens),
 				optionalIntString(c.UncachedInput), optionalIntString(c.TextLength), optionalIntString(c.ToolCalls),
+			}
+			if opts.CacheSpikes {
+				gapStr := "-"
+				if c.GapMs != nil {
+					gapStr = fmt.Sprintf("%dms", *c.GapMs)
+				}
+				rowArgs = append(rowArgs, gapStr, dash(c.CacheMissCause))
 			}
 			if opts.Recompute {
 				rowArgs = append(rowArgs, optionalIntString(c.RecomputedTextLength), optionalIntString(c.RecomputedToolCalls))
