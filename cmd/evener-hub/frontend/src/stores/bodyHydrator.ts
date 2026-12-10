@@ -440,6 +440,7 @@ export class BodyHydrator {
   readonly #bodies = new Map<string, ResidentBody>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
+  readonly #offered = new Set<string>();
   readonly #listeners = new Set<() => void>();
   // While a Find typing landing owns the view, every automatic body read stays
   // local. Only an explicit step, gesture, or Find close releases them. See
@@ -555,6 +556,7 @@ export class BodyHydrator {
         if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
       }
+      if (priority === "disclosure") this.#offerResident(request);
       if (this.#residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
@@ -652,6 +654,7 @@ export class BodyHydrator {
     }
     this.#pending.clear();
     this.#bodies.clear();
+    this.#offered.clear();
     this.#bytes = 0;
     this.#listeners.clear();
   }
@@ -660,6 +663,16 @@ export class BodyHydrator {
     if (transcriptKey === undefined) return false;
     const resident = this.#bodies.get(transcriptKey);
     return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);
+  }
+
+  /** A reader's disclosure persists a resident body once, even when no fetch runs. */
+  #offerResident(request: BodyHydrationRequest): void {
+    const resident = this.bodyFor(request);
+    if (resident?.transcriptKey === undefined) return;
+    const key = `${resident.transcriptKey}\0${resident.version ?? 0}`;
+    if (this.#offered.has(key)) return;
+    this.#offered.add(key);
+    this.#persist([resident]);
   }
 
   #dropQueuedOverscan(): void {

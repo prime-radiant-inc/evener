@@ -185,6 +185,7 @@ import {
   subscribeOutlineCacheWrites,
   takePrefetchedOlderPage,
 } from "./outlineTranscriptSync";
+import { filterOverlayNotices } from "./overlayNotices";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
@@ -659,15 +660,6 @@ function normalizeBackgroundHistoryBodies(ref: string, model: ThreadModel): Thre
   };
   if (!stripped) return model;
   return withDisplay(model, history, model.overlay ?? {});
-}
-
-function filterOverlayNotices(
-  overlay: ThreadModel["overlay"] | undefined,
-  keepNotice: boolean,
-): NonNullable<ThreadModel["overlay"]> {
-  return Object.fromEntries(
-    Object.entries(overlay ?? {}).filter(([, entry]) => (entry?.kind === "notice") === keepNotice),
-  ) as NonNullable<ThreadModel["overlay"]>;
 }
 
 /**

@@ -32,14 +32,13 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
-import { installBackgroundTranscriptOptionsForTests } from "./backgroundTranscriptOptions";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import {
   captureOutlineHistory,
   clearOutlineCache,
+  closeOutlineSession,
   commitOutlineRead,
   flushLiveWrite,
-  getOutlineAdmissionSnapshotForTests,
   hydrateOmittedAskUser,
   markOutlineCacheArchived,
   openCachedOutline,
@@ -273,6 +272,11 @@ async function flushUntil(check: () => boolean, label: string): Promise<void> {
 class RecordingPort extends MemoryTranscriptCachePort {
   readonly writes: string[] = [];
   readonly bodies: string[] = [];
+  readonly readFences: string[] = [];
+  override async readFence(hubScope: string, refs: readonly string[]) {
+    this.readFences.push(refs.join(","));
+    return super.readFence(hubScope, refs);
+  }
   override async putOutline(write: OutlineCacheWrite) {
     this.writes.push(write.mode);
     return super.putOutline(write);
@@ -1151,7 +1155,7 @@ describe("archive state", () => {
 });
 
 describe("outline live history", () => {
-  it("captures complete bodies in the hydrator and stores an outline row", async () => {
+  it("stores a live chat row whole, keeps its preview in the model, and writes no optional body", async () => {
     let readParams: { itemsView?: string; heldSnapshot?: unknown } | undefined;
     const fake = connectOutlineClient((client) => {
       client.on("thread/read", (params) => {
@@ -1163,6 +1167,7 @@ describe("outline live history", () => {
     });
     await threadsStore.getState().ensureThread(REF);
     expect(readParams?.itemsView).toBe("outline");
+    await settleOutlineWritesForTests();
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
     const bigText = "spilled body ".repeat(2000);
@@ -1185,59 +1190,231 @@ describe("outline live history", () => {
         items: [liveItem],
       },
     });
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "item_live")) === true,
+      "live row applied",
+    );
+    if (session === undefined) throw new Error("missing outline session");
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
     const liveModel = threadsStore.getState().threads.get(REF);
     const storedItem = liveModel?.history?.turns.flatMap((turn) => turn.items).find((item) => item.id === "item_live");
     expect(storedItem?.bodyOmitted).toBe(true);
     expect(storedItem?.text.length).toBeLessThan(bigText.length);
     expect(
-      session?.hydrator.bodyFor({ transcriptKey: storedItem?.transcriptKey, version: storedItem?.version })?.text,
+      session.hydrator.bodyFor({ transcriptKey: storedItem?.transcriptKey, version: storedItem?.version })?.text,
     ).toBe(bigText);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await settleOutlineWritesForTests();
     expect(port.writes).toContain("delta");
-    expect(port.bodies.length).toBeGreaterThan(0);
+    expect(port.bodies).toHaveLength(0);
+    const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
+      (row) => row.transcriptKey === "key_live",
+    );
+    expect(cachedRow?.item.text).toBe(bigText);
+    expect(cachedRow?.textOmitted).toBeUndefined();
+
+    closeOutlineSession(REF);
+    const reopened = await openCachedOutline(undefined, REF);
+    const restored = reopened?.model?.history?.turns
+      .flatMap((turn) => turn.items)
+      .find((item) => item.transcriptKey === "key_live");
+    expect(restored?.text).toBe(bigText);
+    expect(restored?.bodyOmitted).not.toBe(true);
   });
 
-  it("publishes the outline at once and skips body writes when admission refuses the batch", async () => {
-    const restoreOptions = installBackgroundTranscriptOptionsForTests({ pendingBytes: 1 });
-    try {
-      const fake = connectOutlineClient((client) => {
-        client.on("thread/read", () =>
-          responseFixture({
-            turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
-          }),
-        );
-      });
-      await threadsStore.getState().ensureThread(REF);
-      const session = outlineSessionForTests(REF);
-      expect(session).toBeDefined();
-      const liveItem = itemFixture({
-        id: "item_refused",
-        turnId: "turn_1",
-        text: "refused body ".repeat(100),
-        position: { entry: 2, item: 0 },
-        transcriptKey: "key_refused",
-        version: 1,
-      });
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          items: [liveItem],
+  it("keeps streamed overlay deltas out of durable storage and off the fence read", async () => {
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+    const writesBefore = port.writes.length;
+    const fencesBefore = port.readFences.length;
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref: REF,
+        threadId: THREAD_ID,
+        item: {
+          key: "stream:1:agentMessage",
+          kind: "stream",
+          turnId: "turn_0",
+          streamId: "1",
+          item: itemFixture({ id: "stream_1", turnId: "turn_0", text: "Hello" }),
         },
-      });
-      expect(session?.hydrator.isPinned("liveWrite", "key_refused")).toBe(false);
-      await settleOutlineWritesForTests();
-      expect(port.writes).toContain("delta");
-      expect(port.bodies).toHaveLength(0);
-      expect(getOutlineAdmissionSnapshotForTests()?.retainedBytes).toBe(0);
-    } finally {
-      restoreOptions();
-    }
+      },
+    });
+    await flushUntil(
+      () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"] !== undefined,
+      "stream overlay applied",
+    );
+    fake.emitNotification({
+      method: "overlay/delta",
+      params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
+    });
+    await flushUntil(
+      () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello world",
+      "stream delta applied",
+    );
+    expect(session.pending.headerDirty).toBe(false);
+    expect(session.pending.items.size).toBe(0);
+    expect(session.pending.turns.size).toBe(0);
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+    expect(port.writes.length).toBe(writesBefore);
+    expect(port.readFences.length).toBe(fencesBefore);
+    expect(
+      (await port.getSessionByRef(HUB, REF)).session?.meta.cachedHeader?.overlay?.["stream:1:agentMessage"],
+    ).toBeUndefined();
+  });
+
+  it("does not replace stored chat text when a same-version preview replays", async () => {
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+    const fullText = "recorded reply ".repeat(2000);
+    const liveItem = itemFixture({
+      id: "item_replay",
+      turnId: "turn_1",
+      text: fullText,
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_replay",
+      version: 1,
+    });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [liveItem],
+      },
+    });
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "item_replay")) === true,
+      "full row applied",
+    );
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+    const fullModel = threadsStore.getState().threads.get(REF);
+    if (fullModel?.history === undefined) throw new Error("missing live history");
+    const preview = {
+      ...fullModel,
+      history: {
+        ...fullModel.history,
+        turns: fullModel.history.turns.map((turn) => ({
+          ...turn,
+          items: turn.items.map((item) =>
+            item.id === "item_replay"
+              ? { ...item, text: "recorded reply", bodyOmitted: true as const, bodyBytes: fullText.length }
+              : item,
+          ),
+        })),
+      },
+    };
+    captureOutlineHistory(REF, preview, fullModel, true);
+    expect(session.pending.items.has("key_replay")).toBe(false);
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+    const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
+      (row) => row.transcriptKey === "key_replay",
+    );
+    expect(cachedRow?.item.text).toBe(fullText);
+  });
+
+  it("persists a closed tool's detail on reader demand, including a resident live item, and serves it after reopen", async () => {
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+    const fullOutput = "tool output line\n".repeat(200);
+    const bigArgs = JSON.stringify({ command: `echo ${"x".repeat(3000)}` });
+    const toolItem = itemFixture({
+      id: "cmd_live",
+      turnId: "turn_1",
+      type: "commandExecution",
+      toolName: "run_shell_command",
+      callId: "call_live",
+      argumentsJson: bigArgs,
+      output: fullOutput,
+      status: "completed",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_tool",
+      version: 1,
+    });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 41 },
+        items: [toolItem],
+      },
+    });
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "cmd_live")) === true,
+      "live tool row applied",
+    );
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+    expect(port.bodies).toHaveLength(0);
+    const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
+      (row) => row.transcriptKey === "key_tool",
+    );
+    expect(cachedRow?.item.argumentsJSON).toBe("");
+    expect(cachedRow?.item.output).toBe("");
+    expect(cachedRow?.item.bodyOmitted).toBe(true);
+    const demand = { position: { entry: 2, item: 0 }, transcriptKey: "key_tool", version: 1 };
+    expect(session.hydrator.bodyFor(demand)?.output).toBe(fullOutput);
+    session.hydrator.requestItems([demand], "disclosure", true);
+    await flushUntil(() => port.bodies.length > 0, "tool body demand write");
+    const cachedBody = await port.getBodies(HUB, session.cacheKey, ["key_tool"]);
+    expect(cachedBody.get("key_tool")?.item.output).toBe(fullOutput);
+
+    closeOutlineSession(REF);
+    const reopened = await openCachedOutline(undefined, REF);
+    const reopenedRow = reopened?.model?.history?.turns
+      .flatMap((turn) => turn.items)
+      .find((item) => item.transcriptKey === "key_tool");
+    expect(reopenedRow?.bodyOmitted).toBe(true);
+    const body = await reopened?.session?.hydrator.ensureBody(demand);
+    expect(body?.output).toBe(fullOutput);
   });
 
   it("pauses live delta commits on a predecessor gap until a repair resumes them", async () => {
@@ -3006,7 +3183,7 @@ describe("outline review regressions", () => {
     }
   });
 
-  it("queues normalized outlines and pins only admitted live-write bodies across a >64-item burst", async () => {
+  it("queues full chat rows across a >64-item burst while resident bodies stay evictable", async () => {
     connectOutlineClient((client) => {
       client.on("thread/read", () =>
         responseFixture({
@@ -3049,12 +3226,12 @@ describe("outline review regressions", () => {
 
     captureOutlineHistory(REF, model, undefined, true);
 
-    // Pending outline items hold normalized rows, never full payloads.
-    const queuedOutline = session.pending.items.get("key_burst_0");
-    expect(queuedOutline?.bodyOmitted).toBe(true);
-    expect((queuedOutline?.text ?? "").length).toBeLessThan(bigText.length);
-    // Only the first 64 entries are admitted and pinned; overflow items remain evictable.
-    expect(session.pending.retained).toHaveLength(64);
+    // Pending durable rows keep the whole recorded chat; live bodies are not
+    // pinned by a cache write.
+    const queuedRow = session.pending.items.get("key_burst_0");
+    expect(queuedRow?.text).toBe(bigText);
+    expect(queuedRow?.bodyOmitted).not.toBe(true);
+    expect(session.hydrator.isPinned("liveWrite", "key_burst_0")).toBe(false);
     const filler: ItemModel[] = Array.from({ length: 210 }, (_, idx) => ({
       ...wireItemToModel(
         itemFixture({
@@ -3069,8 +3246,9 @@ describe("outline review regressions", () => {
       transcriptKey: `key_fill_${idx}`,
       version: 1,
     }));
-    session.hydrator.remember(filler);
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_0", version: 1 })).toBeDefined();
+    session.hydrator.remember(filler);
+    expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_0", version: 1 })).toBeUndefined();
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_69", version: 1 })).toBeUndefined();
   });
 
@@ -3564,10 +3742,10 @@ describe("outline review regressions", () => {
       if (outlineSession === undefined) throw new Error("missing outline session");
       await flushLiveWrite(outlineSession);
       await settleOutlineWritesForTests();
-      expect(
-        (await port.getSessionByRef(HUB, REF)).session?.meta.cachedHeader?.overlay?.["stream:reset:agentMessage"]?.item
-          .text,
-      ).toBe("discarded draft");
+      const storedOverlay = (await port.getSessionByRef(HUB, REF)).session?.meta.cachedHeader?.overlay;
+      expect(storedOverlay?.["notice:bg"]?.item.id).toBe("notice:bg");
+      expect(storedOverlay?.["stream:reset:agentMessage"]).toBeUndefined();
+      expect(storedOverlay?.["stream:1:agentMessage"]).toBeUndefined();
 
       // Returning to the live-confirmed background-pruned session while an
       // overlay/delta arrives mid-lookup restores cached history with zero wire

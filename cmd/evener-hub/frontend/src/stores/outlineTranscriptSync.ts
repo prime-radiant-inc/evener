@@ -1,6 +1,5 @@
 import type {
   AppwireClientLike,
-  CachedItemBody,
   CachedOutlineItem,
   CachedSessionHeader,
   CachedSessionMeta,
@@ -33,9 +32,8 @@ import {
   withDisplay,
 } from "@evener/appwire-client";
 import { hasIPhoneSQLiteCache } from "../shell/iPhoneHost";
-import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
+import { BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import {
-  type EntryRetainedBody,
   type EntryWriteAdmission,
   type EntryWriteAdmissionSnapshot,
   outlineWriteAdmission,
@@ -43,6 +41,7 @@ import {
 } from "./entryWriteAdmission";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
+import { filterOverlayNotices } from "./overlayNotices";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import {
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
@@ -56,8 +55,6 @@ export const OUTLINE_ITEM_LIMIT = 1000;
 export const OUTLINE_LIVE_WRITE_DEBOUNCE_MS = 250;
 /** The lookup a first paint may spend before the network read owns the open. */
 export const OUTLINE_OPEN_LOOKUP_MS = TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
-
-const encoder = new TextEncoder();
 
 /**
  * Discards a superseded IndexedDB transcript cache when the native store takes
@@ -305,10 +302,6 @@ interface PendingLive {
   timer: ReturnType<typeof setTimeout> | undefined;
   /** The display header (including the overlay) changed since the last write. */
   headerDirty: boolean;
-  /** Live bodies charged to the shared admission for the next cache write. */
-  retained: Array<{ readonly body: EntryRetainedBody; readonly item: ItemModel }>;
-  /** A refused retention publishes the outline at once and skips body writes. */
-  bodyWriteRefused: boolean;
 }
 
 export interface OutlineSession {
@@ -337,8 +330,6 @@ export interface OutlineSession {
   /** The display scalars and overlay the next write commits. */
   header: CachedSessionHeader | undefined;
   hydrator: BodyHydrator;
-  admission: EntryWriteAdmission;
-  admissionOwner: object;
   /** Older pages a prefetch already read, keyed by the cursor they answered. */
   prefetchedOlder: Map<string, ThreadTurnsListResponse>;
   pending: PendingLive;
@@ -554,8 +545,13 @@ function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
     position: item.position,
     version: item.version ?? 0,
     ...(textOmitted ? { textOmitted: true } : {}),
-    item: normalizeItemToOutline(item),
+    item: isTranscriptChat(item) ? item : normalizeItemToOutline(item),
   };
+}
+
+/** Chat text is kept whole in the durable outline; tool bytes are not. */
+function isTranscriptChat(item: Pick<ItemModel, "type">): boolean {
+  return item.type === "agentMessage" || item.type === "userMessage";
 }
 
 /** True when a model's history still holds background-pruned identity-only placeholders. */
@@ -593,6 +589,7 @@ function wireTurnScalarOf(turn: Turn): CachedTurnScalars {
 }
 
 function displayHeader(model: ThreadModel, ref: string, now: number): NonNullable<CachedSessionMeta["cachedHeader"]> {
+  const overlay = filterOverlayNotices(model.overlay, true);
   return {
     ref,
     threadId: model.threadId,
@@ -601,7 +598,7 @@ function displayHeader(model: ThreadModel, ref: string, now: number): NonNullabl
     model: model.model,
     ...(model.imageSessionId === undefined ? {} : { imageSessionId: model.imageSessionId }),
     ...(model.olderCursor === undefined ? {} : { olderCursor: model.olderCursor }),
-    ...(model.overlay === undefined || Object.keys(model.overlay).length === 0 ? {} : { overlay: model.overlay }),
+    ...(Object.keys(overlay).length === 0 ? {} : { overlay }),
     savedAt: now,
   };
 }
@@ -742,8 +739,6 @@ function ensureSession(input: {
     olderCursor: input.header?.olderCursor,
     header: input.header,
     hydrator,
-    admission: sharedAdmission(),
-    admissionOwner,
     prefetchedOlder: new Map(),
     pending: {
       items: new Map(),
@@ -751,8 +746,6 @@ function ensureSession(input: {
       authority: input.authority,
       timer: undefined,
       headerDirty: false,
-      retained: [],
-      bodyWriteRefused: false,
     },
     paused: false,
   };
@@ -823,86 +816,15 @@ export function outlineSessionPaused(ref: string): boolean {
   return sessions.get(ref)?.paused === true;
 }
 
-function releaseLivePins(session: OutlineSession, items: Iterable<ItemModel>): void {
-  for (const item of items) {
-    if (item.transcriptKey !== undefined) session.hydrator.unpin("liveWrite", item.transcriptKey);
-  }
-}
-
-function releasePendingBodies(session: OutlineSession): void {
-  const retained = session.pending.retained;
-  session.pending.retained = [];
-  if (retained.length === 0) return;
-  releaseLivePins(
-    session,
-    retained.map((entry) => entry.item),
-  );
-  session.admission.release(
-    retained.map((entry) => entry.body),
-    session.admissionOwner,
-  );
-}
-
 function clearPendingLive(session: OutlineSession): void {
   const pending = session.pending;
   if (pending.timer !== undefined) {
     clearTimeout(pending.timer);
     pending.timer = undefined;
   }
-  releasePendingBodies(session);
   pending.items.clear();
   pending.turns.clear();
   pending.headerDirty = false;
-  pending.bodyWriteRefused = false;
-}
-
-function bodyBytes(item: ItemModel): number {
-  return encoder.encode(JSON.stringify(item)).byteLength;
-}
-
-/**
- * Charges the queued live bodies to the shared admission before the debounce
- * schedules a write, pinning only admitted entries so overflow or refused
- * bodies remain subject to ordinary hydrator eviction.
- */
-function retainLiveBodies(session: OutlineSession, items: readonly ItemModel[]): void {
-  const pending = session.pending;
-  if (pending.bodyWriteRefused) return;
-  const fresh: Array<{ body: EntryRetainedBody; item: ItemModel }> = [];
-  for (const item of items) {
-    if (item.transcriptKey === undefined) continue;
-    const prior = pending.retained.findIndex((entry) => entry.item.transcriptKey === item.transcriptKey);
-    if (prior >= 0) {
-      const [replaced] = pending.retained.splice(prior, 1);
-      if (replaced !== undefined) {
-        releaseLivePins(session, [replaced.item]);
-        session.admission.release([replaced.body], session.admissionOwner);
-      }
-    }
-    if (pending.retained.length + fresh.length >= BODY_HYDRATOR_MAX_BATCH) continue;
-    fresh.push({ body: { key: item as object, bytes: bodyBytes(item) }, item });
-  }
-  if (fresh.length === 0) return;
-  if (
-    !session.admission.retain(
-      fresh.map((entry) => entry.body),
-      session.admissionOwner,
-      "background",
-    )
-  ) {
-    pending.bodyWriteRefused = true;
-    releaseLivePins(
-      session,
-      pending.retained.map((entry) => entry.item),
-    );
-    void flushLiveWrite(session);
-    return;
-  }
-  pending.retained.push(...fresh);
-  session.hydrator.remember(
-    fresh.map((entry) => entry.item),
-    { pin: "liveWrite" },
-  );
 }
 
 function scheduleLiveWrite(session: OutlineSession): void {
@@ -939,101 +861,61 @@ function pauseOutlineSession(
  */
 export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
   const pending = session.pending;
-  const retained = pending.retained;
-  pending.retained = [];
   const items = [...pending.items.values()];
   const turns = [...pending.turns.values()];
   const headerDirty = pending.headerDirty;
-  const bodyWriteRefused = pending.bodyWriteRefused;
   const pendingAuthority = { ...pending.authority };
   // Detach this batch at queue entry so a waiting flush never scoops up rows or
   // watermarks arriving after an intervening refresh read.
   clearPendingLive(session);
   return serializeRefWrite(session.ref, async (): Promise<CacheWriteOutcome> => {
-    const releaseRetained = (): void => {
-      if (retained.length === 0) return;
-      releaseLivePins(
-        session,
-        retained.map((entry) => entry.item),
-      );
-      session.admission.release(
-        retained.map((entry) => entry.body),
-        session.admissionOwner,
-      );
+    if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
+    const headerOnly = items.length === 0 && turns.length === 0;
+    if (headerOnly && !headerDirty) return "applied";
+    if (!headerOnly) {
+      if (pendingAuthority.incarnation !== session.incarnation) return "incarnation-mismatch";
+      if (
+        pendingAuthority.bootGeneration !== session.storedAuthority.bootGeneration ||
+        pendingAuthority.epoch < session.storedAuthority.epoch ||
+        (pendingAuthority.epoch === session.storedAuthority.epoch &&
+          pendingAuthority.snapshotLength < session.cacheSnapshotLength)
+      ) {
+        return "source-authority";
+      }
+    }
+    // A header-only write carries no rows, so it must not advance the stored
+    // snapshot: the rows of a newer frame may still be in the debounce window.
+    const authority = headerOnly ? session.storedAuthority : pendingAuthority;
+    const write: OutlineCacheWrite = {
+      hubScope: session.hubScope,
+      cacheKey: session.cacheKey,
+      mode: "delta",
+      fence: session.fence,
+      sourceAuthority: authority,
+      baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
+      meta: metaFor(session, authority, session.outlineComplete, session.oldest),
+      items: items.flatMap((item) => {
+        const row = outlineRowOf(item);
+        return row === undefined ? [] : [row];
+      }),
+      turns,
     };
-    try {
-      if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
-      const headerOnly = items.length === 0 && turns.length === 0;
-      if (headerOnly && !headerDirty) return "applied";
+    const outcome = await putOutlineSafely(write);
+    if (outcome === "applied") {
       if (!headerOnly) {
-        if (pendingAuthority.incarnation !== session.incarnation) return "incarnation-mismatch";
-        if (
-          pendingAuthority.bootGeneration !== session.storedAuthority.bootGeneration ||
-          pendingAuthority.epoch < session.storedAuthority.epoch ||
-          (pendingAuthority.epoch === session.storedAuthority.epoch &&
-            pendingAuthority.snapshotLength < session.cacheSnapshotLength)
-        ) {
-          return "source-authority";
-        }
-      }
-      // A header-only write carries no rows, so it must not advance the stored
-      // snapshot: the rows of a newer frame may still be in the debounce window.
-      const authority = headerOnly ? session.storedAuthority : pendingAuthority;
-      const write: OutlineCacheWrite = {
-        hubScope: session.hubScope,
-        cacheKey: session.cacheKey,
-        mode: "delta",
-        fence: session.fence,
-        sourceAuthority: authority,
-        baseSnapshotLength: headerOnly ? authority.snapshotLength : session.cacheSnapshotLength,
-        meta: metaFor(session, authority, session.outlineComplete, session.oldest),
-        items: items.flatMap((item) => {
-          const row = outlineRowOf(item);
-          return row === undefined ? [] : [row];
-        }),
-        turns,
-      };
-      const outcome = await putOutlineSafely(write);
-      if (outcome === "applied") {
-        if (!headerOnly) {
-          session.cacheSnapshotLength = authority.snapshotLength;
-          session.storedAuthority = { ...authority };
-          session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
-          if (items.length > 0 && !bodyWriteRefused) await putLiveBodies(session, retained);
-        }
-        return outcome;
-      }
-      // A failed row write already cleared its pending batch, so later batches
-      // must not advance the durable snapshot past those missing rows.
-      if (!headerOnly || outcome === "predecessor-gap") {
-        pauseOutlineSession(session, session.client, outcome);
+        session.cacheSnapshotLength = authority.snapshotLength;
+        session.storedAuthority = { ...authority };
+        session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
       }
       return outcome;
-    } finally {
-      releaseRetained();
     }
+    // A failed row write already cleared its pending batch, so later batches
+    // must not advance the durable snapshot past those missing rows.
+    if (!headerOnly || outcome === "predecessor-gap") {
+      pauseOutlineSession(session, session.client, outcome);
+    }
+    return outcome;
   });
-}
-
-async function putLiveBodies(
-  session: OutlineSession,
-  retained: ReadonlyArray<{ readonly body: EntryRetainedBody; readonly item: ItemModel }>,
-): Promise<void> {
-  const bodies: CachedItemBody[] = [];
-  for (const { body, item } of retained) {
-    if (item.transcriptKey === undefined) continue;
-    bodies.push({
-      transcriptKey: item.transcriptKey,
-      version: item.version ?? 0,
-      item,
-      encodedBytes: body.bytes,
-      accessedAt: Date.now(),
-    });
-  }
-  if (bodies.length === 0) return;
-  const port = tryCurrentTranscriptCachePort();
-  if (port === undefined) return;
-  await port.putBodies(session.hubScope, session.cacheKey, bodies, session.fence, session.requestedRefs);
 }
 
 /** The cache rows a delta response names. */
@@ -1233,7 +1115,6 @@ export function captureOutlineHistory(
   }
   const isNew = (item: ItemModel): boolean =>
     item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
-  const queued: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
     let turnChanged = false;
@@ -1246,12 +1127,11 @@ export function captureOutlineHistory(
       const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
       const outline = normalizeItemToOutline(item);
       if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
-        // Remember complete bodies evictably first; retainLiveBodies pins only
-        // entries admitted within the live-write batch budget and cap.
+        // Live bodies stay resident for this session's readers; the reader's
+        // disclosure persists the optional ones.
         session.hydrator.remember([item]);
         if (queueLiveWrites && item.position !== undefined && isNew(item)) {
-          session.pending.items.set(item.transcriptKey, outline);
-          queued.push(item);
+          session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : outline);
         }
       }
       if (outline !== item) turnChanged = true;
@@ -1282,7 +1162,6 @@ export function captureOutlineHistory(
     queueLiveWrites &&
     (session.pending.items.size > 0 || session.pending.turns.size > 0 || session.pending.headerDirty)
   ) {
-    retainLiveBodies(session, queued);
     scheduleLiveWrite(session);
   }
   // Compose the display from the normalized history and active overlay so a
@@ -1291,9 +1170,8 @@ export function captureOutlineHistory(
 }
 
 /**
- * Records the display header (scalars and overlay) an overlay frame produced.
- * A cache-only open paints that overlay until the socket answers; the notice
- * and live items a reader saw before a reload survive with the outline.
+ * Records the display header (scalars and durable notices) an overlay frame
+ * produced. A streamed reply paints from RAM and never reaches the cache.
  */
 export function captureOutlineOverlay(ref: string, model: ThreadModel): void {
   const session = sessions.get(ref);
