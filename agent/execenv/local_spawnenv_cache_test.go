@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
@@ -211,14 +212,24 @@ func TestCommandEnvironment_CallerExtraLayersOverCachedBase(t *testing.T) {
 	env := cacheTestEnv(t)
 	_ = env.commandEnvironment(nil) // fill the cache
 
-	got := envToMap(env.commandEnvironment(map[string]string{
+	gotEnv := env.commandEnvironment(map[string]string{
 		"PATH":                 "/explicit/bin",
 		"EVENER_SCRATCH_DIR":   "/explicit/scratch",
 		"EVENER_CALLER_ONLY":   "1",
 		"EVENER_CALLER_SECRET": "secret",
-	}))
+	})
+	got := envToMap(gotEnv)
 	if got["PATH"] != "/explicit/bin" {
 		t.Fatalf("PATH = %q, want the caller's override", got["PATH"])
+	}
+	paths := 0
+	for _, kv := range gotEnv {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths++
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("child environment carries %d PATH entries, want one: an override must replace the base entry, not shadow it", paths)
 	}
 	if got["EVENER_SCRATCH_DIR"] != "/explicit/scratch" {
 		t.Fatalf("EVENER_SCRATCH_DIR = %q, want the caller's override", got["EVENER_SCRATCH_DIR"])

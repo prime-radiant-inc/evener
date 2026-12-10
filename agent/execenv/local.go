@@ -1,7 +1,6 @@
 package execenv
 
 import (
-	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -316,7 +315,7 @@ func (e *LocalExecutionEnvironment) baseEnvironment() []string {
 		slices.Equal(e.baseEnvInherited, inherited) {
 		return e.baseEnv
 	}
-	e.baseEnv = filteredEnvWithSource(policy, session.overlay(nil), inherited)
+	e.baseEnv = filteredEnvWithSource(policy, session.overlay(), inherited)
 	e.baseEnvPolicy = policy
 	e.baseEnvSession = session
 	// Clone: an inherited source may hand back its own backing slice and change
@@ -360,11 +359,10 @@ func (e *LocalExecutionEnvironment) readSessionOverlay() sessionOverlay {
 	return s
 }
 
-// overlay layers the environment's overlay variables under extra, without
-// mutating the caller's map. A caller-supplied value in extra always wins —
-// this only fills in what the caller left unset. A sandboxed env (Wrapper !=
-// nil) never gets scratch vars here: those come from sandbox.ApplyEnvFloor at
-// the spawn site instead, so sandboxed behavior is byte-identical to before.
+// overlay returns this environment's overlay variables. A sandboxed env
+// (Wrapper != nil) never gets scratch vars here: those come from
+// sandbox.ApplyEnvFloor at the spawn site instead, so sandboxed behavior is
+// byte-identical to before.
 //
 // EVENER_SCRATCH_DIR always names this env's private session scratch. TMPDIR
 // names the same directory only while this env's file tools are confined; an
@@ -373,7 +371,7 @@ func (e *LocalExecutionEnvironment) readSessionOverlay() sessionOverlay {
 // children may become another uid and a 0700 scratch is unwritable by it (#495).
 // The amended decision record — docs/superpowers/specs/2026-07-15-session-scratch-and-orchestration-posture-design.md,
 // "Environment" — is the normative statement of that rule.
-func (s sessionOverlay) overlay(extra map[string]string) map[string]string {
+func (s sessionOverlay) overlay() map[string]string {
 	overlay := map[string]string{}
 	if s.loginPATH != "" {
 		overlay[envvars.Path.Name] = s.loginPATH
@@ -392,11 +390,6 @@ func (s sessionOverlay) overlay(extra map[string]string) map[string]string {
 			overlay[envvars.TmpDir.Name] = s.tmpDir
 		}
 	}
-	if len(overlay) == 0 {
-		return extra
-	}
-	// caller-supplied extra stays authoritative
-	maps.Copy(overlay, extra)
 	return overlay
 }
 
