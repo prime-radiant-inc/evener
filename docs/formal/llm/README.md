@@ -454,12 +454,12 @@ this finite abstraction cannot prove the Go implementation or live provider path
 [The Responses WebSocket live-steer design](../../design/2026-12-09-responses-websocket-live-steer.md)
 uses `StreamSteer.tla` (`MaxSteers = 2`) to verify bounded user steers (`S1`, `S2`)
 across `streaming_prose`, `streaming_tool_calls`, `socket_drop`, `steer_failed`,
-and `user_stop`, followed by Round `N+1` (`chained_ws`, `unchained_ws`, or `full_replay_sse`).
+and `user_stop`, followed by Round `N+1` (`chained_ws`, `unchained_ws`, or `full_replay_sse`), emitting `[ToolOutputs, Steer]` together on Round `N+1` settlement and checking ordered steer parity on both `modelPerceived` and `localHistory`.
 Run with `module=StreamSteer` using the TLC v1.7.4 command in [Reproduce](#reproduce):
 
 | Configuration | Bounds / variant | Exit | Generated / distinct | Depth | Verdict |
 |---|---|---:|---:|---:|---|
-| `StreamSteer` | `MaxSteers=2`, `BugResendPending=FALSE`, `BugDropOnDisconnect=FALSE` | 0 | 1294 / 442 | 11 | Passes `TypeOK`, `NoLostSteer`, `LocalMatchesPerceived`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest` |
+| `StreamSteer` | `MaxSteers=2`, `BugResendPending=FALSE`, `BugDropOnDisconnect=FALSE` | 0 | 1294 / 442 | 11 | Passes `TypeOK`, `NoLostSteer`, `LocalMatchesPerceived` (ordered), `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest` |
 | `StreamSteerBugResendPending` | `MaxSteers=2`, `BugResendPending=TRUE` | 12 | 675 / 319 | 8 | Fails `AtMostOnceDelivery` (double-sends `steer.pending` on `chained_ws` Round `N+1`) |
 | `StreamSteerBugDropOnDisconnect` | `MaxSteers=2`, `BugDropOnDisconnect=TRUE` | 12 | 32 / 23 | 4 | Fails `NoLostSteer` (drops uncommitted in-flight steer on socket disconnect) |
 
