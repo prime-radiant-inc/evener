@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -15,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
@@ -144,7 +146,9 @@ func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) no
 func (s *Session) beginToolRound() {
 	s.mu.Lock()
 	s.dispatchedToolArgs = map[string][]byte{}
+	gen := s.conversation.generation
 	s.mu.Unlock()
+	s.reg.ResetTurnStateForGeneration(gen)
 }
 
 // recordDispatchedToolArguments remembers the arguments a call actually ran
@@ -257,7 +261,7 @@ func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.Too
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
 		// parallel execution; serialize everything else.
-		flushReadBatch := func(batch []int) error {
+		runReadWave := func(batch []int) error {
 			switch len(batch) {
 			case 0:
 				// nothing to do
@@ -293,6 +297,16 @@ func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.Too
 				if panicValue != nil {
 					return toolBatchPanicError(panicValue)
 				}
+			}
+			return nil
+		}
+		flushReadBatch := func(batch []int) error {
+			for len(batch) > 0 {
+				wave, deferred := s.reg.SplitReadMissWave(s.currentEnv(), calls, batch)
+				if err := runReadWave(wave); err != nil {
+					return err
+				}
+				batch = deferred
 			}
 			return nil
 		}
@@ -564,17 +578,23 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	haveResults := len(results) == len(calls)
 	lastFailure := ""
 	for i, call := range calls {
-		// RawArguments is always empty here: calls come from resp.ToolCalls()
-		// (value copies), before assistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, call.Name+":"+shorthash.Sum(call.Arguments))
+		sig := loopToolSignature(call.Name, call.Arguments)
 		failed := haveResults && results[i].IsError
+		if haveResults && !failed && slices.Contains(transcript.ShellToolNames, call.Name) {
+			if out := shellComparableOutput(results[i]); out != "" {
+				sig += loopOutputSep + shorthash.Sum([]byte(out))
+			}
+		}
+		*toolSigs = append(*toolSigs, sig)
 		*toolSigFailed = append(*toolSigFailed, failed)
 		if failed {
 			lastFailure = results[i].Output
 		}
 	}
 	if len(calls) > 0 && s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection {
-		if detectLoop(*toolSigs, s.cfg.LoopDetectionWindow) {
+		sigLoop := detectLoop(*toolSigs, s.cfg.LoopDetectionWindow)
+		outLoop := !sigLoop && detectShellOutputLoop(*toolSigs, shellOutputLoopStreak)
+		if sigLoop || outLoop {
 			s.mu.Lock()
 			s.loopDetectionCount++
 			count := s.loopDetectionCount
@@ -584,7 +604,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 			// more reasoning effort. The count still advances so a later mixed loop
 			// escalates from the right tier.
 			var warning string
-			if allFailed(*toolSigFailed, s.cfg.LoopDetectionWindow) {
+			if sigLoop && allFailed(*toolSigFailed, s.cfg.LoopDetectionWindow) {
 				warning = failureLoopIntervention(*toolSigs, s.cfg.LoopDetectionWindow, lastFailure)
 			} else {
 				warning = s.stuckEscalation(count)

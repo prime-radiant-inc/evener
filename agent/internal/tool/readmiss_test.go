@@ -1,0 +1,273 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"syscall"
+	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/llm"
+)
+
+func newReadMissTestRegistry(t *testing.T, handler func(path string) (any, error)) (*Registry, *int) {
+	t.Helper()
+	r := NewRegistry()
+	execCalls := 0
+	if err := r.Register(RegisteredTool{
+		Definition: DefReadFile(),
+		ReadOnly:   true,
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			execCalls++
+			path, _ := args["file_path"].(string)
+			return handler(path)
+		},
+	}); err != nil {
+		t.Fatalf("Register(read_file): %v", err)
+	}
+	if err := r.Register(RegisteredTool{
+		Definition: DefGlob(),
+		ReadOnly:   true,
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+			return "a.go", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register(glob): %v", err)
+	}
+	return r, &execCalls
+}
+
+func readMissCall(id, path string) llm.ToolCallData {
+	args, _ := json.Marshal(map[string]any{"file_path": path})
+	return llm.ToolCallData{
+		ID:        id,
+		Name:      "read_file",
+		Arguments: args,
+		Type:      "function",
+	}
+}
+
+func TestReadMiss_ThreeConsecutiveMissesLatchAndResetOnNewTurn(t *testing.T) {
+	t.Parallel()
+	existing := map[string]bool{
+		"pkg/b/real.go":     true,
+		"pkg/a/after.go":    true,
+		"pkg/a/existing.go": true,
+	}
+	r, execCalls := newReadMissTestRegistry(t, func(path string) (any, error) {
+		if existing[path] {
+			return "ok\n", nil
+		}
+		return "", fmt.Errorf("open %s: %w", path, fs.ErrNotExist)
+	})
+
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("m%d", i), fmt.Sprintf("pkg/a/missing_%d.go", i)))
+		if !res.IsError || res.Rejected {
+			t.Fatalf("miss %d: IsError=%v Rejected=%v, want IsError=true Rejected=false", i, res.IsError, res.Rejected)
+		}
+	}
+	if *execCalls != 3 {
+		t.Fatalf("execCalls after 3 misses = %d, want 3", *execCalls)
+	}
+
+	// Subsequent guesses (and even an existing file) in pkg/a stay refused until turn reset.
+	for i := 4; i <= 20; i++ {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("m%d", i), fmt.Sprintf("pkg/a/missing_%d.go", i)))
+		if !res.IsError || !res.Rejected {
+			t.Fatalf("latched miss %d: IsError=%v Rejected=%v, want IsError=true Rejected=true", i, res.IsError, res.Rejected)
+		}
+	}
+	latchedExisting := r.ExecuteCall(ctx, nil, readMissCall("existing", "pkg/a/existing.go"))
+	if !latchedExisting.IsError || !latchedExisting.Rejected {
+		t.Fatalf("latched existing read: IsError=%v Rejected=%v, want IsError=true Rejected=true", latchedExisting.IsError, latchedExisting.Rejected)
+	}
+	if *execCalls != 3 {
+		t.Fatalf("execCalls after latched refusals = %d, want 3", *execCalls)
+	}
+
+	// Reads in pkg/b remain unaffected.
+	other := r.ExecuteCall(ctx, nil, readMissCall("other", "pkg/b/real.go"))
+	if other.IsError || other.Rejected {
+		t.Fatalf("pkg/b read failed: %+v", other)
+	}
+	if *execCalls != 4 {
+		t.Fatalf("execCalls after pkg/b read = %d, want 4", *execCalls)
+	}
+
+	// Next turn resets the tracker.
+	r.ResetTurnState()
+	afterReset := r.ExecuteCall(ctx, nil, readMissCall("after", "pkg/a/after.go"))
+	if afterReset.IsError || afterReset.Rejected {
+		t.Fatalf("pkg/a read after ResetTurnState failed: %+v", afterReset)
+	}
+	if *execCalls != 5 {
+		t.Fatalf("execCalls after turn reset = %d, want 5", *execCalls)
+	}
+}
+
+func TestReadMiss_InterleavedHitResetsUnlatchedPrefix(t *testing.T) {
+	t.Parallel()
+	existing := map[string]bool{"pkg/a/real.go": true}
+	r, execCalls := newReadMissTestRegistry(t, func(path string) (any, error) {
+		if existing[path] {
+			return "ok\n", nil
+		}
+		return "", fmt.Errorf("open %s: %w", path, fs.ErrNotExist)
+	})
+
+	ctx := context.Background()
+	seq := []string{
+		"pkg/a/m1.go",
+		"pkg/a/m2.go",
+		"pkg/a/real.go", // resets counter before latching
+		"pkg/a/m3.go",
+		"pkg/a/m4.go",
+	}
+	for i, path := range seq {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("c%d", i), path))
+		if res.Rejected {
+			t.Fatalf("step %d (%s) unexpectedly rejected", i, path)
+		}
+	}
+	if *execCalls != 5 {
+		t.Fatalf("execCalls = %d, want 5", *execCalls)
+	}
+
+	// The 3rd consecutive miss after the hit executes and latches the prefix.
+	third := r.ExecuteCall(ctx, nil, readMissCall("c5", "pkg/a/m5.go"))
+	if !third.IsError || third.Rejected {
+		t.Fatalf("3rd consecutive miss after hit: IsError=%v Rejected=%v, want IsError=true Rejected=false", third.IsError, third.Rejected)
+	}
+	fourth := r.ExecuteCall(ctx, nil, readMissCall("c6", "pkg/a/m6.go"))
+	if !fourth.IsError || !fourth.Rejected {
+		t.Fatalf("4th consecutive miss after hit: IsError=%v Rejected=%v, want IsError=true Rejected=true", fourth.IsError, fourth.Rejected)
+	}
+	if *execCalls != 6 {
+		t.Fatalf("execCalls = %d, want 6", *execCalls)
+	}
+}
+
+func TestReadMiss_NonNotExistErrorsIgnored(t *testing.T) {
+	t.Parallel()
+	errs := []error{
+		fs.ErrPermission,
+		syscall.EISDIR,
+		ErrCompleteOutputExceedsLimit,
+		errors.New("sandbox denied"),
+		errors.New("binary file"),
+	}
+	idx := 0
+	r, execCalls := newReadMissTestRegistry(t, func(_ string) (any, error) {
+		err := errs[idx%len(errs)]
+		idx++
+		return "", err
+	})
+
+	ctx := context.Background()
+	for i := range 6 {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("e%d", i), fmt.Sprintf("pkg/a/file_%d.go", i)))
+		if !res.IsError || res.Rejected {
+			t.Fatalf("non-ENOENT call %d: IsError=%v Rejected=%v, want IsError=true Rejected=false", i, res.IsError, res.Rejected)
+		}
+	}
+	if *execCalls != 6 {
+		t.Fatalf("execCalls = %d, want 6", *execCalls)
+	}
+}
+
+func TestReadMiss_LockstepNumberedBasenamesLatchAcrossDirs(t *testing.T) {
+	t.Parallel()
+	r, execCalls := newReadMissTestRegistry(t, func(path string) (any, error) {
+		return "", fmt.Errorf("open %s: %w", path, fs.ErrNotExist)
+	})
+
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("n%d", i), fmt.Sprintf("d%d/00%d.md", i, i)))
+		if !res.IsError || res.Rejected {
+			t.Fatalf("numbered miss %d: IsError=%v Rejected=%v, want IsError=true Rejected=false", i, res.IsError, res.Rejected)
+		}
+	}
+	res4 := r.ExecuteCall(ctx, nil, readMissCall("n4", "d4/004.md"))
+	if !res4.IsError || !res4.Rejected {
+		t.Fatalf("4th lockstep numbered miss: IsError=%v Rejected=%v, want IsError=true Rejected=true", res4.IsError, res4.Rejected)
+	}
+	if *execCalls != 3 {
+		t.Fatalf("execCalls = %d, want 3", *execCalls)
+	}
+
+	// Out-of-order completion within a parallel wave (e.g. 002, 003, 001) still latches.
+	r.ResetTurnState()
+	*execCalls = 0
+	for i, path := range []string{"d2/002.md", "d3/003.md", "d1/001.md"} {
+		res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("o%d", i), path))
+		if !res.IsError || res.Rejected {
+			t.Fatalf("out-of-order miss %s: IsError=%v Rejected=%v, want IsError=true Rejected=false", path, res.IsError, res.Rejected)
+		}
+	}
+	res4o := r.ExecuteCall(ctx, nil, readMissCall("o4", "d4/004.md"))
+	if !res4o.IsError || !res4o.Rejected {
+		t.Fatalf("4th after out-of-order lockstep misses: IsError=%v Rejected=%v, want IsError=true Rejected=true", res4o.IsError, res4o.Rejected)
+	}
+}
+
+func TestReadMiss_LRUBoundsAndWaveSplit(t *testing.T) {
+	t.Parallel()
+	r, execCalls := newReadMissTestRegistry(t, func(path string) (any, error) {
+		return "", fmt.Errorf("open %s: %w", path, fs.ErrNotExist)
+	})
+
+	// Latch 10 distinct directories (exceeding the 8-slot LRU cap); ensure no panic and bounded slots.
+	ctx := context.Background()
+	for d := range 10 {
+		for m := range 3 {
+			res := r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("d%d_%d", d, m), fmt.Sprintf("dir%d/f%d.go", d, m)))
+			if !res.IsError || res.Rejected {
+				t.Fatalf("dir%d miss %d: IsError=%v Rejected=%v", d, m, res.IsError, res.Rejected)
+			}
+		}
+	}
+	r.ResetTurnState()
+	*execCalls = 0
+
+	// 15 parallel read_file calls in docs/adr plus 1 glob call.
+	calls := make([]llm.ToolCallData, 0, 16)
+	batch := make([]int, 0, 16)
+	calls = append(calls, llm.ToolCallData{ID: "g0", Name: "glob", Arguments: json.RawMessage(`{"pattern":"*.md"}`), Type: "function"})
+	batch = append(batch, 0)
+	for i := 1; i <= 15; i++ {
+		calls = append(calls, readMissCall(fmt.Sprintf("r%d", i), fmt.Sprintf("docs/adr/%04d-%c.md", 400+i, rune('a'+i-1))))
+		batch = append(batch, i)
+	}
+
+	wave1, deferred := r.SplitReadMissWave(nil, calls, batch)
+	if len(wave1) != 4 || len(deferred) != 12 {
+		t.Fatalf("wave1=%d deferred=%d, want 4 and 12", len(wave1), len(deferred))
+	}
+	for _, idx := range wave1 {
+		r.ExecuteCall(ctx, nil, calls[idx])
+	}
+	// After wave 1, glob + 3 read_file misses ran; docs/adr is now latched.
+	if *execCalls != 3 {
+		t.Fatalf("execCalls after wave1 = %d, want 3", *execCalls)
+	}
+
+	wave2, deferred2 := r.SplitReadMissWave(nil, calls, deferred)
+	if len(wave2) != 12 || len(deferred2) != 0 {
+		t.Fatalf("wave2=%d deferred2=%d, want 12 and 0", len(wave2), len(deferred2))
+	}
+	for _, idx := range wave2 {
+		res := r.ExecuteCall(ctx, nil, calls[idx])
+		if !res.IsError || !res.Rejected {
+			t.Fatalf("wave2 call %d: IsError=%v Rejected=%v, want IsError=true Rejected=true", idx, res.IsError, res.Rejected)
+		}
+	}
+	if *execCalls != 3 {
+		t.Fatalf("execCalls after wave2 = %d, want 3", *execCalls)
+	}
+}

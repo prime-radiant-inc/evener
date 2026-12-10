@@ -699,6 +699,8 @@ type Registry struct {
 	// own mutex and is never guarded by r.mu.
 	breaker *failureLedger
 
+	readMiss readMissTracker
+
 	// argumentParseObserver is a test observation seam: when non-nil it runs
 	// once per argument-body parse, so a test can prove dispatch parses a
 	// call's arguments once. Nil in production.
@@ -717,6 +719,29 @@ func (r *Registry) parseArguments(raw []byte) parsedArguments {
 // NewRegistry returns an empty Registry ready for tool registration.
 func NewRegistry() *Registry {
 	return &Registry{tools: map[string]RegisteredTool{}, breaker: newFailureLedger()}
+}
+
+// ResetTurnState clears turn-scoped dispatch guards such as the read_file miss tracker.
+func (r *Registry) ResetTurnState() {
+	if r != nil {
+		r.readMiss.reset()
+	}
+}
+
+// ResetTurnStateForGeneration resets turn-scoped state when gen advances.
+func (r *Registry) ResetTurnStateForGeneration(gen uint64) {
+	if r != nil {
+		r.readMiss.resetForGeneration(gen)
+	}
+}
+
+// SplitReadMissWave partitions batch into a first-wave subset within read-miss
+// budgets and any deferred indices for subsequent waves.
+func (r *Registry) SplitReadMissWave(env execenv.ExecutionEnvironment, calls []llm.ToolCallData, batch []int) (wave, deferred []int) {
+	if r == nil {
+		return batch, nil
+	}
+	return r.readMiss.splitWave(env, calls, batch)
 }
 
 // Clone returns an independent registry with the same registered tools.
@@ -1069,6 +1094,14 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 		return validationRejectedResult(name, callID, msg, t.Limit)
 	}
 
+	var readMissPath string
+	if name == "read_file" {
+		readMissPath, _ = args["file_path"].(string)
+		if r.readMiss.isLatched(env, readMissPath) {
+			return rejectedResult(name, callID, readMissParkText(env, readMissPath), t.Limit)
+		}
+	}
+
 	intent, _ := args["intent"].(string)
 	delete(args, "intent")
 	// The handler can no longer see intent in args — but the shell tool
@@ -1080,6 +1113,9 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	ctx = context.WithValue(ctx, ctxIntentKey{}, strings.TrimSpace(intent))
 	v, err := t.Exec(ctx, env, args)
 	res := dispatchedResult(name, callID, dispatchLimit(name, t.Limit, args), v, err)
+	if name == "read_file" {
+		r.readMiss.record(env, readMissPath, res.IsError, res.Err)
+	}
 	if judged {
 		if !res.IsError && schema.IsQuietCommunicateState(res.ToolState) {
 			// Successful quiet yields legitimately repeat across consecutive

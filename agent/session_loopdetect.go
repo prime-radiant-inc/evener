@@ -1,15 +1,26 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // failureLoopExcerptRunes bounds the failure excerpt carried by the structural
 // intervention, so a huge tool output cannot swamp the steering message.
 const failureLoopExcerptRunes = 500
+
+const (
+	shellOutputLoopStreak = 6
+	loopOutputSep         = "|out="
+)
 
 // stuckEscalation returns the steering message for the nth loop detection.
 // Later detections get increasingly direct about abandoning the current
@@ -95,7 +106,7 @@ func allFailed(failed []bool, windowSize int) bool {
 // detectLoop checks the last windowSize tool call signatures for repeating
 // patterns of length 1, 2, or 3.
 func detectLoop(signatures []string, windowSize int) bool {
-	if len(signatures) < windowSize {
+	if windowSize <= 0 || len(signatures) < windowSize {
 		return false
 	}
 	recent := signatures[len(signatures)-windowSize:]
@@ -106,7 +117,7 @@ func detectLoop(signatures []string, windowSize int) bool {
 		pattern := recent[:patLen]
 		allMatch := true
 		for i := patLen; i < windowSize; i++ {
-			if recent[i] != pattern[i%patLen] {
+			if loopBaseSignature(recent[i]) != loopBaseSignature(pattern[i%patLen]) {
 				allMatch = false
 				break
 			}
@@ -116,4 +127,73 @@ func detectLoop(signatures []string, windowSize int) bool {
 		}
 	}
 	return false
+}
+
+func loopBaseSignature(sig string) string {
+	base, _, _ := strings.Cut(sig, loopOutputSep)
+	return base
+}
+
+func loopToolSignature(name string, rawArgs []byte) string {
+	return name + ":" + shorthash.Sum(canonicalLoopArgs(name, rawArgs))
+}
+
+func canonicalLoopArgs(name string, rawArgs []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return rawArgs
+	}
+	if _, eof := dec.Token(); eof != io.EOF {
+		return rawArgs
+	}
+	for _, k := range []string{"intent", "timeout", "timeout_ms", "description"} {
+		delete(obj, k)
+	}
+	if rawCmd, ok := obj["command"]; ok && slices.Contains(transcript.ShellToolNames, name) {
+		var cmd string
+		if json.Unmarshal(rawCmd, &cmd) == nil {
+			if norm, err := json.Marshal(strings.Join(strings.Fields(cmd), " ")); err == nil {
+				obj["command"] = norm
+			}
+		}
+	}
+	canonical, err := json.Marshal(obj)
+	if err != nil {
+		return rawArgs
+	}
+	return canonical
+}
+
+func shellComparableOutput(res tool.ExecResult) string {
+	if sv, ok := res.StructuredValue.(map[string]any); ok {
+		if rawOut, hasOut := sv["output"].(string); hasOut && strings.TrimSpace(rawOut) == "" {
+			return ""
+		}
+	}
+	out := res.FullOutput
+	if out == "" {
+		out = res.Output
+	}
+	if strings.TrimSpace(out) == "" {
+		return ""
+	}
+	return out
+}
+
+func detectShellOutputLoop(signatures []string, streak int) bool {
+	if streak <= 0 || len(signatures) < streak {
+		return false
+	}
+	recent := signatures[len(signatures)-streak:]
+	_, firstOut, ok := strings.Cut(recent[0], loopOutputSep)
+	if !ok || firstOut == "" {
+		return false
+	}
+	for _, sig := range recent[1:] {
+		if _, out, ok := strings.Cut(sig, loopOutputSep); !ok || out != firstOut {
+			return false
+		}
+	}
+	return true
 }
