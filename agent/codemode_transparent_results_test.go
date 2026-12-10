@@ -984,7 +984,6 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 			}
 		}
 		for _, absentToken := range []string{
-			"fs.writeFileSync",
 			"using-code-mode",
 		} {
 			if strings.Contains(tc.desc, absentToken) {

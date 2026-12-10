@@ -663,11 +663,16 @@ func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
 // an unusable updatedInput). changed reports that a hook replaced call's
 // arguments, so the prepared call's validation no longer applies.
 func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, changed bool) {
+	early, updated := s.runPreToolHooksWithUpdated(ctx, call, prep)
+	return early, len(updated) > 0
+}
+
+func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, updated map[string]any) {
 	// A runner with none registered skips building the input and dispatching a
 	// hook that cannot run; the zero result is what an unmatched dispatch
 	// returns anyway.
 	if s.hookRunner == nil || !s.hookRunner.Has(plugin.HookPreToolUse) {
-		return nil, false
+		return nil, nil
 	}
 	hi := s.toolHookInput(plugin.HookPreToolUse, *call, prep.RawArgumentsRejected)
 	registered := s.reg.Get(call.Name)
@@ -682,7 +687,7 @@ func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, p
 	for _, m := range preResult.ModelContext {
 		if err := s.deliverHookContext(m); err != nil {
 			res := errorResult(*call, err.Error())
-			return &res, false
+			return &res, nil
 		}
 	}
 	for _, m := range preResult.UserMessages {
@@ -697,7 +702,7 @@ func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, p
 	if !prep.RawArgumentsRejected && preResult.Stopped {
 		stopMsg := s.hookStopText(preResult.StopReason, "Tool call stopped by hook")
 		res := errorResult(*call, stopMsg)
-		return &res, false
+		return &res, nil
 	}
 	if !prep.RawArgumentsRejected && preResult.Denied {
 		denyMsg := "Tool call denied by hook"
@@ -705,16 +710,16 @@ func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, p
 			denyMsg = preResult.DenyMessage
 		}
 		res := errorResult(*call, denyMsg)
-		return &res, false
+		return &res, nil
 	}
 	if !prep.RawArgumentsRejected && len(preResult.UpdatedInput) > 0 {
 		if err := applyUpdatedToolInput(call, *registered, preResult.UpdatedInput); err != nil {
 			res := errorResult(*call, "invalid hook updatedInput: "+err.Error())
-			return &res, false
+			return &res, nil
 		}
-		return nil, true
+		return nil, preResult.UpdatedInput
 	}
-	return nil, false
+	return nil, nil
 }
 
 // runPostToolHooks runs the post-tool hooks for a dispatched call: PostToolUse
@@ -1346,6 +1351,50 @@ func (s *Session) hasTranscriptWriter() bool {
 // trackReadFile records that a file has been read in this session.
 func (s *Session) trackReadFile(path string) { s.recordFileState(path, false, false) }
 
+func (s *Session) wasFileReadIn(env execenv.ExecutionEnvironment, path string) bool {
+	abs := resolvePathIn(env, path)
+	s.readFilesMu.RLock()
+	_, seen := s.readFiles[abs]
+	s.readFilesMu.RUnlock()
+	return seen
+}
+
+const readBeforeWriteWarningMsg = "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n"
+
+// clearSubtreeReadStateIn removes tracked read-before-write rail entries
+// for path itself and any descendant under path + Separator (e.g. after rm -r
+// or renaming a directory).
+func (s *Session) clearSubtreeReadStateIn(env execenv.ExecutionEnvironment, path string) {
+	abs := resolvePathIn(env, path)
+	if abs == "" {
+		return
+	}
+	prefix := abs
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	s.readFilesMu.Lock()
+	defer s.readFilesMu.Unlock()
+	delete(s.readFiles, abs)
+	delete(s.priorReads, abs)
+	delete(s.fileStamps, abs)
+	for k := range s.readFiles {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.readFiles, k)
+		}
+	}
+	for k := range s.priorReads {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.priorReads, k)
+		}
+	}
+	for k := range s.fileStamps {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.fileStamps, k)
+		}
+	}
+}
+
 func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
 	// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
 	// and clearPriorReads takes readFilesMu under s.mu.
@@ -1399,18 +1448,11 @@ func (s *Session) readBeforeWriteWarning(path string) string {
 }
 
 func (s *Session) readBeforeWriteWarningIn(env execenv.ExecutionEnvironment, path string) string {
-	abs := s.resolveFilePath(path)
-	s.readFilesMu.RLock()
-	_, seen := s.readFiles[abs]
-	s.readFilesMu.RUnlock()
-	if seen {
-		return ""
-	}
 	// New file creation is exempt from the warning.
-	if !env.FileExists(path) {
+	if s.wasFileReadIn(env, path) || !env.FileExists(path) {
 		return ""
 	}
-	return "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n"
+	return readBeforeWriteWarningMsg
 }
 
 func (s *Session) resolveFilePath(path string) string { return resolvePathIn(s.currentEnv(), path) }

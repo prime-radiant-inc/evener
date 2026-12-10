@@ -144,8 +144,7 @@
   // pasted Node code. Every fs operation is one synchronous host call routed
   // through the session's confined execution environment (sandbox ceilings
   // and read-before-edit tracking); the worker never touches the filesystem
-  // itself. The surface carries the read-only ops; every mutating method
-  // reads as undefined.
+  // itself.
 
   function __evenerHostCallSync(method, args) {
     const raw = globalThis.__hostCallSync(method, JSON.stringify(args === undefined ? {} : args));
@@ -666,6 +665,65 @@
     return String((res && res.path) || "");
   }
 
+  const FS_WRITE_FLAGS = ["w", "w+", "wx", "wx+", "a", "a+", "ax", "ax+"];
+
+  function __evenerFsEinval(msg) { const e = new TypeError(msg); e.code = "EINVAL"; throw e; }
+
+  function __evenerParseFsMode(m) {
+    if (m === undefined || m === null) return undefined;
+    let val = m;
+    if (typeof val === "string") {
+      if (!/^[0-7]+$/.test(val)) __evenerFsEinval("fs mode '" + m + "' must be an octal integer in 0..0o7777");
+      val = parseInt(val, 8);
+    }
+    if (typeof val !== "number" || !Number.isInteger(val) || val < 0 || val > 0o7777) __evenerFsEinval("fs mode must be an integer in 0..0o7777");
+    return val;
+  }
+
+  function __evenerWriteFilePayload(defaultFlag, filePath, data, options) {
+    const payload = { op: defaultFlag === "a" ? "appendFile" : "writeFile", path: String(filePath) };
+    if (typeof data === "string") {
+      payload.data_base64 = u8ToBase64(__evenerEncodeString(data, __evenerNormalizeFsEncoding(options) || "utf8"));
+    } else if (ArrayBuffer.isView(data)) {
+      payload.data_base64 = u8ToBase64(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    } else {
+      throw new TypeError("fs data must be a string or ArrayBufferView");
+    }
+    if (options && typeof options === "object") {
+      if (options.flag !== undefined && options.flag !== null) {
+        const flag = String(options.flag);
+        if (FS_WRITE_FLAGS.indexOf(flag) < 0) __evenerFsEinval("unsupported fs flag '" + flag + "'");
+        payload.flag = flag;
+      }
+      const mode = __evenerParseFsMode(options.mode);
+      if (mode !== undefined) payload.mode = mode;
+    }
+    return payload;
+  }
+
+  function __evenerMkdirPayload(dirPath, options) {
+    const payload = { op: "mkdir", path: String(dirPath) };
+    if (typeof options === "number" || typeof options === "string") payload.mode = __evenerParseFsMode(options);
+    else if (options && typeof options === "object") {
+      if (options.recursive === true) payload.recursive = true;
+      const mode = __evenerParseFsMode(options.mode);
+      if (mode !== undefined) payload.mode = mode;
+    }
+    return payload;
+  }
+
+  function __evenerRmPayload(targetPath, options) {
+    const o = options && typeof options === "object" ? options : {};
+    return { op: "rm", path: String(targetPath), recursive: o.recursive === true, force: o.force === true };
+  }
+
+  function __evenerFsWriteSync(defaultFlag, filePath, data, options) {
+    __evenerSurfaceFsWriteWarning(__evenerHostCallSync("fs", __evenerWriteFilePayload(defaultFlag, filePath, data, options)));
+  }
+  function __evenerSurfaceFsWriteWarning(res) {
+    if (res && typeof res.warning === "string" && res.warning) globalThis.__cellEmitOutput__("stderr", res.warning);
+  }
+
   const fs = {
     readFileSync(filePath, encoding) {
       const enc = __evenerNormalizeFsEncoding(encoding);
@@ -696,6 +754,16 @@
       const res = __evenerHostCallSync("fs", { op: "realpath", path: String(filePath) });
       return __evenerDecodeRealpath(res);
     },
+    writeFileSync(filePath, data, options) { __evenerFsWriteSync("w", filePath, data, options); },
+    appendFileSync(filePath, data, options) { __evenerFsWriteSync("a", filePath, data, options); },
+    mkdirSync(dirPath, options) {
+      __evenerHostCallSync("fs", __evenerMkdirPayload(dirPath, options));
+    },
+    rmSync(targetPath, options) {
+      __evenerHostCallSync("fs", __evenerRmPayload(targetPath, options));
+    },
+    unlinkSync(targetPath) { __evenerHostCallSync("fs", { op: "unlink", path: String(targetPath) }); },
+    renameSync(oldPath, newPath) { __evenerSurfaceFsWriteWarning(__evenerHostCallSync("fs", { op: "rename", path: String(oldPath), new_path: String(newPath) })); },
   };
   function __evenerStatCall(op, filePath, opts) {
     const noEntryOk = !!(opts && typeof opts === "object" && opts.throwIfNoEntry === false);
@@ -774,6 +842,24 @@
     },
     realpath(filePath) {
       return __evenerQueuedFS(() => ({ op: "realpath", path: String(filePath) }), __evenerDecodeRealpath);
+    },
+    writeFile(filePath, data, options) {
+      return __evenerQueuedFS(() => __evenerWriteFilePayload("w", filePath, data, options), __evenerSurfaceFsWriteWarning);
+    },
+    appendFile(filePath, data, options) {
+      return __evenerQueuedFS(() => __evenerWriteFilePayload("a", filePath, data, options), __evenerSurfaceFsWriteWarning);
+    },
+    mkdir(dirPath, options) {
+      return __evenerQueuedFS(() => __evenerMkdirPayload(dirPath, options), () => undefined);
+    },
+    rm(targetPath, options) {
+      return __evenerQueuedFS(() => __evenerRmPayload(targetPath, options), () => undefined);
+    },
+    unlink(targetPath) {
+      return __evenerQueuedFS(() => ({ op: "unlink", path: String(targetPath) }), () => undefined);
+    },
+    rename(oldPath, newPath) {
+      return __evenerQueuedFS(() => ({ op: "rename", path: String(oldPath), new_path: String(newPath) }), __evenerSurfaceFsWriteWarning);
     },
   };
   fs.promises = fsPromises;

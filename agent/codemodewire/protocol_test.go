@@ -185,12 +185,81 @@ func TestFSClass(t *testing.T) {
 		{"realpath", "read_file", true},
 		{"readdir", "list_dir", true},
 		{"cwd", "", true},
-		{"writeFile", "", false},
+		{"writeFile", "write_file", true},
+		{"appendFile", "write_file", true},
+		{"mkdir", "write_file", true},
+		{"rm", "write_file", true},
+		{"unlink", "write_file", true},
+		{"rename", "write_file", true},
 		{"unknown", "", false},
 	}
 	for _, tc := range cases {
 		if got, ok := codemodewire.FSClass(tc.op); got != tc.wantClass || ok != tc.wantOK {
 			t.Errorf("FSClass(%q) = (%q, %v), want (%q, %v)", tc.op, got, ok, tc.wantClass, tc.wantOK)
+		}
+	}
+}
+
+func TestFSCallPayloadWriteFieldsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	mode := uint32(0o600)
+	args, err := json.Marshal(codemodewire.FSCallPayload{
+		Op:        "writeFile",
+		Path:      "out.txt",
+		NewPath:   "renamed.txt",
+		Data:      "payload",
+		DataB64:   "cGF5bG9hZA==",
+		Encoding:  "utf8",
+		Flag:      "wx",
+		Mode:      &mode,
+		Recursive: true,
+		Force:     true,
+	})
+	if err != nil {
+		t.Fatalf("marshal fs write args: %v", err)
+	}
+	for _, want := range []string{
+		`"op":"writeFile"`, `"path":"out.txt"`, `"new_path":"renamed.txt"`,
+		`"data":"payload"`, `"data_base64":"cGF5bG9hZA=="`, `"encoding":"utf8"`,
+		`"flag":"wx"`, `"mode":384`, `"recursive":true`, `"force":true`,
+	} {
+		if !bytes.Contains(args, []byte(want)) {
+			t.Fatalf("fs write args = %s, want %s present", args, want)
+		}
+	}
+
+	var call codemodewire.FSCallPayload
+	if err := json.Unmarshal(args, &call); err != nil {
+		t.Fatalf("decode fs write args: %v", err)
+	}
+	if call.Op != "writeFile" || call.Path != "out.txt" || call.NewPath != "renamed.txt" ||
+		call.Data != "payload" || call.DataB64 != "cGF5bG9hZA==" || call.Encoding != "utf8" ||
+		call.Flag != "wx" || call.Mode == nil || *call.Mode != 0o600 || !call.Recursive || !call.Force {
+		t.Fatalf("fs write call = %+v, want every write field preserved", call)
+	}
+
+	// Explicit zero mode round-trips as non-nil *uint32(0).
+	zero := uint32(0)
+	zeroArgs, err := json.Marshal(codemodewire.FSCallPayload{Op: "writeFile", Path: "z.txt", Mode: &zero})
+	if err != nil {
+		t.Fatalf("marshal zero mode: %v", err)
+	}
+	if !bytes.Contains(zeroArgs, []byte(`"mode":0`)) {
+		t.Fatalf("zero mode args = %s, want explicit mode:0", zeroArgs)
+	}
+	var zeroCall codemodewire.FSCallPayload
+	if err := json.Unmarshal(zeroArgs, &zeroCall); err != nil || zeroCall.Mode == nil || *zeroCall.Mode != 0 {
+		t.Fatalf("zero mode decoded = %+v (err=%v), want Mode=0", zeroCall, err)
+	}
+
+	readArgs, err := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "a.txt"})
+	if err != nil {
+		t.Fatalf("marshal fs read args: %v", err)
+	}
+	for _, absent := range []string{"new_path", "data", "data_base64", "flag", "mode", "recursive", "force"} {
+		if bytes.Contains(readArgs, []byte(absent)) {
+			t.Fatalf("fs read args = %s, want %q omitted", readArgs, absent)
 		}
 	}
 }

@@ -72,6 +72,10 @@ func (s *sandboxFS) writeFile(tool, abs string, data []byte, perm os.FileMode) e
 	return errSandboxUnsupported()
 }
 
+func (s *sandboxFS) writeOrAppendNodeFile(tool, abs string, data []byte, perm os.FileMode, explicitPerm, appendMode, exclusive bool) error {
+	return errSandboxUnsupported()
+}
+
 func (s *sandboxFS) remove(tool, abs string) error {
 	return errSandboxUnsupported()
 }
@@ -88,14 +92,20 @@ func (s *sandboxFS) rename(tool, oldAbs, newAbs string) error {
 	return errSandboxUnsupported()
 }
 
+func (s *sandboxFS) renameWithCreate(string, string, string, bool) error {
+	return errSandboxUnsupported()
+}
+func (s *sandboxFS) unlinkNode(tool, abs string) error       { return errSandboxUnsupported() }
+func (s *sandboxFS) rmNode(string, string, bool, bool) error { return errSandboxUnsupported() }
+func (s *sandboxFS) mkdirAll(tool, abs string) error         { return errSandboxUnsupported() }
+func (s *sandboxFS) mkdirNode(string, string, os.FileMode, bool, bool) error {
+	return errSandboxUnsupported()
+}
+func plainUnlinkNode(abs string) error { return os.Remove(abs) }
+
 func (s *sandboxFS) link(tool, oldAbs, newAbs string) error {
 	return errSandboxUnsupported()
 }
-
-func (s *sandboxFS) mkdirAll(tool, abs string) error {
-	return errSandboxUnsupported()
-}
-
 func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
 	return DirEntry{}, errSandboxUnsupported()
 }

@@ -3,10 +3,16 @@
 package execenv
 
 import (
+	"errors"
+
 	"golang.org/x/sys/unix"
 
 	"primeradiant.com/evener/agent/sandbox"
 )
+
+func isTraversalRefusal(err error) bool {
+	return errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)
+}
 
 // canonicalRecheckRequired is true on macOS: the default APFS volume is
 // case-insensitive and unicode-normalization-insensitive, so the kernel opens
