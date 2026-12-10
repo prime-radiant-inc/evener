@@ -1,6 +1,8 @@
 package execenv
 
 import (
+	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -177,4 +179,58 @@ func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 			b.ReportMetric(float64(budget.listings), "listings/op")
 		}
 	})
+}
+
+// BenchmarkIgnoreSetMatches measures the exclusion check itself: one
+// ignoreSet built from this repo's own .gitignore files, one pass of matches()
+// over the repo's real paths, files and directories both. The rule fold
+// answers the literal rule shapes with string scans and runs the regex only
+// for rules carrying syntax, so this is the cost the fast paths leave.
+func BenchmarkIgnoreSetMatches(b *testing.B) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		b.Fatalf("abs: %v", err)
+	}
+	fsys := os.DirFS(repoRoot)
+	set, err := loadIgnoreSet(b.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
+	if err != nil {
+		b.Fatalf("loadIgnoreSet: %v", err)
+	}
+	var files, dirs []string
+	err = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // best-effort candidate collection
+		}
+		if p == "." {
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		files = append(files, p)
+		return nil
+	})
+	if err != nil {
+		b.Fatalf("collecting candidates: %v", err)
+	}
+	if len(files) == 0 {
+		b.Fatal("no candidate paths under the repo root")
+	}
+	b.ReportAllocs()
+	hits := 0
+	for b.Loop() {
+		hits = 0
+		for _, p := range files {
+			if set.matches(p, false) {
+				hits++
+			}
+		}
+		for _, p := range dirs {
+			if set.matches(p, true) {
+				hits++
+			}
+		}
+	}
+	b.ReportMetric(float64(hits), "excluded/op")
 }
