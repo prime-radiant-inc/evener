@@ -14,6 +14,7 @@ import type {
   OutlineCacheWrite,
   OverlayItem,
   SnapshotIdentity,
+  ThreadItem,
   ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
@@ -508,6 +509,7 @@ export async function openCachedOutline(
   session.oldest = earliestPosition(model.history?.turns.flatMap((turn) => turn.items) ?? []);
   return {
     fence: captured.fence,
+    cached,
     heldSnapshot: { incarnation: cached.meta.incarnation, length: cached.meta.snapshotLength },
     model,
     session,
@@ -569,6 +571,26 @@ function outlineItemsOfModel(model: ThreadModel): CachedOutlineItem[] {
     }
   }
   return rows;
+}
+
+/** The rows wire items contribute, dropping the ones a durable row cannot hold. */
+function outlineRowsOfWire(items: readonly ThreadItem[]): CachedOutlineItem[] {
+  return items.flatMap((item) => {
+    const row = outlineRowOf(wireItemToModel(item));
+    return row === undefined ? [] : [row];
+  });
+}
+
+/** The rows a delta response names, in the cache's shape. */
+function changedRowsOf(changes: ThreadReadResponse["changes"]): {
+  items: CachedOutlineItem[];
+  turns: CachedTurnScalars[];
+} {
+  const turns = changes?.turns ?? [];
+  return {
+    items: outlineRowsOfWire([...turns.flatMap((turn) => turn.items ?? []), ...(changes?.items ?? [])]),
+    turns: turns.map(wireTurnScalarOf),
+  };
 }
 
 function turnScalarOf(turn: TurnModel): CachedTurnScalars {
@@ -1048,19 +1070,41 @@ async function commitOutlineReadNow(
   if (fence !== undefined) session.fence = fence;
   session.authority = authority;
   session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
-  // A delta response confirms the held snapshot instead of serving a fresh
-  // window, so its missing cursor says nothing about the older rows. Only a
-  // windowed read can decide whether the stored outline reaches the top.
-  if (input.response.deltaOnly !== true) {
+  const deltaOnly = input.response.deltaOnly === true;
+  const changed = deltaOnly ? changedRowsOf(input.response.changes) : undefined;
+  const items = changed?.items ?? outlineItemsOfModel(input.model);
+  const windowOldest = earliestPosition(items.map((row) => row.item));
+  // A full window merges only when the durable row holds this exact cut and
+  // valid older pages below it; a stale or poisoned row, another incarnation,
+  // a hub that replaced the held history, and the post-Clear re-seed replace.
+  const mergesWindow =
+    input.readFreshFence !== true &&
+    input.response.replacedHeldHistory !== true &&
+    disk !== undefined &&
+    !disk.items.some((row) => itemIsIdentityOnly(row.item)) &&
+    disk.meta.bootGeneration === authority.bootGeneration &&
+    disk.meta.epoch === authority.epoch &&
+    disk.meta.incarnation === authority.incarnation &&
+    disk.meta.snapshotLength === authority.snapshotLength &&
+    disk.meta.oldestOutlinePosition !== undefined &&
+    windowOldest !== undefined &&
+    comparePositions(disk.meta.oldestOutlinePosition, windowOldest) < 0;
+  const merge = deltaOnly || mergesWindow;
+  const reachesBack =
+    session.oldest !== undefined && windowOldest !== undefined && comparePositions(session.oldest, windowOldest) < 0;
+  // A read states its own paging, except that a merged row which already pages
+  // deeper keeps its cursor.
+  const keepsCursor =
+    merge && !deltaOnly && session.outlineComplete === false && reachesBack && input.response.olderCursor !== undefined;
+  // A delta confirms the held snapshot instead of serving a window, so its
+  // missing cursor says nothing about older rows; a replace states its own.
+  if (!deltaOnly) {
     session.outlineComplete = input.response.olderCursor === undefined;
-    session.olderCursor = input.response.olderCursor;
+    if (!keepsCursor) session.olderCursor = input.response.olderCursor;
+    if (!merge) session.oldest = windowOldest;
   }
-  const items = outlineItemsOfModel(input.model);
-  if (input.response.deltaOnly !== true || session.oldest === undefined) {
-    session.oldest = earliestPosition(items.map((row) => row.item));
-  }
-
-  if (input.response.deltaOnly === true) {
+  if (session.oldest === undefined) session.oldest = windowOldest;
+  if (deltaOnly) {
     if (
       isEmptyDelta(input.response) &&
       !session.paused &&
@@ -1072,49 +1116,32 @@ async function commitOutlineReadNow(
       if (archived !== undefined) await markOutlineCacheArchived(session.requestedRefs, archived);
       return { session, outcome: "applied" };
     }
-    if (!session.cacheWritten) return { session, outcome: "session-missing" };
-    const write: OutlineCacheWrite = {
-      hubScope: session.hubScope,
-      cacheKey: session.cacheKey,
-      mode: "delta",
-      fence: session.fence,
-      sourceAuthority: authority,
-      baseSnapshotLength: session.cacheSnapshotLength,
-      meta: metaFor(session, authority, session.outlineComplete, session.oldest),
-      items,
-      turns: (input.model.history?.turns ?? []).map(turnScalarOf),
-    };
-    const outcome = await putOutlineSafely(write);
-    if (outcome === "applied") {
-      session.cacheSnapshotLength = authority.snapshotLength;
-      session.storedAuthority = { ...authority };
-      session.paused = false;
-    } else if (outcome !== "source-authority" && outcome !== "ignored") {
-      pauseOutlineSession(session, input.client, outcome);
-    }
-    return { session, outcome };
   }
-  const replace: OutlineCacheWrite = {
+  const write: OutlineCacheWrite = {
     hubScope: session.hubScope,
     cacheKey: session.cacheKey,
-    mode: "replace",
+    mode: merge ? "delta" : "replace",
     fence: session.fence,
     sourceAuthority: authority,
+    ...(merge ? { baseSnapshotLength: session.cacheSnapshotLength } : {}),
     meta: metaFor(session, authority, session.outlineComplete, session.oldest),
     items,
-    turns: (input.model.history?.turns ?? []).map(turnScalarOf),
+    turns: changed?.turns ?? (input.model.history?.turns ?? []).map(turnScalarOf),
   };
   // Without a captured fence there is no durable row this read may replace;
   // the in-memory session still serves the hydrator and the display.
-  const outcome = fence === undefined ? "session-missing" : await putOutlineSafely(replace);
+  const outcome =
+    fence === undefined || (merge && !session.cacheWritten) ? "session-missing" : await putOutlineSafely(write);
   if (outcome === "applied") {
     session.cacheWritten = true;
     session.cacheSnapshotLength = authority.snapshotLength;
     session.storedAuthority = { ...authority };
-    session.incarnation = authority.incarnation;
-    session.prefetchedOlder.clear();
+    if (!merge) {
+      session.incarnation = authority.incarnation;
+      session.prefetchedOlder.clear();
+    }
     session.paused = false;
-  } else if (fence !== undefined && outcome !== "source-authority" && outcome !== "ignored") {
+  } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);
   }
   return { session, outcome };
@@ -1261,11 +1288,9 @@ async function writeOlderOutlinePage(
     return "prepend-position";
   }
   const turns = page.data;
-  const items: ItemModel[] = [];
-  for (const turn of turns) {
-    for (const item of turn.items ?? []) items.push(wireItemToModel(item));
-  }
-  if (items.length === 0) {
+  const wireItems = turns.flatMap((turn) => turn.items ?? []);
+  const items = outlineRowsOfWire(wireItems);
+  if (wireItems.length === 0) {
     session.outlineComplete = true;
     session.olderCursor = undefined;
     if (session.header?.olderCursor !== undefined) {
@@ -1276,7 +1301,7 @@ async function writeOlderOutlinePage(
     }
     return "applied";
   }
-  const nextOldest = earliestPosition(items) ?? session.oldest;
+  const nextOldest = earliestPosition(items.map((row) => row.item)) ?? session.oldest;
   const nextHeader =
     session.header === undefined
       ? undefined
@@ -1292,10 +1317,7 @@ async function writeOlderOutlinePage(
     expectedOldestPosition: session.oldest,
     pageSnapshotLength: page.snapshot?.length ?? 0,
     meta: metaFor(session, authority, page.nextCursor === undefined, nextOldest, nextHeader),
-    items: items.flatMap((item) => {
-      const row = outlineRowOf(item);
-      return row === undefined ? [] : [row];
-    }),
+    items,
     turns: turns.map(wireTurnScalarOf),
   };
   const outcome = await putOutlineSafely(write);
