@@ -1183,11 +1183,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// every other open or parse error fails the resume closed.
 	var resumeTranscript *transcript.Writer
 	var transcriptEntries []transcript.Entry
+	var resumeStored []schema.TurnStored
 	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, openErr = transcript.OpenWriterForSession(tpath, meta.ID)
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForSessionWithRanges(tpath, meta.ID)
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -1239,6 +1240,22 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	var superseded map[string]bool
 	if len(transcriptEntries) > 0 {
 		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		// The scan's ranges are indexed by entry position in the full
+		// transcript. Attach them to the retained suffix so the existing
+		// conversion copies each range onto the turn it builds; a compacted
+		// prefix's ranges stay out of resident history instead of pinning the
+		// scan's whole range table for the session.
+		start := retainedFrom(transcriptEntries)
+		retainedRanges := make([]schema.TurnStored, len(transcriptEntries)-start)
+		if len(resumeStored) == len(transcriptEntries) {
+			copy(retainedRanges, resumeStored[start:])
+			for i := range retainedRanges {
+				if retainedRanges[i].Length == 0 {
+					continue
+				}
+				transcriptEntries[start+i].Turn.Stored = &retainedRanges[i]
+			}
+		}
 		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
 	}
 	if resumeHistory == nil {
