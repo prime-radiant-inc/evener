@@ -4,7 +4,7 @@ Evener should read like a colleague’s well-kept work notes. You can find your 
 
 This is the design standard for the hub in a browser, the SwiftUI iPhone app and the React Native Android development client. The platform guides own their controls and navigation. This guide settles questions of visual hierarchy, type, spacing and emphasis. It describes the target; a screenshot, a token name or a gallery shows what a particular build does.
 
-Download the [HTML specimen](visual-voice-specimen.html) from GitHub, or open it from a checkout in your browser. It works offline. Compare two treatments of the same passage, then inspect a healthy run and a failed run. Both use fictional session content.
+Download the [HTML specimen](visual-voice-specimen.html) from GitHub, or open it from a checkout in your browser. It works offline. Read a short conversation, open its action break, then compare a healthy run with a failed one. The session content is fictional.
 
 ## Type: one voice for the conversation
 
@@ -36,17 +36,19 @@ Use one leading text edge per column. A status mark or chevron may sit in a narr
 | 24 | A change of speaker or a new section in a pane. |
 | 32 | Major regions on a roomy canvas. |
 
-Use CSS px on web, pt on iOS and dp on Android as starting units. Safe areas, text growth and reach can require more room. Compact mode may close a **gap** one step; keep type, line height and touch targets readable. Group first with proximity, then alignment. Add a hairline where neighboring rows would otherwise be hard to track, or a surface where someone edits or inspects something. **One boundary per object.** Never draw rules on either side of an action count or stack panel, card and code-box borders around one result.
+Use CSS px on web, pt on iOS and dp on Android as starting units. Safe areas, text growth and reach can require more room. Compact mode may close a **gap** one step; keep type, line height and touch targets readable. Group first with proximity, then alignment. A fine rule can mark a break in the story. A surface can hold something the reader edits or inspects. **One boundary per object.** Avoid stacking panel, card and code-box borders around one result.
 
 ## A transcript under load
 
-1. **Conversation is the reading line.** Keep who said what apparent, then give the actual words the strongest continuous ink. Put the age with the speaker or receipt; it should never strand the eye across a wide pane. Message actions share one quiet group.
-2. **Routine work is a supporting line.** A leading disclosure such as “20 checks passed” sits below the sentence it supports. One call can simply name its intent. In richer detail modes render every requested step, upright, with the same margin. Expanding a step reveals the actual command, diff or output directly underneath. Expanding and opening a file are separate actions. Never replace evidence with a confident paraphrase.
+1. **Let a run of replies read like paragraphs.** Your prompt has a quiet “You” or the native sent-message treatment. The agent replies in plain paragraphs on one left edge. Consecutive updates from the same agent need no new byline, avatar or box. Name a different agent when they take over, or when a search result drops the reader into an ambiguous passage. Keep the author available to assistive technology for every message. A timestamp does not identify a speaker.
+2. **Let the work between updates be a pause.** Center an upright “4 actions” in a fine, low-contrast rule across the text column. Make the whole break operable, give the count a subtle dotted underline at rest and a visible keyboard focus ring. A reader can pass straight over it or open it in place. Leave the triangle out. One call beside a sentence can simply name its intent. In richer detail modes, show every requested step on the leading edge; keep commands, diffs and output intact. Expanding evidence and opening a destination are separate actions.
 3. **A consequence earns emphasis.** Leave a failed step’s scope and impact visible at the summary level. Show one failure mark and a plain sentence; name who can act and what they can do when known. Keep long diagnostics in the disclosure. Cluster repeats by common cause only when the record supports it. Different failures with different consequences stay distinguishable. A tool failure the agent recovered from is history, not a standing request for help.
+
+**Time marks a pause.** Put a small upright time in the reading column after a long gap or at a day change. Skip the column of italic ages beside consecutive messages. Exact times belong to individual messages: let a reader reveal them in place or open message details by touch, keyboard or screen reader. Hover alone is insufficient.
 
 | Same session, different outcome | What is visible before opening details |
 | --- | --- |
-| Healthy | **Agent:** “The revised preview is live.” Below: “20 checks passed” and “Published preview”, both inspectable. No success banner. |
+| Healthy | “The revised preview is live.” Below: “20 checks passed” and “Published preview”, both inspectable. No success banner. |
 | Failed publish after the same checks | **Publish failed.** “The previous preview is still live. Sign in to the preview service before publishing again.” Below: “20 checks passed” and “Show publish output”. The expanded output contains the literal `401 Unauthorized`. |
 
 The second example assumes the previous preview was verified. If its state is unknown, say so. If automatic recovery is underway, say what is retrying instead of asking the person to retry it too. Preserve the chosen detail level, the evidence and the user’s place. Volume changes how much is shown, never the typographic language.
@@ -63,12 +65,14 @@ On a wide workspace the open session gets the Place title. The session list and 
 
 Cool neutral ground, clear ink, restrained indigo. Use indigo for links, selection, focus and the primary action. A native sent-message bubble may also use indigo to distinguish your words; keep its position and speaker identification when color is unavailable. Amber means a person is needed; green means verified activity; red marks failure or a destructive act. Completion usually needs words alone. A status word or distinct glyph must survive grayscale. Keep the text of an error in ordinary reading ink; spend the red on its mark. A pill belongs to a control or an independently meaningful state, not every noun. Motion reports a real change; respect reduced motion.
 
+**One destination, one ink.** Give inline links a solid underline and the same link color within each theme. That includes visited links, files, jobs and external URLs. In “Waiting for the publish job”, the surrounding words may be quiet; the linked words “publish job” keep their link ink. An icon inside that link inherits its color. Omit it if it adds no information. An unlinked icon takes the ink of its label unless it signals a real status.
+
 Use the same glyph for the same action across clients; use a platform-native drawing of that glyph. Put glass or elevation on controls that float over work. Words and evidence need a steady ground even when content scrolls behind the controls.
 
-Keep ordinary text, including metadata, at **4.5:1** contrast or better against its actual surface in both themes. Meaningful icons, focus indicators and control boundaries need at least **3:1** against adjacent colors. Respect Increased Contrast, reduced transparency, browser zoom, Dynamic Type, Android font scale and independent code-size settings. Use visible keyboard focus, named controls and a disclosed/collapsed state a screen reader can announce. Let phone rows grow before they truncate; give separate actions separate targets: **44 pt on iOS, 48 dp on Android, 44 CSS px on touch web**. Wide code can scroll inside its own block; the whole page must not pan sideways.
+Keep ordinary text, including metadata, at **4.5:1** contrast or better against its actual surface in both themes. Meaningful icons, focus indicators and control boundaries need at least **3:1** against adjacent colors. Respect Increased Contrast, reduced transparency, browser zoom, Dynamic Type, Android font scale and independent code-size settings. Use visible keyboard focus, named controls and a disclosed/collapsed state a screen reader can announce. Let phone rows grow before they truncate. Give stand-alone actions separate targets: **44 pt on iOS, 48 dp on Android, 44 CSS px on touch web**. A link within a sentence follows the text as it wraps. Wide code can scroll inside its own block; the whole page must not pan sideways.
 
 ## The review proof
 
-Review the same session on a wide screen and a narrow phone, in light and dark, at default and enlarged text. Start with twenty completed actions, one failure and a long filename, then open the evidence. Can you read the conversation straight through? Find the one failed operation and what still works without opening anything? Reach and leave its evidence with a keyboard or screen reader without losing your place? If the fix for a crowded row is another font, tint or badge, remove a competing signal first.
+Review the same session on a wide screen and a narrow phone, in light and dark, at default and enlarged text. Read three consecutive updates. Can you tell who spoke without three bylines? Can you find an exact time, open the action break, and recognize the link inside a muted sentence? Now put one failure after twenty completed actions. Find what failed and what still works before opening the evidence. Reach and leave that evidence with a keyboard or screen reader without losing your place.
 
 For platform mechanics see the [web style guide](../web-ui/design-system.md), [iPhone design gallery](../../ios/README.md#look-at-the-design) and [React Native design guide](../../mobile-native/DESIGN.md).

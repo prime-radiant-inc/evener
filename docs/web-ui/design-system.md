@@ -339,12 +339,18 @@ renderer rather than becoming a second prose summary.
 upright sans. Use tabular sans digits for a count: Work when it opens the group, Note
 when it accompanies another label. An expanded command, diff or output uses Work-sized mono.
 
-**Group routine work by spacing and alignment.** Put the disclosure on the leading text
-edge below the sentence it supports. A single call can name its intent. Leave space around
-the count without flanking rules or per-call cards. A prose or notification row breaks the run.
+**In reading mode, let the count mark a pause.** Between updates by the same agent, use
+one fine ruled break with an upright, centered count. The whole break opens the work;
+the dotted underline and focus ring give it an affordance without a leading caret. Keep
+successive paragraphs free of repeated agent headers. In detailed views, align individual
+intents at the leading text edge. A prose or notification row breaks the run.
 A collapsed Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
 each disclosure and separate Open control owns at least 44px in the layout, including Open
 on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
+
+Inline destinations keep one underlined link treatment, including in quiet notices.
+Use the same link ink for visited and unvisited destinations within the theme. Draw a
+reference icon inside its link in `currentColor`; dim only the surrounding sentence.
 
 Keep each kind icon at the head of its row. Even while collapsed, a failed call names
 the operation and its known consequence. A quiet `--surface-1` band and failure glyph
@@ -485,7 +491,8 @@ each pane. Align a wrapped disclosure with its first word and its evidence below
 let related rows share a leading edge instead of giving each fact a chip or each row a card.
 
 **Geometry is not decoration.** Preserve the shared reading/wide measure, alignment,
-font-size preferences, timestamp rail, safe-area/keyboard rules and 899px mobile boundary.
+font-size preferences, safe-area/keyboard rules and 899px mobile boundary. In reading
+mode, mark a pause within the text column; let readers reveal exact message times.
 Corners come from the radius ladder (§2) and nest concentrically: an inner corner is the
 outer corner less the inset between them, so a control inside a card never crowds the
 card's arc.
@@ -1636,11 +1643,10 @@ The Board toggle moves from the board header to the conversation header when
 collapsed and keeps keyboard focus. The active conversation stays mounted
 when crossing the tablet floor.
 
-Below 700px both speaker rows become a grid rather than a flex row: the avatar
-and the speaker header share the first row and the prose spans the full pane
-underneath them, instead of being indented into the avatar's column for its
-whole height. Measured before this, agent prose got 260px of a 375px screen,
-28 characters a line.
+Below 700px a speaker row with a header uses a grid: the avatar and name share
+its first row and the prose spans the full pane underneath. Consecutive updates
+in reading mode need only the prose. Give them the same measure; reserving an
+empty avatar column would take width from every line on the phone.
 
 **The phone drawer has one heading.** On non-gutter phones, the Sheet's `Sessions` heading
 labels the dialog and leads with `EvenerMark` (`headerLeading`), pairing `Hide Sessions`

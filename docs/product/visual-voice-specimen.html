@@ -25,9 +25,10 @@
     h1, h2, h3, p, dl, dd, pre { margin: 0; }
     h1, .place { font: var(--place); }
     h2, h3, .work, summary { font: var(--work); }
-    h2, h3, .name, strong { font-weight: 600; }
+    h2, h3, strong { font-weight: 600; }
     .note, dt { color: var(--quiet); font: var(--note); font-variant-numeric: tabular-nums; }
-    a, summary:is(:hover, :focus-visible) { color: var(--link); text-underline-offset: .18em; }
+    a:any-link { color: var(--link); text-decoration: underline solid; text-underline-offset: .15em; }
+    a svg { width: .9em; height: .9em; margin-inline-end: .25em; vertical-align: -.08em; stroke: currentColor; fill: none; }
     :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
     .mast { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; border-block-end: 1px solid var(--edge); padding-block-end: .75rem; }
     .mast strong { font-size: 1rem; }
@@ -42,21 +43,30 @@
     .case + .case { border-inline-start: 1px solid var(--edge); padding-inline-start: 1.5rem; }
     .case:first-child { padding-inline-end: 1.5rem; }
     .case h3 { color: var(--quiet); margin-block-end: 1rem; }
-    .turn { padding-inline-start: 1.5rem; }
-    .turn + .turn { margin-block-start: 1.5rem; }
-    .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; margin-block-end: .25rem; }
-    .name { font: var(--work); font-weight: 600; }
+    .passage { max-inline-size: 65ch; }
+    .prompt { padding-inline-start: .75rem; border-inline-start: 2px solid var(--edge); margin-block-end: 1.5rem; }
+    .sender { display: block; margin-block-end: .25rem; }
+    .aside { color: var(--quiet); margin-block-start: .5rem; }
+    .pause { margin-block: 1.5rem .25rem; }
+    .stamp { display: none; margin-block-start: .25rem; }
+    .passage:has(input:checked) .stamp { display: block; }
+    .passage:has(input:checked) .short-time { display: none; }
+    .times { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 44px; margin-block-start: .75rem; cursor: pointer; }
+    .times input { margin: 0; accent-color: var(--link); }
     .evidence { margin-block-start: 1rem; }
-    summary { display: list-item; list-style-position: outside; min-block-size: 44px; padding-block: .75rem; cursor: pointer; color: var(--quiet); }
-    summary::marker { color: var(--quiet); }
+    summary { display: flex; align-items: center; list-style: none; min-block-size: 44px; padding-block: .5rem; cursor: pointer; color: var(--quiet); text-decoration: underline dotted; text-underline-offset: .22em; }
+    summary::marker { content: ""; }
+    summary::-webkit-details-marker { display: none; }
+    summary:is(:hover, :focus-visible) { text-decoration-style: solid; }
+    .action-break > summary { gap: .75rem; }
+    .action-break > summary::before, .action-break > summary::after { content: ""; flex: 1; border-block-start: 1px solid var(--edge); }
+    .when-open, details[open] > summary .when-closed { display: none; }
+    details[open] > summary .when-open { display: inline; }
+    .steps { margin: 0 0 .75rem; padding-inline-start: 1.5rem; font: var(--work); }
     pre { font: .9375rem/1.25rem var(--mono); padding: .75rem; background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .consequence { position: relative; }
-    .consequence svg { position: absolute; inset-inline-start: -1.5rem; inset-block-start: .25rem; width: 1rem; height: 1rem; color: var(--failure); }
+    .consequence { display: grid; grid-template-columns: 1rem 1fr; gap: .5rem; }
+    .consequence svg { margin-block-start: .25rem; width: 1rem; height: 1rem; color: var(--failure); }
     .consequence p + p { margin-block-start: .25rem; }
-    .old { font-family: var(--serif); }
-    .old-count { display: flex; align-items: center; gap: .75rem; margin-block: .75rem; color: var(--quiet); font: italic 1rem/1.5 var(--sans); }
-    .old-count::before, .old-count::after { content: ""; flex: 1; border-block-start: 1px solid var(--edge); }
-    .old-age { text-align: end; color: var(--quiet); font: italic .8125rem/1.125rem var(--sans); }
     .key { max-inline-size: 44rem; }
     .key > div { display: grid; grid-template-columns: minmax(8rem, 1fr) 3fr; gap: .5rem 1rem; align-items: baseline; border-block-start: 1px solid var(--edge); padding-block: .75rem; }
     @media (max-width: 48rem) {
@@ -76,8 +86,28 @@
   <header>
     <h1>Evener’s visual voice</h1>
     <p>Follow the conversation first. When something breaks, see exactly where it broke and what still works.</p>
-    <nav aria-label="Specimen sections"><a href="#sessions">Session states</a><a href="#rhythm">Reading rhythm</a><a href="#type">Type key</a></nav>
+    <nav aria-label="Specimen sections"><a href="#rhythm">Reading rhythm</a><a href="#sessions">Session states</a><a href="#type">Type key</a></nav>
   </header>
+
+  <section id="rhythm" aria-labelledby="rhythm-title">
+    <h2 id="rhythm-title">Reading a session</h2>
+    <p class="intro">Three updates from one agent. The work between them opens in place.</p>
+    <div class="passage">
+      <div class="prompt"><span class="note sender">You</span><p>Which preview can I share with the team?</p>
+        <time class="note stamp" datetime="2026-06-12T10:12:08Z">10:12:08 UTC</time></div>
+      <article aria-label="Agent update"><p>Both builds passed the same twenty checks. I’ll compare the publish results in the <a href="#sessions">preview report</a> to see which one went live.</p>
+        <time class="note stamp" datetime="2026-06-12T10:13:26Z">10:13:26 UTC</time></article>
+      <details class="action-break"><summary><span><span class="when-open">Hide </span>4 actions</span></summary>
+        <ol class="steps"><li>Read the check results.</li><li>Compare the two builds.</li><li>Inspect the failed publish.</li><li>Verify the live preview.</li></ol>
+      </details>
+      <article aria-label="Agent update"><p>Share the previous preview. The new build stopped at sign-in, so it never replaced the version that’s live.</p>
+        <p class="aside">Recorded in the <a href="#publish-output"><svg viewBox="0 0 16 16" aria-hidden="true" stroke-width="1.5" stroke-linejoin="round"><path d="M2 2.5h12v3H2zM2 7h9v3H2zM2 11.5h6v2H2z"/></svg>publish job</a>.</p>
+        <time class="note stamp" datetime="2026-06-12T10:14:03Z">10:14:03 UTC</time></article>
+      <article aria-label="Agent update"><p class="note pause"><time datetime="2026-06-12T10:48:17Z"><span class="short-time">10:48</span><span class="stamp">10:48:17 UTC</span></time></p>
+        <p>I checked again after sign-in. The new build is live at the same address. The link you sent still works.</p></article>
+      <label class="note times"><input type="checkbox"> Show message times</label>
+    </div>
+  </section>
 
   <section id="sessions" aria-labelledby="sessions-title">
     <h2 id="sessions-title">One request, two outcomes</h2>
@@ -85,44 +115,27 @@
     <div class="pair">
       <article class="case" aria-labelledby="healthy-title">
         <h3 id="healthy-title">Healthy run</h3>
-        <div class="turn"><div class="by"><span class="name">You</span><span class="note">10:12</span></div><p>Update the preview after the checks pass.</p></div>
-        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">10:14</span></div><p>The revised preview is live.</p>
+        <div class="prompt"><span class="note sender">You</span><p>Update the preview after the checks pass.</p></div>
+        <article aria-label="Agent reply"><p>The revised preview is live.</p>
           <div class="evidence">
             <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
             <details><summary>Published preview</summary><pre>201 Created
 current: preview-42</pre></details>
           </div>
-        </div>
+        </article>
       </article>
       <article class="case" aria-labelledby="failed-title">
         <h3 id="failed-title">Failed run</h3>
-        <div class="turn"><div class="by"><span class="name">You</span><span class="note">10:12</span></div><p>Update the preview after the checks pass.</p></div>
-        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">10:14</span></div>
+        <div class="prompt"><span class="note sender">You</span><p>Update the preview after the checks pass.</p></div>
+        <article aria-label="Agent reply">
           <div class="consequence"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 1 6 0 4 4v6l-4 4H5l-4-4V5zM5.5 5.5l5 5m0-5-5 5"/></svg><div><p><strong>Publish failed.</strong> The previous preview is still live.</p><p>Sign in to the preview service before publishing again.</p></div></div>
           <div class="evidence">
             <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
-            <details><summary>Show publish output</summary><pre>401 Unauthorized
+            <details><summary><span><span class="when-closed">Show</span><span class="when-open">Hide</span> publish output</span></summary><pre id="publish-output">401 Unauthorized
 GET /previews/current: 200 OK
 current: preview-41</pre></details>
           </div>
-        </div>
-      </article>
-    </div>
-  </section>
-
-  <section id="rhythm" aria-labelledby="rhythm-title">
-    <h2 id="rhythm-title">Keep the reading line intact</h2>
-    <p class="intro">Same words, count and time. Look at where your eye goes between sentences.</p>
-    <div class="pair">
-      <article class="case" aria-labelledby="before-title"><h3 id="before-title">Before: the count cuts the page in two</h3>
-        <div class="old"><div class="by"><span class="name">Agent</span></div><p>I found the preview settings.</p><p class="old-count">4 actions</p><p>I’ll check the output directory next.</p><p class="old-age">2m ago</p></div>
-      </article>
-      <article class="case" aria-labelledby="after-title"><h3 id="after-title">After: the count belongs to the passage</h3>
-        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">2m ago</span></div><p>I found the preview settings.</p>
-        <details><summary>4 actions</summary><pre>read preview.json
-read build/settings.json
-read build/paths.json
-read package.json</pre></details><p>I’ll check the output directory next.</p></div>
+        </article>
       </article>
     </div>
   </section>
