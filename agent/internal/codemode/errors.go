@@ -31,7 +31,7 @@ var (
 	ambientNodeGlobalRegex = regexp.MustCompile(`ReferenceError:[^\n]*\b(fs|require|process|fetch|Buffer|__dirname|__filename)\b`)
 	importSyntaxErrorRegex = regexp.MustCompile(`(?:SyntaxError:[^\n]*\b(?:import|export)\b|cannot use import statement|module import)`)
 	rawShellArgRegex       = regexp.MustCompile(`^(?:--[A-Za-z0-9]|-[A-Za-z0-9]|\.\.?/|[A-Za-z0-9/~_'"])`)
-	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_./-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?\s+<<(-)?[ \t]*(?:\\([A-Za-z_][A-Za-z0-9_]*)|'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s|$|[;|&>])`)
+	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_./-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?[ \t]*<<(-)?[ \t]*(?:\\([A-Za-z_][A-Za-z0-9_]*)|'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s|$|[;|&>])`)
 )
 
 // FormatCellError enriches a failed cell's error message with an original-code

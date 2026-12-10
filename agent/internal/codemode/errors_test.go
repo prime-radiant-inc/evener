@@ -107,6 +107,8 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"python_spaced_double_quoted_heredoc", "python3 - << \"END\"\nimport sys\nEND"},
 			{"cat_tab_spaced_heredoc", "cat <<- 'PY'\n\timport os\n\tPY"},
 			{"tee_spaced_double_quoted_heredoc", "tee out.py << \"END\"\nimport sys\nEND"},
+			{"cat_nospace_single_quoted_heredoc", "cat<<'PY'\nimport sys\nPY"},
+			{"cat_nospace_bare_heredoc", "cat<<EOF\nhello\nEOF"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -137,6 +139,8 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"single_quoted_heredoc_runtime", "cat <<'EOF'\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
 			{"double_quoted_heredoc_runtime", "cat <<\"EOF\"\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
 			{"tab_stripped_heredoc_runtime", "cat <<-EOF\n\thello\n\tEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"cat_nospace_single_quoted_heredoc_runtime", "cat<<'PY'\nimport sys\nPY", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"cat_nospace_bare_heredoc_runtime", "cat<<EOF\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +187,9 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"js_flags_shift_spaced_no_closing_delim", "flags << MASK\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"runtime_ref_assign_shift_with_delim_line", "x = missingVar << PY\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
 			{"runtime_ref_const_shift_with_delim_line", "const PY = 1;\nconst x = missingVar << PY;\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"runtime_ref_nospace_assign_shift_with_delim_line", "x=missingVar<<PY\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"js_nospace_assign_shift_with_delim_line", "x=1<<PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_nospace_const_shift_with_delim_line", "const x=1<<PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"runtime_ref_shell_prefix_without_heredoc", "python - 1", codemodewire.ErrCodeRuntime, "ReferenceError: 'python' is not defined"},
 			{"runtime_typeerror_not_undefined_name", "cat <<EOF\nhello\nEOF", codemodewire.ErrCodeRuntime, "TypeError: not a function"},
 		}

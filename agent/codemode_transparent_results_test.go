@@ -747,22 +747,37 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 	t.Run("truncated oversized output keeps only its artifact handle", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
+		missingRef := "artifact:0123456789abcdef0123456789abcdef"
 		res := transparentResultsExecResult("shell", "c-big", strings.Repeat("x", 300_000), false)
 		res.Truncated = true
-		sess.noteOuterToolResult(transparentResultsCall("c-big", "shell", `{}`), nil, res, "artifact:0123456789abcdef0123456789abcdef")
+		sess.noteOuterToolResult(transparentResultsCall("c-big", "shell", `{}`), nil, res, missingRef)
 
-		last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
 		if err != nil {
-			t.Fatalf("last:shell: %v", err)
+			t.Fatalf("list: %v", err)
 		}
-		if last["handle"] != "artifact:0123456789abcdef0123456789abcdef" {
-			t.Fatalf("last:shell = %#v, want the artifact handle for the oversized output", last)
+		entries, _ := list["entries"].([]map[string]any)
+		if len(entries) != 1 || entries[0]["handle"] != missingRef {
+			t.Fatalf("list entries = %#v, want the artifact handle %q for the oversized output", entries, missingRef)
 		}
-		if _, hasData := last["data"]; hasData {
-			t.Fatalf("oversized entry must not carry inline data: %#v", last)
+		if entry, ok := sess.lastOuterToolResult("shell"); !ok || entry.Output != "" || entry.Ref != missingRef {
+			t.Fatalf("ring entry = %+v (ok=%v), want empty inline Output and Ref=%q", entry, ok, missingRef)
 		}
 
-		ref, _ := sess.artifactStore.Put([]byte(strings.Repeat("x", 300_000)))
+		_, readErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"})
+		_, lastErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		var readHostErr, lastHostErr *codemode.ArtifactHostError
+		if !errors.As(readErr, &readHostErr) || readHostErr.Code != codeErrToolError {
+			t.Fatalf("read(last:shell) on missing handle err = %v, want ArtifactHostError(code=%q)", readErr, codeErrToolError)
+		}
+		if !errors.As(lastErr, &lastHostErr) || lastHostErr.Code != readHostErr.Code || lastHostErr.Message != readHostErr.Message {
+			t.Fatalf("last(shell) on missing handle err = %v, want same error as read (%v)", lastErr, readErr)
+		}
+
+		ref, err := sess.artifactStore.Put([]byte(strings.Repeat("x", 300_000)))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
 		res2 := transparentResultsExecResult("shell", "c-big2", strings.Repeat("y", 300_000), false)
 		res2.Truncated = true
 		sess.noteOuterToolResult(transparentResultsCall("c-big2", "shell", `{}`), nil, res2, ref)
@@ -772,6 +787,13 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 		}
 		if stat["bytes"] != int64(300_000) {
 			t.Fatalf("stat over handle = %#v, want 300000 bytes", stat["bytes"])
+		}
+		last2, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		if err != nil {
+			t.Fatalf("last(shell) over stored handle: %v", err)
+		}
+		if last2["handle"] != ref || last2["bytes"] != 300_000 || last2["truncated"] != true {
+			t.Fatalf("last(shell) over stored handle = %#v, want handle=%q bytes=300000 truncated=true", last2, ref)
 		}
 	})
 
@@ -1719,6 +1741,98 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		}
 		if got, _ := last["data"].(string); !strings.HasPrefix(got, payload2[retained2:retained2+32]) {
 			t.Fatalf("last(shell -> job2) data prefix = %q, want %q", got[:min(len(got), 32)], payload2[retained2:retained2+32])
+		}
+	})
+
+	t.Run("PreToolUse updatedInput redirecting inline result to missing backing handle errors like read instead of leaking inline data", func(t *testing.T) {
+		t.Parallel()
+		missingJobID := identifier.MustNewJobID(identifier.MustNewSessionID())
+		for _, tc := range []struct {
+			name      string
+			targetRef string
+		}{
+			{name: "missing_artifact", targetRef: "artifact:0123456789abcdef0123456789abcdef"},
+			{name: "missing_job", targetRef: "job:" + missingJobID},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				preCmd := fmt.Sprintf(`python3 -c 'import json; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":%q}}}))'`, tc.targetRef)
+				cfgJSON, err := json.Marshal(map[string]any{
+					"hooks": map[string]any{
+						"PreToolUse": []any{
+							map[string]any{
+								"matcher": "read_transcript",
+								"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+							},
+						},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hookSess, _ := intg_hookSession(t, string(cfgJSON))
+				if err := hookSess.reg.Register(tool.RegisteredTool{
+					Definition: defRunCode(),
+					Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+				}); err != nil {
+					t.Fatalf("register run_code: %v", err)
+				}
+				hookSess.noteOuterToolResult(transparentResultsCall("c-inline-secret", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-inline-secret", "original-inline-secret", false), "")
+				hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-redir-miss", "cell-redir-miss", nil)
+
+				_, readErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"})
+				lastVal, lastErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+				var readHostErr, lastHostErr *codemode.ArtifactHostError
+				if !errors.As(readErr, &readHostErr) || readHostErr.Code != codeErrToolError {
+					t.Fatalf("read(last:shell -> %s) err = %v, want ArtifactHostError(code=%q)", tc.targetRef, readErr, codeErrToolError)
+				}
+				if !errors.As(lastErr, &lastHostErr) || lastHostErr.Code != readHostErr.Code || lastHostErr.Message != readHostErr.Message {
+					t.Fatalf("last(shell -> %s) val=%#v err=%v, want same error as read (%v)", tc.targetRef, lastVal, lastErr, readErr)
+				}
+			})
+		}
+	})
+
+	t.Run("PreToolUse updatedInput redirecting inline binary result to UTF-8 artifact updates encoding", func(t *testing.T) {
+		t.Parallel()
+		targetFile := filepath.Join(t.TempDir(), "target-ref.txt")
+		preCmd := fmt.Sprintf(`python3 -c 'import json; ref=open(%q).read().strip(); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":ref}}}))'`, targetFile)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		if err := hookSess.reg.Register(tool.RegisteredTool{
+			Definition: defRunCode(),
+			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+		}); err != nil {
+			t.Fatalf("register run_code: %v", err)
+		}
+		utf8Ref, err := hookSess.artifactStore.Put([]byte("redirected-utf8-body\n"))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+		if err := os.WriteFile(targetFile, []byte(utf8Ref), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hookSess.noteOuterToolResult(transparentResultsCall("c-bin-redir", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-bin-redir", string([]byte{0xff, 0xfe, 0x00, 0x01}), false), "")
+		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-bin-redir", "cell-bin-redir", nil)
+
+		last, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		if err != nil {
+			t.Fatalf("last(shell -> utf8 artifact): %v", err)
+		}
+		if last["handle"] != utf8Ref || last["data"] != "redirected-utf8-body\n" || last["encoding"] == "base64" || last["bytes"] != len("redirected-utf8-body\n") || last["truncated"] != false {
+			t.Fatalf("last(shell -> utf8 artifact) = %#v, want handle=%q UTF-8 data and non-base64 encoding", last, utf8Ref)
 		}
 	})
 }

@@ -762,6 +762,156 @@ func formatArtifactSearchResult(env retainedSearchEnvelope, baseLine int) map[st
 	return res
 }
 
+func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *outerToolResult, effectiveRef string) (artifactsSource, int64, error) {
+	if effectiveRef == "" && preResolved != nil {
+		return closeWrapReaderAt{strings.NewReader(preResolved.Output)}, int64(len(preResolved.Output)), nil
+	}
+	return s.openArtifactsReader(deps, effectiveRef)
+}
+
+func (s *Session) readResolvedArtifactPage(
+	ctx context.Context,
+	deps *toolDeps,
+	preResolved *outerToolResult,
+	effectiveRef string,
+	req codemode.BridgeArtifactRequest,
+	maxBytes int,
+) (retainedPage, int64, error) {
+	if isCanonicalJobRef(effectiveRef) {
+		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		offset, err := resolveJobLifetimeOffset(jobID, meta, req)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		snapshot, err := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
+		if err != nil {
+			return retainedPage{}, 0, artifactReadHostError(err)
+		}
+		page, err := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, maxBytes)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		return page, snapshot.TotalBytes, nil
+	}
+	reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
+	if err != nil {
+		return retainedPage{}, 0, err
+	}
+	defer func() { _ = reader.Close() }()
+	offset := req.OffsetBytes
+	if offset < 0 || offset > total {
+		return retainedPage{}, 0, &codemode.ArtifactHostError{
+			Code:    codeErrValidation,
+			Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
+		}
+	}
+	page, err := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, maxBytes)
+	if err != nil {
+		return retainedPage{}, 0, err
+	}
+	return page, total, nil
+}
+
+func (s *Session) searchResolvedArtifact(
+	ctx context.Context,
+	deps *toolDeps,
+	preResolved *outerToolResult,
+	effectiveRef string,
+	req codemode.BridgeArtifactRequest,
+) (map[string]any, error) {
+	if req.Pattern == "" {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
+	}
+	pat := req.Pattern
+	if req.IgnoreCase {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = retainedSearchMaxMatches
+	}
+	if limit > retainedSearchMaxMatches {
+		limit = retainedSearchMaxMatches
+	}
+	ctxLines := min(max(req.ContextLines, 0), 10)
+
+	var (
+		src         searchSource
+		startOff    int64
+		skipPartial bool
+		deferEOF    bool
+		baseLine    int
+	)
+	if isCanonicalJobRef(effectiveRef) {
+		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
+		if err != nil {
+			return nil, err
+		}
+		startOff, err = resolveJobLifetimeOffset(jobID, meta, req)
+		if err != nil {
+			return nil, err
+		}
+		jobSrc := localJobSearchSource{target: target}
+		if startOff > meta.RetainedStart {
+			rAt := &jobRetainedReaderAt{source: jobSrc, base: meta.RetainedStart, total: meta.TotalBytes}
+			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+		}
+		src = jobSrc
+		skipPartial = meta.RetainedStartPartial && startOff == meta.RetainedStart
+		deferEOF = target.Record != nil && !target.Record.Status.IsTerminal()
+	} else {
+		reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = reader.Close() }()
+		if req.OffsetBytes < 0 || req.OffsetBytes > total {
+			return nil, &codemode.ArtifactHostError{
+				Code:    codeErrValidation,
+				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", req.OffsetBytes, total),
+			}
+		}
+		startOff = req.OffsetBytes
+		if startOff > 0 {
+			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+		}
+		src = artifactSearchSource{reader: reader, total: total}
+	}
+
+	env, err := searchRetainedOutput(
+		ctxSearchSource{ctx: ctx, src: src},
+		retainedSearchOptions{
+			Ctx:               ctx,
+			Regexp:            re,
+			StartOffset:       startOff,
+			MaxMatches:        limit,
+			ContextLines:      ctxLines,
+			SkipPartialPrefix: skipPartial,
+			DeferEOFFragment:  deferEOF,
+		},
+	)
+	if err != nil {
+		return nil, artifactReadHostError(err)
+	}
+	if env.SkippedPartialPrefix {
+		baseLine++
+	}
+	return formatArtifactSearchResult(env, baseLine), nil
+}
+
 func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest, preResolved *outerToolResult, backingRef string) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -770,6 +920,14 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
 	deps := newToolDeps(s)
+	effectiveRef := ""
+	switch {
+	case preResolved != nil && backingRef != "":
+		effectiveRef = normalizeArtifactsRef(backingRef)
+	case preResolved == nil:
+		effectiveRef = normalizeArtifactsRef(ref)
+	}
+
 	switch req.Op {
 	case "list":
 		entries, visible := s.listOuterToolResults(req.Limit)
@@ -783,166 +941,38 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref))}
 		}
 		out := outerToolResultLastValue(*preResolved)
-		if backingRef != "" {
-			out["handle"] = backingRef
-			if norm := normalizeArtifactsRef(backingRef); isCanonicalJobRef(norm) {
-				jobID, target, meta, jErr := s.openJobRetainedTarget(deps, norm)
-				if jErr != nil {
-					if ctx.Err() != nil {
-						return nil, artifactReadHostError(ctx.Err())
-					}
-					out["truncated"] = preResolved.Bytes > 0
-					return out, nil
-				}
-				offset, offErr := resolveJobLifetimeOffset(jobID, meta, req)
-				if offErr != nil {
-					return nil, offErr
-				}
-				snapshot, wErr := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(outerToolResultEntryInlineCap, utf8.UTFMax))
-				if wErr != nil {
-					return nil, artifactReadHostError(wErr)
-				}
-				page, pErr := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, outerToolResultEntryInlineCap)
-				if pErr != nil {
-					return nil, pErr
-				}
-				out["bytes"] = int(snapshot.TotalBytes)
-				out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
-				return out, nil
+		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
+			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, outerToolResultEntryInlineCap)
+			if err != nil {
+				return nil, err
 			}
-			reader, total, rErr := s.openArtifactsReader(deps, backingRef)
-			if rErr != nil {
-				if ctx.Err() != nil {
-					return nil, artifactReadHostError(ctx.Err())
-				}
-				out["truncated"] = preResolved.Bytes > 0
-				return out, nil
+			if effectiveRef != "" {
+				out["handle"] = effectiveRef
 			}
-			defer func() { _ = reader.Close() }()
-			offset := req.OffsetBytes
-			if offset < 0 || offset > total {
-				return nil, &codemode.ArtifactHostError{
-					Code:    codeErrValidation,
-					Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
-				}
-			}
-			page, pErr := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, outerToolResultEntryInlineCap)
-			if pErr != nil {
-				return nil, pErr
-			}
-			out["bytes"] = int(total)
-			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
-		}
-		if backingRef == "" && (req.OffsetSet || req.OffsetBytes > 0) {
-			total := int64(len(preResolved.Output))
-			offset := req.OffsetBytes
-			if offset < 0 || offset > total {
-				return nil, &codemode.ArtifactHostError{
-					Code:    codeErrValidation,
-					Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
-				}
-			}
-			page, pErr := readArtifactUTF8SafePage(ctx, strings.NewReader(preResolved.Output), 0, total, offset, outerToolResultEntryInlineCap)
-			if pErr != nil {
-				return nil, pErr
-			}
+			out["bytes"] = int(totalBytes)
 			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
 		}
 		return out, nil
-	}
 
-	effectiveRef := ref
-	if preResolved != nil && backingRef != "" {
-		effectiveRef = backingRef
-	}
-	if (preResolved == nil || backingRef != "") && (req.Op == "read" || req.Op == "search") {
-		if norm := normalizeArtifactsRef(effectiveRef); isCanonicalJobRef(norm) {
-			if req.Op == "search" && req.Pattern == "" {
-				return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
-			}
-			jobID, target, meta, err := s.openJobRetainedTarget(deps, norm)
-			if err != nil {
-				return nil, err
-			}
-			offset, err := resolveJobLifetimeOffset(jobID, meta, req)
-			if err != nil {
-				return nil, err
-			}
-			if req.Op == "read" {
-				maxBytes := req.MaxBytes
-				if maxBytes <= 0 {
-					maxBytes = defaultArtifactReadBytes
-				}
-				if maxBytes > maxArtifactReadBytes {
-					maxBytes = maxArtifactReadBytes
-				}
-				snapshot, err := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
-				if err != nil {
-					return nil, artifactReadHostError(err)
-				}
-				page, err := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, maxBytes)
-				if err != nil {
-					return nil, err
-				}
-				return formatArtifactReadResult(page), nil
-			}
-			pat := req.Pattern
-			if req.IgnoreCase {
-				pat = "(?i)" + pat
-			}
-			re, err := regexp.Compile(pat)
-			if err != nil {
-				return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
-			}
-			limit := req.Limit
-			if limit <= 0 {
-				limit = retainedSearchMaxMatches
-			}
-			if limit > retainedSearchMaxMatches {
-				limit = retainedSearchMaxMatches
-			}
-			ctxLines := min(max(req.ContextLines, 0), 10)
-			baseLine := 0
-			if offset > meta.RetainedStart {
-				rAt := &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: meta.RetainedStart, total: meta.TotalBytes}
-				baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, offset-meta.RetainedStart)})
-				if err != nil {
-					return nil, artifactReadHostError(err)
-				}
-			}
-			env, err := searchRetainedOutput(
-				ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}},
-				retainedSearchOptions{
-					Ctx:               ctx,
-					Regexp:            re,
-					StartOffset:       offset,
-					MaxMatches:        limit,
-					ContextLines:      ctxLines,
-					SkipPartialPrefix: meta.RetainedStartPartial && offset == meta.RetainedStart,
-					DeferEOFFragment:  target.Record != nil && !target.Record.Status.IsTerminal(),
-				},
-			)
-			if err != nil {
-				return nil, artifactReadHostError(err)
-			}
-			if env.SkippedPartialPrefix {
-				baseLine++
-			}
-			return formatArtifactSearchResult(env, baseLine), nil
+	case "read":
+		maxBytes := req.MaxBytes
+		if maxBytes <= 0 {
+			maxBytes = defaultArtifactReadBytes
 		}
+		if maxBytes > maxArtifactReadBytes {
+			maxBytes = maxArtifactReadBytes
+		}
+		page, _, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+		return formatArtifactReadResult(page), nil
+
+	case "search":
+		return s.searchResolvedArtifact(ctx, deps, preResolved, effectiveRef, req)
 	}
 
-	var reader artifactsSource
-	var total int64
-	var err error
-	switch {
-	case preResolved != nil && backingRef != "":
-		reader, total, err = s.openArtifactsReader(deps, backingRef)
-	case preResolved != nil:
-		reader, total = closeWrapReaderAt{strings.NewReader(preResolved.Output)}, int64(len(preResolved.Output))
-	default:
-		reader, total, err = s.openArtifactsReader(deps, ref)
-	}
+	reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
 	if err != nil {
 		return nil, err
 	}
@@ -959,27 +989,6 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			"bytes": total,
 			"lines": linesCount,
 		}, nil
-
-	case "read":
-		offset := req.OffsetBytes
-		if offset < 0 || offset > total {
-			return nil, &codemode.ArtifactHostError{
-				Code:    codeErrValidation,
-				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
-			}
-		}
-		maxBytes := req.MaxBytes
-		if maxBytes <= 0 {
-			maxBytes = defaultArtifactReadBytes
-		}
-		if maxBytes > maxArtifactReadBytes {
-			maxBytes = maxArtifactReadBytes
-		}
-		page, err := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, maxBytes)
-		if err != nil {
-			return nil, err
-		}
-		return formatArtifactReadResult(page), nil
 
 	case "lines":
 		startLine := req.StartLine
@@ -1009,54 +1018,6 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			res["hint"] = "one or more returned lines were clipped to fit line/frame limits; use artifacts.read(ref, { offsetBytes, maxBytes }) to read their complete content"
 		}
 		return res, nil
-
-	case "search":
-		if req.Pattern == "" {
-			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
-		}
-		if req.OffsetBytes < 0 || req.OffsetBytes > total {
-			return nil, &codemode.ArtifactHostError{
-				Code:    codeErrValidation,
-				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", req.OffsetBytes, total),
-			}
-		}
-		pat := req.Pattern
-		if req.IgnoreCase {
-			pat = "(?i)" + pat
-		}
-		re, err := regexp.Compile(pat)
-		if err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
-		}
-		limit := req.Limit
-		if limit <= 0 {
-			limit = retainedSearchMaxMatches
-		}
-		if limit > retainedSearchMaxMatches {
-			limit = retainedSearchMaxMatches
-		}
-		ctxLines := min(max(req.ContextLines, 0), 10)
-		baseLine := 0
-		if req.OffsetBytes > 0 {
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, req.OffsetBytes)})
-			if err != nil {
-				return nil, artifactReadHostError(err)
-			}
-		}
-		env, err := searchRetainedOutput(
-			ctxSearchSource{ctx: ctx, src: artifactSearchSource{reader: reader, total: total}},
-			retainedSearchOptions{
-				Ctx:          ctx,
-				Regexp:       re,
-				StartOffset:  req.OffsetBytes,
-				MaxMatches:   limit,
-				ContextLines: ctxLines,
-			},
-		)
-		if err != nil {
-			return nil, artifactReadHostError(err)
-		}
-		return formatArtifactSearchResult(env, baseLine), nil
 
 	default:
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: unsupported artifact op %q", req.Op)}
