@@ -158,7 +158,15 @@ func TestRebuildDecodesAcrossAModeChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := schema.SessionMetaPath(project, cacheRootID)
-	if err := os.Chmod(path, 0o600); err != nil {
+	// Toggle the owner execute bit from whatever mode the fixture's umask
+	// produced: chmod to a fixed mode is a no-op when the umask already created
+	// that mode, which would leave the identity unchanged and the test's
+	// premise untested.
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, before.Mode().Perm()|0o100); err != nil {
 		t.Fatal(err)
 	}
 	decodes := countRebuildDecodes(t)
