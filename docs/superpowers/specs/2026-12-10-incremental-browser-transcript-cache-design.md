@@ -1,31 +1,29 @@
-# Incremental browser transcript cache
+# Browser transcript cache
 
-A running session changes continuously. Rendering a partial reply must not wake IndexedDB. Recording one history item must not read, serialize, delete, or rewrite the rest of the session. On `de0f210b6c`, changing just the live reply in a cache with 100 items and 100 turns caused 200 history deletes, 200 history puts, and a read of every cached message body.
+The cache makes a second visit faster. The hub owns recorded history. A streaming reply must not wake IndexedDB; recording one changed item must not read or rewrite its neighbors. With 100 items and 100 turns, the previous header-only path issued 200 history deletes and 200 puts.
 
-## What survives a reload
+## Content
 
-The open pane shows every live update. A cold, offline open shows recorded history, the saved header, and durable notices. Streaming text, previews, and running tool state come from the live session. Filter at the point that builds the durable header so an unrelated write cannot save a partial reply. Keep publication ahead of persistence and use the existing server read to recover a missing cache.
+Keep unfinished replies and running tools in memory. A cold offline open can show confirmed history, stable tool descriptions and durable notices. Store one local record for each user or assistant message. A wire preview can paint immediately; a fetched complete message replaces that preview at the same version. A later preview cannot downgrade matching complete text. Persist optional tool detail on reader demand, not because bytes passed through a live subscription.
 
-## What a write touches
+## Writes and reclamation
 
-- With headroom and no archives due for expiry, a header-only change touches no item, turn, or body rows. A delta or prepend reads the existing rows at incoming keys and writes only winning changes. Reapplying an equal or older version does no history writes; a real row still upgrades an equal-version identity-only placeholder.
-- The shared planner returns row updates rather than a merged snapshot. Only an authoritative replacement may discard the old outline. Preserve the oldest-position cut, source ordering, alias lookup, Clear epoch, deletion generations, and same-incarnation bodies. Memory and SQLite apply the same write decisions; only the web port needs a new disk layout.
-- Store an additive byte charge for the outline in session metadata. Adjust body bytes once per distinct changed key, using the winning version and the signed size change. Keep one database-wide byte total in the same read/write transaction as the affected rows. Another tab, an abort, and reopening the DB must all see a consistent total.
-- Under budget, the web port checks only that total and an index of archived sessions due to expire. Under byte pressure, use session metadata and indexed body sizes/access times for the existing eviction policy. Choosing victims must not deserialize unrelated message bodies. A pressure pass may enumerate candidate metadata; an ordinary write must not.
-- Keep the existing policy: at most the smaller of 256 MiB and 25% of the reported quota, with the 256 MiB budget if no estimate is available. Only archived sessions expire after 30 days. Evict bodies before outlines and protect the active outline. An outline can exceed the budget; optional bodies that still do not fit stay out. This budget measures encoded transcript data, not physical disk usage.
+Publish live data immediately. Commit confirmed changes in batches by changed key. Keep scope, incarnation, version, position, missing-range and Clear/delete checks. An uncertain cache is a miss; a miss must not block a healthy session. Reset only reconstructible browser transcript content on schema change, leaving unrelated storage and deletion fences alone.
+
+Use a 512 MiB soft disk target per origin. An infrequent idle check after growth examines session metadata. Coarse user-open recency is sufficient; background updates and reading bodies need no recency write. Drop optional data from cold sessions in bounded transactions, by key range, without loading payloads. Retain conversation text and tool intents until genuine space pressure calls for dropping the oldest whole sessions. Do not expire them just because a date passed. Quota denial can request early cleanup; persistent denial suspends optional writes without stalling live use.
+
+## Opening
+
+Start the hub request without waiting for disk or unrelated writes. A local preview can win first paint. A late cache result cannot displace newer history, cross a deletion, or claim coverage the client does not hold. Offline, show the available pages without implying a partial window is complete.
 
 ```mermaid
 flowchart LR
-  U[Session update] --> P[Publish to open panes]
-  P -->|Only live output| M[Keep in memory]
-  P -->|Recorded changes or durable notices| T[Begin fenced transaction]
-  T --> K[Resolve touched keys and byte changes]
-  K --> E[Expire due archives and evict if needed]
-  E --> C[Commit rows and byte total together]
+  Stream[Unfinished reply] --> RAM[Memory]
+  Chat[Recorded chat and intent] --> Durable[Changed records]
+  Raw[Tool detail] -->|Demand| Optional[Optional cache]
+  Idle[Idle after growth] -->|Soft pressure| Optional
 ```
-
-On upgrade, discard reconstructible rows in `evener-session-cache`. Retain the Clear and deletion fences. No migration of transcript content, change to drafts or queued sends, server change, or native cache reset is required.
 
 ## Acceptance
 
-Repeat the 10-row and 100-row workloads. At either size a partial reply causes zero cache writes; a recorded one-row delta changes one history row. Inspect real IndexedDB operations via the test factory. Check cold reads, reconnects, authority, and eviction using retained data and versions, not elapsed test time. A Safari profile after deployment is a separate check: operation counts cannot establish the CPU percentage or keystroke latency on Jesse's Mac.
+Check real IndexedDB operations at 10 and 100 rows: no disk accesses for streamed text, no rewrite or enumeration of unaffected rows on a delta or a body read. Check duplicate, replaced, evicted, missing and stale records, reopen with pending disk writes, delayed cache hits versus fresh hub data, actual quota denial, and fence-preserving reset. Re-profile on Safari after deployment before attributing a CPU or typing-latency change to this work.

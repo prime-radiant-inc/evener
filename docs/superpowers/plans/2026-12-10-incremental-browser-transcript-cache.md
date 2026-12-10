@@ -1,58 +1,25 @@
 # Incremental browser transcript cache implementation plan
 
-> **For agentic workers:** Use `superpowers:subagent-driven-development` or `superpowers:executing-plans`. Steps use checkboxes for tracking.
+**Goal:** Confirmed conversation survives ordinary cache pressure; browser storage never competes with live typing or prevents the hub answering a session open.
 
-**Goal:** A streaming reply does no disk work; the cost of recording one change under budget is independent of the rest of the cache.
-
-**Architecture:** Project durable notices at the live/cache boundary. Let the shared write planner produce row updates. Commit those updates, session sizes, and the browser-wide byte total in one fenced IndexedDB transaction.
-
-**Tech stack:** TypeScript, IndexedDB, Vitest, `fake-indexeddb`, and the existing memory and SQLite adapters. No new dependencies.
-
-**Spec:** [Incremental browser transcript cache](../specs/2026-12-10-incremental-browser-transcript-cache-design.md)
+**Spec:** [Browser transcript cache](../specs/2026-12-10-incremental-browser-transcript-cache-design.md).
 
 ## Global constraints
 
-- Fresh offline opens show recorded history and durable notices. Keep volatile output in memory. Preserve live render and automatic source recovery.
-- Retain the 256 MiB / quarter-quota budget, 30-day archived TTL, active-outline protection, and existing ordering of victims. Never deserialize unrelated bodies for eviction.
-- Reset only reconstructible browser transcript rows. Retain Clear and deletion fences. Do not migrate, deploy, or clear a running browser.
-- Proposed budget: 250 added or substantially rewritten production lines across the three tasks. Measure the diff, excluding tests and docs; stop before growing the scope. No native storage redesign.
+TDD against real cache and store behavior. Keep existing scope/authority/fence and partial-window rules. No native storage redesign, new dependency, migrations, deployment, unrelated edits or changes to drafts/outbox. Budget: 250 added or substantially rewritten production lines; tests/docs excluded. Report out-of-scope defects. Run the four existing cache suites and web gates, and verify real browser behavior separately from Safari CPU measurements.
 
-## Review focus
+### Task 1: Open without waiting for disk
 
-1. A durable notice and live text changing in the same frame must not persist the text (task 1).
-2. A replayed row can be richer at equal version; a prepend can overlap the existing cut (task 2).
-3. Two tabs can write different rows or clear while a write is pending (task 3).
-4. A growing replacement can be refused after evicting other bodies; a shrinking replacement must release bytes (task 3).
-5. A schema reset must preserve fences and leave unrelated databases alone (task 3).
+Own `cmd/evener-hub/frontend/src/stores/threads.ts` opening/foreground paths and focused tests. A ready hub must start its bounded read even while the local lookup or unrelated writes have not settled. Keep offline and early disk paint, and never let a late cache result regress live or deleted state. A disk-only snapshot may not be sent as a held baseline before it is actually available. Test stalled lookup, delayed disk after authoritative response, explicit clear/deletion, same-tab return and partial-window reconciliation. Remove foreground waits rather than replacing them with another timeout. Budget: 55 added/substantially rewritten production lines; report everything else, do not fix it.
 
-All web paths below are relative to `cmd/evener-hub/frontend`; run its commands from there. Run native commands from `mobile-native` and `make` from the repository root.
+### Task 2: Persist confirmed changes, not transient payloads
 
-### 1. Keep live output out of the cache
+Own `outlineTranscriptSync.ts` and the live/merge cache tests. Filter volatile overlays at every durable-header construction; reuse the notice projection. A streamed token changes the displayed model but never initiates a disk operation. Keep full recorded chat in the cached outline, including long messages, and preserve that text on same-version preview replay. Don't enqueue full chat again or closed-tool bodies as optional writes. Test live delivery, offline reopen, page read/refresh and open tool demand. Keep native wire compatibility; the web cache may reset. Budget: 45 production lines (prefer deletions); report everything else.
 
-**Files:** `src/stores/outlineTranscriptSync.ts`, `src/stores/threads.ts`, `src/stores/threads.outlineCache.test.ts`.
+### Task 3: Change only touched IndexedDB records
 
-- [ ] Extend the existing cold-open and held-overlay cases. After warming the cache, append streaming text across flushes: the open model must advance and `expect(committedWrites).toBe(0)`. Force a durable notice or history write, then cold open: the notice survives, the partial reply does not. Keep the same-tab reopen assertion for the running reply.
-- [ ] Run `./node_modules/.bin/vitest run --maxWorkers=2 src/stores/threads.outlineCache.test.ts`; observe the unwanted write or persisted partial reply.
-- [ ] Share the existing `filterOverlayNotices` helper between the two callers without importing `threads.ts` from the sync. Apply it in `displayHeader(model, ref, now)` before comparing or storing a header. Leave live rendering and write scheduling for recorded changes intact.
-- [ ] Rerun the test file, inspect the focused diff, and commit the green change.
+Own the shared planner and IndexedDB adapter's write path and tests. Point-read changed keys; apply versioned writes and keep full same-version chat across refresh. A fetched complete message upgrades its matching position in the one conversation row. Optional detail remains separate. Header changes must not rewrite history, rebind unchanged refs, read unrelated bodies or compute global totals. Verify actual IndexedDB calls and held rows at 10 and 100 pairs, replacement/prepend, local hydration, and cross-tab fences. Keep the SQL and memory contracts where possible; exact backend eviction parity is not required. Budget: 75 production lines; report unrelated work.
 
-### 2. Apply only the changed history rows
+### Task 4: Reclaim cold detail off the write path
 
-**Files:** `../../../appwire-client/typescript/transcriptCachePlanners{,.test}.ts`, `src/stores/{indexedDBTranscriptCache,transcriptCachePort,transcriptCachePort.test}.ts`, `../../../mobile-native/src/hubWeb/hubTranscriptCache{,.test}.ts`.
-
-- [ ] Extend the existing port and planner tests. Preload 10 and 100 item/turn pairs, then record actual IDB operations during a header change and a one-item delta. Assert `historyDeletes === 0` for both; `historyPuts === 0` and `historyPuts === 1` respectively; no all-history reads. Reopen and check positions, values, turns, aliases, and snapshot length. Pin older/equal versions, the equal-version placeholder upgrade, and an overlapping prepend that must not move the oldest position forward.
-- [ ] Run `./node_modules/.bin/vitest run --maxWorkers=2 transcriptCachePlanners.test.ts transcriptCachePort.test.ts`; observe unchanged history being read and rewritten.
-- [ ] Change `planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan` to return only winning `items` and `turns`. For delta/prepend, `storedItems` and `storedTurns` need only cover incoming keys. Charge the UTF-8 JSON size of each changed row, minus the prior row's charge, against the committed session total. For `replace`, charge the new set from zero. Compare prepended positions against the saved cut; retain version, authority, gap and fence rules. Keep same-incarnation body bytes.
-- [ ] In the browser port, point-read incoming positions/turn IDs and apply upserts; reset history rows only for `replace`. Apply the same planner result in memory and SQLite. Do not change the bridge protocol. Maintain ref binding when aliases change owners.
-- [ ] Rerun the red tests and `./node_modules/.bin/vitest run --maxWorkers=1 src/hubWeb/hubTranscriptCache.test.ts` in native. Inspect and commit.
-
-### 3. Enforce the size budget without loading message bodies
-
-**Files:** `src/stores/{sessionCacheSchema,indexedDBTranscriptCache,transcriptCachePort.test}.ts`, `../../../appwire-client/typescript/transcriptCachePlanners{,.test}.ts`, `../../../docs/{product/history-content,web-ui/README}.md`.
-
-- [ ] Extend the IDB operation test across different counts of unrelated sessions and existing bodies. An ordinary outline or body update must neither enumerate unrelated rows nor load body payloads to count bytes. Check the independently recounted byte totals after grow, shrink, duplicate versions in one batch, rejected replacement, eviction, incarnation reset, alias deletion, one-hub Clear, a transaction abort, and reopening from two ports. Extend the predecessor fixture with populated v5 content and nonzero fences. Cover a refreshed archive at the strict TTL boundary under headroom.
-- [ ] Run `./node_modules/.bin/vitest run --maxWorkers=2 transcriptCachePort.test.ts transcriptCachePlanners.test.ts transcriptCacheEviction.test.ts`; observe full-store reads, byte drift for repeated keys, or the unsupported schema.
-- [ ] Bump `SESSION_CACHE_DATABASE_VERSION` to 6. Recreate the transcript content stores and add a database-wide total, a sparse index of archived access times, and a body eviction index exposing size and access time without loading the payload. Preserve the fence stores.
-- [ ] For `planBodyWrite(input: BodyWritePlanInput)`, coalesce the highest eligible version per key before computing its signed size change. Point-read distinct body keys. In the transaction, account for expired sessions, actual evictions and committed replacements or deletions exactly once. On body admission failure, retain its old version and account for any committed evictions. Use the existing `planEviction` on metadata only when over budget; never walk unrelated histories on an under-budget write.
-- [ ] Rerun the red tests. Update the owning guides with offline behavior, incremental writes, and the distinction between the accounting budget and physical disk space. Commit after inspecting the diff.
-- [ ] Run Biome on the touched paths, web typecheck, the native cache tests and native lint, then `make test-web`. Verify the 10- and 100-pair operation counts. Report the counts separately from real Safari CPU/typing measurements. Remove this plan in the change that completes it.
+Own the web IndexedDB housekeeping, schema, tests and owning docs. Use a 512 MiB soft target, hourly-or-less ordinary idle work after writes, approximate per-session sizes, coarse user-open recency, grouped optional-body deletion, and quota-driven whole-session eviction/backoff. Reads of bodies never write timestamps. Reset only reconstructible cache stores on upgrade; retain clear/delete fences and other site data. Replace obsolete expiry and exact-victim assertions with checks of bulk retention, pressure, quota failure and live/clear behavior. Budget: 75 production lines (delete the per-write sweep); report everything else. Run scoped Vitest, Biome, typecheck, web lint/test and any specifically affected native tests. Recheck the complete change and measure its size.
