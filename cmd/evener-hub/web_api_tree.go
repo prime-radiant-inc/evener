@@ -412,8 +412,9 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		unconfirmedOwnership = len(roster.Unconfirmed) > 0
 	}
 	var pastEntries []hubcore.PastEntry
+	var pastGen uint64
 	if s.cfg.Past != nil {
-		pastEntries = s.cfg.Past.All()
+		pastEntries, pastGen = s.cfg.Past.Installed()
 	}
 	// The indexed harness label is the row-scope ownership fact the archived
 	// read also labels with; a snapshot walks every row, so it pays no journal
@@ -462,12 +463,25 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 
 	}
 	fetch := s.remoteThreadFetch(ctx)
-	// One metas value per past row and per remote thread, built at the size
-	// the capture will read: a slice sized before the fetch would grow once
-	// the remote rows land, copying every past row on every capture.
-	metas := make([]schema.SessionMeta, 0, len(pastEntries)+len(fetch.threads))
-	for _, entry := range pastEntries {
-		metas = append(metas, entry.Row().Meta())
+	// The projection below is a pure function of the past index's generation
+	// and the remote fetch's generation, so an unchanged pair reuses the slice
+	// a previous capture published instead of rebuilding one metas value per
+	// row. A hub with no published remote cache assigns a fresh generation per
+	// fetch (remoteThreadFetch), so it has no pair to reuse and builds always.
+	cacheable := s.cfg.RemoteThreadCache != nil
+	var metas []schema.SessionMeta
+	shared := false
+	if cacheable {
+		metas, shared = s.navigationMetas.lookup(pastGen, fetch.generation)
+	}
+	if !shared {
+		// One metas value per past row and per remote thread, built at the
+		// size the capture will read: a slice sized before the fetch would
+		// grow once the remote rows land, copying every past row.
+		metas = make([]schema.SessionMeta, 0, len(pastEntries)+len(fetch.threads))
+		for _, entry := range pastEntries {
+			metas = append(metas, entry.Row().Meta())
+		}
 	}
 	tombstoned := func(sourceID string) bool {
 		_, isTombstone := fetch.tombstones[strings.TrimSpace(sourceID)]
@@ -481,7 +495,9 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if !ok {
 			continue
 		}
-		metas = append(metas, meta)
+		if !shared {
+			metas = append(metas, meta)
+		}
 		remoteMetas = append(remoteMetas, meta)
 		if entry.Project.ID != "" {
 			reportedProjects[meta.ID] = entry.Project
@@ -506,6 +522,15 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		// capabilities are withheld.
 		if !tombstoned(thread.Source) && appThreadTreeLive(thread) && s.sourceOnline(thread.Source) {
 			live = append(live, entry)
+		}
+	}
+	if !shared {
+		// The slice is published for the next capture to read, so it carries no
+		// capacity past its length: an append then allocates instead of
+		// writing memory another capture reads.
+		metas = slices.Clip(metas)
+		if cacheable {
+			s.navigationMetas.publish(pastGen, fetch.generation, metas)
 		}
 	}
 	// Resolve live working directories once at ingestion. BuildTree and the

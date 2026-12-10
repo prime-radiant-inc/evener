@@ -666,6 +666,16 @@ func (i *PastIndex) All() []PastEntry {
 	return all
 }
 
+// Installed returns the row slice the index serves and the generation it was
+// installed at, without copying. Every mutation installs a fresh slice, so the
+// result is immutable and a reader that only reads may share it; the capacity
+// is clipped to the length so an append by a reader allocates instead of
+// writing into the index's backing array.
+func (i *PastIndex) Installed() ([]PastEntry, uint64) {
+	all, gen := i.installedSnapshot()
+	return slices.Clip(all), gen
+}
+
 // snapshot returns a copy of i.all together with the generation it was taken
 // at, under a single lock, so a caller can publish exactly the state it saw.
 // installedSnapshot returns the row slice the index serves and its generation
@@ -1362,7 +1372,10 @@ func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
 func (i *PastIndex) SeedForTest(metas []schema.SessionMeta) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.all = i.all[:0]
+	// A fresh backing array, like every other install: a reader may still hold
+	// the slice the index published before this seed, and that slice must not
+	// change under it.
+	i.all = nil
 	i.byID = map[string]PastEntry{}
 	i.gen++
 	for _, m := range metas {
