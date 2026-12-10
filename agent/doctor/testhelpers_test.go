@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm/apilog"
 )
 
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
@@ -94,4 +97,46 @@ func hasFailureCode(failures []StateFailure, code string) bool {
 		}
 	}
 	return false
+}
+
+// writeRichSession writes the semantic transcript, canonical API log, and meta
+// file through Evener's durable record types so fixtures match production.
+func writeRichSession(t *testing.T, bucket, sid string, turns []schema.Turn, apiRecords []apilog.APILogRecord, meta schema.SessionMeta) {
+	t.Helper()
+	path := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
+	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range turns {
+		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(apiRecords) > 0 {
+		apiPath := filepath.Join(bucket, "sessions", sid+".api.jsonl")
+		f, err := os.OpenFile(apiPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range apiRecords {
+			line, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write(append(line, '\n')); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta.ID = sid
+	if err := schema.SaveSessionMeta(bucket, meta); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -17,23 +16,7 @@ import (
 
 func dispatchFavoriteSet(t *testing.T, server *appserver.Server, params appwire.FavoriteSetParams) (appwire.FavoriteSetResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal favorite params: %v", err)
-	}
-	result, err := server.Router().Dispatch(context.Background(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerFavoriteSet,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.FavoriteSetResponse{}, err
-	}
-	response, ok := result.(appwire.FavoriteSetResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.FavoriteSetResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.FavoriteSetResponse](context.Background(), t, server.Router(), appwire.MethodEvenerFavoriteSet, params)
 }
 
 func TestHubFavoriteSetPersistsProjectAndPublishesNavigation(t *testing.T) {

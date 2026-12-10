@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -106,23 +105,7 @@ func pluginComponentsServer(ctl *hubPluginsController) *appserver.Server {
 // through the router the live hub registers the method on.
 func dispatchPluginComponents(t *testing.T, server *appserver.Server, params appwire.PluginComponentsParams) (appwire.PluginComponentsResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := server.Router().Dispatch(context.Background(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerPluginComponents,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.PluginComponentsResponse{}, err
-	}
-	response, ok := result.(appwire.PluginComponentsResponse)
-	if !ok {
-		t.Fatalf("dispatch returned %T, want PluginComponentsResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.PluginComponentsResponse](context.Background(), t, server.Router(), appwire.MethodEvenerPluginComponents, params)
 }
 
 // assertFullComponents pins the loaded inventory of a writeComponentsPlugin
