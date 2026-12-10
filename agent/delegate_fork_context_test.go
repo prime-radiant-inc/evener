@@ -173,7 +173,7 @@ func TestDelegateForkContext_RejectsMismatchedSourceTranscript(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.snapshotDelegateContext(); err == nil {
+	if _, err := root.snapshotDelegateContextWithWorkspace(); err == nil {
 		t.Fatal("fork accepted another session's transcript")
 	}
 }
