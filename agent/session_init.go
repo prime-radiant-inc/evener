@@ -226,16 +226,8 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 }
 
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
-	return escapeInheritedHistoryWithStored(inherited, nil, limits, store)
-}
-
-// escapeInheritedHistoryWithStored is escapeInheritedHistoryWithLimits with
-// the byte ranges its seed writes produced, keyed by entry index in inherited.
-// It is the fork-context seeding conversion: a turn the escape or grep fold
-// leaves byte-identical keeps its range, and a rewritten turn loses it.
-func escapeInheritedHistoryWithStored(inherited []transcript.Entry, stored []schema.TurnStored, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	superseded := supersededDelegateAttentionIDs(inherited)
-	turns, insertions := resumeHistoryIndexedWithSupersededStored(inherited, superseded, stored)
+	turns, insertions := resumeHistoryIndexedWithSuperseded(inherited, superseded)
 	turns = escapeNotesHistoryTurns(turns, nil)
 	return foldTranscriptGrepResults(turns, inherited, superseded, insertions, true, limits, store)
 }
@@ -724,7 +716,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if tw == nil {
 			return nil, errors.New("fork delegate context requires a writable child transcript")
 		}
-		stored := make([]schema.TurnStored, len(inheritedContext))
 		for i, entry := range inheritedContext {
 			// The inherited context is conversation only, stripped of the
 			// parent's identity (delegateContextEntries): the fresh child
@@ -735,13 +726,16 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 				return nil, fmt.Errorf("persist inherited delegate context: %w", err)
 			}
 			if rec.Recorded {
-				stored[i] = schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
+				// Stored is not serialized, so the seed line carries no
+				// provenance; attach the write's range to the entry itself
+				// and the conversion below copies it onto the turn.
+				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
 			}
 		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
-		s.history = escapeInheritedHistoryWithStored(inheritedContext, stored, s.cfg.ToolOutputLimits, s.artifactStore)
+		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
 		s.history = append(s.history, inheritedBoundary)
 		s.restoreMemoryProjection(s.history)
 	}
