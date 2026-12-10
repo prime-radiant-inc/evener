@@ -1451,6 +1451,27 @@ describe("MutationOutbox discovery", () => {
     expect(scans()).toBe(31);
   });
 
+  // The interval scan's two answers - which refs to name, and whether any row
+  // can still move - ride one read pair. A tick that read the stores again to
+  // classify the same rows would double the IndexedDB work the backoff exists
+  // to cut, which is the whole point of the change.
+  test("an interval scan reads each outbox store once", async () => {
+    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
+    await storage.enqueueIntent(intent("waiting work"));
+    const { outbox, intervals } = recordingOutbox(storage);
+    const listOutbox = vi.spyOn(storage, "listOutbox");
+    const listOptimistic = vi.spyOn(storage, "listOptimistic");
+    await outbox.start();
+    await flushDiscovery();
+    listOutbox.mockClear();
+    listOptimistic.mockClear();
+    intervals[0]?.();
+    await flushDiscovery();
+    await outbox.stop();
+    expect(listOutbox).toHaveBeenCalledTimes(1);
+    expect(listOptimistic).toHaveBeenCalledTimes(1);
+  });
+
   // A Stop leaves the queued row canceled and retained for Retry, and that row
   // can only move on an explicit Retry. Counting it as waiting work would hold
   // the scan at the two-second cadence for as long as the strip is offered -
@@ -1458,9 +1479,9 @@ describe("MutationOutbox discovery", () => {
   test("a Stop-canceled row kept for Retry does not hold the two-second cadence", async () => {
     class CountingStorage extends MutationOutboxIndexedDB {
       scans = 0;
-      override async listTargetRefs(): Promise<string[]> {
+      override async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
         this.scans += 1;
-        return super.listTargetRefs();
+        return super.scanTargetRefs();
       }
     }
     const storage = new CountingStorage({ indexedDB, databaseName, createMutationId: idSequence() });
@@ -1481,7 +1502,7 @@ describe("MutationOutbox discovery", () => {
     // The ref stays discoverable (a later pass still names its canceled row)
     // while the store reports that nothing can move without a Retry.
     await expect(storage.listTargetRefs()).resolves.toEqual([TARGET]);
-    await expect(storage.hasWaitingWork()).resolves.toBe(false);
+    await expect(storage.scanTargetRefs()).resolves.toEqual({ targetRefs: [TARGET], hasWaitingWork: false });
     const scansAfterStop = storage.scans;
     for (let tick = 0; tick < 30; tick += 1) {
       intervals[0]?.();

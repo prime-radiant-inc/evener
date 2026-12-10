@@ -327,13 +327,13 @@ describe("background thread claims", () => {
     });
     const restoreSpy = vi.spyOn(storage, "restoreProvenAbsent");
     const initialScans = deferred<void>();
-    const listTargetRefs = storage.listTargetRefs.bind(storage);
+    const scanTargetRefs = storage.scanTargetRefs.bind(storage);
     let scanCount = 0;
-    const scanSpy = vi.spyOn(storage, "listTargetRefs").mockImplementation(async () => {
-      const refs = await listTargetRefs();
+    const scanSpy = vi.spyOn(storage, "scanTargetRefs").mockImplementation(async () => {
+      const scan = await scanTargetRefs();
       scanCount += 1;
       if (scanCount === 3) initialScans.resolve();
-      return refs;
+      return scan;
     });
     try {
       const fake = connectCurrentClient();
@@ -381,13 +381,13 @@ describe("background thread claims", () => {
     const storage = mutationStorage();
     const restoreSpy = vi.spyOn(storage, "restoreProvenAbsent");
     const initialScans = deferred<void>();
-    const listTargetRefs = storage.listTargetRefs.bind(storage);
+    const scanTargetRefs = storage.scanTargetRefs.bind(storage);
     let scanCount = 0;
-    const scanSpy = vi.spyOn(storage, "listTargetRefs").mockImplementation(async () => {
-      const refs = await listTargetRefs();
+    const scanSpy = vi.spyOn(storage, "scanTargetRefs").mockImplementation(async () => {
+      const scan = await scanTargetRefs();
       scanCount += 1;
       if (scanCount === 3) initialScans.resolve();
-      return refs;
+      return scan;
     });
     try {
       const fake = connectCurrentClient();

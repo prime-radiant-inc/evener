@@ -112,9 +112,10 @@ export interface MutationOutboxStorage<A extends MutationAttachmentRef = Mutatio
   enqueueInterruptAndCancel(intent: MutationIntent<A>): Promise<MutationOutboxRecord<A>>;
   // Every ref with a record still waiting, for a full scan.
   listTargetRefs(): Promise<string[]>;
-  // Whether any record still waiting to move exists: a host that retains
-  // display-only rows (canceled, superseded) answers false when they are all it holds.
-  hasWaitingWork?(): Promise<boolean>;
+  // The same scan in one read, plus whether anything can still move on its
+  // own. A host that retains display-only rows (canceled, superseded) keeps
+  // their refs discoverable and answers false when they are all it holds.
+  scanTargetRefs?(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }>;
   // --- used by the dispatcher ---
   getOutbox(clientMutationId: string): Promise<MutationOutboxRecord<A> | undefined>;
   getOptimistic(clientMutationId: string): Promise<MutationOptimisticRecord<A> | undefined>;
@@ -352,7 +353,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     this.#noteActivity();
     // Submissions need the runtime's listeners, not a scan of earlier work.
     // Queue startup discovery so a stalled read cannot delay their own commit.
-    this.#schedule(() => this.#discoverAll("startup"));
+    this.#schedule(() => this.#discoverAll("startup", this.#activityEpoch));
   }
 
   async stop(): Promise<void> {
@@ -433,7 +434,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     if (!this.#mayDiscover("ready")) return;
     this.#noteActivity();
     try {
-      await this.#queueDiscovery(() => this.#discoverAll("ready"));
+      await this.#queueDiscovery(() => this.#discoverAll("ready", this.#activityEpoch));
     } catch {
       // Readiness is a lifecycle notification, not a submission result.
       // Durable work remains available for the next discovery scan.
@@ -484,9 +485,9 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   // A scan that found nothing doubles the spacing up to MAX_IDLE_SCAN_TICKS;
   // one that found waiting work restores the base cadence. A reset that landed
   // while this scan ran owns the cadence instead.
-  #noteIntervalScan(targetRefs: readonly string[], epoch: number): void {
+  #noteIntervalScan(hasWaitingWork: boolean, epoch: number): void {
     if (epoch !== this.#activityEpoch) return;
-    if (targetRefs.length > 0) {
+    if (hasWaitingWork) {
       this.#scanPeriodTicks = 1;
       this.#ticksUntilScan = 0;
       return;
@@ -501,12 +502,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     const epoch = this.#activityEpoch;
     this.#schedule(async () => {
       try {
-        const targetRefs = await this.#discoverAll(reason);
-        if (reason === "interval" && targetRefs !== undefined) {
-          // A ref held only by display-only rows is not work the idle cadence must stay fast for.
-          const working = (await this.#storage.hasWaitingWork?.()) !== false;
-          this.#noteIntervalScan(working ? targetRefs : [], epoch);
-        }
+        await this.#discoverAll(reason, epoch);
       } finally {
         this.#scheduledReadyScans.delete(reason);
       }
@@ -530,14 +526,24 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     return current;
   }
 
-  async #discoverAll(reason: MutationDiscoveryReason): Promise<string[] | undefined> {
+  async #discoverAll(reason: MutationDiscoveryReason, epoch: number): Promise<void> {
     // Asked again here, at execution time: this call may have waited behind a
     // slower scan, and there is no point reading storage for an outbox that has
     // stopped or a connection that has dropped.
-    if (!this.#mayDiscover(reason)) return undefined;
+    if (!this.#mayDiscover(reason)) return;
+    const scan = await this.#scanTargetRefs();
+    await this.#discover(scan.targetRefs, reason);
+    // Only an interval scan owns the cadence; every other reason is an event.
+    if (reason === "interval") this.#noteIntervalScan(scan.hasWaitingWork, epoch);
+  }
+
+  async #scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
+    const scan = await this.#storage.scanTargetRefs?.();
+    if (scan !== undefined) return scan;
+    // A host that cannot tell display-only rows apart keeps counting every
+    // discovered ref as work.
     const targetRefs = await this.#storage.listTargetRefs();
-    await this.#discover(targetRefs, reason);
-    return targetRefs;
+    return { targetRefs, hasWaitingWork: targetRefs.length > 0 };
   }
 
   async #discover(targetRefs: string[], reason: MutationDiscoveryReason): Promise<void> {
