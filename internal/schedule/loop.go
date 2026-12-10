@@ -374,8 +374,8 @@ func (l *Loop) settleBrokenJob(ctx context.Context, jobID string, js *JobState, 
 			ID:       jobID,
 			Enabled:  false,
 			Session:  sessionMode,
-			Grace:    DefaultGrace,
-			MaxRun:   DefaultMaxRun,
+			Grace:    cmp.Or(js.ActiveRun.Grace, DefaultGrace),
+			MaxRun:   cmp.Or(js.ActiveRun.MaxRun, DefaultMaxRun),
 			KeepRuns: 0, // preserve existing store keep_runs / retained history while TOML is unreadable
 		},
 	}
@@ -479,6 +479,8 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 		Ref:     targetRef,
 		Status:  StatusClaimed,
 		Attempt: 1,
+		MaxRun:  job.MaxRun,
+		Grace:   job.Grace,
 	}
 
 	var busyConflict, notFound bool
@@ -693,6 +695,10 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 					if out.settled {
 						return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, out.status, out.errText)
 					}
+					effectiveMaxRun := cmp.Or(run.MaxRun, def.MaxRun, DefaultMaxRun)
+					if !run.StartedAt.IsZero() && l.adapter.Now().UTC().Sub(run.StartedAt) > effectiveMaxRun {
+						return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusCancelled, "")
+					}
 					return nil
 				}
 			}
@@ -709,6 +715,8 @@ func (l *Loop) recordCancelledOutcome(jobID string, keepRuns int, runID, finalSt
 		done.Status = finalStatus
 		done.Error = finalErr
 		done.StartUncertain = false
+		done.MaxRun = 0
+		done.Grace = 0
 		done.EndedAt = now
 		cur.Runs = append([]Run{done}, cur.Runs...)
 		cur.ActiveRun = nil
@@ -823,6 +831,8 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			CollapsedCount: collapsed,
 			Status:         StatusClaimed,
 			Attempt:        1,
+			MaxRun:         job.def.MaxRun,
+			Grace:          job.def.Grace,
 		}
 		cur.LastSlot = slot
 		claimed = true
@@ -1468,6 +1478,8 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 	terminal.Reason = reason
 	terminal.Error = errText
 	terminal.StartUncertain = false
+	terminal.MaxRun = 0
+	terminal.Grace = 0
 	terminal.EndedAt = now
 
 	var shouldSendRepair bool

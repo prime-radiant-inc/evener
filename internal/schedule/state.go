@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,6 +85,8 @@ type Run struct {
 	Attempt         int
 	StartUncertain  bool
 	TargetRecreated bool
+	MaxRun          time.Duration
+	Grace           time.Duration
 	StartedAt       time.Time
 	EndedAt         time.Time
 	Error           string
@@ -116,6 +119,8 @@ type runJSON struct {
 	Attempt         int    `json:"attempt"`
 	StartUncertain  bool   `json:"start_uncertain,omitempty"`
 	TargetRecreated bool   `json:"target_recreated"`
+	MaxRun          string `json:"max_run,omitempty"`
+	Grace           string `json:"grace,omitempty"`
 	StartedAt       string `json:"started_at"`
 	EndedAt         string `json:"ended_at"`
 	Error           string `json:"error"`
@@ -183,6 +188,13 @@ func (j *JobState) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes Run using the exact field names and RFC3339 UTC string
 // timestamps defined for state.json.
 func (r Run) MarshalJSON() ([]byte, error) {
+	var maxRunStr, graceStr string
+	if r.MaxRun > 0 {
+		maxRunStr = FormatDuration(r.MaxRun)
+	}
+	if r.Grace > 0 {
+		graceStr = FormatDuration(r.Grace)
+	}
 	return json.Marshal(runJSON{
 		RunID:           r.RunID,
 		Slot:            FormatUTCTime(r.Slot),
@@ -197,6 +209,8 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		Attempt:         r.Attempt,
 		StartUncertain:  r.StartUncertain,
 		TargetRecreated: r.TargetRecreated,
+		MaxRun:          maxRunStr,
+		Grace:           graceStr,
 		StartedAt:       FormatUTCTime(r.StartedAt),
 		EndedAt:         FormatUTCTime(r.EndedAt),
 		Error:           r.Error,
@@ -226,6 +240,21 @@ func (r *Run) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("ended_at: %w", err)
 	}
+	var maxRun, grace time.Duration
+	if strings.TrimSpace(raw.MaxRun) != "" {
+		d, parseErr := time.ParseDuration(strings.TrimSpace(raw.MaxRun))
+		if parseErr != nil {
+			return fmt.Errorf("max_run: %w", parseErr)
+		}
+		maxRun = d
+	}
+	if strings.TrimSpace(raw.Grace) != "" {
+		d, parseErr := time.ParseDuration(strings.TrimSpace(raw.Grace))
+		if parseErr != nil {
+			return fmt.Errorf("grace: %w", parseErr)
+		}
+		grace = d
+	}
 	*r = Run{
 		RunID:           raw.RunID,
 		Slot:            slot,
@@ -240,6 +269,8 @@ func (r *Run) UnmarshalJSON(data []byte) error {
 		Attempt:         raw.Attempt,
 		StartUncertain:  raw.StartUncertain,
 		TargetRecreated: raw.TargetRecreated,
+		MaxRun:          maxRun,
+		Grace:           grace,
 		StartedAt:       startedAt,
 		EndedAt:         endedAt,
 		Error:           raw.Error,

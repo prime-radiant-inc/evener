@@ -5332,3 +5332,78 @@ func TestLoop_Step3SkipsMissedOrOverlapWriteWhenDeleting(t *testing.T) {
 		t.Fatalf("Step 3 mutated deleting job: Runs=%+v LastSlot=%v (want 0 runs, LastSlot=%v)", js.Runs, js.LastSlot, base)
 	}
 }
+
+func TestLoop_BrokenTOMLHonorsPersistedRunMaxRunAndCancelBoundsPastMaxRun(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+	t.Run("broken_TOML_does_not_kill_3h_run_at_45m_default_max_run", func(t *testing.T) {
+		t.Parallel()
+		h := newLoopHarness(t, base.Add(time.Hour)) // > 45m DefaultMaxRun, < 3h configured MaxRun
+		const jobID = "broken-long-run"
+		if err := os.WriteFile(filepath.Join(h.dir, jobID+".toml"), []byte("cron = \"not a cron\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref := "local:sess-long-run"
+		h.fake.addTarget(ref, "inst-lr", true)
+		h.fake.setActiveTurn(ref, "turn-lr")
+		h.fake.setTurn(ref, "turn-lr", RunStatus{Status: StatusRunning})
+		h.seedJob(jobID, &JobState{
+			LastSlot:      base,
+			TargetSession: ref,
+			ActiveRun: &Run{
+				RunID:      "run_lr",
+				Slot:       base,
+				Ref:        ref,
+				SessionID:  "sess-long-run",
+				InstanceID: "inst-lr",
+				TurnID:     "turn-lr",
+				Status:     StatusRunning,
+				StartedAt:  base,
+				MaxRun:     3 * time.Hour,
+			},
+		})
+
+		if err := h.loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick at 1h: %v", err)
+		}
+		if len(h.fake.interruptCalls) != 0 {
+			t.Fatalf("interruptCalls at 1h = %d, want 0 (persisted MaxRun is 3h, not 45m)", len(h.fake.interruptCalls))
+		}
+		if js := h.state(jobID); js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+			t.Fatalf("ActiveRun at 1h = %+v, want still StatusRunning", js.ActiveRun)
+		}
+	})
+
+	t.Run("cancel_settles_live_non_matching_active_turn_once_past_max_run", func(t *testing.T) {
+		t.Parallel()
+		h := newLoopHarness(t, base.Add(2*time.Hour))
+		const jobID = "cancel-past-maxrun"
+		ref := "peer-del:sess-del-hung"
+		h.fake.addTarget(ref, "inst-dh", false)
+		h.fake.setTurn(ref, "turn-dh", RunStatus{Status: StatusRunning, DaemonDead: false})
+		h.fake.setActiveTurn(ref, "")
+		h.seedJob(jobID, &JobState{
+			LastSlot: base,
+			ActiveRun: &Run{
+				RunID:      "run_dh",
+				Slot:       base,
+				Ref:        ref,
+				SessionID:  "sess-del-hung",
+				InstanceID: "inst-dh",
+				TurnID:     "turn-dh",
+				Status:     StatusRunning,
+				StartedAt:  base,
+				MaxRun:     time.Hour,
+			},
+		})
+
+		if err := h.loop.Cancel(context.Background(), jobID); err != nil {
+			t.Fatalf("Cancel past MaxRun: %v", err)
+		}
+		js := h.state(jobID)
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+			t.Fatalf("state after Cancel past MaxRun = %+v, want cleared ActiveRun + StatusCancelled", js)
+		}
+	})
+}

@@ -282,21 +282,23 @@ func setNonEmpty(m map[string]string, k, v string) {
 
 func inspectActiveRun(jobID string, ar *Run, grace, maxRun time.Duration, now time.Time) []Finding {
 	var findings []Finding
-	if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && now.Sub(ar.StartedAt) > maxRun {
+	effectiveMaxRun := cmp.Or(ar.MaxRun, maxRun)
+	effectiveGrace := cmp.Or(ar.Grace, grace)
+	if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && now.Sub(ar.StartedAt) > effectiveMaxRun {
 		findings = append(findings, Finding{JobID: jobID, Condition: ConditionRunPastMaxRun, Severity: SeverityWarn, Detail: map[string]string{
 			"run_id":     ar.RunID,
 			"status":     ar.Status,
 			"started_at": FormatUTCTime(ar.StartedAt),
-			"max_run":    FormatDuration(maxRun),
+			"max_run":    FormatDuration(effectiveMaxRun),
 			"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
 		}})
 	}
-	if ar.Status == StatusPending && !ar.Slot.IsZero() && now.Sub(ar.Slot) > grace {
+	if (ar.Status == StatusPending || ar.Status == StatusClaimed) && !ar.Slot.IsZero() && now.Sub(ar.Slot) > effectiveGrace {
 		findings = append(findings, Finding{JobID: jobID, Condition: ConditionPendingPastGrace, Severity: SeverityWarn, Detail: map[string]string{
 			"run_id":     ar.RunID,
 			"status":     ar.Status,
 			"slot":       FormatUTCTime(ar.Slot),
-			"grace":      FormatDuration(grace),
+			"grace":      FormatDuration(effectiveGrace),
 			"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
 		}})
 	}

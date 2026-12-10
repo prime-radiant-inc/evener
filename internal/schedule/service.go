@@ -220,6 +220,9 @@ func (s *Service) Create(ctx context.Context, in JobInput) (res CreateResult, re
 	if existing := s.findByDeclarationKey(in.DeclarationKey, ""); existing != nil {
 		return s.upsertLocked(ctx, existing, in, now)
 	}
+	if brokenOwner := s.findBrokenDeclarationKeyOwner(in.DeclarationKey, ""); brokenOwner != "" {
+		return CreateResult{}, fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, brokenOwner)
+	}
 	return s.createNewLocked(in, now)
 }
 
@@ -323,8 +326,10 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 
 	now := s.now().Truncate(time.Second)
 	existing, existingErr := LoadDefinition(path)
-	if existingErr != nil && s.loop != nil {
-		if cached, ok := s.loop.CachedDefinition(id); ok {
+	var brokenMeta tolerantRootMeta
+	if existingErr != nil {
+		brokenMeta = readTolerantRootMeta(path)
+		if cached, ok := s.cachedWithRootEnabled(id, brokenMeta.Enabled); ok {
 			existing = cached
 			existingErr = nil
 		}
@@ -336,10 +341,23 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 		createdBy = existing.CreatedBy
 		createdAt = existing.CreatedAt
 		wasDisabled = !existing.Enabled
+	} else {
+		createdBy = cmp.Or(brokenMeta.CreatedBy, DefaultCreatedBy)
+		if !brokenMeta.CreatedAt.IsZero() {
+			createdAt = brokenMeta.CreatedAt
+		} else if info, statErr := os.Stat(path); statErr == nil {
+			createdAt = info.ModTime().UTC().Truncate(time.Second)
+		}
+		if brokenMeta.Enabled != nil && !*brokenMeta.Enabled {
+			wasDisabled = true
+		}
 	}
 
 	if other := s.findByDeclarationKey(in.DeclarationKey, id); other != nil {
 		return fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, other.ID)
+	}
+	if brokenOwner := s.findBrokenDeclarationKeyOwner(in.DeclarationKey, id); brokenOwner != "" {
+		return fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, brokenOwner)
 	}
 
 	enabled := true
@@ -547,6 +565,26 @@ func (s *Service) findByDeclarationKey(key, excludeID string) *Definition {
 		}
 	}
 	return nil
+}
+
+func (s *Service) findBrokenDeclarationKeyOwner(key, excludeID string) string {
+	if key == "" {
+		return ""
+	}
+	_, fileErrs := s.loadEffectiveDefinitions()
+	for _, fe := range fileErrs {
+		if !strings.HasSuffix(fe.Path, ".toml") {
+			continue
+		}
+		id := strings.TrimSuffix(filepath.Base(fe.Path), ".toml")
+		if id == excludeID {
+			continue
+		}
+		if readTolerantRootMeta(fe.Path).DeclarationKey == key {
+			return id
+		}
+	}
+	return ""
 }
 
 // loadEffectiveDefinitions merges the loop's cached last-good definitions for

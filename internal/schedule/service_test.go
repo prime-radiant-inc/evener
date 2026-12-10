@@ -3017,3 +3017,107 @@ created_at = "2026-12-08T08:00:00Z"
 		t.Fatalf("ListWithWarnings after retry Delete = (warnings=%v, err=%v), want empty", warnings, err)
 	}
 }
+
+func TestService_BrokenTOMLDeclarationKeyEnabledRebaseAndMetadataPreservation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("Create_and_Update_refuse_declaration_key_held_by_uncached_broken_TOML", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+		dir, _, _, _, svc := newTestService(t, now)
+
+		// Uncached broken file on disk (bad cron, never parsed in loop.jobs) claiming declaration_key.
+		brokenTOML := `id = "alpha"
+name = "Broken Alpha"
+cron = "not a cron"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4-5"
+cwd = "/srv/repo"
+prompt = "broken"
+declaration_key = "daily-pr"
+`
+		if err := os.WriteFile(filepath.Join(dir, "alpha.toml"), []byte(brokenTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := svc.Create(ctx, JobInput{
+			Name:           "Manager Duplicate",
+			Cron:           "0 8 * * *",
+			Timezone:       "UTC",
+			Session:        SessionSticky,
+			Model:          "anthropic/claude-sonnet-4-5",
+			CWD:            "/srv/repo",
+			Prompt:         "dup",
+			DeclarationKey: "daily-pr",
+		})
+		if !errors.Is(err, ErrDuplicateDeclarationKey) {
+			t.Fatalf("Create(dup key on broken TOML) = %v, want ErrDuplicateDeclarationKey", err)
+		}
+	})
+
+	t.Run("Update_on_broken_disabled_TOML_rebases_last_slot_and_preserves_created_metadata", func(t *testing.T) {
+		t.Parallel()
+		origCreated := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+		lastSlot := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 12, 10, 10, 30, 0, 0, time.UTC)
+		dir, store, _, _, svc := newTestService(t, now)
+
+		// Seed state with LastSlot at 08:00 and empty PausedBy, and a broken TOML with enabled = false.
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs:    map[string]*JobState{"morning": {LastSlot: lastSlot}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		brokenTOML := `id = "morning"
+name = "Morning"
+enabled = false
+cron = "bad cron"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4-5"
+cwd = "/srv/repo"
+prompt = "broken"
+created_by = "file"
+created_at = "2026-12-01T07:00:00Z"
+`
+		if err := os.WriteFile(filepath.Join(dir, "morning.toml"), []byte(brokenTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		enabled := true
+		if err := svc.Update(ctx, "morning", JobInput{
+			Name:      "Morning Fixed",
+			Enabled:   &enabled,
+			Cron:      "0 * * * *",
+			Timezone:  "UTC",
+			Session:   SessionSticky,
+			Model:     "anthropic/claude-sonnet-4-5",
+			CWD:       "/srv/repo",
+			Prompt:    "fixed",
+			CreatedBy: "model:local:mgr-editor",
+		}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+
+		def, err := LoadDefinition(filepath.Join(dir, "morning.toml"))
+		if err != nil {
+			t.Fatalf("LoadDefinition after Update: %v", err)
+		}
+		if def.CreatedBy != "file" {
+			t.Fatalf("CreatedBy = %q, want %q (must preserve original created_by)", def.CreatedBy, "file")
+		}
+		if !def.CreatedAt.Equal(origCreated) {
+			t.Fatalf("CreatedAt = %v, want %v (must preserve original created_at)", def.CreatedAt, origCreated)
+		}
+		st, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Jobs["morning"].LastSlot.Equal(now) {
+			t.Fatalf("LastSlot = %v, want rebased %v (must rebase on enabled=false -> true)", st.Jobs["morning"].LastSlot, now)
+		}
+	})
+}

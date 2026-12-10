@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +119,94 @@ func LoadDefinition(path string) (Definition, error) {
 		return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
 	return def, nil
+}
+
+type tolerantRootMeta struct {
+	Enabled        *bool
+	DeclarationKey string
+	CreatedBy      string
+	CreatedAt      time.Time
+}
+
+// readTolerantRootMeta extracts root-level enabled, declaration_key,
+// created_by, and created_at from a TOML file that failed strict
+// LoadDefinition validation, falling back to lexical root scanning when TOML
+// syntax itself is invalid.
+func readTolerantRootMeta(path string) tolerantRootMeta {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return tolerantRootMeta{}
+	}
+	meta := tolerantRootMeta{Enabled: ReadRootEnabled(path)}
+	var raw rawDefinition
+	if _, decErr := toml.Decode(string(data), &raw); decErr == nil {
+		if raw.Enabled != nil {
+			v := *raw.Enabled
+			meta.Enabled = &v
+		}
+		if raw.DeclarationKey != nil {
+			meta.DeclarationKey = strings.TrimSpace(*raw.DeclarationKey)
+		}
+		if raw.CreatedBy != nil {
+			meta.CreatedBy = strings.TrimSpace(*raw.CreatedBy)
+		}
+		if raw.CreatedAt != nil {
+			if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(*raw.CreatedAt)); parseErr == nil {
+				meta.CreatedAt = t.UTC()
+			}
+		}
+		return meta
+	}
+	meta.DeclarationKey = readRootQuotedString(data, "declaration_key")
+	meta.CreatedBy = readRootQuotedString(data, "created_by")
+	if rawAt := readRootQuotedString(data, "created_at"); rawAt != "" {
+		if t, parseErr := time.Parse(time.RFC3339, rawAt); parseErr == nil {
+			meta.CreatedAt = t.UTC()
+		}
+	}
+	return meta
+}
+
+func readRootQuotedString(src []byte, key string) string {
+	for _, line := range strings.Split(string(src), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		k, rest, ok := strings.Cut(trimmed, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		val := strings.TrimSpace(rest)
+		if len(val) < 2 {
+			continue
+		}
+		switch val[0] {
+		case '"':
+			end := 1
+			for end < len(val) {
+				if val[end] == '\\' {
+					end += 2
+					continue
+				}
+				if val[end] == '"' {
+					if unquoted, err := strconv.Unquote(val[:end+1]); err == nil {
+						return strings.TrimSpace(unquoted)
+					}
+					break
+				}
+				end++
+			}
+		case '\'':
+			if end := strings.IndexByte(val[1:], '\''); end >= 0 {
+				return strings.TrimSpace(val[1 : 1+end])
+			}
+		}
+	}
+	return ""
 }
 
 func parseDefinition(path string, data []byte) (Definition, error) {
