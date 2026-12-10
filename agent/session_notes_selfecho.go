@@ -355,6 +355,9 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// controls, and the framing escape only knows the framing spellings:
 			// strip the other controls as well before the model copy is built.
 			out[i].Message = llm.User(escapeNotesContextBlock(stripTextControls(text)))
+			// The model copy's bytes no longer match the persisted raw block,
+			// so the seed range (if any) cannot restore this turn.
+			out[i].Stored = nil
 		case schema.TurnSteering:
 			// The turn's own kind and the record that wrote it decide together
 			// (see steeringOriginForTurn): a turn written before kinds were
@@ -394,6 +397,9 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			}
 			if rewritten != nil {
 				out[i].Message.Content = rewritten
+				// The text parts no longer match the persisted turn, so the
+				// seed range (if any) cannot restore this turn.
+				out[i].Stored = nil
 			}
 		}
 	}
