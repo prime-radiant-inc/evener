@@ -38,4 +38,4 @@ Orchestrate multi-step work in deterministic ES2020 JavaScript inside `run_code`
 - **Never swallow pass-through errors:** `cancelled`, `budget`, `policy`, `approval`, and `LimitError` (`isPassThroughError(err)`) must abort loops and retries immediately (`pipeline`, `llm.map`, and `scheduleDAG` rethrow them automatically even under `on_error: "collect"`).
 - **Split human-review checkpoints across turns:** there is no interactive approval pause inside a cell; end the cell with a compact structured summary and checkpointed state so the outer turn and human partner can review before launching the next phase.
 
-For complete runnable JS patterns (including multi-stage `pipeline`, adversarial verify, loop-until-dry, and full SDD orchestration), read `using-code-mode`'s `references/workflows.md` and `references/api-reference.md`.
+For complete runnable JS patterns (including multi-stage `pipeline`, adversarial verify, loop-until-dry, and implement-review-resume with `agents.send`), read `using-code-mode`'s `references/workflows.md` and `references/api-reference.md`.

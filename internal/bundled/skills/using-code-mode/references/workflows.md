@@ -163,180 +163,73 @@ for (let wave = 1; wave <= MAX_WAVES; wave++) {
 return { seen: seenIds.size, confirmed_count: confirmed.length, confirmed };
 ```
 
-## 5. Subagent-Driven Development (SDD) orchestration in `run_code`
+## 5. Implement, validate, and resume with `agents.send`
 
-Separate **controller judgment** (outer LLM: preflight conflict table, rulings, model tiers, breaker adjudication) from **deterministic per-task execution** (`run_code`: brief generation, leaf implementer dispatch, review package creation, task review, warm fix rounds 1-3 via `agents.send`, escalated fresh implementers on rounds 4-5, and ledger updates).
-
-- Pass file paths (`task-N-brief.md`, `task-N-report.md`, `review-package.md`) instead of pasting diffs into JS strings or outer chat history.
-- Always set `delegation_allowance: 0` on both implementers and reviewers so workers cannot spawn helpers or duplicate reviewers.
-- Return immediately to the outer LLM on `NEEDS_CONTEXT`, `BLOCKED`, `plan_mandated` conflicts, or the round-5 breaker cap so the controller makes and records explicit rulings.
+Separate **controller judgment** (outer LLM: scope, conflict rulings, model tiers) from **bounded per-task execution** inside `run_code`. Keep both implementers and reviewers as strict leaves (`delegation_allowance: 0`), validate structured reports before acting, and resume the warm implementer via `agents.send` when a review returns findings rather than re-explaining context from scratch:
 
 ```js
 const implSchema = {
   type: "object",
   properties: {
-    status: { type: "string", enum: ["DONE", "DONE_WITH_CONCERNS", "NEEDS_CONTEXT", "BLOCKED"] },
-    commits: { type: "array", items: { type: "string" } },
+    status: { type: "string", enum: ["DONE", "NEEDS_CONTEXT", "BLOCKED"] },
+    summary: { type: "string" },
     test_command: { type: "string" },
-    test_summary: { type: "string" },
-    concerns: { type: "array", items: { type: "string" } },
   },
-  required: ["status", "commits", "test_command", "test_summary", "concerns"],
+  required: ["status", "summary", "test_command"],
   additionalProperties: false,
 };
 
 const reviewSchema = {
   type: "object",
   properties: {
-    spec_pass: { type: "boolean" },
     approved: { type: "boolean" },
-    findings: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          severity: { type: "string", enum: ["Critical", "Important", "Minor"] },
-          plan_mandated: { type: "boolean" },
-          summary: { type: "string" },
-          file_line: { type: "string" },
-        },
-        required: ["id", "severity", "plan_mandated", "summary", "file_line"],
-        additionalProperties: false,
-      },
-    },
-    cannot_verify: { type: "array", items: { type: "string" } },
+    findings: { type: "array", items: { type: "string" } },
   },
-  required: ["spec_pass", "approved", "findings", "cannot_verify"],
+  required: ["approved", "findings"],
   additionalProperties: false,
 };
 
-async function runSDDTask(cfg, task) {
-  const planId = cfg.planId || cfg.planFile;
-  if (!planId) return { interrupt: "missing_plan_id", task: task.num };
-  const doneKey = `sdd:${planId}:task:${task.num}:done`;
-  if (checkpoint.has(doneKey)) {
-    return checkpoint(doneKey, () => null);
-  }
+phase("implement-and-review");
+let impl = await agents.run({
+  agent_type: "subagent",
+  delegation_allowance: 0,
+  phase: "implement",
+  schema: implSchema,
+  prompt: "Fix timeout handling in pkg/client, run go test ./pkg/client/..., and return a structured report.",
+  intent: "Implement pkg/client timeout fix",
+});
+if (impl.status !== "completed" || !impl.structured_valid || !impl.data || impl.data.status !== "DONE") {
+  return { ok: false, step: "implement", status: impl.status, delegate_id: impl.delegate_id, data: impl.data, text: impl.text };
+}
 
-  const baseRes = await tools.shell({ command: "git rev-parse HEAD", intent: `Record BASE for task ${task.num}` });
-  if (baseRes.exit_code !== 0) return { interrupt: "git_failed", task: task.num, tail: lines(baseRes.stdout).slice(-20) };
-  const baseSHA = baseRes.stdout.trim();
-  const briefRes = await tools.shell({
-    command: `bash ${cfg.sddScripts}/task-brief ${cfg.planFile} ${task.num}`,
-    intent: `Extract task ${task.num} brief`,
-  });
-  if (briefRes.exit_code !== 0) return { interrupt: "brief_failed", task: task.num, tail: lines(briefRes.stdout).slice(-20) };
-  const briefPath = briefRes.stdout.trim();
-  const reportPath = briefPath.replace(/-brief\.md$/, "-report.md");
-
-  // 1. Dispatch fresh leaf implementer (delegation_allowance: 0 blocks worker-spawned reviewers)
-  const impl = await agents.run({
-    agent_type: "subagent",
-    model: task.model,
-    reasoning_effort: task.effort || "high",
-    delegation_allowance: 0,
-    phase: `task-${task.num}-implement`,
-    schema: implSchema,
-    prompt: `${task.contextLine}\nRead ${briefPath} first — it is your requirements with exact values.\nWrite full report to ${reportPath}. Never dispatch subagents or reviewers.`,
-    intent: `Implement task ${task.num}: ${task.title}`,
-  });
-  if (impl.status !== "completed" || !impl.structured_valid || !impl.data) {
-    return { interrupt: "implementer_invalid_report", task: task.num, status: impl.status, delegate_id: impl.delegate_id, reportPath, text: impl.text };
-  }
-  const implReport = impl.data;
-  if (implReport.status !== "DONE") {
-    return { interrupt: "implementer_status", task: task.num, status: implReport.status, delegate_id: impl.delegate_id, reportPath, implReport };
-  }
-
-  // 2. Generate diff package and run task-scoped review
-  let reviewBase = baseSHA;
-  const headRes = await tools.shell({ command: "git rev-parse HEAD", intent: `Read HEAD after task ${task.num}` });
-  if (headRes.exit_code !== 0) return { interrupt: "git_failed", task: task.num, tail: lines(headRes.stdout).slice(-20) };
-  let headSHA = headRes.stdout.trim();
-  const pkgRes = await tools.shell({
-    command: `bash ${cfg.sddScripts}/review-package ${cfg.planFile} ${reviewBase} ${headSHA}`,
-    intent: `Build review package for task ${task.num}`,
-  });
-  if (pkgRes.exit_code !== 0) return { interrupt: "review_package_failed", task: task.num, tail: lines(pkgRes.stdout).slice(-20) };
-  const pkgPath = pkgRes.stdout.trim();
-
-  const rev = await agents.run({
+for (let round = 1; round <= 2; round++) {
+  const review = await agents.run({
     agent_type: "explorer",
-    model: task.reviewModel,
     delegation_allowance: 0,
     tools: ["read_file", "grep", "glob", "list_dir"],
-    phase: `task-${task.num}-review`,
+    phase: `review-${round}`,
     schema: reviewSchema,
-    prompt: `Review task ${task.num} for spec compliance and task quality.\nBrief: ${briefPath}\nReport: ${reportPath}\nDiff package: ${pkgPath}\nGlobal constraints:\n${cfg.globalConstraints}`,
-    intent: `Review task ${task.num} spec and quality`,
+    prompt: `Review the pkg/client changes for correctness and edge cases.\nImplementer report: ${JSON.stringify(impl.data)}`,
+    intent: `Review pkg/client fix (round ${round})`,
   });
-  if (rev.status !== "completed" || !rev.structured_valid || !rev.data) {
-    return { interrupt: "reviewer_failed", task: task.num, status: rev.status, structured_valid: rev.structured_valid, text: rev.text };
+  if (review.status !== "completed" || !review.structured_valid || !review.data) {
+    return { ok: false, step: "review", round, status: review.status, text: review.text };
   }
-  let verdict = rev.data;
-  const blocking = (v) => !v.spec_pass || !v.approved || v.findings.some((f) => f.severity === "Critical" || f.severity === "Important");
-
-  // 3. Fix loop: Rounds 1-3 resume warm implementer via agents.send; Rounds 4-5 escalate fresh implementer
-  for (let round = 1; round <= 5 && blocking(verdict); round++) {
-    const planConflicts = verdict.findings.filter((f) => f.plan_mandated);
-    if (planConflicts.length > 0 || verdict.cannot_verify.length > 0) {
-      return { interrupt: "needs_controller_ruling", task: task.num, round, planConflicts, cannot_verify: verdict.cannot_verify, verdict };
-    }
-    const openBlocking = verdict.findings.filter((f) => f.severity === "Critical" || f.severity === "Important");
-    const fixPrompt = `Fix round ${round}/5. Open findings (verbatim):\n${JSON.stringify(openBlocking, null, 2)}\nRe-run covering tests, append fix report (tests, command, output) to ${reportPath}, and commit.`;
-    let fixRes;
-    if (round <= 3) {
-      fixRes = await agents.send(impl.delegate_id, fixPrompt, { phase: `task-${task.num}-fix-${round}`, intent: `Fix task ${task.num} round ${round} (warm)` });
-    } else {
-      fixRes = await agents.run({
-        agent_type: "subagent",
-        model: task.escalatedModel,
-        delegation_allowance: 0,
-        phase: `task-${task.num}-fix-${round}`,
-        schema: implSchema,
-        prompt: `A prior implementer attempted this task ${round - 1} times; you own it now. Read ${briefPath} and ${reportPath} for what was tried.\n${fixPrompt}`,
-        intent: `Fix task ${task.num} round ${round} (escalated)`,
-      });
-    }
-    if (fixRes.status !== "completed" || !fixRes.structured_valid || !fixRes.data) {
-      return { interrupt: "fix_implementer_invalid_report", task: task.num, round, status: fixRes.status, delegate_id: fixRes.delegate_id || impl.delegate_id, reportPath, text: fixRes.text };
-    }
-    if (fixRes.data.status !== "DONE") {
-      return { interrupt: "fix_implementer_status", task: task.num, round, status: fixRes.data.status, delegate_id: fixRes.delegate_id || impl.delegate_id, reportPath, implReport: fixRes.data };
-    }
-    reviewBase = headSHA;
-    const fixHeadRes = await tools.shell({ command: "git rev-parse HEAD", intent: `Read HEAD after fix round ${round}` });
-    if (fixHeadRes.exit_code !== 0) return { interrupt: "git_failed", task: task.num, round, tail: lines(fixHeadRes.stdout).slice(-20) };
-    headSHA = fixHeadRes.stdout.trim();
-    const fixPkgRes = await tools.shell({
-      command: `bash ${cfg.sddScripts}/review-package ${cfg.planFile} ${reviewBase} ${headSHA}`,
-      intent: `Build fix-round ${round} review package`,
-    });
-    if (fixPkgRes.exit_code !== 0) return { interrupt: "review_package_failed", task: task.num, round, tail: lines(fixPkgRes.stdout).slice(-20) };
-    const fixPkg = fixPkgRes.stdout.trim();
-    const reRev = await agents.run({
-      agent_type: "explorer",
-      model: task.reviewModel,
-      delegation_allowance: 0,
-      tools: ["read_file", "grep", "glob", "list_dir"],
-      phase: `task-${task.num}-rereview-${round}`,
-      schema: reviewSchema,
-      prompt: `Scoped re-review round ${round}/5. Verify only these open findings and any new breakage in ${fixPkg}:\n${JSON.stringify(openBlocking, null, 2)}\nBrief: ${briefPath}\nReport: ${reportPath}`,
-      intent: `Scoped re-review task ${task.num} round ${round}`,
-    });
-    if (reRev.status !== "completed" || !reRev.structured_valid || !reRev.data) {
-      return { interrupt: "reviewer_failed", task: task.num, round, status: reRev.status, structured_valid: reRev.structured_valid, text: reRev.text };
-    }
-    verdict = reRev.data;
-    if (round === 5 && blocking(verdict)) {
-      return { interrupt: "breaker_cap_reached", task: task.num, commits: `${baseSHA.slice(0, 7)}..${headSHA.slice(0, 7)}`, open: verdict.findings };
-    }
+  if (review.data.approved && review.data.findings.length === 0) {
+    return { ok: true, round, delegate_id: impl.delegate_id, report: impl.data };
   }
-
-  const record = { ok: true, task: task.num, commits: `${baseSHA.slice(0, 7)}..${headSHA.slice(0, 7)}`, deferred_minors: verdict.findings.filter((f) => f.severity === "Minor") };
-  await checkpoint(doneKey, () => record);
-  return record;
+  if (round === 2) {
+    return { ok: false, step: "review_unresolved", round, delegate_id: impl.delegate_id, findings: review.data.findings };
+  }
+  // Resume the warm implementer in place (retains context without burning a new tree agent-run slot)
+  impl = await agents.send(
+    impl.delegate_id,
+    `Address these review findings and re-run ${impl.data.test_command}:\n${review.data.findings.join("\n")}`,
+    { phase: `fix-${round}`, intent: `Resume implementer with round ${round} review findings` }
+  );
+  if (impl.status !== "completed" || !impl.structured_valid || !impl.data || impl.data.status !== "DONE") {
+    return { ok: false, step: "fix", round, status: impl.status, delegate_id: impl.delegate_id, data: impl.data, text: impl.text };
+  }
 }
 ```
 
