@@ -1,6 +1,7 @@
 package apptranscript
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/rand"
 	"strings"
@@ -73,10 +74,49 @@ func forEachCommunicateShape(t *testing.T, check func(raw string)) {
 	}
 }
 
+// retiredNormalizeCommunicateArguments is NormalizeCommunicateArguments as it
+// was written before normalizeCommunicateObject was shared with the direct
+// reader. The differential oracle must not call the production helper, or a
+// broken normalization rule would break both sides of the comparison.
+func retiredNormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return raw
+	}
+	if encoded, ok := m["output"].(string); ok {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(encoded), &decoded); err == nil {
+			m["output"] = decoded
+		}
+	}
+	if _, present := m["message"]; !present {
+		if output, ok := m["output"].(map[string]any); ok {
+			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
+				m["message"] = message
+			}
+		}
+	}
+	normalized, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return normalized
+}
+
+func TestNormalizeCommunicateArgumentsMatchesRetiredNormalization(t *testing.T) {
+	t.Parallel()
+	forEachCommunicateShape(t, func(raw string) {
+		want := retiredNormalizeCommunicateArguments(json.RawMessage(raw))
+		if got := NormalizeCommunicateArguments(json.RawMessage(raw)); !bytes.Equal(got, want) {
+			t.Fatalf("NormalizeCommunicateArguments(%q) = %q, want %q", raw, got, want)
+		}
+	})
+}
+
 func TestCommunicateMessageFromArgumentsMatchesNormalizedExtraction(t *testing.T) {
 	t.Parallel()
 	forEachCommunicateShape(t, func(raw string) {
-		want := CommunicateMessageFromArguments(NormalizeCommunicateArguments(json.RawMessage(raw)))
+		want := CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(json.RawMessage(raw)))
 		if got := communicateMessageFromArguments(json.RawMessage(raw)); got != want {
 			t.Fatalf("communicateMessageFromArguments(%q) = %q, want %q", raw, got, want)
 		}
@@ -99,7 +139,7 @@ func normalizedCommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 			return false
 		}
 	}
-	return CommunicateMessageFromArguments(NormalizeCommunicateArguments(raw)) == ""
+	return CommunicateMessageFromArguments(retiredNormalizeCommunicateArguments(raw)) == ""
 }
 
 func TestCommunicateArgumentsWithoutMessageMatchesNormalizedExtraction(t *testing.T) {

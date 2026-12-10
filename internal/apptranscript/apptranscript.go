@@ -260,28 +260,32 @@ func NormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return raw
 	}
-	// Promote a JSON-object-string output to an object, matching the live
-	// path's repairDefaultCommunicateEnvelope promotion.
-	if encoded, ok := m["output"].(string); ok {
-		var decoded map[string]any
-		if err := json.Unmarshal([]byte(encoded), &decoded); err == nil {
-			m["output"] = decoded
-		}
-	}
-	// Copy output.message into message when message is absent, matching
-	// the live path's repairDefaultCommunicateEnvelope copy.
-	if _, present := m["message"]; !present {
-		if output, ok := m["output"].(map[string]any); ok {
-			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
-				m["message"] = message
-			}
-		}
-	}
+	normalizeCommunicateObject(m)
 	normalized, err := json.Marshal(m)
 	if err != nil {
 		return raw
 	}
 	return normalized
+}
+
+// normalizeCommunicateObject replays the live path's communicate envelope
+// repair (repairDefaultCommunicateEnvelope) on a decoded argument object:
+// promote a JSON-object-string output to an object, then copy output.message
+// into message when message is absent.
+func normalizeCommunicateObject(object map[string]any) {
+	if encoded, ok := object["output"].(string); ok {
+		var decoded map[string]any
+		if json.Unmarshal([]byte(encoded), &decoded) == nil {
+			object["output"] = decoded
+		}
+	}
+	if _, present := object["message"]; !present {
+		if output, ok := object["output"].(map[string]any); ok {
+			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
+				object["message"] = message
+			}
+		}
+	}
 }
 
 // communicateMessageFromArguments extracts the delivered message with the same
@@ -299,30 +303,21 @@ func communicateMessageFromArguments(raw json.RawMessage) string {
 	return communicateMessageFromObject(object)
 }
 
-// communicateMessageFromObject extracts the message from an already-decoded
-// communicate argument object. It reproduces the struct decode that follows
-// NormalizeCommunicateArguments's marshal: field names match
-// case-insensitively, the last key in sorted order wins, and JSON null leaves
-// the field unchanged.
+// communicateMessageFromObject extracts the message from a freshly decoded
+// communicate argument object. It normalizes the object in place, then
+// reproduces the struct decode that follows NormalizeCommunicateArguments's
+// marshal: field names match case-insensitively, the last key in sorted order
+// wins, and JSON null leaves the field unchanged.
 func communicateMessageFromObject(object map[string]any) string {
-	output := communicatePromotedOutput(object["output"])
+	normalizeCommunicateObject(object)
 	message, valid := communicateMessageField(object)
 	if !valid {
 		return ""
 	}
-	// The normalization copies output.message into a missing exact message;
-	// the exact key sorts last among case variants, so the copy wins.
-	if _, present := object["message"]; !present {
-		if outputObject, ok := output.(map[string]any); ok {
-			if copied, ok := outputObject["message"].(string); ok && strings.TrimSpace(copied) != "" {
-				message = copied
-			}
-		}
-	}
 	if message = strings.TrimSpace(message); message != "" {
 		return message
 	}
-	if outputObject, ok := communicateLastField(object, "output", output).(map[string]any); ok {
+	if outputObject, ok := communicateLastField(object, "output").(map[string]any); ok {
 		outputMessage, outputValid := communicateMessageField(outputObject)
 		if !outputValid {
 			return ""
@@ -357,25 +352,9 @@ func communicateMessageField(object map[string]any) (message string, valid bool)
 	return message, true
 }
 
-// communicatePromotedOutput is the value NormalizeCommunicateArguments leaves
-// in output: a JSON-object string is promoted to its decoded object; any other
-// value (or a string that does not decode to an object) is returned unchanged.
-func communicatePromotedOutput(value any) any {
-	encoded, ok := value.(string)
-	if !ok {
-		return value
-	}
-	var decoded map[string]any
-	if json.Unmarshal([]byte(encoded), &decoded) != nil {
-		return value
-	}
-	return decoded
-}
-
 // communicateLastField returns the value of the last case-insensitive match for
-// name in sorted key order. normalized, when name is exactly the key, replaces
-// that value before selection, mirroring the promoted output field.
-func communicateLastField(object map[string]any, name string, normalized any) any {
+// name in sorted key order, matching a struct decode's field precedence.
+func communicateLastField(object map[string]any, name string) any {
 	var key string
 	var selected any
 	found := false
@@ -389,9 +368,6 @@ func communicateLastField(object map[string]any, name string, normalized any) an
 	}
 	if !found {
 		return nil
-	}
-	if key == name {
-		return normalized
 	}
 	return selected
 }
