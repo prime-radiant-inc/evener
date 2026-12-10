@@ -49,6 +49,13 @@ func FuzzIgnoreSetMatches(f *testing.F) {
 	f.Add("  # [a]\n", " a", false)               // a space-exposed comment's pattern still matches
 	f.Add("  #*.md\n", "notes.md", false)         // an indented comment still compiles live for the fold
 	f.Add("*.md\n!##*.md\n", "##notes.md", false) // a second hash stays pattern text
+	// The wrapper expressions the library builds do not cross a newline
+	// (Go's regexp dot excludes it), while the segment tests do — the one
+	// candidate shape the fast path must hand back to the whole matcher.
+	f.Add("*.md\n", "a\nb/x.md", false) // a star rule needs a newline-free prefix to match
+	f.Add("foo\n", "a\nb/foo", false)   // a name rule's alternation cannot cross the newline
+	f.Add("  #\n", "a\nb", true)        // a bare marker's regex misses the newline dir
+	f.Add("a\n!a*\r \n", "a", false)    // a trailing \r is pattern text, not trimmable
 
 	f.Fuzz(func(t *testing.T, content string, relPath string, isDir bool) {
 		if strings.ContainsRune(relPath, 0) {

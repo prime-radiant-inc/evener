@@ -838,7 +838,7 @@ func (w grepTreeWalk) loadDirIgnores(set *ignoreSet, dir string) error {
 		return err
 	}
 	if len(rules) > 0 {
-		set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules, wholeFile: wholeFileIfInexact(matcher, rules)})
+		set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 	}
 	return nil
 }

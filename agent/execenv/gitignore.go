@@ -86,12 +86,6 @@ type compiledIgnoreRule struct {
 	litSlash string
 	slashLit string
 	slashMid string
-	// foldInexact marks the one stripped shape the per-rule fold cannot
-	// answer: a space the strips exposed before regex syntax. The library
-	// keeps that space in the pattern, and a lone rule cannot fold it, so
-	// the directory holding such a rule answers through its whole-file
-	// matcher instead.
-	foldInexact bool
 }
 
 // ruleFast is which literal shape answers a rule without its regex.
@@ -116,8 +110,8 @@ const (
 	fastDirChild
 	// fastBare: the strips left the line bare ("!" alone, or "!!"), which
 	// the parser compiles into a pattern matching only the empty path and
-	// slash-only shapes — a leading slash, a trailing one, or an empty
-	// segment. Negated, in every shape that reaches it.
+	// slash-only shapes. Never a literal the segment tests reproduce, so the
+	// file holding it answers through its whole matcher.
 	fastBare
 )
 
@@ -174,8 +168,11 @@ func classifyRuleFast(line string, anchored bool) (ruleFast, string) {
 
 // matchesRel reports whether the rule matches rel, the candidate's path
 // relative to the rule's own directory (with a trailing "/" for a directory
-// entry). The fast tests answer the literal shapes; each is exactly its
-// compiled pattern's answer, and every other shape runs the matcher.
+// entry). Only rules fastRulesIfLiteral accepted reach here, so the four
+// literal shapes are the whole answer; every other rule — bare markers,
+// regex — answers through its directory's whole matcher instead. A rule the
+// qualifier rejects would return false, under-excluding rather than
+// guessing.
 func (r compiledIgnoreRule) matchesRel(rel string) bool {
 	switch r.fast {
 	case fastName:
@@ -196,14 +193,8 @@ func (r compiledIgnoreRule) matchesRel(rel string) bool {
 			return strings.HasPrefix(rel, r.litSlash)
 		}
 		return strings.HasPrefix(rel, r.litSlash) || strings.Contains(rel, r.slashMid)
-	case fastBare:
-		// The bare line's pattern is ^(|.*/)(|/.*)$: the empty string, or a
-		// path that is all prefix-separator (leading /, trailing /, or an
-		// empty segment).
-		return rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, "//")
-	default:
-		return r.matcher.MatchesPath(rel)
 	}
+	return false
 }
 
 func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
@@ -271,12 +262,7 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			litSlash:        literal + "/",
 			slashLit:        "/" + literal,
 			slashMid:        "/" + literal + "/",
-			// The same shapes with regex after the strip are beyond every
-			// one-line matcher: the library builds their pattern from the
-			// remainder while the walk compiles the line inert, so the
-			// directory answers through its whole-file matcher instead.
-			foldInexact: (headComment || reprocessed) && fast == fastNone,
-			matcher:     gitignore.CompileIgnoreLines(matcherLine),
+			matcher:         gitignore.CompileIgnoreLines(matcherLine),
 		})
 	}
 	return rules
@@ -454,26 +440,29 @@ type ignoreSet struct {
 
 type ignoreDir struct {
 	rel string // "." for the base itself, else slash-separated relative dir
-	// rules is the file's compiled rules in line order. Matching folds them
-	// last-match-wins, the same order the whole-file matcher folded its
-	// patterns, so a later rule still reverses an earlier one.
-	rules []compiledIgnoreRule
-	// wholeFile answers this directory when rules holds one the fold cannot
-	// express. It is nil for every ordinary rules file, so those directories
-	// never walk a regex per candidate.
+	// fastRules is the file's rules when every one of them is a positive
+	// literal the segment tests answer exactly, and nil otherwise — a file
+	// mixing negations, regex, or marker-quoting falls back to its whole
+	// matcher below.
+	fastRules []compiledIgnoreRule
+	// wholeFile is the file's whole matcher. It answers a mixed file's
+	// every candidate, and a literal file's candidates holding a newline,
+	// the one shape the segment tests cannot reproduce.
 	wholeFile *gitignore.GitIgnore
 }
 
-// wholeFileIfInexact returns the rules file's whole matcher when one of its
-// rules is beyond the per-rule fold, and nil otherwise, so ordinary
-// directories keep the fast path.
-func wholeFileIfInexact(matcher *gitignore.GitIgnore, rules []compiledIgnoreRule) *gitignore.GitIgnore {
+// fastRulesIfLiteral returns rules when every rule is a positive literal
+// whose segment test answers exactly, and nil otherwise. A file mixing
+// negations, regex shapes, or markers the tests do not reproduce answers
+// through its whole matcher, exactly as every search did before the fast
+// path existed.
+func fastRulesIfLiteral(rules []compiledIgnoreRule) []compiledIgnoreRule {
 	for _, r := range rules {
-		if r.foldInexact {
-			return matcher
+		if r.negate || r.fast == fastNone || r.fast == fastBare {
+			return nil
 		}
 	}
-	return nil
+	return rules
 }
 
 // ignoreScope is one region of the base discovery has to inspect: a literal
@@ -891,7 +880,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if len(rules) == 0 {
 				continue
 			}
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules, wholeFile: wholeFileIfInexact(matcher, rules)})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 		}
 	}
 
@@ -997,7 +986,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 				return nil
 			}
 			dir := path.Dir(p)
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules, wholeFile: wholeFileIfInexact(matcher, rules)})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 			return nil
 		})
 		// The walk's own return is the backstop for a failure the callback
@@ -1045,25 +1034,24 @@ func (s *ignoreSet) matches(relPath string, isDir bool) bool {
 		if isDir {
 			rel += "/"
 		}
-		if id.wholeFile != nil {
-			// A rule beyond the per-rule fold lives in this directory: the
-			// whole file answers it, exactly as the matcher always did.
+		if id.fastRules == nil || strings.ContainsRune(rel, '\n') {
+			// The whole matcher answers a mixed file, and a literal file's
+			// one untouchable candidate: the library's wrapper expressions
+			// do not cross a newline, so a segment test could say yes where
+			// its regex says no. Either way this is exactly the answer every
+			// search received before the fast path existed.
 			if id.wholeFile.MatchesPath(rel) {
 				return true
 			}
 			continue
 		}
-		// The rule fold is the whole-file matcher's own: rules answer in line
-		// order and the last matching one decides, so a later rule still
-		// reverses an earlier one within the same file.
-		ignored := false
-		for _, rule := range id.rules {
+		// Every rule in this file is a positive literal, so any one of them
+		// matching excludes — the whole-file fold over positives is the
+		// same OR.
+		for _, rule := range id.fastRules {
 			if rule.matchesRel(rel) {
-				ignored = !rule.negate
+				return true
 			}
-		}
-		if ignored {
-			return true
 		}
 	}
 	return false
