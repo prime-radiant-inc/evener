@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -682,15 +681,15 @@ func (runtime delegateRuntime) construct(_ context.Context, args delegateArgs, s
 	if started.descriptor.ParentWatchGranted {
 		ctx = context.WithValue(ctx, ctxWatchParent, true)
 	}
-	var inheritedContext []transcript.Entry
+	var forkSnap delegateForkSnapshot
 	if args.ForkContext {
 		var err error
-		inheritedContext, err = s.snapshotDelegateContext()
+		forkSnap, err = s.snapshotDelegateContextWithWorkspace()
 		if err != nil {
 			return nil, err
 		}
 	}
-	prepared, err := s.prepareDelegateRun(ctx, started.descriptor, started.descriptor.ParentWatchGranted, selection, inheritedContext)
+	prepared, err := s.prepareDelegateRun(ctx, started.descriptor, started.descriptor.ParentWatchGranted, selection, forkSnap.entries)
 	if err != nil {
 		return nil, err
 	}
@@ -701,6 +700,12 @@ func (runtime delegateRuntime) construct(_ context.Context, args delegateArgs, s
 	if prepared.sub.id != started.descriptor.ChildSessionID {
 		prepared.disposeUnadopted()
 		return nil, fmt.Errorf("constructed child session %q does not match durable descriptor %q", prepared.sub.id, started.descriptor.ChildSessionID)
+	}
+	if forkSnap.activeWorkspaceGen != "" {
+		if err := s.applyForkedDelegateWorkspace(prepared.sub.sess, forkSnap.activeWorkspaceGen); err != nil {
+			prepared.disposeUnadopted()
+			return nil, err
+		}
 	}
 	prepared.runCancel()
 	runContext, runCancel := context.WithCancel(started.ctx)
