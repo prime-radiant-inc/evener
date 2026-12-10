@@ -232,6 +232,7 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     dormant: "optional",
     offline: "optional",
     archived: "optional",
+    deletes_children: "optional",
     updated_at: "optional",
     created_at: "optional",
     turn_ended_at: "optional",
@@ -400,6 +401,7 @@ function sessionFieldsValue(value: unknown): value is Record<string, unknown> & 
     optional(value.dormant, bool) &&
     optional(value.offline, bool) &&
     optional(value.archived, bool) &&
+    optional(value.deletes_children, bool) &&
     optional(value.updated_at, rfc3339Timestamp) &&
     optional(value.created_at, rfc3339Timestamp) &&
     optional(value.turn_ended_at, rfc3339Timestamp) &&

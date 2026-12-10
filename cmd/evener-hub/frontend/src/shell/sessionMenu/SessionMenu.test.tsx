@@ -305,9 +305,23 @@ test("Delete… confirms before calling onDelete", async () => {
   await user.click(screen.getByRole("menuitem", { name: "Delete…" }));
   const dialog = screen.getByRole("dialog", { name: "Delete session?" });
   expect(within(dialog).getByText(/Permanently delete "My session"\?/)).toBeTruthy();
+  expect(within(dialog).queryByText(/delegated child transcripts/)).toBeNull();
   await user.click(within(dialog).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(actions.onDelete).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("Delete… names delegated child transcripts when the row deletes its tree", async () => {
+  const user = userEvent.setup();
+  const actions = renderMenu({ session: navigationSession({ deletes_children: true }) });
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: "Delete…" }));
+  const dialog = screen.getByRole("dialog", { name: "Delete session?" });
+  expect(
+    within(dialog).getByText(/Permanently delete "My session" and all of its delegated child transcripts\?/),
+  ).toBeTruthy();
+  await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(actions.onDelete).toHaveBeenCalledTimes(1));
 });
 
 test("turn verbs lead the menu in their own group, ahead of the pane group, and dispatch", async () => {

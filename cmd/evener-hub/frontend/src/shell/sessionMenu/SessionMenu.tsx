@@ -42,6 +42,8 @@ export interface NavigationSessionModel {
   top_level?: boolean;
   tier?: string;
   pin_section_id?: string;
+  /** The row's delete also removes its delegated child transcripts. */
+  deletes_children?: boolean;
 }
 type PinSectionInfo = { id: string; name: string; member_count: number };
 
@@ -304,7 +306,11 @@ export function SessionMenu({
         onConfirm={() => void run(actions.onDelete, () => setDeleteOpen(false))}
         onCancel={() => setDeleteOpen(false)}
       >
-        <p>Permanently delete "{title}"? This removes its transcript and cannot be undone.</p>
+        <p>
+          {sessionModel?.deletes_children
+            ? `Permanently delete "${title}" and all of its delegated child transcripts? This cannot be undone.`
+            : `Permanently delete "${title}"? This removes its transcript and cannot be undone.`}
+        </p>
       </ConfirmDialog>
 
       {/* The picker reports its own assign errors inline; SessionMenu closes

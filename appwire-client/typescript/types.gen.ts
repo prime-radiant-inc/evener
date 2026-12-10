@@ -3380,6 +3380,11 @@ export interface NavigationSessionSummary {
    * older hub.
    */
   archived?: boolean;
+  /**
+   * DeletesChildren says a single-session delete also permanently removes
+   * this row's delegated child transcripts: an ACP root's whole tree.
+   */
+  deletes_children?: boolean;
   updated_at?: string;
   /**
    * CreatedAt is when the session started. A project's rows are ordered by

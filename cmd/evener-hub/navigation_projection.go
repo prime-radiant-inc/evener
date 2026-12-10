@@ -107,6 +107,8 @@ type navigationBuildInputs struct {
 	Renameable      map[string]bool
 	SessionFavorite map[string]bool
 	ProjectFavorite map[string]bool
+	// DeletesChildren names the ACP roots whose delete removes child transcripts.
+	DeletesChildren map[string]bool
 	// PinSections and PinAssignments are used when callers retain the durable
 	// pin snapshot. PinAssignments is keyed by the (source, session id) pair a
 	// pin is stored under, so one source's pin never decorates another source's
@@ -254,6 +256,9 @@ func cloneNavigationInputs(ctx context.Context, in navigationBuildInputs) (navig
 		return navigationBuildInputs{}, err
 	}
 	if out.ProjectFavorite, err = cloneBool(in.ProjectFavorite); err != nil {
+		return navigationBuildInputs{}, err
+	}
+	if out.DeletesChildren, err = cloneBool(in.DeletesChildren); err != nil {
 		return navigationBuildInputs{}, err
 	}
 	out.PinSections = append([]hubcore.PinSection(nil), in.PinSections...)
@@ -1666,6 +1671,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		Dormant:           node.Dormant,
 		Offline:           p.projection.sourceOffline(ref.SourceID),
 		Archived:          node.Archived,
+		DeletesChildren:   p.projection.inputs.DeletesChildren[ref.ThreadID],
 		UpdatedAt:         optionalTime(node.UpdatedAt),
 		CreatedAt:         optionalTime(node.CreatedAt),
 		Subagents:         navigationSubagentTally(node.Subagents),

@@ -48,7 +48,9 @@ type navigationSnapshot struct {
 	// ID: neither the saved archive nor the live owner accepts their rename,
 	// so every navigation row for one must not offer it.
 	acpThreadIDs map[string]bool
-	projects     map[string]identifier.Project
+	// deletesChildren names the ACP roots whose delete removes child transcripts.
+	deletesChildren map[string]bool
+	projects        map[string]identifier.Project
 	// resolvedProjects is the raw ResolveProjectMap result for this capture's
 	// working directories, before the state-dir fallback and remote
 	// candidates merge into projects. The snapshot wake retains it to detect
@@ -425,6 +427,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			acpThreadIDs[row.ID] = true
 		}
 	}
+	deletesChildren := deletedSessionChildIDs(pastEntries)
 	// Healthy navigation snapshots need no persisted ownership scan.
 	if unconfirmedOwnership || slices.ContainsFunc(live, func(entry hubcore.LiveEntry) bool {
 		return !entry.Crashed && entry.Status == appwire.ThreadStatusRestartRequired
@@ -564,6 +567,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		live:                live,
 		resolvedLive:        resolvedLive,
 		acpThreadIDs:        acpThreadIDs,
+		deletesChildren:     deletesChildren,
 		projects:            projects,
 		resolvedProjects:    resolvedProjects,
 		projectIdentities:   projectIdentities,
@@ -576,6 +580,31 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		remoteGeneration:    fetch.generation,
 		resolveDuration:     resolveDuration,
 	}
+}
+
+// deletedSessionChildIDs names the ACP roots whose single-session delete expands
+// to delegated child transcripts (sessionDelete, app_session_delete.go).
+func deletedSessionChildIDs(entries []hubcore.PastEntry) map[string]bool {
+	owners := make(map[string]bool)
+	for _, entry := range entries {
+		row := entry.Row()
+		if !row.IsSubagent {
+			continue
+		}
+		for _, owner := range []string{row.ParentSessionID, row.JobTreeRootSessionID} {
+			if owner != "" {
+				owners[owner] = true
+			}
+		}
+	}
+	deletesChildren := make(map[string]bool)
+	for _, entry := range entries {
+		row := entry.Row()
+		if row.ACPHarness != "" && !row.IsSubagent && owners[row.ID] {
+			deletesChildren[row.ID] = true
+		}
+	}
+	return deletesChildren
 }
 
 func addNavigationProjectCandidate(candidates map[string]map[string]identifier.Project, path string, project identifier.Project) {

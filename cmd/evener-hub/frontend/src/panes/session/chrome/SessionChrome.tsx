@@ -163,6 +163,7 @@ export function SessionChrome({
           session_id: fallbackSession.session_id,
           kind: fallbackSession.kind,
           failure: fallbackSession.failure,
+          deletes_children: fallbackSession.deletes_children,
           top_level: location?.top_level ?? eligibleFallback,
           tier: location?.tier,
           pin_section_id: location?.pin_section_id,
