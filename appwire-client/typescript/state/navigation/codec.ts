@@ -5,6 +5,7 @@
 // view renders.
 
 import { intentWithinBound } from "../../sessionActivity";
+import { isRecord } from "../../transcriptValidators";
 import type {
   AttentionSummary,
   NavigationCatalogs,
@@ -60,8 +61,6 @@ export type DecodedNavigationResponse =
   | { status: "snapshot"; version: NavigationReadBase; snapshot: NavigationSnapshot }
   | { status: "delta"; version: NavigationReadBase; base: NavigationReadBase; delta: NavigationDelta };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 const hasOwn = (value: Record<string, unknown>, key: string) => Object.hasOwn(value, key);
 // exactKeys is for structure: the response envelope, the snapshot and delta
 // records, entity, container and owner records, and paging metadata. A key the
