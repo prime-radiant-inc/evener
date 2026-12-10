@@ -144,7 +144,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		if !params.RequireIdle {
 			return appwire.TurnStartResponse{}, err
 		}
-		if _, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}); !ok {
+		if !hasSavedEntryForReadOrAlias(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
 			return appwire.TurnStartResponse{}, err
 		}
 	}
@@ -155,6 +155,38 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return handleResumeErr(resumeErr)
 	}
 	return retryAfterResume()
+}
+
+func hasSavedEntryForReadOrAlias(ctx context.Context, cfg hubcore.WebConfig, readParams appwire.ThreadReadParams) bool {
+	if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+		return true
+	}
+	targetID, local := localPastThreadID(readParams)
+	if !local || targetID == "" {
+		return false
+	}
+	if cfg.Past != nil {
+		cfg.Past.RefreshOne(targetID)
+		if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+			return true
+		}
+	}
+	resolved, resolveErr := resolveMutationStatusTarget(cfg, targetID)
+	if resolveErr != nil || resolved == "" || resolved == targetID {
+		return false
+	}
+	aliasParams := readParams
+	aliasParams.ThreadID = resolved
+	if _, ok := savedEntryForRead(ctx, cfg, aliasParams); ok {
+		return true
+	}
+	if cfg.Past != nil {
+		cfg.Past.RefreshOne(resolved)
+		if _, ok := savedEntryForRead(ctx, cfg, aliasParams); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // requireIdleMissingTargetError checks whether a local target that failed live
@@ -169,13 +201,12 @@ func requireIdleMissingTargetError(ctx context.Context, cfg hubcore.WebConfig, p
 	if !local {
 		return false, nil
 	}
-	if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+	if hasSavedEntryForReadOrAlias(ctx, cfg, readParams) {
 		return false, nil
 	}
-	if cfg.Past != nil && targetID != "" {
-		cfg.Past.RefreshOne(targetID)
-		if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
-			return false, nil
+	if targetID != "" {
+		if _, resolveErr := resolveMutationStatusTarget(cfg, targetID); resolveErr != nil {
+			return true, origErr
 		}
 	}
 	if cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, readParams) {

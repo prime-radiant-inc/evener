@@ -4265,3 +4265,130 @@ func TestScheduleAdapter_RemoteDeletionMissingPostClearPagingAndACPUnavailable(t
 		}
 	})
 }
+
+func TestScheduleAdapter_RemoteServingFactsColdPostClearAndTargetedTurnWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("remote_ReadTarget_rejects_live_read_fallback_and_restart_required", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			resp    appwire.ThreadHistoryReadResponse
+			wantErr bool
+		}{
+			{
+				name: "live_read_failed_fallback",
+				resp: stubHistoryResp(
+					stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-r1", "local:sess-r1", "sess-r1", appwire.ThreadStatusNotLoaded),
+					"saved-index", "live-read-failed",
+				),
+				wantErr: true,
+			},
+			{
+				name: "restart_required",
+				resp: stubHistoryResp(
+					stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-r1", "local:sess-r1", "sess-r1", appwire.ThreadStatusRestartRequired),
+					"saved-index", "",
+				),
+				wantErr: true,
+			},
+			{
+				name: "clean_archived_saved_succeeds",
+				resp: stubHistoryResp(
+					stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-r1", "local:sess-r1", "sess-r1", appwire.ThreadStatusNotLoaded),
+					"saved-index", "",
+				),
+				wantErr: false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newScheduleAdapterFixture(t, nil)
+				attachStubRemoteHub(t, f, "peer-sf", func(srv *appserver.Server) {
+					appserver.HandleTyped(srv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+						return appwire.ThreadReadResponse{Thread: tc.resp.Thread, BootGeneration: tc.resp.BootGeneration}, nil
+					})
+					appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+						return tc.resp, nil
+					})
+				})
+
+				target, err := f.adapter.ReadTarget(ctx, "peer-sf:sess-r1")
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("ReadTarget(%s) = (%+v, nil), want retryable error", tc.name, target)
+					}
+					return
+				}
+				if err != nil || !target.Exists {
+					t.Fatalf("ReadTarget(%s) = (%+v, %v), want Exists=true, nil err", tc.name, target, err)
+				}
+			})
+		}
+	})
+
+	t.Run("cold_local_post_clear_unindexed_S1_resolves_S2_in_ReadTarget_and_RequireIdle", func(t *testing.T) {
+		const origID = "02wMz5Txv1C3Hut0M8GCeD"
+		const replID = "02wMz5Txv1C3Hut0M8GCeE"
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "projects", "project-clear-0000000001")
+		// Only replacement S2 is indexed in Past; pre-clear S1 had no turns.
+		writeColdMutationSession(t, stateDir, replID, "cm_repl_1")
+		locks := hubcore.NewResumeLocks()
+		recordResumeRedirect(t, locks, origID, replID)
+
+		f := newScheduleAdapterFixture(t, nil)
+		f.applyCfg(func(cfg *hubcore.WebConfig) {
+			cfg.Past = newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+			cfg.ResumeLocks = locks
+		})
+
+		target, err := f.adapter.ReadTarget(ctx, "local:"+origID)
+		if err != nil {
+			t.Fatalf("ReadTarget(cold post-clear S1->S2): %v", err)
+		}
+		if !target.Exists {
+			t.Fatal("ReadTarget(cold post-clear S1->S2).Exists = false, want true via S2 redirect")
+		}
+
+		missing, missingErr := requireIdleMissingTargetError(ctx, f.cfg, appwire.TurnStartParams{
+			Ref:         "local:" + origID,
+			RequireIdle: true,
+		}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+origID))
+		if missing || missingErr != nil {
+			t.Fatalf("requireIdleMissingTargetError(cold post-clear S1->S2) = (%v, %v), want (false, nil)", missing, missingErr)
+		}
+	})
+
+	t.Run("PollTurn_uses_targeted_TurnWindow_after_20_page_cap_instead_of_fabricating_interrupted", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		var sawWindowLookup bool
+		attachStubRemoteHub(t, f, "peer-deep", func(srv *appserver.Server) {
+			appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+				resp := stubThreadReadResp("live-deep", "sess-deep", "local:sess-deep", "sess-deep", appwire.ThreadStatusIdle)
+				resp.OlderCursor = "page-1"
+				return stubHistoryResp(resp, "live", ""), nil
+			})
+			appserver.HandleTyped(srv.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+				if params.TurnWindow != nil && params.TurnWindow.Turn == "turn-ancient" {
+					sawWindowLookup = true
+					return appwire.ThreadTurnsListResponse{
+						Data: []appwire.Turn{{ID: "turn-ancient", Status: appwire.TurnStatusCompleted}},
+					}, nil
+				}
+				// Keep advancing past maxSavedTurnPollPages without containing turn-ancient.
+				return appwire.ThreadTurnsListResponse{
+					Data:       []appwire.Turn{{ID: "turn-other-" + params.Cursor, Status: appwire.TurnStatusCompleted}},
+					NextCursor: params.Cursor + "-next",
+				}, nil
+			})
+		})
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-deep:sess-deep", "sess-deep", "turn-ancient")
+		if err != nil || rs.Status != schedule.StatusSucceeded {
+			t.Fatalf("PollTurn(beyond 20 pages) = (%+v, %v), want StatusSucceeded via TurnWindow", rs, err)
+		}
+		if !sawWindowLookup {
+			t.Fatal("PollTurn did not issue targeted TurnWindow lookup after hitting page cap")
+		}
+	})
+}
