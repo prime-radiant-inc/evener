@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/llm"
 )
 
 func TestSessionEventCarriesCausalProvenanceOnEnvelope(t *testing.T) {
@@ -98,6 +99,17 @@ func TestNewDerivesCorrectKind(t *testing.T) {
 		{"GoalContinuation", events.GoalContinuationData{Text: "continue"}, events.EventGoalContinuation},
 		{"GoalEnded", events.GoalEndedData{Status: "done", Iterations: 1}, events.EventGoalEnded},
 		{"GoalUpdated", events.GoalUpdatedData{Goal: &events.GoalStateData{Objective: "ship", Status: "active"}}, events.EventGoalUpdated},
+		{"SubLMUsage", events.SubLMUsageData{
+			QueryID:        "q-1",
+			AttemptGroupID: "ag-1",
+			CellID:         "cell-1",
+			OuterCallID:    "call-1",
+			RequestedRoute: "fast",
+			ActualRoute:    "openai/gpt-mini",
+			Usage:          llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+			DurationMS:     25,
+			Status:         "ok",
+		}, events.EventSubLMUsage},
 		{"CodeCallActivity", events.CodeCallActivityData{
 			OuterCallID: "call-1",
 			CellID:      "cell-1",
@@ -143,6 +155,7 @@ func TestEventKindWireStrings(t *testing.T) {
 		{events.EventWarning, "WARNING"},
 		{events.EventError, "ERROR"},
 		{events.EventDelegateUpdated, "DELEGATE_UPDATED"},
+		{events.EventSubLMUsage, "sub_lm_usage"},
 		{events.EventCodeCallActivity, "code_call_activity"},
 	}
 	for _, tt := range tests {

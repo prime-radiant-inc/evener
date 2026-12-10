@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -1348,6 +1349,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.commitTranscriptsLocked = commitTranscriptsLocked
 	commit.flush = flush
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+			ctx = codemode.WithRootBudget(ctx, budget)
+		}
+	}
 	return ctx, emitFn, commit, injectedTurns
 }
 

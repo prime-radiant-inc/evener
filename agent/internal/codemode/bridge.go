@@ -16,12 +16,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 //go:embed bootstrap.js
@@ -34,6 +37,15 @@ const (
 
 	// DefaultMaxNestedToolCalls caps nested tools.* and artifacts.* calls per cell.
 	DefaultMaxNestedToolCalls = 128
+
+	// DefaultMaxLLMQueries caps single-shot llm.query calls per cell.
+	DefaultMaxLLMQueries = 64
+
+	// DefaultMaxLLMConcurrency caps concurrent in-flight llm.query calls per cell.
+	DefaultMaxLLMConcurrency = 16
+
+	// DefaultMaxLLMPromptChars caps the prompt length (in runes) of one llm.query call.
+	DefaultMaxLLMPromptChars = 120_000
 
 	// DefaultOutputTokens is the default projected output token budget for run_code.
 	DefaultOutputTokens = 4_000
@@ -73,6 +85,9 @@ type CellLimits struct {
 	MaxOutstandingHostCalls    int
 	MaxUncompressedOutputBytes int64
 	MaxNestedToolCalls         int
+	MaxLLMQueries              int
+	MaxLLMConcurrency          int
+	MaxLLMPromptChars          int
 	DefaultOutputTokens        int
 	MaxOutputTokens            int
 	DefaultTimeoutMS           int
@@ -89,6 +104,15 @@ func (l CellLimits) withDefaults() CellLimits {
 	}
 	if l.MaxNestedToolCalls <= 0 {
 		l.MaxNestedToolCalls = DefaultMaxNestedToolCalls
+	}
+	if l.MaxLLMQueries <= 0 {
+		l.MaxLLMQueries = DefaultMaxLLMQueries
+	}
+	if l.MaxLLMConcurrency <= 0 {
+		l.MaxLLMConcurrency = DefaultMaxLLMConcurrency
+	}
+	if l.MaxLLMPromptChars <= 0 {
+		l.MaxLLMPromptChars = DefaultMaxLLMPromptChars
 	}
 	if l.DefaultOutputTokens <= 0 {
 		l.DefaultOutputTokens = DefaultOutputTokens
@@ -245,10 +269,38 @@ func (e *ArtifactHostError) Error() string {
 	return e.Message
 }
 
+// BridgeLLMRequest describes one llm.query host RPC.
+type BridgeLLMRequest struct {
+	QueryID         string
+	Prompt          string
+	System          string
+	Model           string
+	ReasoningEffort string
+	Schema          map[string]any
+	MaxTokens       int
+	Repair          *bool
+	Intent          string
+	Phase           string
+}
+
+// BridgeLLMResult holds the settled outcome of one llm.query call.
+type BridgeLLMResult struct {
+	Text           string
+	Data           any
+	HasSchema      bool
+	RequestedRoute string
+	ActualRoute    string
+	AttemptGroupID string
+	Usage          llm.Usage
+	DurationMS     int64
+	Err            error
+}
+
 // BridgeHost provides the session-side callbacks invoked by ExecuteCell.
 type BridgeHost interface {
 	ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult
 	ArtifactOp(ctx context.Context, req BridgeArtifactRequest) (any, error)
+	LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
@@ -268,6 +320,7 @@ type CellRequest struct {
 	Lease     *WorkerLease
 	Host      BridgeHost
 	Catalog   *Catalog
+	Budget    *RootCodeBudget
 	Workspace *WorkspaceStore
 	Limits    CellLimits
 	Clock     clock.Clock
@@ -839,6 +892,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	evalReqID := fmt.Sprintf("cell_%d_%d", epoch, cellGen)
 
 	cellCtx, cellCancel := context.WithCancel(outerTurnCtx)
+	if req.Budget != nil {
+		cellCtx = WithRootBudget(cellCtx, req.Budget)
+	}
 
 	hookStopCh := make(chan string, 1)
 	var hookStopOnce sync.Once
@@ -917,12 +973,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	phaseHead := 0
 	omittedPhases := 0
 	var toolCalls []schema.CodeToolCallRecord
+	var llmCalls []schema.CodeLLMCallRecord
 	var settledJobs []BridgeSettledJob
 	var launchedHandles []string
 	mediaHandles := make(map[string]*BridgeMedia)
 	var chosenMedia *BridgeMedia
 	var mediaSeq atomic.Uint64
+	var querySeq atomic.Uint64
 	nestedToolCount := 0
+	llmQueryCount := 0
+	llmSem := make(chan struct{}, limits.MaxLLMConcurrency)
 	recordPhase := func(phase string, tsMS int64) {
 		rec := schema.CodePhaseRecord{
 			Phase:       clampPhaseLabel(phase),
@@ -1157,6 +1217,13 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				return
 			}
 			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(dts)})
+			return
+		case "budget":
+			var snap BudgetSnapshot
+			if req.Budget != nil {
+				snap = req.Budget.Snapshot()
+			}
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(snap)})
 			return
 		case "phase":
 			var args struct {
@@ -1434,6 +1501,80 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				sendReply(frame.ReqID, okJSONResponse(val))
 			})
 
+		case "llm_query":
+			if llmQueryCount >= limits.MaxLLMQueries {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_llm_queries", fmt.Sprintf("max llm queries (%d) exceeded for cell", limits.MaxLLMQueries)),
+				})
+				return
+			}
+			var raw struct {
+				Prompt          string         `json:"prompt"`
+				System          string         `json:"system"`
+				Model           string         `json:"model"`
+				ReasoningEffort string         `json:"reasoning_effort"`
+				Schema          map[string]any `json:"schema"`
+				MaxTokens       int            `json:"max_tokens"`
+				Repair          *bool          `json:"repair"`
+				Intent          string         `json:"intent"`
+				Phase           string         `json:"phase"`
+			}
+			if err := json.Unmarshal(hc.Args, &raw); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("llm.query", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			if utf8.RuneCountInString(raw.Prompt) > limits.MaxLLMPromptChars {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_llm_prompt_chars", fmt.Sprintf("llm.query prompt exceeds %d characters", limits.MaxLLMPromptChars)),
+				})
+				return
+			}
+			llmQueryCount++
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "llm.query")
+				defer untrack()
+				select {
+				case llmSem <- struct{}{}:
+					defer func() { <-llmSem }()
+				case <-cellCtx.Done():
+					sendReply(frame.ReqID, toolErrorResponse("llm.query", "canceled", cellCtx.Err().Error(), nil, ""))
+					return
+				}
+				qid := fmt.Sprintf("q_%s_%d", req.CellID, querySeq.Add(1))
+				qRes := req.Host.LLMQuery(cellCtx, BridgeLLMRequest{
+					QueryID:         qid,
+					Prompt:          raw.Prompt,
+					System:          raw.System,
+					Model:           raw.Model,
+					ReasoningEffort: raw.ReasoningEffort,
+					Schema:          raw.Schema,
+					MaxTokens:       raw.MaxTokens,
+					Repair:          raw.Repair,
+					Intent:          raw.Intent,
+					Phase:           raw.Phase,
+				})
+				rec := buildCodeLLMRecord(qid, raw.Intent, raw.Phase, qRes)
+				stateMu.Lock()
+				llmCalls = append(llmCalls, rec)
+				stateMu.Unlock()
+
+				if qRes.Err != nil {
+					sendReply(frame.ReqID, classifyLLMErrorResponse(qRes.Err, qRes.Text))
+					return
+				}
+				if raw.Schema != nil || qRes.HasSchema {
+					sendReply(frame.ReqID, okJSONResponse(qRes.Data))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(qRes.Text))
+			})
+
 		case "sleep":
 			var args struct {
 				MS float64 `json:"ms"`
@@ -1693,6 +1834,7 @@ loop:
 	res.SettledJobs = slices.Clone(settledJobs)
 	res.LaunchedHandles = slices.Clone(launchedHandles)
 	res.Evidence.ToolCalls = slices.Clone(toolCalls)
+	res.Evidence.LLMCalls = slices.Clone(llmCalls)
 	stateMu.Unlock()
 
 	finalTimeoutMS := int(effectiveTimeoutMS.Load())
@@ -1750,6 +1892,7 @@ loop:
 			ErrorCode:         res.ErrorCode,
 			ErrorMessage:      res.ErrorMessage,
 			TimeoutMS:         finalTimeoutMS,
+			Budget:            req.Budget,
 			CancelledInFlight: cancelledInFlight,
 		})
 	}
@@ -2161,6 +2304,63 @@ func limitErrorResponse(code, msg string) codemodewire.HostResponsePayload {
 			Message: msg,
 		},
 	}
+}
+
+func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostResponsePayload {
+	if errors.Is(err, ErrBudgetExceeded) {
+		return limitErrorResponse("budget_exceeded", err.Error())
+	}
+	if errors.Is(err, singlecall.ErrOutputTruncated) {
+		return toolErrorResponse("llm.query", "output_truncated", err.Error(), map[string]any{"partial_text": rawReply}, "")
+	}
+	if sv, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
+		msg, structured := EnrichSchemaValidationError(sv, rawReply)
+		return codemodewire.HostResponsePayload{
+			OK: false,
+			Error: &codemodewire.HostError{
+				Name:              "SchemaValidationError",
+				Code:              sv.Stage,
+				Message:           msg,
+				StructuredContent: structured,
+			},
+		}
+	}
+	code := "llm_error"
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		code = "canceled"
+	}
+	return toolErrorResponse("llm.query", code, err.Error(), nil, "")
+}
+
+func buildCodeLLMRecord(queryID, intent, phase string, res BridgeLLMResult) schema.CodeLLMCallRecord {
+	errMsg := ""
+	if res.Err != nil {
+		errMsg = res.Err.Error()
+	}
+	rec := schema.CodeLLMCallRecord{
+		QueryID:        queryID,
+		AttemptGroupID: res.AttemptGroupID,
+		Intent:         intent,
+		Phase:          phase,
+		RequestedRoute: res.RequestedRoute,
+		ActualRoute:    res.ActualRoute,
+		InputTokens:    res.Usage.InputTokens,
+		OutputTokens:   res.Usage.OutputTokens,
+		TotalTokens:    int(UsageTotalTokens(res.Usage)),
+		DurationMS:     res.DurationMS,
+		Status:         singlecall.StatusForError(res.Err),
+		Error:          errMsg,
+	}
+	if res.Usage.CacheReadTokens != nil {
+		rec.CacheReadTokens = *res.Usage.CacheReadTokens
+	}
+	if res.Usage.CacheWriteTokens != nil {
+		rec.CacheWriteTokens = *res.Usage.CacheWriteTokens
+	}
+	if res.Usage.ReasoningTokens != nil {
+		rec.ReasoningTokens = *res.Usage.ReasoningTokens
+	}
+	return rec
 }
 
 func classifyLeaseError(err error) string {

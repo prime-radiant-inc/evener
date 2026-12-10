@@ -3,6 +3,7 @@ package codemode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -320,7 +322,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 
 	t.Run("unknown tool returns top BM25 matches and tools.describe hint; validation error appends inline .d.ts", func(t *testing.T) {
 		t.Parallel()
-		var unknownResp, validationResp codemodewire.HostResponsePayload
+		var unknownResp, validationResp, schemaResp codemodewire.HostResponsePayload
 
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   2,
@@ -343,6 +345,10 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 
 					unknownResp = call("hc_unk", "tool", map[string]any{"name": "list_pull_requests", "args": map[string]any{}})
 					validationResp = call("hc_val", "tool", map[string]any{"name": "read_file", "args": map[string]any{}})
+					schemaResp = call("hc_schema", "llm_query", map[string]any{
+						"prompt": "return json",
+						"schema": map[string]any{"type": "object", "required": []any{"status"}},
+					})
 
 					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
 					_ = send(done)
@@ -351,6 +357,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 		})
 		defer pool.Close()
 
+		longReply := strings.Repeat("Z", 400)
 		host := &stubBridgeHost{
 			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
 				if req.Name == "read_file" {
@@ -366,6 +373,12 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 					ErrorCode:    "rejected",
 					ErrorMessage: "unknown tool " + req.Name,
 					Record:       schema.CodeToolCallRecord{Tool: req.Name, OK: false, ErrorCode: "rejected"},
+				}
+			},
+			llmQuery: func(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult {
+				return BridgeLLMResult{
+					Text: longReply,
+					Err:  &singlecall.SchemaValidationError{Stage: "validate", Err: errors.New("missing properties: 'status'")},
 				}
 			},
 		}
@@ -399,6 +412,23 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 		if !strings.Contains(validationResp.Error.Message, "declare function read_file(") ||
 			!strings.Contains(validationResp.Error.Message, "file_path: string") {
 			t.Fatalf("validation error missing inline .d.ts signature:\n%s", validationResp.Error.Message)
+		}
+
+		if schemaResp.OK || schemaResp.Error == nil || schemaResp.Error.Name != "SchemaValidationError" {
+			t.Fatalf("expected SchemaValidationError, got %+v", schemaResp)
+		}
+		if !strings.Contains(schemaResp.Error.Message, "status") {
+			t.Fatalf("SchemaValidationError missing validation path detail:\n%s", schemaResp.Error.Message)
+		}
+		var scMeta struct {
+			Stage      string `json:"stage"`
+			RawPreview string `json:"raw_preview"`
+		}
+		if err := json.Unmarshal(schemaResp.Error.StructuredContent, &scMeta); err != nil {
+			t.Fatalf("decode SchemaValidationError structured_content: %v", err)
+		}
+		if scMeta.RawPreview == "" || len(scMeta.RawPreview) > MaxSchemaReplyPreviewChars {
+			t.Fatalf("SchemaValidationError raw_preview len = %d, want in (0, %d]", len(scMeta.RawPreview), MaxSchemaReplyPreviewChars)
 		}
 	})
 
@@ -536,6 +566,11 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 		defer lease.Release()
 
 		clk := agenttest.NewFakeClock()
+		budget := NewRootCodeBudget(BudgetConfig{
+			MaxLLMQueries: 10,
+			MaxAgentRuns:  5,
+			MaxTokens:     50_000,
+		})
 		resCh := make(chan CellResult, 1)
 		go func() {
 			resCh <- ExecuteCell(context.Background(), CellRequest{
@@ -549,6 +584,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 				Lease:   lease,
 				Host:    host,
 				Catalog: catalog,
+				Budget:  budget,
 				Clock:   clk,
 			})
 		}()
@@ -573,6 +609,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			"partial-progress-marker",
 			"job_bg_77",
 			"tool:read_file",
+			"50000",
 			"60",
 		} {
 			if !strings.Contains(res.Output, want) {

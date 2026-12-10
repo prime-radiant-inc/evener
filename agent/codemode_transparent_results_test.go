@@ -974,6 +974,8 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 			".stdout",
 			"globalThis.image",
 			"globalThis.chunks",
+			"llm.query",
+			"llm.map",
 		} {
 			if !strings.Contains(tc.desc, wantToken) {
 				t.Errorf("%s run_code description missing shipped API token %q:\n%s", tc.name, wantToken, tc.desc)
@@ -981,8 +983,6 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 		}
 		for _, absentToken := range []string{
 			"fs.writeFileSync",
-			"llm.map",
-			"llm.query",
 			"agents.run",
 			"agents.spawn",
 			"using-code-mode",

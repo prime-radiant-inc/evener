@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sync"
+	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/llm"
@@ -80,6 +81,11 @@ func (c *evalCollector) ProcessEvent(ev events.SessionEvent) {
 			c.addUsage(d.Usage)
 		}
 
+	case events.EventSubLMUsage:
+		if d, ok := ev.Data.(events.SubLMUsageData); ok {
+			c.addUsage(d.Usage)
+		}
+
 	case events.EventContextCompaction:
 		c.metrics.CompactionEvents++
 		if d, ok := ev.Data.(events.ContextCompactionData); ok && d.Layer != "" {
@@ -124,4 +130,25 @@ func (c *evalCollector) Metrics() evalMetrics {
 	// Compute TotalTokens for spec compliance.
 	m.TotalTokens = m.TotalInputTokens + m.TotalOutputTokens
 	return m
+}
+
+func TestEvalCollector_CountsSubLMUsageWithoutIncrementingTurns(t *testing.T) {
+	t.Parallel()
+	c := newEvalCollector("none", "gpt-5.2", "sublm-task")
+	cr := 12
+	cw := 4
+	c.ProcessEvent(events.New(events.AssistantTextEndData{
+		Usage: llm.Usage{InputTokens: 100, OutputTokens: 20},
+	}))
+	c.ProcessEvent(events.New(events.SubLMUsageData{
+		QueryID: "q-1",
+		Usage:   llm.Usage{InputTokens: 50, OutputTokens: 15, CacheReadTokens: &cr, CacheWriteTokens: &cw},
+	}))
+	m := c.Metrics()
+	if m.TurnCount != 1 {
+		t.Fatalf("TurnCount = %d, want 1", m.TurnCount)
+	}
+	if m.TotalInputTokens != 150 || m.TotalOutputTokens != 35 || m.CacheReadTokens != 12 || m.CacheWriteTokens != 4 || m.TotalTokens != 185 {
+		t.Fatalf("evalMetrics = %+v, want in=150 out=35 cr=12 cw=4 total=185", m)
+	}
 }

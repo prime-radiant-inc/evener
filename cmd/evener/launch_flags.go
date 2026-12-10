@@ -54,6 +54,7 @@ type launchFlags struct {
 	preloadTools                stringSliceFlag
 	codeMode                    *bool
 	toolMode                    *string
+	codeLLMModel                *string
 }
 
 func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
@@ -100,6 +101,7 @@ func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
 	fs.Var(&flags.preloadTools, "preload-tool", "extra tool `name` to preload in full at session start (repeatable)")
 	flags.codeMode = fs.Bool("code-mode", false, "enable sandboxed run_code JavaScript workspace execution")
 	flags.toolMode = fs.String("tool-mode", "", "tool surface `mode` for code mode: hybrid|code_mode_only|direct (default: hybrid; code_mode_only enables --code-mode)")
+	flags.codeLLMModel = fs.String("code-llm-model", "", "default model for run_code llm.query/llm.map calls (`provider/model` or bare `model`)")
 	return flags
 }
 
@@ -132,8 +134,8 @@ func defaultCodeWorkerCommand() []string {
 }
 
 // applyCodeModeLaunchFlags validates --tool-mode and applies --code-mode,
-// --tool-mode, and the default _code-worker argv onto cfg.
-func applyCodeModeLaunchFlags(cfg *agent.SessionConfig, codeMode bool, rawToolMode string) error {
+// --tool-mode, --code-llm-model, and the default _code-worker argv onto cfg.
+func applyCodeModeLaunchFlags(cfg *agent.SessionConfig, codeMode bool, rawToolMode, codeLLMModel string) error {
 	if strings.TrimSpace(rawToolMode) != "" {
 		normalized, err := agent.NormalizeToolMode(rawToolMode)
 		if err != nil {
@@ -145,6 +147,7 @@ func applyCodeModeLaunchFlags(cfg *agent.SessionConfig, codeMode bool, rawToolMo
 		}
 	}
 	cfg.CodeMode = codeMode
+	cfg.CodeLLMModel = strings.TrimSpace(codeLLMModel)
 	if cfg.CodeMode && len(cfg.CodeWorkerCommand) == 0 {
 		cfg.CodeWorkerCommand = defaultCodeWorkerCommand()
 	}

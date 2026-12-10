@@ -41,6 +41,11 @@ const (
 // reuses a turn's size instead of re-encoding every probed window.
 var transcriptTurnMarshal = json.Marshal
 
+// transcriptWindowMarshal encodes one window turn or one window page. It is a
+// variable so a test can count a fit's window encodings and prove per-turn
+// sizes are reused instead of re-encoding every probed window.
+var transcriptWindowMarshal = json.Marshal
+
 // transcriptItemTurnKey names an item-page turn by the candidate range that
 // built it. Candidate positions are immutable and unique inside the fit's
 // slice, so the range determines the turn's bytes; the stripped flag separates
@@ -126,6 +131,98 @@ func transcriptItemTurnsSize(cache *transcriptTurnSizeCache, turns []appwire.Tur
 	return transcriptTurnsSize(cache, turns, keys)
 }
 
+// transcriptWindowTurnState names what a window trim probe can change about a
+// served turn. The fit rewrites item bodies, fetch cursors, and item truncation
+// between probes, and an item body only ever shrinks to nothing, so its
+// presence stands in for its bytes: every other field comes from the prepared
+// turn or from enrichment, which is a function of the turn.
+type transcriptWindowTurnState struct {
+	items []transcriptWindowItemState
+}
+
+type transcriptWindowItemState struct {
+	fetchCursor string
+	truncated   bool
+	inFlight    bool
+	hasBody     bool
+	// stampCalls separates the per-call resolution stamps a read bounded at its
+	// limit from the stamp-free copy the omit-stamps retry builds.
+	stampCalls int
+}
+
+func transcriptWindowTurnStateOf(turn appwire.Turn) transcriptWindowTurnState {
+	state := transcriptWindowTurnState{items: make([]transcriptWindowItemState, len(turn.Items))}
+	for i := range turn.Items {
+		item := &turn.Items[i]
+		state.items[i] = transcriptWindowItemState{
+			fetchCursor: item.FetchCursor, truncated: item.Truncated, inFlight: item.InFlight,
+			hasBody: transcriptWindowItemHasBody(*item), stampCalls: transcriptWindowItemStampCalls(*item),
+		}
+	}
+	return state
+}
+
+func transcriptWindowItemStampCalls(item appwire.ThreadItem) int {
+	if item.Observation == nil {
+		return 0
+	}
+	return len(item.Observation.ResolvedAskCalls)
+}
+
+func (s transcriptWindowTurnState) matches(turn appwire.Turn) bool {
+	// A recorded state always came from a turn without an elision record, so a
+	// turn that now carries one cannot match it.
+	if turn.Elision != nil || len(s.items) != len(turn.Items) {
+		return false
+	}
+	for i := range turn.Items {
+		item, cached := &turn.Items[i], &s.items[i]
+		if cached.fetchCursor != item.FetchCursor || cached.truncated != item.Truncated ||
+			cached.inFlight != item.InFlight || cached.hasBody != transcriptWindowItemHasBody(*item) ||
+			cached.stampCalls != transcriptWindowItemStampCalls(*item) {
+			return false
+		}
+	}
+	return true
+}
+
+// transcriptWindowTurnSizeCache reuses the encoded length of a turn the fit has
+// already measured in the same state. A window fit rebuilds and re-measures the
+// turns it keeps on every trim probe, and the state records every field the
+// probe varies, so a hit returns the exact length encoding/json would produce.
+// A turn that carries an elision record is measured every probe: the record
+// depends on which items the page already withheld, so it changes with the trim
+// window and is not keyed here.
+type transcriptWindowTurnSizeCache struct {
+	entries map[string][]transcriptWindowCachedTurnSize
+}
+
+type transcriptWindowCachedTurnSize struct {
+	state transcriptWindowTurnState
+	size  int
+}
+
+func (c *transcriptWindowTurnSizeCache) turnSize(turn appwire.Turn) (int, error) {
+	for _, cached := range c.entries[turn.ID] {
+		if cached.state.matches(turn) {
+			return cached.size, nil
+		}
+	}
+	encoded, err := transcriptWindowMarshal(turn)
+	if err != nil {
+		return 0, err
+	}
+	if turn.Elision == nil {
+		if c.entries == nil {
+			c.entries = make(map[string][]transcriptWindowCachedTurnSize)
+		}
+		c.entries[turn.ID] = append(c.entries[turn.ID], transcriptWindowCachedTurnSize{
+			state: transcriptWindowTurnStateOf(turn), size: len(encoded),
+		})
+	}
+	return len(encoded), nil
+}
+
 type transcriptWindowContinuationDirection string
 
 const (
@@ -178,6 +275,13 @@ type transcriptWindowPackOptions struct {
 	MintFetchCursor        func(appitempaging.TranscriptItemCandidate, string) (string, error)
 	RetainFetchItem        func(string, appitempaging.TranscriptItemCandidate) error
 	MintContinuationCursor func(transcriptWindowContinuation) (string, error)
+	// turnSizes, contentSizes, and strippedContentSizes reuse exact turn
+	// lengths across the fit's trim probes. transcriptWindowOptionsFor creates
+	// one set per fit; a nil cache measures every turn whole, which is the
+	// uncached reference behavior a test compares the cached fit against.
+	turnSizes            *transcriptWindowTurnSizeCache
+	contentSizes         *transcriptWindowTurnSizeCache
+	strippedContentSizes *transcriptWindowTurnSizeCache
 }
 
 const (
@@ -203,7 +307,10 @@ func transcriptWindowOptionsFor(
 	identity := transcriptWindowCursorIdentity(result.Identity, params, itemLimit)
 	return transcriptWindowPackOptions{
 		Params: params, ItemLimit: itemLimit, AppliedBy: appliedBy,
-		fetchTokens: &transcriptWindowFetchTokens{identity: identity},
+		turnSizes:            &transcriptWindowTurnSizeCache{},
+		contentSizes:         &transcriptWindowTurnSizeCache{},
+		strippedContentSizes: &transcriptWindowTurnSizeCache{},
+		fetchTokens:          &transcriptWindowFetchTokens{identity: identity},
 		MintFetchCursor: func(candidate appitempaging.TranscriptItemCandidate, token string) (string, error) {
 			fetchIdentity := identity
 			fetchIdentity.ProjectionVersion = appitempaging.TranscriptItemProjectionVersion
@@ -1081,6 +1188,11 @@ func packItemCandidates[T any](
 		if sourceWithheldTurns == 0 && !result.Exhausted && windowOptions.Params.TurnWindow != nil && windowOptions.Params.TurnWindow.Latest > len(prepared) {
 			sourceWithheldTurns = windowOptions.Params.TurnWindow.Latest - len(prepared)
 		}
+		// One cache per measurement space: the pump measures built turns before
+		// enrichment, and the content checks measure the enriched page. The
+		// stripped retry builds a third byte shape (its items omit their call
+		// lists), so it gets its own cache as well.
+		windowTurnSizes, windowContentSizes, strippedContentSizes := windowOptions.turnSizes, windowOptions.contentSizes, windowOptions.strippedContentSizes
 		start, end := 0, len(prepared)
 		for {
 			cursorLines := 0
@@ -1169,7 +1281,7 @@ func packItemCandidates[T any](
 				attachTranscriptWindowElision(&turn, elision)
 
 				for {
-					turnSize, sizeErr := transcriptWindowTurnEncodedSize(turn)
+					turnSize, sizeErr := transcriptWindowTurnEncodedSize(windowTurnSizes, turn)
 					if sizeErr != nil {
 						return zero, sizeErr
 					}
@@ -1185,7 +1297,7 @@ func packItemCandidates[T any](
 					// the reader would actually receive.
 					if omitted, changed := transcriptWindowTurnOmitStamps(turn); changed {
 						turn = omitted
-						omittedSize, omittedErr := transcriptWindowTurnEncodedSize(turn)
+						omittedSize, omittedErr := transcriptWindowTurnEncodedSize(windowTurnSizes, turn)
 						if omittedErr != nil {
 							return zero, omittedErr
 						}
@@ -1200,7 +1312,7 @@ func packItemCandidates[T any](
 						}
 						prefix := turn
 						prefix.Items = turn.Items[:i+1]
-						prefixSize, prefixErr := transcriptWindowTurnEncodedSize(prefix)
+						prefixSize, prefixErr := transcriptWindowTurnEncodedSize(windowTurnSizes, prefix)
 						if prefixErr != nil {
 							return zero, prefixErr
 						}
@@ -1351,11 +1463,11 @@ func packItemCandidates[T any](
 					return zero, err
 				}
 			}
-			encoded, marshalErr := json.Marshal(contentTurns(response))
-			if marshalErr != nil {
-				return zero, fmt.Errorf("marshal transcript window turns: %w", marshalErr)
+			contentBytes, sizeErr := transcriptWindowTurnsContentSize(windowContentSizes, contentTurns(response))
+			if sizeErr != nil {
+				return zero, sizeErr
 			}
-			contentFits := len(encoded) <= effectiveBudget
+			contentFits := contentBytes <= effectiveBudget
 			if contentFits && windowOptions.StructuredFollowUpParams != nil {
 				structuredBytes, marshalErr := transcriptWindowStructuredPageSize(page(response), *windowOptions.StructuredFollowUpParams)
 				if marshalErr != nil {
@@ -1368,7 +1480,7 @@ func packItemCandidates[T any](
 					// budget stays an upper bound on the structured page and
 					// no iteration returns an over-cap response.
 					contentFits = false
-					effectiveBudget = max(len(encoded)-(structuredBytes-transcriptWindowMaximumContentBudget), 0)
+					effectiveBudget = max(contentBytes-(structuredBytes-transcriptWindowMaximumContentBudget), 0)
 				}
 			}
 			if contentFits || end-start == 1 {
@@ -1386,11 +1498,11 @@ func packItemCandidates[T any](
 						return zero, err
 					}
 				}
-				strippedBytes, marshalErr := json.Marshal(contentTurns(stripped))
-				if marshalErr != nil {
-					return zero, fmt.Errorf("marshal transcript window turns: %w", marshalErr)
+				strippedBytes, sizeErr := transcriptWindowTurnsContentSize(strippedContentSizes, contentTurns(stripped))
+				if sizeErr != nil {
+					return zero, sizeErr
 				}
-				if len(strippedBytes) <= effectiveBudget {
+				if strippedBytes <= effectiveBudget {
 					// The content measure does not see per-turn recovery
 					// follow-ups. Without this the stripped page returns here
 					// and the final Manager cap rejects it whole, so the reader
@@ -1857,12 +1969,47 @@ func attachTranscriptWindowElision(turn *appwire.Turn, elision *appwire.ThreadTu
 	turn.Elision = elision
 }
 
-func transcriptWindowTurnEncodedSize(turn appwire.Turn) (int, error) {
-	encoded, err := json.Marshal([]appwire.Turn{turn})
+// transcriptWindowTurnEncodedSize returns len(json.Marshal([]appwire.Turn{turn})).
+// A nil cache measures the turn whole, which is the uncached behavior tests
+// compare the cached fit against.
+func transcriptWindowTurnEncodedSize(cache *transcriptWindowTurnSizeCache, turn appwire.Turn) (int, error) {
+	if cache == nil {
+		encoded, err := transcriptWindowMarshal([]appwire.Turn{turn})
+		if err != nil {
+			return 0, fmt.Errorf("marshal transcript window turn: %w", err)
+		}
+		return len(encoded), nil
+	}
+	size, err := cache.turnSize(turn)
 	if err != nil {
 		return 0, fmt.Errorf("marshal transcript window turn: %w", err)
 	}
-	return len(encoded), nil
+	return size + len("[]"), nil
+}
+
+// transcriptWindowTurnsContentSize returns len(json.Marshal(turns)). A nil
+// cache measures the page whole, which is the uncached behavior tests compare
+// the cached fit against.
+func transcriptWindowTurnsContentSize(cache *transcriptWindowTurnSizeCache, turns []appwire.Turn) (int, error) {
+	if len(turns) == 0 {
+		return len("[]"), nil
+	}
+	if cache == nil {
+		encoded, err := transcriptWindowMarshal(turns)
+		if err != nil {
+			return 0, fmt.Errorf("marshal transcript window turns: %w", err)
+		}
+		return len(encoded), nil
+	}
+	total := 1 + len(turns)
+	for i := range turns {
+		size, err := cache.turnSize(turns[i])
+		if err != nil {
+			return 0, fmt.Errorf("marshal transcript window turns: %w", err)
+		}
+		total += size
+	}
+	return total, nil
 }
 
 func validateSourceItemContinuation(result transcriptItemCandidateResult, candidates []appitempaging.TranscriptItemCandidate) error {

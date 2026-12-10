@@ -84,6 +84,8 @@ type SessionConfig struct {
 	// by the parent runtime so children share CPU/worker limits without owning
 	// pool-wide teardown.
 	codeWorkerPoolInherited bool
+	rootCodeBudget          *codemode.RootCodeBudget
+	rootCodeBudgetInherited bool
 
 	// MemoryStateRoot is the owning runtime host's binding, never persisted.
 	// An empty state root leaves library sessions without memory access.
@@ -361,10 +363,11 @@ type SessionConfig struct {
 	// restricted, or unavailable tool ceilings.
 	PreloadTools []string `json:"preload_tools,omitempty"`
 
-	// CodeMode and ToolMode configure persistent sandboxed run_code workspace
-	// execution and tool advertisement.
-	CodeMode bool   `json:"code_mode,omitempty"`
-	ToolMode string `json:"tool_mode,omitempty"`
+	// CodeMode, ToolMode, and CodeLLMModel configure persistent sandboxed
+	// run_code workspace execution, tool advertisement, and sub-LM routing.
+	CodeMode     bool   `json:"code_mode,omitempty"`
+	ToolMode     string `json:"tool_mode,omitempty"`
+	CodeLLMModel string `json:"code_llm_model,omitempty"`
 	// CodeWorkerCommand overrides the _code-worker subprocess argv for library
 	// callers and tests. Engine-only, never persisted.
 	CodeWorkerCommand []string `json:"-"`
@@ -673,6 +676,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		PreloadTools:                c.PreloadTools,
 		CodeMode:                    c.CodeMode,
 		ToolMode:                    c.ToolMode,
+		CodeLLMModel:                c.CodeLLMModel,
 	}
 }
 
@@ -724,6 +728,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		PreloadTools:                s.PreloadTools,
 		CodeMode:                    s.CodeMode,
 		ToolMode:                    s.ToolMode,
+		CodeLLMModel:                s.CodeLLMModel,
 	}
 }
 

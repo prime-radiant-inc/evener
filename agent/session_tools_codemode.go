@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
@@ -86,6 +87,47 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 	return codemode.NewWorkerPool(poolCfg), true
 }
 
+func resolveRootCodeBudget(cfg SessionConfig, workerPool *codemode.WorkerPool) *codemode.RootCodeBudget {
+	if cfg.rootCodeBudgetInherited {
+		return cfg.rootCodeBudget
+	}
+	if cfg.rootCodeBudget != nil {
+		return cfg.rootCodeBudget
+	}
+	mode, err := NormalizeToolMode(cfg.ToolMode)
+	if err != nil {
+		mode = ToolModeHybrid
+	}
+	if cfg.CodeMode && mode != ToolModeDirect && workerPool != nil && workerPool.HasSpawnFn() {
+		return codemode.NewRootCodeBudget(codemode.BudgetConfig{})
+	}
+	return nil
+}
+
+// effectiveRootCodeBudget returns the active tree-wide RootCodeBudget from ctx
+// or this session, or nil for ordinary sessions without a code budget (zero overhead).
+func (s *Session) effectiveRootCodeBudget(ctx context.Context) *codemode.RootCodeBudget {
+	if b := codemode.RootBudgetFromContext(ctx); b != nil {
+		return b
+	}
+	if s != nil {
+		return s.rootCodeBudget
+	}
+	return nil
+}
+
+// shouldGateRootCodeBudget reports whether outbound model rounds on s with ctx
+// should hard-refuse when RootCodeBudget is exhausted. Descendant delegates
+// (rootCodeBudgetInherited) and calls carrying an explicit cell budget on ctx
+// are hard-gated; the root session's own outer turns record spend without
+// aborting so the root can always synthesize completed child results.
+func (s *Session) shouldGateRootCodeBudget(ctx context.Context) bool {
+	if s != nil && s.cfg.rootCodeBudgetInherited {
+		return true
+	}
+	return codemode.RootBudgetFromContext(ctx) != nil
+}
+
 // canRunCode reports whether run_code is enabled AND backed by a configured
 // worker spawn capability.
 func (s *Session) canRunCode() bool {
@@ -96,16 +138,17 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/network; read-only fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). Tools: await tools.shell({command,intent}) -> .output/.stdout; outer-call lookups via artifacts.last(tool?)/artifacts.list(), or stat/read/lines/search on artifact:/job:/call:/"last". All MCP tools (tools.<server>__<tool>): discover via tools.search(q) or tools.list().`
+	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; read-only fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, llm.query/llm.map, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
 - artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
-- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load.
+- llm.query(prompt,{system?,model?,schema?,max_tokens?,repair?,intent?}) | llm.map(items,buildPrompt,{concurrency?,on_error?,...})
+- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel, workspace.budget().
 Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
 )
 
@@ -207,6 +250,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		Lease:           lease,
 		Host:            host,
 		Catalog:         s.buildCodeCatalog(),
+		Budget:          s.effectiveRootCodeBudget(outerTurnCtx),
 		Workspace:       ws,
 		Clock:           s.sclock(),
 	})
@@ -1290,6 +1334,75 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingR
 		}
 	}
 	return nil
+}
+
+func (h *sessionCodeBridgeHost) LLMQuery(ctx context.Context, req codemode.BridgeLLMRequest) codemode.BridgeLLMResult {
+	s := h.session
+	intent := req.Intent
+	if intent == "" {
+		intent = "llm.query"
+	}
+	s.emitCodeCallActivity(events.CodeCallActivityData{
+		OuterCallID: h.outerCallID,
+		InnerCallID: req.QueryID,
+		CellID:      h.cellID,
+		Kind:        "llm",
+		Name:        "llm.query",
+		Intent:      intent,
+		Phase:       req.Phase,
+		Status:      "started",
+	})
+
+	maxRepairs := 1
+	if req.Repair != nil && !*req.Repair {
+		maxRepairs = 0
+	}
+
+	res := s.completeSingleShot(ctx, singlecall.Request{
+		Prompt:           req.Prompt,
+		System:           req.System,
+		Model:            req.Model,
+		ReasoningEffort:  req.ReasoningEffort,
+		DefaultLowEffort: strings.TrimSpace(req.ReasoningEffort) == "",
+		Schema:           req.Schema,
+		MaxTokens:        req.MaxTokens,
+		MaxSchemaRepairs: maxRepairs,
+		QueryID:          req.QueryID,
+		CellID:           h.cellID,
+		ParentCallID:     h.outerCallID,
+	})
+	out := codemode.BridgeLLMResult{
+		Text:           res.Text,
+		Data:           res.Data,
+		HasSchema:      req.Schema != nil,
+		RequestedRoute: res.RequestedRoute,
+		ActualRoute:    res.ActualRoute,
+		AttemptGroupID: res.AttemptGroupID,
+		Usage:          res.Usage,
+		DurationMS:     res.DurationMS,
+		Err:            res.Err,
+	}
+
+	endStatus := "completed"
+	endErr := ""
+	if out.Err != nil {
+		endStatus = "error"
+		endErr = out.Err.Error()
+	}
+	s.emitCodeCallActivity(events.CodeCallActivityData{
+		OuterCallID: h.outerCallID,
+		InnerCallID: req.QueryID,
+		CellID:      h.cellID,
+		Kind:        "llm",
+		Name:        out.ActualRoute,
+		Intent:      intent,
+		Phase:       req.Phase,
+		Status:      endStatus,
+		DurationMS:  out.DurationMS,
+		Error:       endErr,
+	})
+
+	return out
 }
 
 func (h *sessionCodeBridgeHost) OnPhase(phase string, _ int64) {

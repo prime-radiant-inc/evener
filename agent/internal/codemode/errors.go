@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -8,9 +9,15 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 )
 
 const (
+	// MaxSchemaReplyPreviewChars bounds the raw model reply preview embedded
+	// in SchemaValidationError diagnostics.
+	MaxSchemaReplyPreviewChars = 200
+
 	// MaxValidationDTSChars bounds inline .d.ts signatures appended to tool
 	// validation errors so error messages stay compact and self-correcting.
 	MaxValidationDTSChars = 2048
@@ -23,6 +30,7 @@ type CellErrorContext struct {
 	ErrorCode         string
 	ErrorMessage      string
 	TimeoutMS         int
+	Budget            *RootCodeBudget
 	CancelledInFlight []string
 }
 
@@ -47,7 +55,7 @@ func FormatCellError(ctx CellErrorContext) string {
 	case isRawShellOrPythonPasteError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
 		ambientHint = `Hint: run_code executes JavaScript (ES2020), not shell or Python; run shell or Python commands via: const r = await tools.shell({ command: "...", intent: "..." }); return r.output;`
 	case isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
-		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()) and artifacts.* instead."
+		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()), artifacts.*, and llm.* instead."
 	case templateEscape:
 		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${), Array.join("\n") with plain strings, or tools.edit_file on smaller hunks.`
 	case ctx.ErrorCode == "timeout":
@@ -278,6 +286,16 @@ func formatLimitDiagnostics(ctx CellErrorContext) string {
 
 	var parts []string
 	parts = append(parts, "limit="+limitLabel)
+	if ctx.Budget != nil {
+		snap := ctx.Budget.Snapshot()
+		budgetStr := fmt.Sprintf("budget(tokens_remaining=%d/%d llm_queries_remaining=%d/%d agent_runs_remaining=%d/%d",
+			snap.TokensRemaining, snap.MaxTokens,
+			snap.LLMQueriesRemaining, snap.MaxLLMQueries,
+			snap.AgentRunsRemaining, snap.MaxAgentRuns,
+		)
+		budgetStr += ")"
+		parts = append(parts, budgetStr)
+	}
 	if len(ctx.CancelledInFlight) > 0 {
 		sorted := slices.Clone(ctx.CancelledInFlight)
 		slices.Sort(sorted)
@@ -320,4 +338,35 @@ func EnrichValidationToolError(catalog *Catalog, toolName, baseMsg string) (stri
 	}
 	enriched := fmt.Sprintf("%s\nExpected signature:\n%s", strings.TrimSpace(baseMsg), dts)
 	return enriched, dts
+}
+
+// EnrichSchemaValidationError formats a SchemaValidationError message and
+// structured payload including a bounded <= 200-char preview of rawReply.
+func EnrichSchemaValidationError(sv *singlecall.SchemaValidationError, rawReply string) (string, json.RawMessage) {
+	preview := boundReplyPreview(rawReply, MaxSchemaReplyPreviewChars)
+	msg := sv.Error()
+	if preview != "" {
+		msg = fmt.Sprintf("%s (raw_reply_preview=%q)", msg, preview)
+	}
+	meta := map[string]any{
+		"stage": sv.Stage,
+	}
+	if preview != "" {
+		meta["raw_preview"] = preview
+	}
+	raw, _ := json.Marshal(meta)
+	return msg, raw
+}
+
+func boundReplyPreview(s string, maxChars int) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || maxChars <= 0 {
+		return ""
+	}
+	trimmed = runetrim.OneLine(trimmed)
+	if len(trimmed) <= maxChars {
+		return trimmed
+	}
+	const ellipsis = "..."
+	return runetrim.Cut(trimmed, max(maxChars-len(ellipsis), 0)) + ellipsis
 }

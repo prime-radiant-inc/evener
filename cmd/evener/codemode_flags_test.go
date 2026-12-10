@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 )
@@ -54,6 +55,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if err := fs.Parse([]string{
 			"--model", "openai/gpt-test",
 			"--tool-mode", "code_mode_only",
+			"--code-llm-model", "openai/gpt-mini",
 			"hello",
 		}); err != nil {
 			t.Fatalf("parse run flags: %v", err)
@@ -66,6 +68,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			codeMode:              *flags.codeMode,
 			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
 			toolMode:              *flags.toolMode,
+			codeLLMModel:          *flags.codeLLMModel,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -73,8 +76,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run error = %v, want %v", err, stopCreate)
 		}
-		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
-			t.Fatalf("run SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly || got.CodeLLMModel != "openai/gpt-mini" {
+			t.Fatalf("run SessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (true, code_mode_only, openai/gpt-mini)", got.CodeMode, got.ToolMode, got.CodeLLMModel)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("run CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
@@ -100,6 +103,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if err := fsResume.Parse([]string{
 			"--code-mode",
 			"--tool-mode", "hybrid",
+			"--code-llm-model", "anthropic/claude-haiku",
 			"hello",
 		}); err != nil {
 			t.Fatalf("parse resume flags: %v", err)
@@ -129,6 +133,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			codeMode:              *flagsResume.codeMode,
 			codeModeExplicit:      explicitBoolFlag(fsResume, "code-mode", *flagsResume.codeMode),
 			toolMode:              *flagsResume.toolMode,
+			codeLLMModel:          *flagsResume.codeLLMModel,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -136,8 +141,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run resume error = %v, want %v", err, stopCreate)
 		}
-		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode || gotRestore.ToolMode != agent.ToolModeHybrid {
-			t.Fatalf("run resume RestoreSessionConfig = (CodeMode=%v, ToolMode=%q), want (&true, hybrid)", gotRestore.CodeMode, gotRestore.ToolMode)
+		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode || gotRestore.ToolMode != agent.ToolModeHybrid || gotRestore.CodeLLMModel != "anthropic/claude-haiku" {
+			t.Fatalf("run resume RestoreSessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (&true, hybrid, anthropic/claude-haiku)", gotRestore.CodeMode, gotRestore.ToolMode, gotRestore.CodeLLMModel)
 		}
 	})
 
@@ -163,12 +168,13 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			"--state-dir", t.TempDir(),
 			"--run-dir", t.TempDir(),
 			"--tool-mode", "code_mode_only",
+			"--code-llm-model", "anthropic/claude-haiku",
 		}
 		if err := runServeWithDeps(args, deps); !errors.Is(err, errStop) {
 			t.Fatalf("serve error = %v, want %v", err, errStop)
 		}
-		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
-			t.Fatalf("serve SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly || got.CodeLLMModel != "anthropic/claude-haiku" {
+			t.Fatalf("serve SessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (true, code_mode_only, anthropic/claude-haiku)", got.CodeMode, got.ToolMode, got.CodeLLMModel)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("serve CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
@@ -240,61 +246,72 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
 
-	prov := &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(req llm.Request) llm.Response {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-1",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
-			},
-			func(req llm.Request) llm.Response {
-				return scriptedCommunicate("seeded")
-			},
-			func(req llm.Request) llm.Response {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-2",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9 };"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
-			},
-			func(req llm.Request) llm.Response {
-				lastMsg := req.Messages[len(req.Messages)-1]
-				var gotText strings.Builder
-				for _, p := range lastMsg.Content {
-					if p.ToolResult != nil {
-						if s, ok := p.ToolResult.Content.(string); ok {
-							gotText.WriteString(s)
+	prov := &codeModeEndToEndProvider{
+		scriptedProvider: &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "rc-1",
+									Name:      "run_code",
+									Type:      "function",
+									Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;"}`),
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
 						}
 					}
-				}
-				return scriptedCommunicate(gotText.String())
+					return scriptedCommunicate("seeded:" + gotText.String())
+				},
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "rc-2",
+									Name:      "run_code",
+									Type:      "function",
+									Arguments: json.RawMessage(`{"code":"const mapped = await llm.map(['alpha', 'beta', 'gamma'], (item) => 'upper:' + item, { concurrency: 3 }); return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9, mapped };"}`),
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
+						}
+					}
+					return scriptedCommunicate(gotText.String())
+				},
 			},
 		},
 	}
@@ -313,9 +330,14 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	sessID := sess1.ID()
-	if _, err := sess1.ProcessInput(context.Background(), "seed workspace", nil); err != nil {
+	seedMsg, err := sess1.ProcessInput(context.Background(), "seed workspace", nil)
+	if err != nil {
 		sess1.Close()
 		t.Fatalf("sess1 ProcessInput: %v", err)
+	}
+	if !strings.Contains(seedMsg, "42") {
+		sess1.Close()
+		t.Fatalf("sess1 rc-1 output = %q, want 42", seedMsg)
 	}
 	sess1.Close()
 
@@ -337,9 +359,58 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sess2 ProcessInput: %v", err)
 	}
-	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) || !strings.Contains(finalMsg, `"keyedOK":true`) || !strings.Contains(finalMsg, `"bytesOK":true`) {
-		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true", finalMsg)
+	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) || !strings.Contains(finalMsg, `"keyedOK":true`) || !strings.Contains(finalMsg, `"bytesOK":true`) || !strings.Contains(finalMsg, `"mapped":["ALPHA","BETA","GAMMA"]`) {
+		t.Fatalf("restored QuickJS workspace + llm.map output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true, mapped=[ALPHA,BETA,GAMMA]", finalMsg)
 	}
+
+	// Verify persisted TurnToolResults carries the 3 llm.map calls and their summed billed usage.
+	tf, err := os.Open(filepath.Join(stateDir, "sessions", sessID+".transcript.jsonl"))
+	if err != nil {
+		t.Fatalf("open transcript: %v", err)
+	}
+	defer tf.Close()
+	foundMappedTurn := false
+	if _, err := transcript.Scan(context.Background(), tf, 0, func(_ []byte, entry transcript.Entry) error {
+		if entry.Turn.Kind != schema.TurnToolResults {
+			return nil
+		}
+		for _, cc := range entry.Turn.CodeCalls.Slice() {
+			if cc.OuterCallID == "rc-2" {
+				foundMappedTurn = true
+				if len(cc.LLMCalls) != 3 {
+					t.Errorf("rc-2 persisted LLMCalls = %d, want 3", len(cc.LLMCalls))
+				}
+				if entry.Turn.Usage.InputTokens != 90 || entry.Turn.Usage.OutputTokens != 30 || entry.Turn.Usage.TotalTokens != 120 {
+					t.Errorf("rc-2 persisted TurnToolResults.Usage = %+v, want in=90 out=30 total=120", entry.Turn.Usage)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("transcript.Scan: %v", err)
+	}
+	if !foundMappedTurn {
+		t.Fatal("persisted transcript missing rc-2 TurnToolResults entry with llm.map CodeCalls")
+	}
+}
+
+type codeModeEndToEndProvider struct {
+	*scriptedProvider
+}
+
+func (p *codeModeEndToEndProvider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if req.RequireNoTools && len(req.Messages) > 0 {
+		prompt := req.Messages[len(req.Messages)-1].Text()
+		if suffix, ok := strings.CutPrefix(prompt, "upper:"); ok {
+			return llm.Response{
+				Provider: p.name,
+				Model:    req.Model,
+				Message:  llm.Assistant(strings.ToUpper(suffix)),
+				Usage:    llm.Usage{InputTokens: 30, OutputTokens: 10, TotalTokens: 40},
+			}, nil
+		}
+	}
+	return p.scriptedProvider.Complete(ctx, req)
 }
 
 func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {

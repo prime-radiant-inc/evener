@@ -634,14 +634,82 @@ type frozenTimeInfo struct {
 
 func (frozenTimeInfo) ModTime() time.Time { return time.Unix(1700000000, 0).UTC() }
 
-// TestStoreCursorDisablesItselfWhenMTimeCannotResolveWrites covers the
+// adjustableTimeFs stands in for a mount whose timestamps move in whole
+// seconds: two appends can share a tick, and the next tick is reachable
+// without waiting for wall time.
+type adjustableTimeFs struct {
+	afero.Fs
+	mu  sync.Mutex
+	now time.Time
+	// advanceOnWrite, when non-zero, moves the clock after each write lands, so
+	// a test can make an append itself the write that moves the modification
+	// time: the stat before the append still sees the old time, the stat after
+	// it sees the next tick.
+	advanceOnWrite time.Duration
+}
+
+// armAdvanceOnWrite makes every later write move the fake clock by d.
+func (f *adjustableTimeFs) armAdvanceOnWrite(d time.Duration) {
+	f.mu.Lock()
+	f.advanceOnWrite = d
+	f.mu.Unlock()
+}
+
+func (f *adjustableTimeFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := f.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &adjustableTimeFile{File: file, fs: f}, nil
+}
+
+type adjustableTimeFile struct {
+	afero.File
+	fs *adjustableTimeFs
+}
+
+func (f *adjustableTimeFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	if n > 0 {
+		f.fs.advanceAfterWrite()
+	}
+	return n, err
+}
+
+func (f *adjustableTimeFs) advanceAfterWrite() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(f.advanceOnWrite)
+}
+
+func (f *adjustableTimeFs) Stat(name string) (os.FileInfo, error) {
+	info, err := f.Fs.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return adjustableTimeInfo{FileInfo: info, mod: f.now}, nil
+}
+
+type adjustableTimeInfo struct {
+	os.FileInfo
+	mod time.Time
+}
+
+func (i adjustableTimeInfo) ModTime() time.Time { return i.mod }
+
+// TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites covers the
 // calibration that keeps the cursor honest on a filesystem whose timestamps
 // cannot tell a write from no write. The store notices that one of its OWN
-// appends changed the length without moving the mtime, gives the cursor up for
-// good, and goes back to reading the whole file — so even a same-length foreign
-// rewrite, which mtime could never have caught here, is still seen.
-func TestStoreCursorDisablesItselfWhenMTimeCannotResolveWrites(t *testing.T) {
-	t.Parallel()
+// appends changed the length without moving the mtime, keeps its decoded
+// prefix, and verifies that prefix against the file's bytes on every later
+// load. A same-length foreign rewrite, which mtime could never have caught
+// here, is still seen — without re-decoding the whole journal to see it.
+func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
+	// Not parallel: the decode counter replaces the package-level
+	// DecodeJournalEvent seam, and a concurrently running test's decodes would
+	// land in it.
 	fs := frozenTimeFs{Fs: afero.NewMemMapFs()}
 	const path = "/jobs.jsonl"
 	s, err := openFs(fs, path)
@@ -656,25 +724,42 @@ func TestStoreCursorDisablesItselfWhenMTimeCannotResolveWrites(t *testing.T) {
 	if _, err := s.Load(); err != nil {
 		t.Fatalf("prime load: %v", err)
 	}
-	if s.cursor.disabled {
-		t.Fatal("cursor disabled before any append could prove the mtime useless")
+	var decoded atomic.Int64
+	oldDecode := DecodeJournalEvent
+	DecodeJournalEvent = func(data []byte, v any) error {
+		decoded.Add(1)
+		return oldDecode(data, v)
 	}
+	t.Cleanup(func() { DecodeJournalEvent = oldDecode })
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("second append: %v", err)
 	}
-	if !s.cursor.disabled {
-		t.Fatal("an append that changed the length without moving the mtime must disable the cursor")
-	}
-
-	// From here the store must behave exactly as it did before the cursor existed:
-	// full rereads, so an undetectable-by-mtime rewrite is still seen.
 	events, err := s.LoadEvents()
 	if err != nil {
-		t.Fatalf("load after disable: %v", err)
+		t.Fatalf("load after same-tick append: %v", err)
 	}
 	if len(events) != 2 {
-		t.Fatalf("load after disable returned %d events, want 2", len(events))
+		t.Fatalf("load after same-tick append returned %d events, want 2", len(events))
 	}
+	if got := decoded.Load(); got > 1 {
+		t.Fatalf("load after a same-tick append decoded %d journal lines; want only the one appended line — a whole-journal re-decode is the cost the cursor exists to remove", got)
+	}
+	fresh, err := openFs(fs, path)
+	if err != nil {
+		t.Fatalf("open fresh store: %v", err)
+	}
+	want, err := fresh.LoadEvents()
+	if err != nil {
+		t.Fatalf("fresh LoadEvents: %v", err)
+	}
+	if err := fresh.Close(); err != nil {
+		t.Fatalf("close fresh store: %v", err)
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("incremental events differ from a fresh full reread:\n got %+v\nwant %+v", events, want)
+	}
+
+	// The calibrated cursor still has to see a rewrite its mtime cannot reveal.
 	raw, err := afero.ReadFile(fs, path)
 	if err != nil {
 		t.Fatalf("read log: %v", err)
@@ -692,6 +777,129 @@ func TestStoreCursorDisablesItselfWhenMTimeCannotResolveWrites(t *testing.T) {
 	}
 	if after[0].JobID != "job_X" {
 		t.Fatalf("load after rewrite returned job %q, want the rewritten job_X", after[0].JobID)
+	}
+}
+
+// TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves covers the other half
+// of the calibration: a later append that moves the modification time proves
+// the filesystem can resolve a write again, so the content comparison is
+// dropped and the cursor returns to trusting size and mtime — while keeping
+// its decoded prefix, so that load decodes only the lines appended since the
+// prime load. The mtime moves as a consequence of the store's own write, which
+// is how a local filesystem behaves: the stat before the append still sees the
+// calibrated time.
+func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
+	t.Parallel()
+	var bytesRead int64
+	clock := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
+	fs := countingFs{Fs: clock, bytesRead: &bytesRead}
+	const path = "/jobs.jsonl"
+	s, err := openFs(fs, path)
+	if err != nil {
+		t.Fatalf("openFs: %v", err)
+	}
+	s.disableSync = true
+	defer func() { _ = s.Close() }()
+	if err := s.Append(incrementalTestEvent(0)); err != nil {
+		t.Fatalf("first append: %v", err)
+	}
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("prime load: %v", err)
+	}
+	if err := s.Append(incrementalTestEvent(1)); err != nil {
+		t.Fatalf("second append: %v", err)
+	}
+	if !s.cursor.mtimeUseless {
+		t.Fatal("a same-tick append must arm prefix verification")
+	}
+	clock.armAdvanceOnWrite(time.Second)
+	if err := s.Append(incrementalTestEvent(2)); err != nil {
+		t.Fatalf("third append: %v", err)
+	}
+	if s.cursor.mtimeUseless {
+		t.Fatal("an append that moved the mtime must release prefix verification")
+	}
+	if !s.cursor.valid {
+		t.Fatal("an append that moved the mtime must keep the cursor and its decoded prefix")
+	}
+	state, err := s.CommittedJournal(context.Background())
+	if err != nil {
+		t.Fatalf("CommittedJournal: %v", err)
+	}
+	if !state.MetadataResolvesWrites {
+		t.Fatal("the calibration must report that size and mtime resolve writes again")
+	}
+	info, err := fs.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	logSize, offset := info.Size(), s.cursor.offset
+	before := bytesRead
+	events, err := s.LoadEvents()
+	if err != nil {
+		t.Fatalf("LoadEvents: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("load after the release returned %d events, want 3", len(events))
+	}
+	// The trailing-byte probe every read makes explains the one-byte allowance.
+	if got := bytesRead - before; got > logSize-offset+1 {
+		t.Fatalf("load after the release read %d bytes of a %d byte log from offset %d; want only the lines appended since the prime load", got, logSize, offset)
+	}
+}
+
+// TestStoreCursorSeesRewriteThatPrecedesCalibration pins the calibration's
+// digest to the bytes the cursor actually decoded. A same-length rewrite that
+// lands while the cursor still trusts size and mtime must be seen once the next
+// same-tick append calibrates the cursor: the digest must describe the old
+// bytes, so the trust check rejects the file and re-reads it. Taking the digest
+// from the file at calibration time instead would adopt the rewritten prefix
+// while the cursor still held the old decode, and the rewrite would never be
+// seen.
+func TestStoreCursorSeesRewriteThatPrecedesCalibration(t *testing.T) {
+	t.Parallel()
+	fs := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
+	const path = "/jobs.jsonl"
+	s, err := openFs(fs, path)
+	if err != nil {
+		t.Fatalf("openFs: %v", err)
+	}
+	s.disableSync = true
+	defer func() { _ = s.Close() }()
+	for i := range 4 {
+		if err := s.Append(incrementalTestEvent(i)); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("prime load: %v", err)
+	}
+	raw, err := afero.ReadFile(fs, path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	rewritten := bytes.Replace(raw, []byte(`"job_0"`), []byte(`"job_X"`), 1)
+	if len(rewritten) != len(raw) {
+		t.Fatalf("fixture rewrite changed the length (%d -> %d)", len(raw), len(rewritten))
+	}
+	if err := afero.WriteFile(fs, path, rewritten, 0o644); err != nil {
+		t.Fatalf("rewrite log: %v", err)
+	}
+	// The rewrite holds the length and the frozen mtime, so the pre-append
+	// trust check cannot see it. This append is in the same tick and is what
+	// calibrates the cursor.
+	if err := s.Append(incrementalTestEvent(4)); err != nil {
+		t.Fatalf("append after rewrite: %v", err)
+	}
+	events, err := s.LoadEvents()
+	if err != nil {
+		t.Fatalf("load after calibration: %v", err)
+	}
+	if len(events) != 5 {
+		t.Fatalf("load after calibration returned %d events, want 5", len(events))
+	}
+	if events[0].JobID != "job_X" {
+		t.Fatalf("load served job %q for a prefix the file rewrote before calibration; want the rewritten job_X", events[0].JobID)
 	}
 }
 
