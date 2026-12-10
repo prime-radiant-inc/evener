@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/plugin"
@@ -80,9 +81,8 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 	registry := appsource.NewRegistry()
 	roster := cfg.Roster
 	if roster != nil {
-		local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-			return localDaemonEntriesFromRoster(roster.List())
-		}, http.DefaultClient)
+		localEntries := newLocalRosterEntriesView(roster)
+		local := appsource.NewLocalDaemonSourceWithEntries("local", localEntries.get, http.DefaultClient)
 		// A daemon that leaves for good is announced by the roster, the one place
 		// that sees its process or its file go; the relay tells that daemon's
 		// subscribers to re-read.
@@ -123,6 +123,46 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// localRosterEntriesView is the local source's shared display view of the
+// roster. It builds the entries once per roster publication, so the source's
+// readers - thread/list, every forwarded call's ref lookup, the relay
+// reservation and the session-tools reconcile - derive from one snapshot
+// instead of rebuilding the projection per call.
+type localRosterEntriesView struct {
+	roster *hubcore.Roster
+
+	mu      sync.Mutex
+	gen     uint64
+	built   bool
+	entries []appsource.LocalDaemonEntry
+	builds  int
+}
+
+func newLocalRosterEntriesView(roster *hubcore.Roster) *localRosterEntriesView {
+	return &localRosterEntriesView{roster: roster}
+}
+
+// get answers the source's entries from the roster's current publication.
+//
+// The publication and its listing are read together under the roster lock, so
+// the generation never names a publication older than the entries served with
+// it: a newer publication always rebuilds, and a reader that lost a race with
+// the builder serves the entries of the publication it recorded. The entries
+// are read-only to every caller.
+func (v *localRosterEntriesView) get() []appsource.LocalDaemonEntry {
+	live, gen := v.roster.ListSnapshot()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.built && v.gen == gen {
+		return v.entries
+	}
+	v.entries = localDaemonEntriesFromRoster(live)
+	v.gen = gen
+	v.built = true
+	v.builds++
+	return v.entries
 }
 
 // localDaemonEntriesFromRoster is the local source's display view of a roster's
