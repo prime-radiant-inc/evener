@@ -112,6 +112,9 @@ export interface MutationOutboxStorage<A extends MutationAttachmentRef = Mutatio
   enqueueInterruptAndCancel(intent: MutationIntent<A>): Promise<MutationOutboxRecord<A>>;
   // Every ref with a record still waiting, for a full scan.
   listTargetRefs(): Promise<string[]>;
+  // Whether any record still waiting to move exists: a host that retains
+  // display-only rows (canceled, superseded) answers false when they are all it holds.
+  hasWaitingWork?(): Promise<boolean>;
   // --- used by the dispatcher ---
   getOutbox(clientMutationId: string): Promise<MutationOutboxRecord<A> | undefined>;
   getOptimistic(clientMutationId: string): Promise<MutationOptimisticRecord<A> | undefined>;
@@ -499,7 +502,11 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     this.#schedule(async () => {
       try {
         const targetRefs = await this.#discoverAll(reason);
-        if (reason === "interval" && targetRefs !== undefined) this.#noteIntervalScan(targetRefs, epoch);
+        if (reason === "interval" && targetRefs !== undefined) {
+          // A ref held only by display-only rows is not work the idle cadence must stay fast for.
+          const working = (await this.#storage.hasWaitingWork?.()) !== false;
+          this.#noteIntervalScan(working ? targetRefs : [], epoch);
+        }
       } finally {
         this.#scheduledReadyScans.delete(reason);
       }

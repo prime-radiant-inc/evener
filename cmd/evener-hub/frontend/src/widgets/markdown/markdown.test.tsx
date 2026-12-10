@@ -805,7 +805,23 @@ test("a tail delta leaves the settled head's DOM nodes mounted", () => {
   expect(headParagraph?.isConnected).toBe(true);
   // The delta still reached the tail.
   expect(live.container.textContent?.trimEnd().endsWith(sentence.trim())).toBe(true);
+  // The host's streaming caret rides the markdown root's LAST block
+  // (styles/motion.module.css's .caretLast rule). The split root names itself
+  // so that rule reaches through the tail wrapper to the block inside it;
+  // without the marker the bar seats on the wrapper's own line, below the
+  // last paragraph. CSS Modules are unprocessed under vitest, so the rule
+  // itself is read off disk.
+  const splitRoot = live.container.querySelector("[data-stream-split]");
+  expect(splitRoot).toBe(live.container.querySelector(`.${STREAM_HEAD_CLASS}`)?.parentElement);
+  expect(splitRoot?.lastElementChild?.classList.contains(STREAM_TAIL_CLASS)).toBe(true);
+  expect(readModuleCss(import.meta.url, "../../styles/motion.module.css")).toContain(
+    ".caretLast > div[data-stream-split] > :last-child > :last-child::after",
+  );
+  // The settled single-root render carries no split marker.
+  const settledShort = render(<Markdown source="A short settled reply." />);
+  expect(settledShort.container.querySelector("[data-stream-split]")).toBeNull();
   live.unmount();
+  settledShort.unmount();
 });
 
 // The table chrome lives in the stylesheet, not on a class the component

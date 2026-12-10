@@ -385,7 +385,7 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   if (!segmented) {
     if (rendered.kind === "split") {
       return (
-        <div ref={ref} className={CLASS.root}>
+        <div ref={ref} className={CLASS.root} data-stream-split="">
           <WindowedPart className={CLASS.streamHead} html={rendered.headHtml} />
           <WindowedPart className={CLASS.streamTail} html={rendered.tailHtml} />
         </div>

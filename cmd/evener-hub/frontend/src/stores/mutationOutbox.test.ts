@@ -1451,6 +1451,47 @@ describe("MutationOutbox discovery", () => {
     expect(scans()).toBe(31);
   });
 
+  // A Stop leaves the queued row canceled and retained for Retry, and that row
+  // can only move on an explicit Retry. Counting it as waiting work would hold
+  // the scan at the two-second cadence for as long as the strip is offered -
+  // exactly the idle read this backoff removes.
+  test("a Stop-canceled row kept for Retry does not hold the two-second cadence", async () => {
+    class CountingStorage extends MutationOutboxIndexedDB {
+      scans = 0;
+      override async listTargetRefs(): Promise<string[]> {
+        this.scans += 1;
+        return super.listTargetRefs();
+      }
+    }
+    const storage = new CountingStorage({ indexedDB, databaseName, createMutationId: idSequence() });
+    const { outbox, intervals } = recordingOutbox(storage);
+    await outbox.start();
+    await flushDiscovery();
+    await outbox.enqueueIntent(intent("queued before the stop"));
+    const interrupt = await outbox.enqueueInterruptAndCancel({
+      ...intent("stop the turn"),
+      method: "turn/interrupt",
+      payload: { ref: TARGET },
+      optimisticDisplay: { method: "turn/interrupt" },
+    });
+    // The Stop's own record settles; only the canceled queue row remains.
+    await storage.settleReceipt(interrupt.clientMutationId, "pending");
+    await flushDiscovery();
+    expect((await storage.listOutbox(TARGET)).map((record) => record.state)).toEqual(["canceled"]);
+    // The ref stays discoverable (a later pass still names its canceled row)
+    // while the store reports that nothing can move without a Retry.
+    await expect(storage.listTargetRefs()).resolves.toEqual([TARGET]);
+    await expect(storage.hasWaitingWork()).resolves.toBe(false);
+    const scansAfterStop = storage.scans;
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    await outbox.stop();
+    // 2s, 4s, 8s, 16s: four scans in an idle minute, not thirty.
+    expect(storage.scans - scansAfterStop).toBeLessThanOrEqual(5);
+  });
+
   // Reset-on-activity is load-bearing twice over: a lifecycle wake returns the
   // timer to its base cadence, and a newly committed mutation discovers on its
   // own path rather than waiting out an idle backoff.
