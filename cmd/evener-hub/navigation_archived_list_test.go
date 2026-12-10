@@ -136,19 +136,7 @@ func TestArchivedTiersAreInSessionOrder(t *testing.T) {
 
 func dispatchArchivedList(t *testing.T, server *appserver.Server, params appwire.ArchivedListParams) (appwire.ArchivedListResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal params: %v", err)
-	}
-	result, err := server.Router().Dispatch(context.Background(), appwire.Request{ID: appwire.NewIntID(1), Method: appwire.MethodEvenerArchivedList, Params: raw})
-	if err != nil {
-		return appwire.ArchivedListResponse{}, err
-	}
-	response, ok := result.(appwire.ArchivedListResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.ArchivedListResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.ArchivedListResponse](context.Background(), t, server.Router(), appwire.MethodEvenerArchivedList, params)
 }
 
 // archivedListServer serves evener/archived/list over a test navigation source

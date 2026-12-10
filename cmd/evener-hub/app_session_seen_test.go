@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func newSessionSeenWeb(t *testing.T) (*WebServer, *hubcore.SessionSeenStore) {
 
 func dispatchSessionSeenSet(t *testing.T, web *WebServer, marks ...appwire.SessionSeenMark) (appwire.SessionSeenSetResponse, error) {
 	t.Helper()
-	return dispatchPinning[appwire.SessionSeenSetResponse](t, web, appwire.MethodEvenerSessionSeenSet, appwire.SessionSeenSetParams{Sessions: marks})
+	return dispatchAppwire[appwire.SessionSeenSetResponse](context.Background(), t, web.appRPC.Router(), appwire.MethodEvenerSessionSeenSet, appwire.SessionSeenSetParams{Sessions: marks})
 }
 
 // A mark records the turn end a client showed and reports whether it changed

@@ -44,22 +44,7 @@ func newPinNavigationAppWireWeb(t *testing.T, withSection bool) (*WebServer, *hu
 
 func dispatchPinning[T any](t *testing.T, web *WebServer, method string, params any) (T, error) {
 	t.Helper()
-	var zero T
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal %s params: %v", method, err)
-	}
-	result, err := web.appRPC.Router().Dispatch(context.Background(), appwire.Request{
-		ID: appwire.NewIntID(1), Method: method, Params: raw,
-	})
-	if err != nil {
-		return zero, err
-	}
-	response, ok := result.(T)
-	if !ok {
-		t.Fatalf("%s response type = %T, want %T", method, result, zero)
-	}
-	return response, nil
+	return dispatchAppwire[T](context.Background(), t, web.appRPC.Router(), method, params)
 }
 
 func assertAppWirePinNavigationPublication(t *testing.T, web *WebServer, mutation appwire.NavigationMutation, expected []appwire.NavigationInvalidationTarget) {
