@@ -10,6 +10,7 @@ struct SessionInfoFields: View {
     let row: NavigationSessionSummary?
     @Binding var pinID: String?
 
+    @Environment(AppModel.self) private var app
     private enum Field: String { case name, goal, section, effort }
     @State private var editing: Field?
     @FocusState private var focus: Field?
@@ -23,6 +24,7 @@ struct SessionInfoFields: View {
     private var objective: String { scope.thread.model?.goal?.objective ?? "" }
     private var canRename: Bool { row?.rename == true && row?.offline == false }
     private var canSetGoal: Bool { scope.supports(.goal) }
+    private var canBeginEdit: Bool { editing == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -61,6 +63,7 @@ struct SessionInfoFields: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!canBeginEdit)
                 .accessibilityHint("Edit name")
                 .accessibilityIdentifier("overview.info.name")
             } else {
@@ -111,6 +114,7 @@ struct SessionInfoFields: View {
                 }
             }
             .buttonStyle(.plain)
+            .disabled(!canBeginEdit)
             .accessibilityHint(objective.isEmpty ? Text("Add a goal") : Text("Edit goal"))
         } else {
             goalText
@@ -146,8 +150,10 @@ struct SessionInfoFields: View {
             group("Agent") {
                 let value = Text(verbatim: model.catalogModelID)
                 if scope.supports(.model) {
-                    NavigationLink(value: InspectorPage.sessionCommand(ref: scope.ref, command: .model)) {
-                        SessionInfoValue(label: Text("Model"), value: value)
+                    Button {
+                        app.router.inspectorPath.append(.sessionCommand(ref: scope.ref, command: .model))
+                    } label: {
+                        SessionInfoValue(label: Text("Model"), value: value, symbol: "chevron.forward")
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("overview.info.model")
@@ -215,6 +221,7 @@ struct SessionInfoFields: View {
                     .accessibilityIdentifier("overview.info.pin.unpin")
                 }
                 Button("New section…", systemImage: "plus") { edit(.section, value: "") }
+                    .disabled(!canBeginEdit)
                     .accessibilityIdentifier("overview.info.pin.new")
             } label: {
                 SessionInfoValue(label: Text("Pinned section"), value: value, symbol: "chevron.up.chevron.down")
@@ -271,6 +278,7 @@ struct SessionInfoFields: View {
     }
 
     private func edit(_ field: Field, value: String) {
+        guard canBeginEdit else { return }
         draft = value
         error = nil
         editing = field
