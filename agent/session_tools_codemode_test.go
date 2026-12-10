@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -2294,11 +2295,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		}
 
 		// Spend remaining budget, then verify a second Summarize is refused before provider call.
-		rec, err := budget.ReserveModelTokens(50)
-		if err != nil {
-			t.Fatalf("ReserveModelTokens(50): %v", err)
-		}
-		rec(50)
+		budget.RecordTokens(50)
 		before := calls.Load()
 		turns2 := []schema.Turn{
 			schema.NewTurn(schema.TurnUserInput, llm.User("initial task details 1")),
@@ -2404,11 +2401,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
 			MaxTokens: 1_000,
 		})
-		rec, err := budget.ReserveModelTokens(1_000)
-		if err != nil {
-			t.Fatalf("ReserveModelTokens(1000): %v", err)
-		}
-		rec(1_000)
+		budget.RecordTokens(1_000)
 
 		dir := t.TempDir()
 		rootSess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
@@ -2432,8 +2425,9 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		if got := budget.Snapshot().TokensUsed; got != 1_500 {
 			t.Fatalf("TokensUsed after root synthesis = %d, want 1500", got)
 		}
-		if _, err := budget.ReserveLLMQuery(10); !errors.Is(err, codemode.ErrBudgetTokensExceeded) {
-			t.Fatalf("ReserveLLMQuery after exhaustion = %v, want ErrBudgetTokensExceeded", err)
+		exhaustedReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := budget.ReserveRequestTokens(&exhaustedReq, codemode.RouteOutputPolicy{MaxOutput: 10, HonorsCap: true}, false, false); !errors.Is(err, codemode.ErrBudgetTokensExceeded) {
+			t.Fatalf("ReserveRequestTokens after exhaustion = %v, want ErrBudgetTokensExceeded", err)
 		}
 	})
 
@@ -2589,11 +2583,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 			},
 		})
 		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
-		rec, err := budget.ReserveModelTokens(100)
-		if err != nil {
-			t.Fatalf("ReserveModelTokens: %v", err)
-		}
-		rec(100)
+		budget.RecordTokens(100)
 
 		dir := t.TempDir()
 		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
@@ -2797,7 +2787,7 @@ func TestRootCodeBudget_ClampsCompletionAllowance(t *testing.T) {
 			rootCodeBudgetInherited: true,
 			testOnly:                testConfig{skipGitSnapshot: true},
 		}))
-		req := llm.Request{Messages: []llm.Message{llm.User("hello")}}
+		req := llm.Request{Provider: "openai", Model: "gpt-5.2", Messages: []llm.Message{llm.User("hello")}}
 		promptEst := codemode.EstimateLLMRequestTokens(req)
 		finish, err := sess.beginModelBudget(context.Background(), &req)
 		if err != nil {
@@ -2948,6 +2938,200 @@ func TestRootCodeBudget_ClampsCompletionAllowance(t *testing.T) {
 		}
 		if est+maxOut != remaining {
 			t.Fatalf("dispatched summarization MaxTokens = %d with prompt estimate %d, want to fill remaining %d", maxOut, est, remaining)
+		}
+	})
+}
+
+func TestRootCodeBudget_CodexUncappedRoute(t *testing.T) {
+	t.Parallel()
+
+	codexProfile := func(t *testing.T) *provider.Profile {
+		t.Helper()
+		res, err := llm.EmbeddedRegistry().Resolve("openai-codex/gpt-5.6")
+		if err != nil {
+			t.Fatalf("resolve openai-codex/gpt-5.6: %v", err)
+		}
+		return provider.FromResolved(res, llm.EmbeddedRegistry())
+	}
+	codexCalls := func(calls *atomic.Int32) func(context.Context, llm.Request) (llm.Response, error) {
+		return func(_ context.Context, req llm.Request) (llm.Response, error) {
+			calls.Add(1)
+			return llm.Response{
+				Provider: "openai-codex",
+				Model:    req.Model,
+				Message:  llm.Assistant(`{"ok":true}`),
+				Usage:    llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+			}, nil
+		}
+	}
+
+	t.Run("singlecall refuses before dispatch when remaining is below the route output ceiling", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		client := llm.NewClient()
+		client.Register(&codeModeCallbackAdapter{provider: "openai-codex", handle: codexCalls(&calls)})
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
+		dir := t.TempDir()
+		sess, err := NewSession(client, codexProfile(t), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:       dir,
+			CodeMode:       true,
+			rootCodeBudget: budget,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+
+		res := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{
+			Prompt: "return an object",
+			Schema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"ok": map[string]any{"type": "boolean"}},
+				"required":             []any{"ok"},
+			},
+		})
+		if !errors.Is(res.Err, codemode.ErrBudgetTokensExceeded) {
+			t.Fatalf("Err = %v, want ErrBudgetTokensExceeded", res.Err)
+		}
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("provider calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("singlecall dispatches when the full ceiling fits and reconciles actual spend", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		var dispatchedMax atomic.Int64
+		dispatchedMax.Store(-1)
+		client := llm.NewClient()
+		client.Register(&codeModeCallbackAdapter{
+			provider: "openai-codex",
+			handle: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+				if req.MaxTokens != nil {
+					dispatchedMax.Store(int64(*req.MaxTokens))
+				}
+				return codexCalls(&calls)(ctx, req)
+			},
+		})
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 200_000})
+		dir := t.TempDir()
+		sess, err := NewSession(client, codexProfile(t), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:       dir,
+			CodeMode:       true,
+			rootCodeBudget: budget,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+
+		res := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{Prompt: "hello"})
+		if res.Err != nil {
+			t.Fatalf("completeSingleShot: %v", res.Err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("provider calls = %d, want 1", got)
+		}
+		if got := dispatchedMax.Load(); got != int64(singlecall.MaxOutputTokensCap) {
+			t.Fatalf("dispatched MaxTokens = %d, want unclamped %d", got, singlecall.MaxOutputTokensCap)
+		}
+		if snap := budget.Snapshot(); snap.TokensUsed != 15 || snap.TokensReserved != 0 {
+			t.Fatalf("snapshot after reconcile = %+v, want used=15 reserved=0", snap)
+		}
+	})
+
+	t.Run("descendant model round after fallback to codex rejects below the codex ceiling", func(t *testing.T) {
+		t.Parallel()
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
+		sess := newSession(t, withConfig(SessionConfig{
+			rootCodeBudget:          budget,
+			rootCodeBudgetInherited: true,
+			testOnly:                testConfig{skipGitSnapshot: true},
+		}))
+		if p := sess.currentProfile(); p == nil || p.ID() != "openai" || p.Model() != "gpt-5.2" {
+			t.Fatalf("fixture session profile = %v, want openai/gpt-5.2", p)
+		}
+		req := llm.Request{
+			Provider: "openai-codex",
+			Model:    "gpt-5.6",
+			Messages: []llm.Message{llm.User("hello")},
+		}
+		if _, err := sess.beginModelBudget(context.Background(), &req); !errors.Is(err, codemode.ErrBudgetTokensExceeded) {
+			t.Fatalf("beginModelBudget err = %v, want ErrBudgetTokensExceeded", err)
+		}
+		if req.MaxTokens != nil {
+			t.Fatalf("req.MaxTokens after refusal = %v, want untouched nil", req.MaxTokens)
+		}
+	})
+
+	t.Run("root synthesis exemption records codex spend without refusing", func(t *testing.T) {
+		t.Parallel()
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 50})
+		budget.RecordTokens(50)
+		sess := newSession(t, withConfig(SessionConfig{
+			rootCodeBudget: budget,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		}))
+		req := llm.Request{
+			Provider: "openai-codex",
+			Model:    "gpt-5.6",
+			Messages: []llm.Message{llm.User("synthesize")},
+		}
+		finish, err := sess.beginModelBudget(context.Background(), &req)
+		if err != nil {
+			t.Fatalf("beginModelBudget on root synthesis: %v", err)
+		}
+		if req.MaxTokens != nil {
+			t.Fatalf("root synthesis req.MaxTokens = %v, want untouched nil", req.MaxTokens)
+		}
+		finish(llm.Usage{TotalTokens: 20})
+		if got := budget.Snapshot().TokensUsed; got != 70 {
+			t.Fatalf("TokensUsed = %d, want 70", got)
+		}
+	})
+
+	t.Run("web_fetch on codex routes falls back to raw content below the ceiling", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		client := llm.NewClient()
+		client.Register(&codeModeCallbackAdapter{provider: "openai-codex", handle: codexCalls(&calls)})
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 1_000})
+		dir := t.TempDir()
+		sess, err := NewSession(client, codexProfile(t), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:       dir,
+			rootCodeBudget: budget,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		sess.httpClient = &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/plain"}},
+					Body:       io.NopCloser(strings.NewReader("example fetched body")),
+				}, nil
+			}),
+		}
+
+		result, err := sess.webFetch(tripwireCtx(t), "https://example.com/doc", "what is here?")
+		if err != nil {
+			t.Fatalf("webFetch: %v", err)
+		}
+		fallback, ok := result.(map[string]any)
+		if !ok {
+			t.Fatalf("webFetch result = %#v, want a fallback map", result)
+		}
+		if fallback["fallback_reason"] != "root_code_budget_exceeded" {
+			t.Fatalf("fallback_reason = %#v, want root_code_budget_exceeded", fallback["fallback_reason"])
+		}
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("provider calls = %d, want 0", got)
 		}
 	})
 }

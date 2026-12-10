@@ -399,17 +399,25 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 
 	var reconcileBudget func(llm.Usage)
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		var cheapProv, cheapModel string
-		var sessionCap int
+		var (
+			cheapProv, cheapModel     string
+			sessionProv, sessionModel string
+			sessionCap                int
+		)
 		sameAsSession := true
 		if p != nil {
 			cheapProv, cheapModel = p.CheapModelRef()
+			sessionProv, sessionModel = p.ID(), p.Model()
 			sessionCap = p.MaxOutputTokens()
-			sameAsSession = strings.EqualFold(cheapProv, p.ID()) && cheapModel == p.Model()
+			sameAsSession = strings.EqualFold(cheapProv, sessionProv) && cheapModel == sessionModel
 		}
-		defaultMaxOut := codemode.RouteMaxOutputTokens(s.client, cheapProv, cheapModel, sameAsSession, sessionCap)
+		policy := codemode.ResolveRouteOutputPolicy(s.client, cheapProv, cheapModel, sameAsSession, sessionCap)
+		if cheapProv != "" && cheapModel != "" && !sameAsSession {
+			sessionPolicy := codemode.ResolveRouteOutputPolicy(s.client, sessionProv, sessionModel, true, sessionCap)
+			policy = codemode.CombineFallbackOutputPolicy(policy, sessionPolicy)
+		}
 		var budgetErr error
-		reconcileBudget, budgetErr = budget.ReserveRequestTokens(&cheapReq, defaultMaxOut, true, false)
+		reconcileBudget, budgetErr = budget.ReserveRequestTokens(&cheapReq, policy, false, false)
 		if budgetErr != nil {
 			return webFetchRawFallbackResult(webFetchFallback{
 				reason:      "root_code_budget_exceeded",

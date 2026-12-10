@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/providers/chatcompletions"
 )
 
 type recordingAdapter struct {
@@ -56,6 +58,56 @@ func (a *recordingAdapter) Requests() []llm.Request {
 	return append([]llm.Request(nil), a.requests...)
 }
 
+// chatBodyAdapter dispatches through the real Chat Completions request builder
+// for the route it serves, so a request the wire adapter cannot emit fails
+// before any canned reply is returned.
+type chatBodyAdapter struct {
+	provider string
+	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
+
+	mu       sync.Mutex
+	requests []llm.Request
+	bodies   []map[string]any
+}
+
+func (a *chatBodyAdapter) Name() string { return a.provider }
+
+func (a *chatBodyAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	body, err := chatcompletions.DefaultProtocol.BuildBody(req, res)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	a.mu.Lock()
+	a.requests = append(a.requests, req)
+	a.bodies = append(a.bodies, body)
+	fn := a.respond
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+}
+
+func (a *chatBodyAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func (a *chatBodyAdapter) Requests() []llm.Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]llm.Request(nil), a.requests...)
+}
+
+func (a *chatBodyAdapter) Bodies() []map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]map[string]any(nil), a.bodies...)
+}
+
 type recordingSink struct {
 	mu          sync.Mutex
 	attempts    []apilog.APIAttemptRecord
@@ -82,6 +134,26 @@ func clientWith(adapters ...llm.ProviderAdapter) *llm.Client {
 		c.Register(a)
 	}
 	return c
+}
+
+// testResolveRoute mirrors production route resolution closely enough for the
+// explicit-model unit tests: a cross-provider ref resolves through the registry,
+// a bare model resolves on the active provider.
+func testResolveRoute(client *llm.Client) singlecall.RouteResolver {
+	return func(_ context.Context, base *provider.Profile, ref string) (*provider.Profile, error) {
+		if prov, model, ok := strings.Cut(ref, "/"); ok && prov != "" && model != "" {
+			res, err := client.Resolve(ref)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %q", singlecall.ErrInvalidRoute, ref)
+			}
+			return provider.FromResolved(res, client.Registry()), nil
+		}
+		resolved := base.WithModel(ref)
+		if !client.CanServe(resolved.ID(), resolved.Model()) {
+			return nil, fmt.Errorf("%w: %q", singlecall.ErrInvalidRoute, resolved.ID()+"/"+resolved.Model())
+		}
+		return resolved, nil
+	}
 }
 
 func TestCallerRouting(t *testing.T) {
@@ -124,10 +196,12 @@ func TestCallerRouting(t *testing.T) {
 		openai := &recordingAdapter{provider: "openai"}
 		anthropic := &recordingAdapter{provider: "anthropic"}
 		profile := provider.NewOpenAIProfile("gpt-5.2")
+		client := clientWith(openai, anthropic)
 		caller := singlecall.New(singlecall.Config{
-			Client:       clientWith(openai, anthropic),
+			Client:       client,
 			Profile:      staticProfile(profile),
 			DefaultModel: "gpt-4.1-mini",
+			ResolveRoute: testResolveRoute(client),
 		})
 
 		for _, model := range []string{"", "session"} {
@@ -166,6 +240,26 @@ func TestCallerRouting(t *testing.T) {
 		}
 		if bare.RequestedRoute != "openai/gpt-4.1" || bare.ActualRoute != "openai/gpt-4.1" {
 			t.Fatalf("bare model routes = (%q, %q), want openai/gpt-4.1", bare.RequestedRoute, bare.ActualRoute)
+		}
+	})
+
+	t.Run("explicit model ref without ResolveRoute is invalid", func(t *testing.T) {
+		t.Parallel()
+		adapter := &recordingAdapter{provider: "openai"}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "ping",
+			Model:  "openai/gpt-5.2",
+		})
+		if !errors.Is(res.Err, singlecall.ErrInvalidRoute) {
+			t.Fatalf("Err = %v, want ErrInvalidRoute", res.Err)
+		}
+		if calls := len(adapter.Requests()); calls != 0 {
+			t.Fatalf("provider calls = %d, want 0", calls)
 		}
 	})
 
@@ -717,4 +811,244 @@ func TestCallerDefaultLowEffortWithoutUpscaling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
+	t.Parallel()
+
+	res, err := llm.EmbeddedRegistry().Resolve("moonshotai/kimi-k3")
+	if err != nil {
+		t.Fatalf("resolve moonshotai/kimi-k3: %v", err)
+	}
+	profile := provider.FromResolved(res, llm.EmbeddedRegistry())
+
+	firstSystemText := func(t *testing.T, req llm.Request) string {
+		t.Helper()
+		for _, msg := range req.Messages {
+			if msg.Role == llm.RoleSystem {
+				return msg.Text()
+			}
+		}
+		t.Fatalf("request has no system message: %#v", req.Messages)
+		return ""
+	}
+
+	t.Run("boolean schema omits response_format and carries the schema in the system prompt", func(t *testing.T) {
+		t.Parallel()
+		adapter := &chatBodyAdapter{
+			provider: "moonshotai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant("true")}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(profile),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "answer yes or no",
+			Schema: map[string]any{"type": "boolean"},
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		if res.Data != true {
+			t.Fatalf("Data = %#v, want true", res.Data)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat != nil {
+			t.Fatalf("ResponseFormat = %#v, want nil on a json_object fallback route with a scalar schema", reqs[0].ResponseFormat)
+		}
+		if system := firstSystemText(t, reqs[0]); !strings.Contains(system, `"boolean"`) {
+			t.Fatalf("system prompt lost the JSON schema: %q", system)
+		}
+		if bodies := adapter.Bodies(); len(bodies) != 1 {
+			t.Fatalf("built bodies = %d, want 1", len(bodies))
+		}
+	})
+
+	t.Run("string enum schema repairs one invalid reply with response_format still omitted", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		adapter := &chatBodyAdapter{
+			provider: "moonshotai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				calls++
+				if calls == 1 {
+					return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant("not-json")}, nil
+				}
+				return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant(`"a"`)}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(profile),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt:           "pick one",
+			Schema:           map[string]any{"type": "string", "enum": []any{"a", "b"}},
+			MaxSchemaRepairs: 1,
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		if res.Data != "a" {
+			t.Fatalf("Data = %#v, want %q", res.Data, "a")
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 2 {
+			t.Fatalf("requests = %d, want 2 (query plus one repair)", len(reqs))
+		}
+		for i, req := range reqs {
+			if req.ResponseFormat != nil {
+				t.Fatalf("request %d ResponseFormat = %#v, want nil", i, req.ResponseFormat)
+			}
+			if system := firstSystemText(t, req); !strings.Contains(system, `"enum"`) {
+				t.Fatalf("request %d system prompt lost the JSON schema: %q", i, system)
+			}
+		}
+	})
+
+	t.Run("object schema keeps native json_schema so the adapter's json_object fallback still applies", func(t *testing.T) {
+		t.Parallel()
+		adapter := &chatBodyAdapter{
+			provider: "moonshotai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant(`{"ok":true}`)}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(profile),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "return an object",
+			Schema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"ok": map[string]any{"type": "boolean"}},
+				"required":             []any{"ok"},
+			},
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat == nil || reqs[0].ResponseFormat.Type != "json_schema" {
+			t.Fatalf("ResponseFormat = %#v, want json_schema preserved", reqs[0].ResponseFormat)
+		}
+		bodies := adapter.Bodies()
+		if len(bodies) != 1 {
+			t.Fatalf("built bodies = %d, want 1", len(bodies))
+		}
+		format, _ := bodies[0]["response_format"].(map[string]any)
+		if format["type"] != "json_object" {
+			t.Fatalf("wire response_format = %#v, want the json_object fallback", format)
+		}
+	})
+
+	t.Run("scalar schema on a native structured-output route keeps json_schema", func(t *testing.T) {
+		t.Parallel()
+		adapter := &recordingAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("true")}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "answer yes or no",
+			Schema: map[string]any{"type": "boolean"},
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat == nil || reqs[0].ResponseFormat.Type != "json_schema" {
+			t.Fatalf("ResponseFormat = %#v, want json_schema on a native structured-output route", reqs[0].ResponseFormat)
+		}
+	})
+
+	t.Run("root compatibility follows refs, unions, and object-allowing types", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name       string
+			schema     map[string]any
+			reply      string
+			wantFormat bool
+		}{
+			{
+				name: "local ref to a scalar definition omits",
+				schema: map[string]any{
+					"$ref":  "#/$defs/flag",
+					"$defs": map[string]any{"flag": map[string]any{"type": "boolean"}},
+				},
+				reply:      "true",
+				wantFormat: false,
+			},
+			{
+				name:       "scalar union omits",
+				schema:     map[string]any{"anyOf": []any{map[string]any{"type": "boolean"}, map[string]any{"type": "string"}}},
+				reply:      "true",
+				wantFormat: false,
+			},
+			{
+				name:       "object-or-null type keeps schema",
+				schema:     map[string]any{"type": []any{"object", "null"}},
+				reply:      "{}",
+				wantFormat: true,
+			},
+			{
+				name:       "union with an object branch keeps schema",
+				schema:     map[string]any{"anyOf": []any{map[string]any{"type": "object"}, map[string]any{"type": "string"}}},
+				reply:      "{}",
+				wantFormat: true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				adapter := &chatBodyAdapter{
+					provider: "moonshotai",
+					respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+						return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant(tc.reply)}, nil
+					},
+				}
+				caller := singlecall.New(singlecall.Config{
+					Client:  clientWith(adapter),
+					Profile: staticProfile(profile),
+				})
+				res := caller.Query(context.Background(), singlecall.Request{
+					Prompt: "answer",
+					Schema: tc.schema,
+				})
+				if res.Err != nil {
+					t.Fatalf("Query error: %v", res.Err)
+				}
+				reqs := adapter.Requests()
+				if len(reqs) != 1 {
+					t.Fatalf("requests = %d, want 1", len(reqs))
+				}
+				if gotFormat := reqs[0].ResponseFormat != nil; gotFormat != tc.wantFormat {
+					t.Fatalf("ResponseFormat present = %v, want %v (%#v)", gotFormat, tc.wantFormat, reqs[0].ResponseFormat)
+				}
+			})
+		}
+	})
 }

@@ -575,21 +575,19 @@
     }
     if (s.length === 0) return [];
     const step = chunkLen - ovLen;
-    const advanceCodePoints = (pos, count) => {
-      let i = pos;
-      for (let c = 0; c < count && i < s.length; c++) {
-        const cp = s.codePointAt(i);
-        i += cp > 0xffff ? 2 : 1;
-      }
-      return i;
-    };
+    const offsets = [];
+    for (let i = 0; i < s.length; ) {
+      offsets.push(i);
+      const cp = s.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+    }
+    const total = offsets.length;
     const out = [];
-    let start = 0;
-    while (start < s.length) {
-      const end = advanceCodePoints(start, chunkLen);
+    for (let i = 0; i < total; i += step) {
+      const start = offsets[i];
+      const end = i + chunkLen < total ? offsets[i + chunkLen] : s.length;
       out.push(s.slice(start, end));
-      if (end >= s.length) break;
-      start = advanceCodePoints(start, step);
+      if (i + chunkLen >= total) break;
     }
     return out;
   };

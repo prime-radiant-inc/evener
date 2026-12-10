@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 const (
@@ -158,14 +159,6 @@ func (b *RootCodeBudget) checkDeadlineLocked() error {
 	return nil
 }
 
-// ReserveLLMQuery atomically reserves one LLM query slot and estTokens before
-// dispatch. The returned reconcile closure is idempotent and replaces the
-// reservation with actualTokens upon completion.
-func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int64), error) {
-	_, reconcile, err := b.ReserveTokensCapped(estTokens, 0, false, true)
-	return reconcile, err
-}
-
 // ReserveTokensCapped atomically reserves promptEst + completion tokens against
 // the tree budget. When clampCompletion is true, maxCompletion is reduced to
 // the remaining budget after promptEst (requiring at least 1 completion token
@@ -282,36 +275,44 @@ func (b *RootCodeBudget) ReserveAgentRun() (func(), error) {
 	}, nil
 }
 
-// ReserveModelTokens atomically reserves estTokens for non-llm.query outbound
-// LLM requests (descendant model rounds, web_fetch auxiliary calls, and
-// descendant compaction summarization). The returned reconcile closure is
-// idempotent and settles the reservation with actualTokens on completion.
-func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens int64), error) {
-	_, reconcile, err := b.ReserveTokensCapped(estTokens, 0, false, false)
-	return reconcile, err
-}
-
 // ReserveRequestTokens atomically reserves one outbound request's estimated
-// prompt tokens plus its completion allowance against the tree budget. When
-// clampCompletion is true, admittedCompletion is tightened to the remaining
-// room after the prompt estimate and req.MaxTokens carries that admitted cap
-// to the wire, so a descendant call cannot reserve a small prompt and then
-// spend an unconstrained provider output allowance. countQuery reserves one
+// prompt tokens plus its completion allowance against the tree budget. A route
+// whose wire adapter honors req.MaxTokens can be clamped to the remaining room:
+// admittedCompletion is tightened when !explicitMaxTokens and req.MaxTokens
+// carries that admitted cap to the wire. A route that drops the cap cannot be
+// bounded by lowering req.MaxTokens, so its full output ceiling is reserved and
+// the call is refused when even that does not fit. countQuery reserves one
 // logical LLM query slot alongside the tokens.
-func (b *RootCodeBudget) ReserveRequestTokens(req *llm.Request, defaultMaxOutput int64, clampCompletion, countQuery bool) (func(llm.Usage), error) {
+func (b *RootCodeBudget) ReserveRequestTokens(req *llm.Request, policy RouteOutputPolicy, explicitMaxTokens, countQuery bool) (func(llm.Usage), error) {
 	if b == nil {
 		return func(llm.Usage) {}, nil
 	}
 	promptEst := EstimateLLMRequestTokens(*req)
-	maxComp := max(defaultMaxOutput, 0)
+	maxOutput := policy.MaxOutput
+	if maxOutput <= 0 {
+		maxOutput = defaultRequestMaxOutputTokens
+	}
+	if !policy.HonorsCap {
+		_, reconcile, err := b.ReserveTokensCapped(promptEst, maxOutput, false, countQuery)
+		if err != nil {
+			return nil, err
+		}
+		return func(u llm.Usage) {
+			reconcile(UsageBudgetTokens(u))
+		}, nil
+	}
+	maxComp := maxOutput
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
 		maxComp = int64(*req.MaxTokens)
+		if !explicitMaxTokens {
+			maxComp = minPositiveInt64(maxComp, maxOutput)
+		}
 	}
-	admittedComp, reconcile, err := b.ReserveTokensCapped(promptEst, maxComp, clampCompletion, countQuery)
+	admittedComp, reconcile, err := b.ReserveTokensCapped(promptEst, maxComp, !explicitMaxTokens, countQuery)
 	if err != nil {
 		return nil, err
 	}
-	if clampCompletion && admittedComp > 0 &&
+	if !explicitMaxTokens && admittedComp > 0 &&
 		(req.MaxTokens == nil || int64(*req.MaxTokens) > admittedComp) {
 		clamped := int(admittedComp)
 		req.MaxTokens = &clamped
@@ -398,67 +399,100 @@ func RootBudgetFromContext(ctx context.Context) *RootCodeBudget {
 	return b
 }
 
-// ChargeRootBudget atomically reserves estTokens against any RootCodeBudget
-// carried on ctx. When ctx carries no budget it returns a no-op reconciler and
-// nil error with zero lock overhead.
-func ChargeRootBudget(ctx context.Context, estTokens int64) (func(actualTokens int64), error) {
-	b := RootBudgetFromContext(ctx)
-	if b == nil {
-		return func(int64) {}, nil
-	}
-	return b.ReserveModelTokens(estTokens)
+// RouteOutputPolicy states a route's effective output ceiling and whether its
+// wire adapter honors req.MaxTokens. A route that drops the field can still
+// produce up to MaxOutput, so budget admission must reserve that whole ceiling.
+type RouteOutputPolicy struct {
+	MaxOutput int64
+	HonorsCap bool
 }
 
-// RouteMaxOutputTokens returns a conservative completion-token cap for a target
-// route. When target differs from the fallback session model (e.g. a cheap
-// summarizer whose catalog cap is smaller than the session model's), it resolves
-// target's own capability and bounds it by fallbackCap when both are positive;
-// if a distinct target model has no known catalog cap, it falls back to
-// min(defaultRequestMaxOutputTokens, fallbackCap) so a large session cap is
-// never stamped onto a smaller auxiliary model.
-func RouteMaxOutputTokens(client *llm.Client, targetProvider, targetModel string, sameAsFallback bool, fallbackCap int) int64 {
-	var routeCap int64
+// ResolveRouteOutputPolicy reads a route's catalog capabilities. sameAsFallback
+// names the case where targetProvider/targetModel is the session route whose
+// fallbackCap is already on hand; an unresolved or cap-less row then uses that
+// known cap instead of the generic default.
+func ResolveRouteOutputPolicy(client *llm.Client, targetProvider, targetModel string, sameAsFallback bool, fallbackCap int) RouteOutputPolicy {
+	policy := RouteOutputPolicy{MaxOutput: defaultRequestMaxOutputTokens, HonorsCap: true}
+	var res registry.Resolved
+	resolved := false
 	if client != nil && targetProvider != "" && targetModel != "" {
-		if res, err := client.Resolve(targetProvider + "/" + targetModel); err == nil && res.Caps.MaxOutputTokens != nil && *res.Caps.MaxOutputTokens > 0 {
-			routeCap = int64(*res.Caps.MaxOutputTokens)
+		if r, err := client.Resolve(targetProvider + "/" + targetModel); err == nil {
+			res, resolved = r, true
 		}
 	}
-	fb := int64(max(fallbackCap, 0))
-	if !sameAsFallback && routeCap == 0 {
-		routeCap = defaultRequestMaxOutputTokens
-	}
 	switch {
-	case routeCap > 0 && fb > 0:
-		return min(routeCap, fb)
-	case routeCap > 0:
-		return routeCap
-	case fb > 0:
-		return fb
+	case resolved && res.Caps.MaxOutputTokens != nil && *res.Caps.MaxOutputTokens > 0:
+		policy.MaxOutput = int64(*res.Caps.MaxOutputTokens)
+	case sameAsFallback && fallbackCap > 0:
+		policy.MaxOutput = int64(fallbackCap)
+	}
+	if resolved {
+		policy.HonorsCap = routeHonorsOutputCap(res)
+	}
+	return policy
+}
+
+// routeHonorsOutputCap applies each protocol adapter's own field rules: a route
+// whose output-token field is explicitly disabled drops req.MaxTokens at the
+// wire and therefore cannot be cap-clamped.
+func routeHonorsOutputCap(res registry.Resolved) bool {
+	disabled := func(field string) bool {
+		enabled, set := res.Caps.Fields[field]
+		return set && !enabled
+	}
+	switch res.Protocol {
+	case registry.ProtocolOpenAIResponses:
+		return !disabled("max_output_tokens")
+	case registry.ProtocolOpenAIChat:
+		if disabled(registry.FieldMaxTokens) {
+			return false
+		}
+		if res.Caps.MaxTokensField != nil && *res.Caps.MaxTokensField != "" && disabled(*res.Caps.MaxTokensField) {
+			return false
+		}
+		return true
+	case registry.ProtocolAnthropic:
+		return !disabled("max_tokens")
+	case registry.ProtocolGoogle:
+		return !disabled("generation_config.max_output_tokens")
 	default:
-		return defaultRequestMaxOutputTokens
+		return true
+	}
+}
+
+// CombineFallbackOutputPolicy folds the primary dispatch route and the route a
+// cheap caller may fall back to onto one policy. Only a pair that both honor the
+// cap can be clamped to the smaller ceiling; if either drops it, the combined
+// worst case is the larger ceiling and cannot be clamped.
+func CombineFallbackOutputPolicy(primary, fallback RouteOutputPolicy) RouteOutputPolicy {
+	if primary.HonorsCap && fallback.HonorsCap {
+		return RouteOutputPolicy{MaxOutput: minPositiveInt64(primary.MaxOutput, fallback.MaxOutput), HonorsCap: true}
+	}
+	return RouteOutputPolicy{MaxOutput: max(primary.MaxOutput, fallback.MaxOutput), HonorsCap: false}
+}
+
+func minPositiveInt64(a, b int64) int64 {
+	switch {
+	case a <= 0:
+		return max(b, 0)
+	case b <= 0:
+		return a
+	default:
+		return min(a, b)
 	}
 }
 
 // ChargeRootBudgetRequest atomically reserves one outbound request's prompt
 // estimate plus completion allowance against any RootCodeBudget carried on
-// ctx, clamping req.MaxTokens to the admitted completion room. Descendant
-// summarization and auxiliary calls use it so they cannot overspend the
-// remaining tree budget through an unconstrained output allowance.
-func ChargeRootBudgetRequest(ctx context.Context, req *llm.Request, defaultMaxOutput int64) (func(llm.Usage), error) {
+// ctx, clamping req.MaxTokens to the admitted completion room when the route
+// honors it. Descendant summarization and auxiliary calls use it so they cannot
+// overspend the remaining tree budget through an unconstrained output allowance.
+func ChargeRootBudgetRequest(ctx context.Context, req *llm.Request, policy RouteOutputPolicy) (func(llm.Usage), error) {
 	b := RootBudgetFromContext(ctx)
 	if b == nil {
 		return func(llm.Usage) {}, nil
 	}
-	return b.ReserveRequestTokens(req, defaultMaxOutput, true, false)
-}
-
-// EstimateTextTokens returns a conservative pre-dispatch token estimate from
-// text byte length (roughly 4 bytes per token, minimum 1).
-func EstimateTextTokens(chars int) int64 {
-	if chars <= 0 {
-		return 1
-	}
-	return int64(chars/4) + 1
+	return b.ReserveRequestTokens(req, policy, false, false)
 }
 
 // EstimateLLMRequestTokens estimates input tokens for an outbound llm.Request

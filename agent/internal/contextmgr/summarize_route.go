@@ -167,8 +167,11 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		AdapterTimeout: cm.AdapterTimeout,
 		RequireNoTools: true,
 	}
-	cheapMaxOut := codemode.RouteMaxOutputTokens(cm.client, routes[0].provider, routes[0].model, routes[0] == sessionRoute, profile.MaxOutputTokens())
-	sessionMaxOut := codemode.RouteMaxOutputTokens(cm.client, sessionRoute.provider, sessionRoute.model, true, profile.MaxOutputTokens())
+	sessionPolicy := codemode.ResolveRouteOutputPolicy(cm.client, sessionRoute.provider, sessionRoute.model, true, profile.MaxOutputTokens())
+	cheapPolicy := codemode.ResolveRouteOutputPolicy(cm.client, routes[0].provider, routes[0].model, routes[0] == sessionRoute, profile.MaxOutputTokens())
+	if routes[0] != sessionRoute {
+		cheapPolicy = codemode.CombineFallbackOutputPolicy(cheapPolicy, sessionPolicy)
+	}
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 
 	// samplesByRoute budgets each route's samples across the whole resolution.
@@ -233,7 +236,7 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	cheapRejected := false
 	for {
 		attemptReq := req
-		reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, cheapMaxOut)
+		reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, cheapPolicy)
 		if budgetErr != nil {
 			apiErr = budgetErr
 			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
@@ -261,7 +264,7 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		for {
 			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
 			attemptReq := req
-			reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, sessionMaxOut)
+			reconcileBudget, budgetErr := codemode.ChargeRootBudgetRequest(callCtx, &attemptReq, sessionPolicy)
 			if budgetErr != nil {
 				apiErr = budgetErr
 				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)

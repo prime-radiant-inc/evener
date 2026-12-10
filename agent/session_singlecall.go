@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -26,8 +28,19 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 
 	var reserveAttempt singlecall.AttemptReserver
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		reserveAttempt = func(builtReq *llm.Request, explicitMaxTokens, isRepair bool) (func(llm.Usage), error) {
-			return budget.ReserveRequestTokens(builtReq, 0, !explicitMaxTokens, !isRepair)
+		reserveAttempt = func(builtReq *llm.Request, fallbackProvider, fallbackModel string, explicitMaxTokens, isRepair bool) (func(llm.Usage), error) {
+			sameAsSession := false
+			var sessionCap int
+			if p := s.currentProfile(); p != nil {
+				sameAsSession = strings.EqualFold(builtReq.Provider, p.ID()) && builtReq.Model == p.Model()
+				sessionCap = p.MaxOutputTokens()
+			}
+			policy := codemode.ResolveRouteOutputPolicy(s.client, builtReq.Provider, builtReq.Model, sameAsSession, sessionCap)
+			if fallbackProvider != "" && fallbackModel != "" {
+				fallback := codemode.ResolveRouteOutputPolicy(s.client, fallbackProvider, fallbackModel, true, sessionCap)
+				policy = codemode.CombineFallbackOutputPolicy(policy, fallback)
+			}
+			return budget.ReserveRequestTokens(builtReq, policy, explicitMaxTokens, !isRepair)
 		}
 	}
 

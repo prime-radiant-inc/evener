@@ -58,12 +58,15 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		var rejected atomic.Int32
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		reconcilers := make(chan func(int64), workers)
+		reconcilers := make(chan func(llm.Usage), workers)
+		baseReq := llm.Request{Messages: []llm.Message{llm.User("x")}}
+		policy := RouteOutputPolicy{MaxOutput: estPerCall - EstimateLLMRequestTokens(baseReq), HonorsCap: true}
 
 		for range workers {
 			wg.Go(func() {
 				<-start
-				rec, err := b.ReserveLLMQuery(estPerCall)
+				req := baseReq
+				rec, err := b.ReserveRequestTokens(&req, policy, true, true)
 				if err != nil {
 					if !errors.Is(err, ErrBudgetTokensExceeded) || !errors.Is(err, ErrBudgetExceeded) {
 						t.Errorf("unexpected error type: %v", err)
@@ -93,8 +96,8 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 
 		// Reconcile actual usage lower than estimate (150 each -> 450 total) and check idempotency.
 		for rec := range reconcilers {
-			rec(150)
-			rec(9999) // second call must be a no-op
+			rec(llm.Usage{TotalTokens: 150})
+			rec(llm.Usage{TotalTokens: 9_999}) // second call must be a no-op
 		}
 
 		snapAfter := b.Snapshot()
@@ -114,13 +117,15 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 			Clock:         clk,
 		})
 
-		rec, err := b.ReserveLLMQuery(10)
+		req := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		policy := RouteOutputPolicy{MaxOutput: 100, HonorsCap: true}
+		_, err := b.ReserveRequestTokens(&req, policy, false, true)
 		if err != nil {
-			t.Fatalf("first ReserveLLMQuery: %v", err)
+			t.Fatalf("first ReserveRequestTokens: %v", err)
 		}
-		rec(10)
-		if _, err := b.ReserveLLMQuery(10); !errors.Is(err, ErrBudgetLLMQueriesExceeded) {
-			t.Fatalf("second ReserveLLMQuery err = %v, want ErrBudgetLLMQueriesExceeded", err)
+		req2 := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := b.ReserveRequestTokens(&req2, policy, false, true); !errors.Is(err, ErrBudgetLLMQueriesExceeded) {
+			t.Fatalf("second ReserveRequestTokens err = %v, want ErrBudgetLLMQueriesExceeded", err)
 		}
 
 		refund, err := b.ReserveAgentRun()
@@ -138,8 +143,9 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		}
 
 		clk.Advance(10 * time.Second)
-		if _, err := b.ReserveModelTokens(1); !errors.Is(err, ErrBudgetDeadlineExceeded) {
-			t.Fatalf("ReserveModelTokens after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
+		deadlineReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := b.ReserveRequestTokens(&deadlineReq, RouteOutputPolicy{MaxOutput: 1, HonorsCap: true}, false, false); !errors.Is(err, ErrBudgetDeadlineExceeded) {
+			t.Fatalf("ReserveRequestTokens after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
 		}
 	})
 
@@ -148,11 +154,12 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		if got := RootBudgetFromContext(context.Background()); got != nil {
 			t.Fatalf("expected nil budget from empty context, got %v", got)
 		}
-		noopRec, err := ChargeRootBudget(context.Background(), 50)
+		noopReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		noopRec, err := ChargeRootBudgetRequest(context.Background(), &noopReq, RouteOutputPolicy{MaxOutput: 50, HonorsCap: true})
 		if err != nil {
-			t.Fatalf("ChargeRootBudget on empty context: %v", err)
+			t.Fatalf("ChargeRootBudgetRequest on empty context: %v", err)
 		}
-		noopRec(50)
+		noopRec(llm.Usage{TotalTokens: 50})
 
 		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 500})
 		ctx := WithRootBudget(context.Background(), b)
@@ -165,11 +172,12 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		if est <= 0 {
 			t.Fatalf("EstimateLLMRequestTokens = %d, want > 0", est)
 		}
-		rec, err := ChargeRootBudget(ctx, est)
+		budgetReq := llm.Request{Messages: []llm.Message{llm.User("hello world from code mode")}}
+		rec, err := ChargeRootBudgetRequest(ctx, &budgetReq, RouteOutputPolicy{MaxOutput: 30, HonorsCap: true})
 		if err != nil {
-			t.Fatalf("ChargeRootBudget: %v", err)
+			t.Fatalf("ChargeRootBudgetRequest: %v", err)
 		}
-		rec(UsageTotalTokens(llm.Usage{InputTokens: 20, OutputTokens: 30}))
+		rec(llm.Usage{InputTokens: 20, OutputTokens: 30})
 		if got := b.Snapshot().TokensUsed; got != 50 {
 			t.Fatalf("TokensUsed = %d, want 50", got)
 		}
@@ -206,8 +214,9 @@ func TestRootCodeBudget_AtomicReservationAndReconciliation(t *testing.T) {
 		if snap.TokensUsed != 600 || snap.TokensRemaining != 0 {
 			t.Fatalf("Snapshot after RecordTokens(600) = %+v, want used=600 remaining=0", snap)
 		}
-		if _, err := b.ReserveModelTokens(1); !errors.Is(err, ErrBudgetTokensExceeded) {
-			t.Fatalf("ReserveModelTokens after RecordTokens overspend = %v, want ErrBudgetTokensExceeded", err)
+		overspendReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
+		if _, err := b.ReserveRequestTokens(&overspendReq, RouteOutputPolicy{MaxOutput: 1, HonorsCap: true}, false, false); !errors.Is(err, ErrBudgetTokensExceeded) {
+			t.Fatalf("ReserveRequestTokens after RecordTokens overspend = %v, want ErrBudgetTokensExceeded", err)
 		}
 	})
 }
@@ -225,7 +234,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 			MaxTokens: &maxOut,
 		}
 		promptEst := EstimateLLMRequestTokens(req)
-		reconcile, err := b.ReserveRequestTokens(&req, 4_096, true, false)
+		reconcile, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true}, false, false)
 		if err != nil {
 			t.Fatalf("ReserveRequestTokens: %v", err)
 		}
@@ -244,7 +253,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
 		maxOut := 10
 		req := llm.Request{Messages: []llm.Message{llm.User("hi")}, MaxTokens: &maxOut}
-		if _, err := b.ReserveRequestTokens(&req, 4_096, true, false); err != nil {
+		if _, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true}, false, false); err != nil {
 			t.Fatalf("ReserveRequestTokens: %v", err)
 		}
 		if req.MaxTokens == nil || *req.MaxTokens != 10 {
@@ -257,7 +266,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 10})
 		b.RecordTokens(10)
 		req := llm.Request{Messages: []llm.Message{llm.User("hello world")}}
-		if _, err := b.ReserveRequestTokens(&req, 4_096, true, false); !errors.Is(err, ErrBudgetTokensExceeded) {
+		if _, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true}, false, false); !errors.Is(err, ErrBudgetTokensExceeded) {
 			t.Fatalf("ReserveRequestTokens err = %v, want ErrBudgetTokensExceeded", err)
 		}
 		if req.MaxTokens != nil {
@@ -269,11 +278,11 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		t.Parallel()
 		b := NewRootCodeBudget(BudgetConfig{MaxLLMQueries: 1, MaxTokens: 10_000})
 		req := llm.Request{Messages: []llm.Message{llm.User("hi")}}
-		if _, err := b.ReserveRequestTokens(&req, 100, true, true); err != nil {
+		if _, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 100, HonorsCap: true}, false, true); err != nil {
 			t.Fatalf("first ReserveRequestTokens: %v", err)
 		}
 		req2 := llm.Request{Messages: []llm.Message{llm.User("hi")}}
-		if _, err := b.ReserveRequestTokens(&req2, 100, true, true); !errors.Is(err, ErrBudgetLLMQueriesExceeded) {
+		if _, err := b.ReserveRequestTokens(&req2, RouteOutputPolicy{MaxOutput: 100, HonorsCap: true}, false, true); !errors.Is(err, ErrBudgetLLMQueriesExceeded) {
 			t.Fatalf("second ReserveRequestTokens err = %v, want ErrBudgetLLMQueriesExceeded", err)
 		}
 	})
@@ -282,7 +291,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		t.Parallel()
 		var b *RootCodeBudget
 		req := llm.Request{Messages: []llm.Message{llm.User("hi")}}
-		reconcile, err := b.ReserveRequestTokens(&req, 4_096, true, false)
+		reconcile, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true}, false, false)
 		if err != nil {
 			t.Fatalf("nil ReserveRequestTokens: %v", err)
 		}
@@ -292,7 +301,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		}
 
 		ctxReq := llm.Request{Messages: []llm.Message{llm.User("hi")}}
-		ctxReconcile, err := ChargeRootBudgetRequest(context.Background(), &ctxReq, 4_096)
+		ctxReconcile, err := ChargeRootBudgetRequest(context.Background(), &ctxReq, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true})
 		if err != nil {
 			t.Fatalf("ChargeRootBudgetRequest on empty context: %v", err)
 		}
@@ -302,7 +311,7 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		budgeted.RecordTokens(900)
 		ctx := WithRootBudget(context.Background(), budgeted)
 		ctxReq2 := llm.Request{Messages: []llm.Message{llm.User("hello")}}
-		ctxReconcile2, err := ChargeRootBudgetRequest(ctx, &ctxReq2, 4_096)
+		ctxReconcile2, err := ChargeRootBudgetRequest(ctx, &ctxReq2, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: true})
 		if err != nil {
 			t.Fatalf("ChargeRootBudgetRequest: %v", err)
 		}
@@ -312,6 +321,162 @@ func TestRootCodeBudget_ReserveRequestTokens(t *testing.T) {
 		ctxReconcile2(llm.Usage{TotalTokens: 50})
 		if got := budgeted.Snapshot().TokensUsed; got != 950 {
 			t.Fatalf("TokensUsed = %d, want 950", got)
+		}
+	})
+}
+
+func TestResolveRouteOutputPolicy(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+
+	t.Run("codex route drops max_output_tokens but still reports its ceiling", func(t *testing.T) {
+		t.Parallel()
+		res, err := client.Resolve("openai-codex/gpt-5.6")
+		if err != nil {
+			t.Fatalf("Resolve openai-codex/gpt-5.6: %v", err)
+		}
+		policy := ResolveRouteOutputPolicy(client, "openai-codex", "gpt-5.6", false, 0)
+		if policy.HonorsCap {
+			t.Fatalf("HonorsCap = true, want false for fields.max_output_tokens = false")
+		}
+		if res.Caps.MaxOutputTokens == nil || policy.MaxOutput != int64(*res.Caps.MaxOutputTokens) {
+			t.Fatalf("MaxOutput = %d, want catalog ceiling %v", policy.MaxOutput, res.Caps.MaxOutputTokens)
+		}
+		if policy.MaxOutput <= 0 {
+			t.Fatalf("MaxOutput = %d, want a positive ceiling", policy.MaxOutput)
+		}
+	})
+
+	t.Run("native responses route honors the cap", func(t *testing.T) {
+		t.Parallel()
+		res, err := client.Resolve("openai/gpt-5.2")
+		if err != nil {
+			t.Fatalf("Resolve openai/gpt-5.2: %v", err)
+		}
+		policy := ResolveRouteOutputPolicy(client, "openai", "gpt-5.2", true, 0)
+		if !policy.HonorsCap {
+			t.Fatal("HonorsCap = false, want true for openai/gpt-5.2")
+		}
+		if res.Caps.MaxOutputTokens == nil || policy.MaxOutput != int64(*res.Caps.MaxOutputTokens) {
+			t.Fatalf("MaxOutput = %d, want catalog ceiling %v", policy.MaxOutput, res.Caps.MaxOutputTokens)
+		}
+	})
+
+	t.Run("openai-chat fallback route with max_tokens enabled honors the cap", func(t *testing.T) {
+		t.Parallel()
+		policy := ResolveRouteOutputPolicy(client, "moonshotai", "kimi-k3", false, 0)
+		if !policy.HonorsCap {
+			t.Fatal("HonorsCap = false, want true when fields.max_tokens is enabled")
+		}
+		if policy.MaxOutput <= 0 {
+			t.Fatalf("MaxOutput = %d, want a positive ceiling", policy.MaxOutput)
+		}
+	})
+
+	t.Run("unresolved route uses the fallback cap or the default", func(t *testing.T) {
+		t.Parallel()
+		fallback := ResolveRouteOutputPolicy(client, "unknown-instance", "unknown-model", true, 2_048)
+		if !fallback.HonorsCap {
+			t.Fatal("HonorsCap = false, want true for an unresolved route")
+		}
+		if fallback.MaxOutput != 2_048 {
+			t.Fatalf("MaxOutput = %d, want fallback cap 2048", fallback.MaxOutput)
+		}
+		plain := ResolveRouteOutputPolicy(client, "unknown-instance", "unknown-model", false, 0)
+		if plain.MaxOutput != defaultRequestMaxOutputTokens {
+			t.Fatalf("MaxOutput = %d, want default %d", plain.MaxOutput, defaultRequestMaxOutputTokens)
+		}
+	})
+}
+
+func TestCombineFallbackOutputPolicy(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		primary  RouteOutputPolicy
+		fallback RouteOutputPolicy
+		want     RouteOutputPolicy
+	}{
+		{
+			name:     "both honor caps takes the smaller ceiling",
+			primary:  RouteOutputPolicy{MaxOutput: 16_384, HonorsCap: true},
+			fallback: RouteOutputPolicy{MaxOutput: 32_768, HonorsCap: true},
+			want:     RouteOutputPolicy{MaxOutput: 16_384, HonorsCap: true},
+		},
+		{
+			name:     "uncapped fallback makes the pair unclampable at its ceiling",
+			primary:  RouteOutputPolicy{MaxOutput: 16_384, HonorsCap: true},
+			fallback: RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+			want:     RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+		},
+		{
+			name:     "uncapped primary makes the pair unclampable at its ceiling",
+			primary:  RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+			fallback: RouteOutputPolicy{MaxOutput: 16_384, HonorsCap: true},
+			want:     RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+		},
+		{
+			name:     "both uncapped keeps the larger ceiling",
+			primary:  RouteOutputPolicy{MaxOutput: 8_192, HonorsCap: false},
+			fallback: RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+			want:     RouteOutputPolicy{MaxOutput: 128_000, HonorsCap: false},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := CombineFallbackOutputPolicy(tc.primary, tc.fallback); got != tc.want {
+				t.Fatalf("CombineFallbackOutputPolicy = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRootCodeBudget_ReserveRequestTokensUncappedRoute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refuses without lowering MaxTokens when the ceiling does not fit", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
+		b.RecordTokens(900)
+		maxOut := 16_384
+		req := llm.Request{Messages: []llm.Message{llm.User("hello")}, MaxTokens: &maxOut}
+		if _, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: false}, false, false); !errors.Is(err, ErrBudgetTokensExceeded) {
+			t.Fatalf("ReserveRequestTokens err = %v, want ErrBudgetTokensExceeded", err)
+		}
+		if req.MaxTokens == nil || *req.MaxTokens != maxOut {
+			t.Fatalf("req.MaxTokens after refusal = %v, want untouched %d", req.MaxTokens, maxOut)
+		}
+	})
+
+	t.Run("admits the full ceiling without clamping MaxTokens and reconciles actual spend", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 10_000})
+		maxOut := 16_384
+		req := llm.Request{Messages: []llm.Message{llm.User("hello")}, MaxTokens: &maxOut}
+		reconcile, err := b.ReserveRequestTokens(&req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: false}, false, false)
+		if err != nil {
+			t.Fatalf("ReserveRequestTokens: %v", err)
+		}
+		if req.MaxTokens == nil || *req.MaxTokens != maxOut {
+			t.Fatalf("req.MaxTokens = %v, want untouched %d", req.MaxTokens, maxOut)
+		}
+		if snap := b.Snapshot(); snap.TokensReserved != EstimateLLMRequestTokens(req)+4_096 {
+			t.Fatalf("reserved = %d, want prompt+ceiling", snap.TokensReserved)
+		}
+		reconcile(llm.Usage{TotalTokens: 50})
+		if got := b.Snapshot().TokensUsed; got != 50 {
+			t.Fatalf("TokensUsed = %d, want 50", got)
+		}
+	})
+
+	t.Run("context helper applies the uncapped ceiling", func(t *testing.T) {
+		t.Parallel()
+		b := NewRootCodeBudget(BudgetConfig{MaxTokens: 1_000})
+		ctx := WithRootBudget(context.Background(), b)
+		req := llm.Request{Messages: []llm.Message{llm.User("hello")}}
+		if _, err := ChargeRootBudgetRequest(ctx, &req, RouteOutputPolicy{MaxOutput: 4_096, HonorsCap: false}); !errors.Is(err, ErrBudgetTokensExceeded) {
+			t.Fatalf("ChargeRootBudgetRequest err = %v, want ErrBudgetTokensExceeded", err)
 		}
 	})
 }

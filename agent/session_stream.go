@@ -322,13 +322,18 @@ func (s *Session) beginModelBudget(ctx context.Context, req *llm.Request) (func(
 		return func(llm.Usage) {}, nil
 	}
 	if s.shouldGateRootCodeBudget(ctx) {
-		var defaultMaxOut int64
+		provider, model := req.Provider, req.Model
+		sameAsSession := false
+		var sessionCap int
 		if p := s.currentProfile(); p != nil {
-			defaultMaxOut = codemode.RouteMaxOutputTokens(s.client, p.ID(), p.Model(), true, p.MaxOutputTokens())
-		} else {
-			defaultMaxOut = codemode.RouteMaxOutputTokens(s.client, "", "", true, 0)
+			if provider == "" || model == "" {
+				provider, model = p.ID(), p.Model()
+			}
+			sameAsSession = strings.EqualFold(provider, p.ID()) && model == p.Model()
+			sessionCap = p.MaxOutputTokens()
 		}
-		return rootBudget.ReserveRequestTokens(req, defaultMaxOut, true, false)
+		policy := codemode.ResolveRouteOutputPolicy(s.client, provider, model, sameAsSession, sessionCap)
+		return rootBudget.ReserveRequestTokens(req, policy, false, false)
 	}
 	return func(u llm.Usage) {
 		rootBudget.RecordTokens(codemode.UsageBudgetTokens(u))

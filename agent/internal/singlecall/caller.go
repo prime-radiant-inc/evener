@@ -99,11 +99,13 @@ type Result struct {
 type RouteResolver func(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error)
 
 // AttemptReserver optionally reserves token/query budget against an assembled
-// single-shot request right before dispatch. When explicitMaxTokens is false,
-// the reserver may tighten req.MaxTokens to fit inside remaining budget.
-// isRepair is true on the 1-shot schema-repair follow-up so callers can charge
-// tokens without burning a second logical query slot.
-type AttemptReserver func(req *llm.Request, explicitMaxTokens bool, isRepair bool) (reconcile func(llm.Usage), err error)
+// single-shot request right before dispatch. fallbackProvider and
+// fallbackModel name the route a fast-tier refusal can fall back to, or are
+// empty when the attempt has no fallback. When explicitMaxTokens is false, the
+// reserver may tighten req.MaxTokens to fit inside remaining budget. isRepair
+// is true on the 1-shot schema-repair follow-up so callers can charge tokens
+// without burning a second logical query slot.
+type AttemptReserver func(req *llm.Request, fallbackProvider, fallbackModel string, explicitMaxTokens bool, isRepair bool) (reconcile func(llm.Usage), err error)
 
 // Config configures a singlecall Caller.
 type Config struct {
@@ -171,12 +173,13 @@ func StatusForError(err error) string {
 }
 
 type resolvedRoute struct {
-	provider          string
-	model             string
-	fast              bool
-	maxOutputTokens   int
-	supportsReasoning bool
-	effortLevels      []string
+	provider                          string
+	model                             string
+	fast                              bool
+	maxOutputTokens                   int
+	supportsReasoning                 bool
+	effortLevels                      []string
+	structuredFallbackNeedsObjectRoot bool
 }
 
 // Query executes one zero-tool, history-free single-shot completion.
@@ -227,10 +230,14 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 
 	start := c.now()
 	explicitMaxTokens := req.MaxTokens > 0
+	fallbackProvider, fallbackModel := "", ""
+	if target.fast && (target.provider != base.ID() || target.model != base.Model()) {
+		fallbackProvider, fallbackModel = base.ID(), base.Model()
+	}
 	var reconcileAttempt func(llm.Usage)
 	if c.reserveAttempt != nil {
 		var rErr error
-		reconcileAttempt, rErr = c.reserveAttempt(&llmReq, explicitMaxTokens, false)
+		reconcileAttempt, rErr = c.reserveAttempt(&llmReq, fallbackProvider, fallbackModel, explicitMaxTokens, false)
 		if rErr != nil {
 			return Result{RequestedRoute: requestedRoute, Err: rErr}
 		}
@@ -276,7 +283,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			var reconcileRepair func(llm.Usage)
 			if c.reserveAttempt != nil {
 				var rErr error
-				reconcileRepair, rErr = c.reserveAttempt(&repairReq, explicitMaxTokens, true)
+				reconcileRepair, rErr = c.reserveAttempt(&repairReq, fallbackProvider, fallbackModel, explicitMaxTokens, true)
 				if rErr != nil {
 					res.Err = rErr
 					return res
@@ -363,12 +370,17 @@ func validateResponseJSON(text string, compiled *jsonschema.Schema, wireSchema m
 
 func (c *Caller) resolveTarget(ctx context.Context, base *provider.Profile, effective string) (resolvedRoute, error) {
 	if effective == "" || strings.EqualFold(effective, RouteSession) {
-		return routeFromProfile(base), nil
+		r := routeFromProfile(base)
+		r.structuredFallbackNeedsObjectRoot = c.routeRequiresObjectForJSONSchema(r.provider, r.model)
+		return r, nil
 	}
 	if strings.EqualFold(effective, RouteFast) {
 		cheapProvider, cheapModel := base.CheapModelRef()
 		r := c.routeCapabilities(base, cheapProvider, cheapModel)
 		r.fast = true
+		if c.routeRequiresObjectForJSONSchema(base.ID(), base.Model()) {
+			r.structuredFallbackNeedsObjectRoot = true
+		}
 		return r, nil
 	}
 	if prov, model, ok := strings.Cut(effective, "/"); ok && (strings.TrimSpace(prov) == "" || strings.TrimSpace(model) == "") {
@@ -381,7 +393,7 @@ func (c *Caller) resolveTarget(ctx context.Context, base *provider.Profile, effe
 	if c.resolveRoute != nil {
 		resolved, err = c.resolveRoute(ctx, base, effective)
 	} else {
-		resolved, err = c.defaultResolveRoute(base, effective)
+		return resolvedRoute{}, fmt.Errorf("%w: %q", ErrInvalidRoute, effective)
 	}
 	if err != nil {
 		return resolvedRoute{}, err
@@ -389,24 +401,9 @@ func (c *Caller) resolveTarget(ctx context.Context, base *provider.Profile, effe
 	if resolved == nil {
 		return resolvedRoute{}, fmt.Errorf("%w: %q", ErrInvalidRoute, effective)
 	}
-	return routeFromProfile(resolved), nil
-}
-
-func (c *Caller) defaultResolveRoute(base *provider.Profile, ref string) (*provider.Profile, error) {
-	if base.CrossProviderRef(ref) {
-		if res, err := c.client.Resolve(ref); err == nil {
-			return provider.FromResolved(res, c.client.Registry()), nil
-		}
-		if prov, model, ok := strings.Cut(ref, "/"); ok && prov != "" && model != "" && c.client.ServesOverride(prov) {
-			return provider.FromResolved(registry.Resolved{Instance: prov, ModelID: model, WireID: model}, c.client.Registry()), nil
-		}
-		return nil, fmt.Errorf("%w: %q", ErrInvalidRoute, ref)
-	}
-	resolved := base.WithModel(ref)
-	if !c.client.CanServe(resolved.ID(), resolved.Model()) {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidRoute, resolved.ID()+"/"+resolved.Model())
-	}
-	return resolved, nil
+	r := routeFromProfile(resolved)
+	r.structuredFallbackNeedsObjectRoot = c.routeRequiresObjectForJSONSchema(r.provider, r.model)
+	return r, nil
 }
 
 func routeFromProfile(p *provider.Profile) resolvedRoute {
@@ -421,7 +418,9 @@ func routeFromProfile(p *provider.Profile) resolvedRoute {
 
 func (c *Caller) routeCapabilities(base *provider.Profile, providerName, modelID string) resolvedRoute {
 	if providerName == base.ID() && modelID == base.Model() {
-		return routeFromProfile(base)
+		r := routeFromProfile(base)
+		r.structuredFallbackNeedsObjectRoot = c.routeRequiresObjectForJSONSchema(providerName, modelID)
+		return r
 	}
 	r := resolvedRoute{provider: providerName, model: modelID}
 	if res, err := c.client.Resolve(providerName + "/" + modelID); err == nil {
@@ -430,8 +429,28 @@ func (c *Caller) routeCapabilities(base *provider.Profile, providerName, modelID
 		}
 		r.supportsReasoning = res.Caps.ReasoningEnabled()
 		r.effortLevels = res.Caps.EffortValues
+		r.structuredFallbackNeedsObjectRoot = requiresObjectForStructuredFallback(res)
 	}
 	return r
+}
+
+// routeRequiresObjectForJSONSchema reports whether the route's Chat Completions
+// adapter downgrades json_schema to json_object and therefore rejects roots that
+// cannot be a JSON object before dispatch.
+func (c *Caller) routeRequiresObjectForJSONSchema(providerName, modelID string) bool {
+	if c == nil || c.client == nil || providerName == "" || modelID == "" {
+		return false
+	}
+	res, err := c.client.Resolve(providerName + "/" + modelID)
+	if err != nil {
+		return false
+	}
+	return requiresObjectForStructuredFallback(res)
+}
+
+func requiresObjectForStructuredFallback(res registry.Resolved) bool {
+	return res.Protocol == registry.ProtocolOpenAIChat &&
+		res.Caps.StructuredOutput != nil && !*res.Caps.StructuredOutput
 }
 
 func (c *Caller) buildAllowlistRequest(req Request, target resolvedRoute, normalizedEffort string, wireSchema map[string]any) llm.Request {
@@ -456,10 +475,14 @@ func (c *Caller) buildAllowlistRequest(req Request, target resolvedRoute, normal
 		RequireNoTools: true,
 	}
 	if wireSchema != nil {
-		llmReq.ResponseFormat = &llm.ResponseFormat{
-			Type:            "json_schema",
-			JSONSchema:      wireSchema,
-			NegotiateStrict: true,
+		if target.structuredFallbackNeedsObjectRoot && !llm.SchemaAllowsObjectRoot(wireSchema) {
+			llmReq.Messages = appendSchemaInstruction(llmReq.Messages, wireSchema)
+		} else {
+			llmReq.ResponseFormat = &llm.ResponseFormat{
+				Type:            "json_schema",
+				JSONSchema:      wireSchema,
+				NegotiateStrict: true,
+			}
 		}
 	}
 	if normalizedEffort != "" && target.supportsReasoning {
@@ -479,6 +502,27 @@ func (c *Caller) buildAllowlistRequest(req Request, target resolvedRoute, normal
 	llmReq.Tools, llmReq.ToolChoice, llmReq.WebSearch, llmReq.RequireNoTools = nil, nil, false, true
 	llmReq.PreviousResponseID, llmReq.ConversationID = "", ""
 	return llmReq
+}
+
+const schemaInstructionPrefix = "Output only a valid JSON value matching this JSON Schema. Do not include any extra text.\n\nJSON Schema:\n"
+
+// appendSchemaInstruction carries a non-object JSON Schema to a route whose
+// structured-output fallback can only request a JSON object. The schema rides
+// the system prompt instead of response_format, and local validation still
+// enforces it on the reply.
+func appendSchemaInstruction(messages []llm.Message, schema map[string]any) []llm.Message {
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return messages
+	}
+	instruction := schemaInstructionPrefix + string(raw)
+	for i := range messages {
+		if messages[i].Role == llm.RoleSystem {
+			messages[i] = llm.System(messages[i].Text() + "\n\n" + instruction)
+			return messages
+		}
+	}
+	return append([]llm.Message{llm.System(instruction)}, messages...)
 }
 
 // pickLowEffortWithoutUpscaling returns "low" or "minimal" when the target
