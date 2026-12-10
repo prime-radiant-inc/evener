@@ -20,11 +20,14 @@ Definitions and runtime state stay strictly separated:
 - **Intent (`<id>.toml`)** is owned by the operator and the Manager `schedule`
   tool. One file per job; the filename stem (`[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}`)
   is the job's canonical ID. Hand-created files use any valid stem; jobs
-  created through `Service.Create` mint `sch_`-prefixed IDs.
+  created through `Service.Create` mint `sch_`-prefixed IDs. Disabling a job
+  sets `enabled = false` in `<id>.toml` only (no shadow pause in `state.json`),
+  so hand-editing `enabled = true` immediately resumes scheduling.
 - **State (`state.json`)** is owned exclusively by [`internal/schedule.Store`](../../internal/schedule/state.go).
   It holds a schema `version` (`1`) and a per-job map of `last_slot`,
-  `fail_streak`, `paused_by`, `target_session` (for sticky jobs), an optional
-  `active_run`, and a bounded slice of terminal `runs` (newest first).
+  `fail_streak`, `paused_by` (`""` or `"fail_streak"`), `target_session` (for
+  sticky jobs), an optional `active_run` (`running`), and a bounded slice of
+  terminal `runs` (newest first, trimmed to `keep_runs`).
 - **Next fire is derived, never stored.** On every read and tick, the hub
   derives due and upcoming occurrences from `<id>.toml`, `last_slot`, and the
   current wall clock. Deleting `state.json` loses run history and sticky
@@ -72,9 +75,9 @@ matching either fires):
 - **Spring-forward gap:** wall times that do not exist on a spring-forward
   transition are skipped rather than shifted.
 - **Fall-back repeat:** ambiguous wall times fire once, at the earlier offset.
-- **Collapse across downtime:** `Occurrences(after, now, loc, cap)` evaluates
-  `(after, now]` and collapses missed periods to the single latest match,
-  recording the number of skipped earlier slots in `collapsed_count`.
+- **Latest slot across downtime:** `LatestSlot(after, until, loc)` returns the
+  single latest cron match in `(after, until]` (or zero if none), collapsing
+  any missed sleep period to one catch-up check against `grace`.
 
 ### Session target modes
 
@@ -93,41 +96,43 @@ remain valid wake targets and auto-resume when a scheduled turn arrives:
   `sandbox` on an explicit ref is refused because the target session already
   owns its execution boundary.
 
-## Dispatch loop, recovery, and lifecycle
+## Dispatch loop and lifecycle
 
-[`internal/schedule/loop.go`](../../internal/schedule/loop.go) runs one
+[`internal/schedule/loop.go`](../../internal/schedule/loop.go) and
+[`internal/schedule/dispatch.go`](../../internal/schedule/dispatch.go) run one
 background goroutine per hub (`Loop.Start` / `Loop.Stop`, wired at boot and
 shutdown in [`cmd/evener-hub/schedule_wiring.go`](../../cmd/evener-hub/schedule_wiring.go)).
-A capacity-1 semaphore (`passSem`) serializes `Tick`, `Reconcile`, `RunNow`,
+`Loop.Start` runs one immediate `Tick` to settle any surviving `running` runs
+or cancel orphaned runs whose `.toml` files were removed, then ticks every 5
+seconds. A capacity-1 semaphore (`passSem`) serializes `Tick`, `RunNow`,
 `Cancel`, `Update`, and `SetEnabled` without holding `Store` locks across
-adapter RPCs. Between ticks, `nextWakeDelay` sleeps until the next due slot or
-active-run poll interval (`5s`) and wakes immediately on `wakeCh` after CRUD
-mutations.
+adapter RPCs.
 
 ```mermaid
 flowchart LR
-  S1["Step 1: Settle StatusRunning<br/>PollTurn / enforce max_run"] --> S2["Step 2: Retry StatusPending<br/>LookupTurn/Created -> grace -> dispatch"]
-  S2 --> S3["Step 3: Evaluate (last_slot, now]<br/>miss past grace / overlap skip / claim+dispatch"]
+  S1["Step 1: Settle StatusRunning<br/>PollTurn / enforce max_run"] --> S2["Step 2: Evaluate LatestSlot(last_slot, now]<br/>miss past grace / skip busy or overlap / dispatch"]
 ```
 
-Each job has at most one `active_run` (`pending` or `running`):
+Each job has at most one `active_run` (always `running` when present):
 
-1. **Step 1 (`running`):** Poll the recorded turn via `Adapter.PollTurn`. A
+1. **Settle `running`:** Poll the recorded turn via `Adapter.PollTurn`. A
    terminal status (`succeeded`, `failed`, `interrupted`) archives the run and
-   clears `active_run`. A live turn past `max_run` triggers `Adapter.Interrupt`
-   only when `sameActiveTurn` confirms the job's recorded turn is still active.
-2. **Step 2 (`pending`):** First check `LookupTurn` / `LookupCreated` using the
-   deterministic `ClientMutationID` so an already-landed turn or session is
-   adopted instead of duplicated. Otherwise expire to `missed` (`grace_expired`)
-   once past `grace`, or attempt dispatch. A busy target keeps the run
-   `pending` and retries on later ticks until `grace` expires.
-3. **Step 3 (new occurrences):** For enabled, unpaused jobs, enumerate
-   `(last_slot, now]`. Slots older than `grace` record `missed`
-   (`grace_expired`); due slots while `active_run` is non-nil record `skipped`
-   (`overlap_skip`); otherwise the hub persists `active_run` (`pending`) and
-   advances `last_slot` before calling the adapter.
+   clears `active_run`. A live turn past `def.MaxRun` triggers
+   `Adapter.Interrupt` only when `sameActiveTurn` confirms the job's recorded
+   turn is still active.
+2. **Evaluate due slot:** For enabled, unpaused jobs, compute
+   `slot = LatestSlot(last_slot, now, loc)`:
+   - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`) and
+     advance `last_slot`.
+   - If `active_run != nil`, record `skipped` (`overlap_skip`) and advance
+     `last_slot`.
+   - Otherwise dispatch via `CreateSession` or `StartTurn` using a deterministic
+     `ClientMutationID` (`sha256(jobID | slot | prompt)`). If the target is
+     busy (`target.Busy` or `ErrTargetBusy`), record `skipped` (`target_busy`)
+     and advance `last_slot`. On accepted dispatch, persist `active_run`
+     (`running`) and advance `last_slot`.
 
-### Failure streaks, restart reconciliation, manual runs, and delete
+### Failure streaks, manual runs, and delete
 
 - **Fail-streak pause:** Five consecutive `failed` or `interrupted` runs set
   `paused_by = "fail_streak"`. A `succeeded` run resets `fail_streak` to `0`.
@@ -135,26 +140,22 @@ Each job has at most one `active_run` (`pending` or `running`):
   clears `paused_by` and `fail_streak` and rebases `last_slot` to `now` so
   disabled-window slots are not backfilled. Omitting `enabled` in `Update`
   preserves `existing.Enabled` without unpausing a streak pause.
-- **Boot reconciliation (`Loop.Reconcile`):** Runs once at hub startup before
-  entering the tick loop. `running` runs are polled (settled if terminal, kept
-  if still live); `pending` runs check `LookupTurn` / `LookupCreated` to adopt
-  landed work (preserving sticky `target_session` even if Turn 1 failed after
-  spawn) and otherwise settle `interrupted` (or clear if manual).
-- **Manual run (`RunNow`):** Refuses with `active_run` while `active_run` is
-  set, or `target_busy` / `target_missing` / launch rejection when the target
-  cannot accept a turn. Never modifies `last_slot` and never re-enables a
-  paused job.
-- **Delete (`Service.Delete` / `Loop.Cancel`):** Removes `<id>.toml` first so
-  no new slot can fire, then cancels any `active_run` (interrupting only if
-  `sameActiveTurn` matches, and polling to preserve an already-terminal
-  outcome on `ErrInterruptConflict` or turn mismatch). Retrying `delete` after
-  the file is removed retries cancellation of any remaining `active_run`.
+- **Manual run (`RunNow`):** Shares the same dispatch helper, refuses with
+  `active_run` while `active_run` is set or `target_busy` / `target_missing` /
+  launch rejection when the target cannot accept a turn, and never modifies
+  `last_slot` or re-enables a paused job.
+- **Delete (`Service.Delete` / `Loop.Cancel`):** Removes `<id>.toml` (returning
+  `ErrNotFound` when absent), then cancels any `active_run` (interrupting only
+  when `sameActiveTurn` matches, and polling to preserve an already-terminal
+  outcome on `ErrInterruptConflict` or turn mismatch). Any `active_run` whose
+  `.toml` file was deleted externally is cancelled automatically on the next
+  5-second tick.
 
 ## Hub adapter, atomic `RequireIdle`, and remote targets
 
 [`cmd/evener-hub/schedule_adapter.go`](../../cmd/evener-hub/schedule_adapter.go)
 bridges `internal/schedule.Adapter` to the hub's real session creation,
-turn-start, history-read, interrupt, and `CreationStore` paths:
+turn-start, history-read, and interrupt paths:
 
 - **Atomic `RequireIdle` admission:** Scheduled `StartTurn` calls set
   `TurnStartParams.RequireIdle = true` ([`appwire/types_turn.go`](../../appwire/types_turn.go)).
@@ -170,8 +171,7 @@ turn-start, history-read, interrupt, and `CreationStore` paths:
     preserve those Stop holds.
   - In [`cmd/evener/serve_acp_worker.go`](../../cmd/evener/serve_acp_worker.go),
     ACP workers enforce `RequireIdle` against active runs and pending
-    permissions, mark unavailable harnesses `.NotAccepted`, and map idle
-    interrupts to `session is not processing`.
+    permissions and mark unavailable harnesses `.NotAccepted`.
   - In [`cmd/evener-hub/session_input.go`](../../cmd/evener-hub/session_input.go),
     `RequireIdle` auto-resumes cold local/remote sessions without clearing
     Force-Stop or disconnected-ACP explicit-resume fences, and follows
@@ -182,21 +182,22 @@ turn-start, history-read, interrupt, and `CreationStore` paths:
   so browser or Manager `run_now` calls never subscribe the caller's socket to
   the target session (preserving zero-subscriber escalation behavior and
   preventing relay leaks).
-- **Remote targets and post-`thread/clear` reads:**
+- **Remote targets and history polling:**
   - `ReadTarget` probes local targets `LiveOnly: true` first (falling back to
     saved history through post-clear aliases), and probes remote targets via
     `source.ReadThread` with `WithHistoryServingFacts(ctx)` so transient
     live-read fallbacks (`ServingFacts.FallbackReason != ""`) and
     `ThreadStatusRestartRequired` defer cleanly while roster-confirmed archived
     sessions remain wakeable.
-  - `PollTurn` uses `ItemsViewOutline` (with legacy fallback), bounded
-    `OlderCursor` pagination, and a targeted `ThreadTurnWindow{Turn: turnID}`
-    lookup (for both live/remote and archived local `pollSavedTurn`), plus
-    post-`thread/clear` bare-`ThreadID` reads across
-    [`RemoteHubSource`](../../cmd/evener-hub/internal/appsource/remote_hub_source.go).
-  - `LookupTurn` routes through `hubMutationStatus`
-    ([`cmd/evener-hub/app_mutation_status.go`](../../cmd/evener-hub/app_mutation_status.go)),
-    which enforces `deletionFenceError` and follows post-clear aliases.
+  - `PollTurn` performs one outline `ReadThread` (with `IsOutlineUnsupported`
+    fallback), settles mid-run `/clear` (`liveSessionID != sessionID`) directly
+    as `DaemonDead: true`, checks active/pending turn state and returned turns,
+    and issues at most one targeted `ThreadTurnWindow{Turn: turnID}` lookup
+    when `OlderCursor != ""`. On dead local daemons, `pollSavedTurn` reads
+    saved history with the same single `TurnWindow` fallback.
+  - `Interrupt` requires `ExpectedInstanceID`, maps `ErrorTargetDeleted` and
+    unsaved local dead sessions to `ErrTargetMissing`, and maps any
+    `CodeConflict` or known-saved/remote dead session to `ErrInterruptConflict`.
 
 ## Control surfaces (two doors, one service)
 
@@ -207,8 +208,8 @@ the Manager `schedule` tool arm:
 | Surface | Methods / Actions | Notes |
 | --- | --- | --- |
 | Hub RPCs (`ScopeHub`) | `evener/hub/schedule/list`, `runs`, `set_enabled`, `run_now`, `delete` | Guarded by `refuseRemoteOrigin` (hub-local only); admitted to `concurrentDispatchMethod` in [`internal/appserver/dispatch.go`](../../internal/appserver/dispatch.go) so slow spawns do not block unrelated tab RPCs. |
-| Hub broadcast | `evener/hub/schedule/updated` | Broadcast on definition and run-state mutations so open `/schedules` views refresh immediately. |
-| Manager tool | `schedule` (`list`, `get`, `create`, `update`, `delete`, `run_now`) | Registered only on Manager sessions in [`agent/session_tools_schedule.go`](../../agent/session_tools_schedule.go), routed through `SessionOperationRequest.Schedule`. |
+| Hub broadcast | `evener/hub/schedule/updated` (`EmptyParams`) | Broadcast on definition and run-state mutations so open `/schedules` views refresh immediately. |
+| Manager tool | `schedule` (`list`, `get`, `create`, `update`, `delete`, `run_now`, `runs`) | Registered only on Manager sessions in [`agent/session_tools_schedule.go`](../../agent/session_tools_schedule.go), passing `appwire.ScheduleRequest` / `ScheduleResponse` directly through `SessionOperationRequest.Schedule`. |
 
 ### Web `/schedules` page
 
@@ -219,37 +220,30 @@ provides read and control (never definition editing):
 - Lists every loaded job with name, ID, cron/timezone, derived next fire,
   target mode with clickable session links (`SessionRefLink`), `cwd`,
   `model`/`effort`, prompt preview, last run summary, active run chip, fail
-  streak, and paused state.
-- Expands per-job paged run history (`RunsDisclosure`, 20 per page) that
-  invalidates on new runs or `keep_runs` changes and self-heals on WebSocket
-  reconnect.
-- Provides per-row `Run now`, `Enable`/`Disable`, and confirmed `Delete`
-  controls, plus a `Retry cancel` action on orphaned active-run warnings when a
-  file was removed while an active run remained.
-- Subscribes to `evener/hub/schedule/updated` with a 5-second visible fallback
-  poll while a run is active or a slot is due.
+  streak, and fail-streak paused state.
+- Expands per-job run history (`RunsDisclosure`, single-shot fetch up to
+  `min(keepRuns || 20, 100)` rows) that refreshes on new runs, `keep_runs`
+  changes, or WebSocket reconnect.
+- Provides per-row `Run now`, `Enable`/`Disable`, and tailored confirmed
+  `Delete` controls, plus a manual `Refresh` button alongside live
+  `evener/hub/schedule/updated` push updates.
 
 ## Diagnostics (`evener doctor schedules`)
 
 `evener doctor schedules` ([`cmd/evener-doctor/main.go`](../../cmd/evener-doctor/main.go),
 [`agent/doctor/schedules.go`](../../agent/doctor/schedules.go),
 [`internal/schedule/doctor.go`](../../internal/schedule/doctor.go)) inspects
-`<hub_state_root>/schedules/` and persisted session metadata read-only without
+`<hub_state_root>/schedules/` and persisted local sessions read-only without
 launching any daemon:
 
 - Resolves the default session state home via `userdirs.DefaultStateHome()`
   (matching `evener-hub`'s `DefaultStateGlob()` and ignoring per-session
-  `EVENER_STATE_DIR`), and evaluates explicit `hub.toml` `state_glob` patterns
-  directly via `DoctorInput.StateGlob`.
-- Emits machine-checkable findings (`--json` or rendered text) covering
-  `job_summary` (with latest-match `next_fire`), `toml_parse_error`,
+  `EVENER_STATE_DIR`), with `--hub-config`, `--schedules-dir`, `--state-dir`,
+  and `--json` flags.
+- Emits machine-checkable findings covering `job_summary`, `toml_parse_error`,
   `state_corrupt`, `state_version_mismatch`, `state_unreadable`,
-  `next_fire_past_grace`, `run_past_max_run`, `pending_past_grace` (including
-  stuck pending/claimed runs), `paused_by_fail_streak`,
-  `explicit_session_missing`, `sticky_session_gone`,
-  `session_check_unavailable`, `target_not_checkable_offline`, `target_drift`
-  (CWD, provider-aware model, and sandbox comparison), and
-  `orphan_state_entry`.
+  `paused_by_fail_streak`, `explicit_session_missing`, `sticky_session_gone`,
+  `session_check_unavailable`, and `target_not_checkable_offline`.
 
 ## Security boundary and explicit scope limits
 
@@ -260,5 +254,5 @@ launching any daemon:
 - **Explicit non-goals in v1:** no shell-command targets, no standalone CLI
   CRUD subcommand, no global dispatch concurrency cap, no per-run spend cap, no
   forced killing of an already-executing run outside `max_run`/delete
-  interruption, no ephemeral worktree target mode, and no comment-preserving
-  partial TOML rewriter.
+  interruption, no ephemeral worktree target mode, no pending busy-retry queue,
+  and no comment-preserving partial TOML rewriter.
