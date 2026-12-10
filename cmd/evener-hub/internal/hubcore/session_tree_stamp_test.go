@@ -125,6 +125,50 @@ func TestSessionTreeStampIgnoresArtifactsTheRebuildDoesNotRead(t *testing.T) {
 	}
 }
 
+// TestSessionTreeStampSeesAnInPlaceRewriteThatHoldsMtime pins the dimension
+// size+mtime alone cannot see: a writer that rewrites the meta in place and
+// restores its modification time moves only the inode's change time. The gate
+// reads that rewrite, so the digest must move or the sweep would skip the
+// rebuild that should observe it.
+func TestSessionTreeStampSeesAnInPlaceRewriteThatHoldsMtime(t *testing.T) {
+	f := newStampFixture(t)
+	path := schema.SessionMetaPath(f.project, stampSessionID)
+	first := []byte(`{"id":"` + stampSessionID + `","name":"one"}`)
+	second := []byte(`{"id":"` + stampSessionID + `","name":"two"}`)
+	if len(first) != len(second) {
+		t.Fatalf("fixture bodies differ in size: %d vs %d", len(first), len(second))
+	}
+	if err := os.WriteFile(path, first, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.stamp(t)
+
+	// The kernel stamps inode times from a tick-granular clock, so land the
+	// rewrite at least one tick after the digest read.
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(path, second, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, beforeInfo.ModTime(), beforeInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() != beforeInfo.Size() || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("fixture did not hold size and mtime: %d/%v -> %d/%v",
+			beforeInfo.Size(), beforeInfo.ModTime(), afterInfo.Size(), afterInfo.ModTime())
+	}
+	if got := f.stamp(t); got == before {
+		t.Fatal("an in-place rewrite that held the name, size and modification time did not move the digest; the sweep would skip the rebuild")
+	}
+}
+
 func writeStampTranscript(t *testing.T, project, sessionID, message string) {
 	t.Helper()
 	path := schema.SessionTranscriptPath(project, sessionID)
