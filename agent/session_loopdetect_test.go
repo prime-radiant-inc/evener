@@ -211,6 +211,17 @@ func TestLoopSignature_NormalizesJitter(t *testing.T) {
 	if a == c {
 		t.Fatalf("read_file collapsed semantic whitespace in file_path: %q == %q", a, c)
 	}
+
+	// Quoted/escaped whitespace inside shell command arguments is semantic and must not collapse.
+	q1 := loopToolSignature("shell", json.RawMessage(`{"command":"parser \"  foo\""}`))
+	q2 := loopToolSignature("shell", json.RawMessage(`{"command":"parser \"    foo\""}`))
+	q3 := loopToolSignature("shell", json.RawMessage(`{"command":"  parser   \"  foo\""}`))
+	if q1 == q2 {
+		t.Fatalf("shell collapsed quoted whitespace: %q == %q", q1, q2)
+	}
+	if q1 != q3 {
+		t.Fatalf("shell unquoted whitespace did not normalize: %q != %q", q1, q3)
+	}
 }
 
 func TestLoopDetection_ShellIdenticalNonEmptyOutputStreak(t *testing.T) {
@@ -278,6 +289,45 @@ func TestLoopDetection_ShellIdenticalNonEmptyOutputStreak(t *testing.T) {
 		}
 		if last.Kind != schema.TurnSteering || last.SteeringKind != events.SteeringKindLoopDetected {
 			t.Fatalf("last turn = (%v, %q), want (TurnSteering, %q)", last.Kind, last.SteeringKind, events.SteeringKindLoopDetected)
+		}
+	})
+
+	t.Run("trailing_non_shell_call_in_batch_does_not_hide_completed_6_streak", func(t *testing.T) {
+		t.Parallel()
+		s := newTestSession(t)
+		enable := true
+		s.cfg.EnableLoopDetection = &enable
+		s.cfg.LoopDetectionWindow = 10
+
+		var sigs []string
+		var failed []bool
+		for i := range 5 {
+			calls := []llm.ToolCallData{{ID: fmt.Sprintf("s%d", i), Name: "shell", Arguments: json.RawMessage(fmt.Sprintf(`{"command":"cmd_%d"}`, i))}}
+			results := []tool.ExecResult{{ToolName: "shell", CallID: calls[0].ID, Output: "same", FullOutput: "same"}}
+			if _, err := s.injectPostToolSteering(context.Background(), calls, results, &sigs, &failed); err != nil {
+				t.Fatalf("round %d: %v", i, err)
+			}
+		}
+		// Round 6 sends the 6th identical shell output followed by list_dir in the same batch.
+		calls := []llm.ToolCallData{
+			{ID: "s5", Name: "shell", Arguments: json.RawMessage(`{"command":"cmd_5"}`)},
+			{ID: "ld", Name: "list_dir", Arguments: json.RawMessage(`{"path":"."}`)},
+		}
+		results := []tool.ExecResult{
+			{ToolName: "shell", CallID: "s5", Output: "same", FullOutput: "same"},
+			{ToolName: "list_dir", CallID: "ld", Output: "a.go", FullOutput: "a.go"},
+		}
+		if _, err := s.injectPostToolSteering(context.Background(), calls, results, &sigs, &failed); err != nil {
+			t.Fatalf("round 6: %v", err)
+		}
+		s.mu.Lock()
+		detections := s.loopDetectionCount
+		s.mu.Unlock()
+		if detections != 1 {
+			t.Fatalf("loopDetectionCount = %d, want 1 when 6th shell result precedes trailing list_dir", detections)
+		}
+		if detectShellOutputLoop(sigs, shellOutputLoopStreak) {
+			t.Fatal("trailing list_dir must break the ongoing streak for subsequent rounds")
 		}
 	})
 

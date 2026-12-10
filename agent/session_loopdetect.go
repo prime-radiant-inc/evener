@@ -153,7 +153,7 @@ func canonicalLoopArgs(name string, rawArgs []byte) []byte {
 	if rawCmd, ok := obj["command"]; ok && slices.Contains(transcript.ShellToolNames, name) {
 		var cmd string
 		if json.Unmarshal(rawCmd, &cmd) == nil {
-			if norm, err := json.Marshal(strings.Join(strings.Fields(cmd), " ")); err == nil {
+			if norm, err := json.Marshal(normalizeShellCommandWhitespace(cmd)); err == nil {
 				obj["command"] = norm
 			}
 		}
@@ -163,6 +163,62 @@ func canonicalLoopArgs(name string, rawArgs []byte) []byte {
 		return rawArgs
 	}
 	return canonical
+}
+
+// normalizeShellCommandWhitespace collapses unquoted runs of spaces/tabs and
+// trims outer ASCII whitespace while preserving quoted or escaped content.
+func normalizeShellCommandWhitespace(cmd string) string {
+	trimmed := strings.Trim(cmd, " \t\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	var quote byte
+	inSpace := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if quote == '\'' {
+			b.WriteByte(c)
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\\' {
+			if i+1 >= len(trimmed) {
+				return cmd
+			}
+			inSpace = false
+			b.WriteByte(c)
+			i++
+			b.WriteByte(trimmed[i])
+			continue
+		}
+		if quote == '"' {
+			b.WriteByte(c)
+			if c == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			inSpace = true
+			continue
+		}
+		if inSpace {
+			b.WriteByte(' ')
+			inSpace = false
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+		}
+		b.WriteByte(c)
+	}
+	if quote != 0 {
+		return cmd
+	}
+	return b.String()
 }
 
 func shellComparableOutput(res tool.ExecResult) string {

@@ -227,15 +227,37 @@ func (t *readMissTracker) recordDiscovery(env execenv.ExecutionEnvironment, name
 		dir := normalizeReadMissDir(env, rawDir)
 		depth, _ := args["depth"].(float64)
 		t.clearDirLocked(dir, int(depth) > 1)
+		sv, _ := res.StructuredValue.(map[string]any)
+		switch entries := sv["entries"].(type) {
+		case []execenv.DirEntry:
+			for _, e := range entries {
+				if _, stem, _, hasNum := readMissKey(env, filepath.Join(dir, e.Name)); hasNum {
+					t.clearStemLocked(stem)
+				}
+			}
+		case []string:
+			for _, name := range entries {
+				if _, stem, _, hasNum := readMissKey(env, filepath.Join(dir, name)); hasNum {
+					t.clearStemLocked(stem)
+				}
+			}
+		}
 	case "glob":
 		sv, _ := res.StructuredValue.(map[string]any)
 		paths, _ := sv["paths"].([]string)
 		for _, p := range paths {
-			if dir, _, _, _ := readMissKey(env, p); dir != "" {
+			if dir, stem, _, hasNum := readMissKey(env, p); dir != "" {
 				t.clearDirLocked(dir, false)
+				if hasNum {
+					t.clearStemLocked(stem)
+				}
 			}
 		}
 	}
+}
+
+func (t *readMissTracker) clearStemLocked(stem string) {
+	t.latchedStems = slices.DeleteFunc(t.latchedStems, func(ls latchedStem) bool { return ls.stem == stem })
 }
 
 func (t *readMissTracker) clearDirLocked(dir string, recursive bool) {

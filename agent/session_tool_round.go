@@ -577,6 +577,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	// so nothing in it is judged a failure rather than guessing which call is which.
 	haveResults := len(results) == len(calls)
 	lastFailure := ""
+	batchOutLoop := false
 	for i, call := range calls {
 		sig := loopToolSignature(call.Name, call.Arguments)
 		failed := haveResults && results[i].IsError
@@ -587,13 +588,16 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 		}
 		*toolSigs = append(*toolSigs, sig)
 		*toolSigFailed = append(*toolSigFailed, failed)
+		if !batchOutLoop && detectShellOutputLoop(*toolSigs, shellOutputLoopStreak) {
+			batchOutLoop = true
+		}
 		if failed {
 			lastFailure = results[i].Output
 		}
 	}
 	if len(calls) > 0 && s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection {
 		sigLoop := detectLoop(*toolSigs, s.cfg.LoopDetectionWindow)
-		outLoop := !sigLoop && detectShellOutputLoop(*toolSigs, shellOutputLoopStreak)
+		outLoop := !sigLoop && batchOutLoop
 		if sigLoop || outLoop {
 			s.mu.Lock()
 			s.loopDetectionCount++

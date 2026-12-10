@@ -55,6 +55,9 @@ func newReadMissTestRegistry(t *testing.T, handler func(path string) (any, error
 			if pat == "found_c" {
 				return StructuredResult{Output: "pkg/c/found.go", Value: map[string]any{"paths": []string{"pkg/c/found.go"}, "truncated": false}}, nil
 			}
+			if pat == "found_d4" {
+				return StructuredResult{Output: "d4/004.md", Value: map[string]any{"paths": []string{"d4/004.md"}, "truncated": false}}, nil
+			}
 			return "a.go", nil
 		},
 	}); err != nil {
@@ -260,6 +263,14 @@ func TestReadMiss_LockstepNumberedBasenamesLatchAcrossDirs(t *testing.T) {
 	}
 	if *execCalls != 4 {
 		t.Fatalf("execCalls after d3/README.md = %d, want 4", *execCalls)
+	}
+
+	// Round 2 Finding 1: discovering d4/004.md via glob clears the matching stem latch.
+	globD4, _ := json.Marshal(map[string]any{"pattern": "found_d4", "path": "d4"})
+	r.ExecuteCall(ctx, nil, llm.ToolCallData{ID: "g_d4", Name: "glob", Arguments: globD4, Type: "function"})
+	afterStemGlob := r.ExecuteCall(ctx, nil, readMissCall("n4_after_glob", "d4/004.md"))
+	if afterStemGlob.Rejected {
+		t.Fatalf("d4/004.md after glob discovery: Rejected=%v, want false", afterStemGlob.Rejected)
 	}
 
 	// Out-of-order completion within a parallel wave (e.g. 002, 003, 001) still latches.
