@@ -149,15 +149,22 @@ class TestClusteredStats(unittest.TestCase):
         holdout_ids = ["SECRET_HOLDOUT_ALPHA_991", "SECRET_HOLDOUT_BETA_992"]
         base_train = _make_rep_rows(train_units, {u: False for u in train_units}, reps=1)
         cand_train = _make_rep_rows(train_units, {u: True for u in train_units}, reps=1)
+        loser_train = _make_rep_rows(train_units, {u: i == 0 for i, u in enumerate(train_units)}, reps=1)
 
         base_holdout = [TrialRow(uid, True) for uid in holdout_ids]
         cand_holdout = [TrialRow(uid, False) for uid in holdout_ids]
+        requested: list[str] = []
+
+        def load_holdout(name: str) -> tuple[list[TrialRow], list[TrialRow]]:
+            requested.append(name)
+            return base_holdout, cand_holdout
 
         res = evaluate_tournament(
             base_train,
-            {"cand": cand_train},
-            holdout_loader=lambda name: (base_holdout, cand_holdout),
+            {"loser": loser_train, "cand": cand_train},
+            holdout_loader=load_holdout,
         )
+        self.assertEqual(requested, ["cand"])
         self.assertEqual(res.verdict, Verdict.REJECT_OVERFIT)
         self.assertIsNotNone(res.holdout_delta)
         self.assertLessEqual(res.holdout_delta, 0.0)
@@ -193,6 +200,19 @@ class TestClusteredStats(unittest.TestCase):
             holdout_loader={"baseline": base_holdout, "econ": cand_holdout},
         )
         self.assertEqual(res.verdict, Verdict.REJECT_OVERFIT)
+
+    def test_empty_holdout_raises_value_error_and_nonempty_economy_tie_promotes(self) -> None:
+        train_units = ["t1", "t2"]
+        base_train = _make_rep_rows(train_units, {u: True for u in train_units}, reps=1, tool_calls=20, tokens=2000)
+        cand_train = _make_rep_rows(train_units, {u: True for u in train_units}, reps=1, tool_calls=10, tokens=1000)
+        with self.assertRaises(ValueError):
+            evaluate_tournament(base_train, {"econ": cand_train}, holdout_loader={"baseline": [], "econ": []})
+        ok = evaluate_tournament(
+            base_train,
+            {"econ": cand_train},
+            holdout_loader={"baseline": [TrialRow("h1", True, tool_calls=20)], "econ": [TrialRow("h1", True, tool_calls=10)]},
+        )
+        self.assertEqual(ok.verdict, Verdict.PROMOTE)
 
     def test_economy_rejects_omitted_cost_measurements(self) -> None:
         units = ["u1", "u2", "u3", "u4"]

@@ -130,8 +130,8 @@ def evaluate_tournament(
         loaded = holdout_loader(winner) if callable(holdout_loader) else holdout_loader
         hb_rows, hc_rows = _check_holdout(loaded, winner) if isinstance(loaded, Mapping) else loaded
         hb, hc = cluster_by_unit(hb_rows), cluster_by_unit(hc_rows)
-        if hc.keys() != hb.keys():
-            raise ValueError(f"holdout unit_id mismatch for {winner!r}")
+        if not hb or hc.keys() != hb.keys():
+            raise ValueError(f"holdout missing or mismatched for {winner!r}")
         h_delta = float(_means(hc)[0] - _means(hb)[0])
         h_losses = any(hc[u].pass_rate < hb[u].pass_rate for u in hb)
         if any(hc[u].critical_failure and not hb[u].critical_failure for u in hb):
