@@ -4240,7 +4240,7 @@ async function readThreadHydration(
   };
   let displayedPreview: ThreadModel | undefined;
   if (outlineProtocolEnabled(client) && includeTurns) {
-    if (tracked && canonicalThreadOwnerActive(ref)) openingToken = beginLocalOpening(ref);
+    if (tracked && ownsRef()) openingToken = beginLocalOpening(ref);
     displayedPreview = threadsStore.getState().threads.get(ref);
     cachedOpen = openCachedOutline(client, ref, {
       readerOpened: foregroundHolds(ref) > 0,
