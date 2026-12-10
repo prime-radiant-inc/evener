@@ -1291,6 +1291,21 @@ func (r *Roster) SubagentOwner(sessionID string) (LiveEntry, bool) {
 func (r *Roster) SubagentOwners() map[string]LiveEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.subagentOwnersLocked()
+}
+
+// SnapshotWithSubagentOwners is Snapshot plus the child-owner index, from the
+// same publication: a request that reports live ownership and child ownership
+// for the same rows must not mix two refreshes.
+func (r *Roster) SnapshotWithSubagentOwners() (RosterSnapshot, map[string]LiveEntry) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.snapshotLocked(), r.subagentOwnersLocked()
+}
+
+// subagentOwnersLocked is SubagentOwners' body. The caller holds the read
+// lock, so the returned map shares the roster's published entries.
+func (r *Roster) subagentOwnersLocked() map[string]LiveEntry {
 	var owners map[string]LiveEntry
 	for _, entry := range r.byPID {
 		if entry.Crashed {

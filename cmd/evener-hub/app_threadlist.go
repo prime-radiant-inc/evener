@@ -229,7 +229,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	// the request's answers once and every row looks them up. This is a new
 	// variable, not a reassignment of ctx: the source workers spawned above may
 	// still read ctx, and writing the captured interface races them.
-	rowCtx := withHubThreadFacts(ctx, requestThreadFacts(cfg))
+	rowCtx := withHubThreadFacts(ctx, requestThreadFactsFor(ctx, cfg))
 	for _, result := range listed {
 		source := allSources[result.index]
 		resp, err := result.resp, result.err

@@ -18,7 +18,6 @@ import (
 // index, no matter how deep in the past-row construction it sits.
 type hubThreadFacts struct {
 	cfg       hubcore.WebConfig
-	snapshot  *hubcore.RosterSnapshot
 	view      rosterView
 	subagents map[string]hubcore.LiveEntry
 	voice     bool
@@ -26,20 +25,19 @@ type hubThreadFacts struct {
 }
 
 func liveThreadFacts(cfg hubcore.WebConfig) *hubThreadFacts {
-	return &hubThreadFacts{cfg: cfg}
+	return &hubThreadFacts{cfg: cfg, view: liveRosterView(cfg.Roster)}
 }
 
 // requestThreadFacts binds the publication one request stamps all its rows
 // from. Live is the publication's own read-only listing; byRef and the
 // subagent owners are indexes built once, so a row's answers are lookups.
 func requestThreadFacts(cfg hubcore.WebConfig) *hubThreadFacts {
-	f := &hubThreadFacts{cfg: cfg}
+	f := liveThreadFacts(cfg)
 	if cfg.Roster == nil {
 		return f
 	}
-	snapshot := cfg.Roster.Snapshot()
-	f.snapshot = &snapshot
-	f.view = rosterView{snapshot: snapshot, bySession: snapshot.BySession, fromSnapshot: true}
+	snapshot, owners := cfg.Roster.SnapshotWithSubagentOwners()
+	f.view = rosterViewOf(snapshot)
 	f.view.byRef = make(map[string]hubcore.LiveEntry, len(snapshot.Live))
 	for _, entry := range snapshot.Live {
 		if entry.Crashed {
@@ -53,7 +51,7 @@ func requestThreadFacts(cfg hubcore.WebConfig) *hubThreadFacts {
 			f.view.byRef[ref] = entry
 		}
 	}
-	f.subagents = cfg.Roster.SubagentOwners()
+	f.subagents = owners
 	return f
 }
 
@@ -73,24 +71,29 @@ func hubThreadFactsFor(ctx context.Context, cfg hubcore.WebConfig) *hubThreadFac
 	return liveThreadFacts(cfg)
 }
 
+// requestThreadFactsFor answers with the publication the caller already bound,
+// or binds one. Discovery stamps rows through the list core and again after
+// paging; reusing its binding keeps both passes on one publication and one
+// index build.
+func requestThreadFactsFor(ctx context.Context, cfg hubcore.WebConfig) *hubThreadFacts {
+	if f, ok := ctx.Value(hubThreadFactsKey{}).(*hubThreadFacts); ok && f != nil && f.view.fromSnapshot {
+		return f
+	}
+	return requestThreadFacts(cfg)
+}
+
 // viewOf is the roster view the facts answer ownership questions from.
 func (f *hubThreadFacts) viewOf() rosterView {
-	if f.snapshot != nil {
-		return f.view
-	}
-	return liveRosterView(f.cfg.Roster)
+	return f.view
 }
 
 // liveForThread mirrors liveDaemonForThread: the session-keyed answer first,
 // then the workspace-ref route. A bound request answers both from its indexes.
 func (f *hubThreadFacts) liveForThread(threadID string) (hubcore.LiveEntry, bool) {
-	if f.snapshot != nil {
-		return f.view.liveForThread(threadID)
-	}
-	if f.cfg.Roster == nil {
+	if f.cfg.Roster == nil && !f.view.fromSnapshot {
 		return hubcore.LiveEntry{}, false
 	}
-	return liveDaemonForThread(f.cfg.Roster, threadID)
+	return f.view.liveForThread(threadID)
 }
 
 func (f *hubThreadFacts) owner(threadID string) forkThreadOwner {
@@ -99,24 +102,14 @@ func (f *hubThreadFacts) owner(threadID string) forkThreadOwner {
 }
 
 func (f *hubThreadFacts) find(session string) (hubcore.LiveEntry, bool) {
-	if session == "" {
-		return hubcore.LiveEntry{}, false
-	}
-	if f.snapshot != nil {
-		entry, ok := f.view.bySession[session]
-		return entry, ok
-	}
-	if f.cfg.Roster == nil {
-		return hubcore.LiveEntry{}, false
-	}
-	return f.cfg.Roster.Find(session)
+	return f.view.find(session)
 }
 
 func (f *hubThreadFacts) subagentOwner(session string) (hubcore.LiveEntry, bool) {
 	if session == "" {
 		return hubcore.LiveEntry{}, false
 	}
-	if f.snapshot != nil {
+	if f.view.fromSnapshot {
 		entry, ok := f.subagents[session]
 		return entry, ok
 	}
@@ -130,7 +123,7 @@ func (f *hubThreadFacts) subagentActive(session string) bool {
 	if session == "" {
 		return false
 	}
-	if f.snapshot != nil {
+	if f.view.fromSnapshot {
 		_, ok := f.subagents[session]
 		return ok
 	}
