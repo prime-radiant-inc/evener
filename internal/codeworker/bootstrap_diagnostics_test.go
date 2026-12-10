@@ -237,9 +237,9 @@ return { st, rd, ln, sr, ls, lt };
 		}
 	})
 
-	t.Run("llm.query accepts object-form arguments, forwards cache/repair, and rejects malformed objects", func(t *testing.T) {
+	t.Run("llm.query accepts object-form arguments, forwards repair, and rejects malformed objects", func(t *testing.T) {
 		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
-const res = await llm.query({ prompt: "classify log", model: "fast", max_tokens: 256, cache: false, repair: false, intent: "Classify" });
+const res = await llm.query({ prompt: "classify log", model: "fast", max_tokens: 256, repair: false, intent: "Classify" });
 const budgetSnap = await workspace.budget();
 return { res, budgetSnap };
 `)
@@ -253,7 +253,6 @@ return { res, budgetSnap };
 			Prompt    string `json:"prompt"`
 			Model     string `json:"model"`
 			MaxTokens int    `json:"max_tokens"`
-			Cache     *bool  `json:"cache"`
 			Repair    *bool  `json:"repair"`
 			Intent    string `json:"intent"`
 		}
@@ -261,7 +260,7 @@ return { res, budgetSnap };
 			t.Fatalf("unmarshal llm_query args: %v", err)
 		}
 		if sent.Prompt != "classify log" || sent.Model != "fast" || sent.MaxTokens != 256 || sent.Intent != "Classify" ||
-			sent.Cache == nil || *sent.Cache || sent.Repair == nil || *sent.Repair {
+			sent.Repair == nil || *sent.Repair {
 			t.Fatalf("llm.query object-form sent %+v", sent)
 		}
 

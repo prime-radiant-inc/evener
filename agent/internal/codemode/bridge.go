@@ -270,7 +270,6 @@ type BridgeLLMRequest struct {
 	ReasoningEffort string
 	Schema          map[string]any
 	MaxTokens       int
-	Cache           *bool
 	Repair          *bool
 	Intent          string
 	Phase           string
@@ -1512,7 +1511,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				ReasoningEffort string         `json:"reasoning_effort"`
 				Schema          map[string]any `json:"schema"`
 				MaxTokens       int            `json:"max_tokens"`
-				Cache           *bool          `json:"cache"`
 				Repair          *bool          `json:"repair"`
 				Intent          string         `json:"intent"`
 				Phase           string         `json:"phase"`
@@ -1552,7 +1550,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					ReasoningEffort: raw.ReasoningEffort,
 					Schema:          raw.Schema,
 					MaxTokens:       raw.MaxTokens,
-					Cache:           raw.Cache,
 					Repair:          raw.Repair,
 					Intent:          raw.Intent,
 					Phase:           raw.Phase,

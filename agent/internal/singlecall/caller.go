@@ -13,6 +13,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -27,7 +28,8 @@ const (
 	// RouteFast selects the active profile's cheap model with refusal fallback.
 	RouteFast = "fast"
 
-	schemaResourceURI = "urn:evener:singlecall:schema"
+	schemaResourceURI       = "urn:evener:singlecall:schema"
+	maxRepairPrevReplyBytes = 16 << 10
 )
 
 var (
@@ -70,18 +72,17 @@ func (e *SchemaValidationError) Unwrap() error {
 
 // Request describes one zero-tool, single-shot completion.
 type Request struct {
-	Prompt                  string
-	System                  string
-	Model                   string
-	ReasoningEffort         string
-	DefaultLowEffort        bool
-	Schema                  map[string]any
-	MaxTokens               int
-	MaxSchemaRepairs        int
-	AutoFastForSimpleSchema bool
-	QueryID                 string
-	CellID                  string
-	ParentCallID            string
+	Prompt           string
+	System           string
+	Model            string
+	ReasoningEffort  string
+	DefaultLowEffort bool
+	Schema           map[string]any
+	MaxTokens        int
+	MaxSchemaRepairs int
+	QueryID          string
+	CellID           string
+	ParentCallID     string
 }
 
 // Result holds the outcome, parsed data, route provenance, attempt-group ID,
@@ -218,9 +219,6 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	if effectiveModel == "" || strings.EqualFold(effectiveModel, RouteSession) {
 		effectiveModel = strings.TrimSpace(c.defaultModel)
 	}
-	if effectiveModel == "" && rawModel == "" && req.AutoFastForSimpleSchema && IsSimpleOutputSchema(req.Schema) {
-		effectiveModel = RouteFast
-	}
 	target, err := c.resolveTarget(ctx, base, effectiveModel)
 	if err != nil {
 		return Result{RequestedRoute: effectiveModel, Err: err}
@@ -268,7 +266,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 		return res
 	}
 	if compiledSchema != nil {
-		data, valErr := validateResponseJSON(res.Text, compiledSchema, wireSchema)
+		data, valErr := validateResponseJSON(res.Text, compiledSchema)
 		if valErr != nil && req.MaxSchemaRepairs > 0 && ctx.Err() == nil {
 			repairReq := llmReq
 			repairMsgs := make([]llm.Message, 0, len(llmReq.Messages)+2)
@@ -303,7 +301,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 				return res
 			}
 			res.Text = repairResp.Text()
-			data, valErr = validateResponseJSON(res.Text, compiledSchema, wireSchema)
+			data, valErr = validateResponseJSON(res.Text, compiledSchema)
 		}
 		if valErr != nil {
 			res.Err = valErr
@@ -351,20 +349,22 @@ func compileSchema(schema map[string]any) (*jsonschema.Schema, map[string]any, e
 	return compiled, wire, nil
 }
 
-func validateResponseJSON(text string, compiled *jsonschema.Schema, wireSchema map[string]any) (any, error) {
+func validateResponseJSON(text string, compiled *jsonschema.Schema) (any, error) {
 	var parsed any
 	if err := json.Unmarshal([]byte(stripSingleJSONFence(text)), &parsed); err != nil {
 		return nil, &SchemaValidationError{Stage: "parse", Err: err}
 	}
 	if err := compiled.Validate(parsed); err != nil {
-		if coerced, changed := coerceLosslessToSchema(parsed, wireSchema); changed {
-			if err2 := compiled.Validate(coerced); err2 == nil {
-				return coerced, nil
-			}
-		}
 		return nil, &SchemaValidationError{Stage: "validate", Err: err}
 	}
 	return parsed, nil
+}
+
+func clipRepairReply(s string) string {
+	if len(s) <= maxRepairPrevReplyBytes {
+		return s
+	}
+	return runetrim.Cut(s, maxRepairPrevReplyBytes) + "\n...[truncated]"
 }
 
 func (c *Caller) resolveTarget(ctx context.Context, base *provider.Profile, effective string) (resolvedRoute, error) {

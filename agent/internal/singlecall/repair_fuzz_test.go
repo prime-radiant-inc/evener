@@ -7,8 +7,8 @@ import (
 )
 
 // FuzzValidateResponseJSON exercises the singlecall structured-output decode,
-// fence-stripping, schema compilation, lossless coercion, and repair clipping
-// paths against arbitrary schema and response inputs.
+// fence-stripping, schema compilation, validation, and repair clipping paths
+// against arbitrary schema and response inputs.
 func FuzzValidateResponseJSON(f *testing.F) {
 	f.Add(
 		[]byte(`{"type":"object","required":["ok","count","label"],"additionalProperties":false,"properties":{"ok":{"type":"boolean"},"count":{"type":"integer"},"label":{"type":"string","enum":["low","high"]}}}`),
@@ -50,8 +50,6 @@ func FuzzValidateResponseJSON(f *testing.F) {
 		if err := json.Unmarshal(schemaJSON, &schema); err != nil || schema == nil {
 			return
 		}
-		_ = IsSimpleOutputSchema(schema)
-
 		compiled, wire, err := compileSchema(schema)
 		if err != nil {
 			return
@@ -60,17 +58,12 @@ func FuzzValidateResponseJSON(f *testing.F) {
 			t.Fatalf("compileSchema succeeded with nil compiled=%v wire=%v", compiled == nil, wire == nil)
 		}
 
-		val, err := validateResponseJSON(rawText, compiled, wire)
+		val, err := validateResponseJSON(rawText, compiled)
 		if err != nil {
 			return
 		}
 		if err := compiled.Validate(val); err != nil {
 			t.Fatalf("validateResponseJSON returned value failing compiled.Validate: %v", err)
-		}
-		if coerced, changed := coerceLosslessToSchema(val, wire); changed {
-			if err := compiled.Validate(coerced); err != nil {
-				t.Fatalf("re-coercing valid value broke schema validation: %v", err)
-			}
 		}
 	})
 }

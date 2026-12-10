@@ -2828,7 +2828,6 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	noCache := false
 	var (
 		sess          *Session
 		turnOneFirst  codemode.BridgeLLMResult
@@ -2843,7 +2842,7 @@ func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 		return resp
 	}
 	query := func(host *sessionCodeBridgeHost, ctx context.Context, prompt string) codemode.BridgeLLMResult {
-		return host.LLMQuery(ctx, codemode.BridgeLLMRequest{QueryID: prompt, Prompt: prompt, Cache: &noCache})
+		return host.LLMQuery(ctx, codemode.BridgeLLMRequest{QueryID: prompt, Prompt: prompt})
 	}
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
@@ -2938,7 +2937,7 @@ func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 	}
 }
 
-func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
+func TestRunCode_LLMQueryRunsFreshAutoFastAndOneShotRepair(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -2946,10 +2945,8 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 	_, wantFastModel := baseProfile.CheapModelRef()
 
 	var (
-		mu       sync.Mutex
-		reqs     []llm.Request
-		callNum  int
-		holdGate = make(chan struct{})
+		mu   sync.Mutex
+		reqs []llm.Request
 	)
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
@@ -2957,18 +2954,21 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 			mu.Lock()
 			reqs = append(reqs, req)
 			n := len(reqs)
-			callNum = n
 			mu.Unlock()
+			last := req.Messages[len(req.Messages)-1].Text()
 			switch {
-			case strings.Contains(req.Messages[len(req.Messages)-1].Text(), "DEDUP_PROMPT"):
-				<-holdGate
+			case strings.Contains(last, "REPEAT_PROMPT"):
+				mood := "pos"
+				if n == 2 {
+					mood = "neg"
+				}
 				return llm.Response{
 					Provider: "openai",
 					Model:    req.Model,
-					Message:  llm.Assistant(`{"mood":" POS. "}`),
+					Message:  llm.Assistant(fmt.Sprintf(`{"mood":%q}`, mood)),
 					Usage:    llm.Usage{InputTokens: 40, OutputTokens: 10, TotalTokens: 50},
 				}, nil
-			case strings.Contains(req.Messages[len(req.Messages)-1].Text(), "REPAIR_PROMPT"):
+			case strings.Contains(last, "REPAIR_PROMPT"):
 				return llm.Response{
 					Provider: "openai",
 					Model:    req.Model,
@@ -3009,58 +3009,56 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 		"required": []any{"mood"},
 	}
 
-	// 1. Two concurrent identical simple-schema calls share 1 outbound fast-tier request + lossless coercion.
-	resCh := make(chan codemode.BridgeLLMResult, 2)
-	for i := range 2 {
-		go func(i int) {
-			resCh <- host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{
-				QueryID: fmt.Sprintf("q-dedup-%d", i),
-				Prompt:  "DEDUP_PROMPT",
-				Schema:  simpleEnum,
-			})
-		}(i)
-	}
-	close(holdGate)
-	r1, r2 := <-resCh, <-resCh
+	// 1. Omitted model on a simple schema uses the session model, and repeated
+	// identical prompts each run a fresh sample instead of a cached reply.
+	r1 := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{
+		QueryID: "q-repeat-1",
+		Prompt:  "REPEAT_PROMPT",
+		Schema:  simpleEnum,
+	})
+	r2 := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{
+		QueryID: "q-repeat-2",
+		Prompt:  "REPEAT_PROMPT",
+		Schema:  simpleEnum,
+	})
 	if r1.Err != nil || r2.Err != nil {
-		t.Fatalf("dedup errors: r1=%v r2=%v", r1.Err, r2.Err)
+		t.Fatalf("repeated llm.query errors: r1=%v r2=%v", r1.Err, r2.Err)
 	}
 	if m1, _ := r1.Data.(map[string]any); m1["mood"] != "pos" {
-		t.Fatalf("r1.Data = %#v, want coerced {mood:pos}", r1.Data)
+		t.Fatalf("r1.Data = %#v, want {mood:pos}", r1.Data)
 	}
-	if m2, _ := r2.Data.(map[string]any); m2["mood"] != "pos" {
-		t.Fatalf("r2.Data = %#v, want coerced {mood:pos}", r2.Data)
+	if m2, _ := r2.Data.(map[string]any); m2["mood"] != "neg" {
+		t.Fatalf("r2.Data = %#v, want the fresh second sample {mood:neg}", r2.Data)
 	}
 	mu.Lock()
-	afterDedup := len(reqs)
-	firstModel := reqs[0].Model
+	afterRepeat := len(reqs)
+	repeatModels := []string{reqs[0].Model, reqs[1].Model}
 	mu.Unlock()
-	if afterDedup != 1 {
-		t.Fatalf("outbound requests after concurrent dedup = %d, want 1", afterDedup)
+	if afterRepeat != 2 {
+		t.Fatalf("outbound requests for repeated prompts = %d, want 2 fresh samples", afterRepeat)
 	}
-	if firstModel != wantFastModel {
-		t.Fatalf("simple-schema auto-routed model = %q, want fast %q", firstModel, wantFastModel)
+	if repeatModels[0] != "gpt-5.2" || repeatModels[1] != "gpt-5.2" {
+		t.Fatalf("omitted-model simple-schema routes = %v, want session model gpt-5.2", repeatModels)
 	}
-	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 50 {
-		t.Fatalf("RootCodeBudget after cache hit = %+v, want queries=1 tokens=50", snap)
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 || snap.TokensUsed != 100 {
+		t.Fatalf("RootCodeBudget after fresh repeats = %+v, want queries=2 tokens=100", snap)
 	}
 
-	// 2. cache:false bypasses the prompt cache.
-	noCache := false
-	rNoCache := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{
-		QueryID: "q-nocache",
-		Prompt:  "DEDUP_PROMPT",
+	// 2. Explicit model:"fast" opts into the cheap tier.
+	rFast := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{
+		QueryID: "q-fast",
+		Prompt:  "REPEAT_PROMPT",
+		Model:   "fast",
 		Schema:  simpleEnum,
-		Cache:   &noCache,
 	})
-	if rNoCache.Err != nil {
-		t.Fatalf("cache:false error: %v", rNoCache.Err)
+	if rFast.Err != nil {
+		t.Fatalf("explicit fast llm.query error: %v", rFast.Err)
 	}
 	mu.Lock()
-	afterNoCache := len(reqs)
+	fastModel := reqs[2].Model
 	mu.Unlock()
-	if afterNoCache != 2 {
-		t.Fatalf("outbound requests after cache:false = %d, want 2", afterNoCache)
+	if fastModel != wantFastModel {
+		t.Fatalf("explicit fast model = %q, want cheap model %q", fastModel, wantFastModel)
 	}
 
 	// 3. Out-of-range reply triggers 1-shot tool-less repair and succeeds.
@@ -3084,14 +3082,14 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 		t.Fatalf("repaired Data = %#v, want {score:7}", rRepair.Data)
 	}
 	mu.Lock()
-	finalCalls := callNum
+	finalCalls := len(reqs)
 	mu.Unlock()
-	if finalCalls != 4 {
-		t.Fatalf("total outbound calls = %d, want 4 (1 dedup + 1 nocache + 2 repair)", finalCalls)
+	if finalCalls != 5 {
+		t.Fatalf("total outbound calls = %d, want 5 (2 repeats + 1 fast + 2 repair)", finalCalls)
 	}
 }
 
-func TestRunCode_LLMQueryOutputTruncationBillsUsageSkipsCacheAndRetriesFresh(t *testing.T) {
+func TestRunCode_LLMQueryOutputTruncationBillsUsageAndRetriesFresh(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -3167,7 +3165,7 @@ func TestRunCode_LLMQueryOutputTruncationBillsUsageSkipsCacheAndRetriesFresh(t *
 	outbound := len(reqs)
 	mu.Unlock()
 	if outbound != 2 {
-		t.Fatalf("outbound requests = %d, want 2 (the truncated reply must not be cached)", outbound)
+		t.Fatalf("outbound requests = %d, want 2 (the retry must run a fresh request)", outbound)
 	}
 	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 || snap.TokensUsed != 69 {
 		t.Fatalf("RootCodeBudget after retry = %+v, want queries=2 tokens=69", snap)

@@ -293,9 +293,6 @@ func formatLimitDiagnostics(ctx CellErrorContext) string {
 			snap.LLMQueriesRemaining, snap.MaxLLMQueries,
 			snap.AgentRunsRemaining, snap.MaxAgentRuns,
 		)
-		if snap.RemainingMS != nil {
-			budgetStr += fmt.Sprintf(" remaining_ms=%d", *snap.RemainingMS)
-		}
 		budgetStr += ")"
 		parts = append(parts, budgetStr)
 	}

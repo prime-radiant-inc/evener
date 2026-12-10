@@ -1263,7 +1263,6 @@
     "schema",
     "reasoning_effort",
     "max_tokens",
-    "cache",
     "repair",
     "intent",
     "phase",
@@ -1342,7 +1341,6 @@
       if (o.reasoning_effort !== undefined) payload.reasoning_effort = String(o.reasoning_effort);
       if (o.schema !== undefined) payload.schema = o.schema;
       if (o.max_tokens !== undefined) payload.max_tokens = o.max_tokens;
-      if (o.cache !== undefined) payload.cache = Boolean(o.cache);
       if (o.repair !== undefined) payload.repair = Boolean(o.repair);
       if (o.intent !== undefined) payload.intent = String(o.intent);
       return __evenerQueuedHostCall__("llm_query", JSON.stringify(payload));

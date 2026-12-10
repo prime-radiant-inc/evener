@@ -203,7 +203,6 @@ type Session struct {
 	codeWorkerPool       *codemode.WorkerPool
 	ownsCodeWorkerPool   bool
 	rootCodeBudget       *codemode.RootCodeBudget
-	codeLLMPromptCache   *codemode.PromptCache
 	// outerToolResults is the bounded newest-last ring of settled outer tool
 	// calls retained for transparent artifacts.* access from code cells
 	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,14 +33,12 @@ var (
 	ErrBudgetAgentRunsExceeded = errors.New("codemode: tree agent run budget exceeded")
 	// ErrBudgetTokensExceeded reports exhaustion of the tree-wide token cap.
 	ErrBudgetTokensExceeded = errors.New("codemode: tree token budget exceeded")
-	// ErrBudgetDeadlineExceeded reports expiration of the tree-wide wall-clock deadline.
-	ErrBudgetDeadlineExceeded = errors.New("codemode: tree deadline exceeded")
 )
 
 // BudgetError is a structured limit error returned when RootCodeBudget refuses
 // admission.
 type BudgetError struct {
-	Resource string // "llm_queries" | "agent_runs" | "tokens" | "deadline"
+	Resource string // "llm_queries" | "agent_runs" | "tokens"
 	Limit    int64
 	Used     int64
 	Sentinel error
@@ -50,9 +47,6 @@ type BudgetError struct {
 func (e *BudgetError) Error() string {
 	if e == nil {
 		return ""
-	}
-	if e.Resource == "deadline" {
-		return e.Sentinel.Error()
 	}
 	return fmt.Sprintf("%s (resource=%s used=%d limit=%d)", e.Sentinel.Error(), e.Resource, e.Used, e.Limit)
 }
@@ -80,37 +74,31 @@ type BudgetConfig struct {
 	MaxLLMQueries int
 	MaxAgentRuns  int
 	MaxTokens     int64
-	Deadline      time.Time
-	Clock         clock.Clock
 }
 
 // BudgetSnapshot is a point-in-time JSON-serializable view of a RootCodeBudget
 // exposed to JS via workspace.budget().
 type BudgetSnapshot struct {
-	LLMQueriesUsed      int    `json:"llm_queries_used"`
-	LLMQueriesRemaining int    `json:"llm_queries_remaining"`
-	MaxLLMQueries       int    `json:"max_llm_queries"`
-	AgentRunsUsed       int    `json:"agent_runs_used"`
-	AgentRunsRemaining  int    `json:"agent_runs_remaining"`
-	MaxAgentRuns        int    `json:"max_agent_runs"`
-	TokensUsed          int64  `json:"tokens_used"`
-	TokensRemaining     int64  `json:"tokens_remaining"`
-	MaxTokens           int64  `json:"max_tokens"`
-	DeadlineUnixMS      int64  `json:"deadline_unix_ms,omitempty"`
-	RemainingMS         *int64 `json:"remaining_ms,omitempty"`
+	LLMQueriesUsed      int   `json:"llm_queries_used"`
+	LLMQueriesRemaining int   `json:"llm_queries_remaining"`
+	MaxLLMQueries       int   `json:"max_llm_queries"`
+	AgentRunsUsed       int   `json:"agent_runs_used"`
+	AgentRunsRemaining  int   `json:"agent_runs_remaining"`
+	MaxAgentRuns        int   `json:"max_agent_runs"`
+	TokensUsed          int64 `json:"tokens_used"`
+	TokensRemaining     int64 `json:"tokens_remaining"`
+	MaxTokens           int64 `json:"max_tokens"`
 }
 
 // RootCodeBudget atomically tracks and enforces tree-wide single-shot LLM
-// queries, nested agent runs, aggregate outbound model tokens, and an optional
-// wall-clock deadline across a root session and all its descendants. Token
-// spend is recorded after each call returns, so admission refuses a call once
-// the aggregate recorded spend has reached the cap.
+// queries, nested agent runs, and aggregate outbound model tokens across a root
+// session and all its descendants. Token spend is recorded after each call
+// returns, so admission refuses a call once the aggregate recorded spend has
+// reached the cap.
 type RootCodeBudget struct {
 	maxLLMQueries int
 	maxAgentRuns  int
 	maxTokens     int64
-	deadline      time.Time
-	clk           clock.Clock
 
 	mu             sync.Mutex
 	llmQueriesUsed int
@@ -132,27 +120,11 @@ func NewRootCodeBudget(cfg BudgetConfig) *RootCodeBudget {
 	if maxTokens <= 0 {
 		maxTokens = DefaultMaxTreeTokens
 	}
-	clk := cfg.Clock
-	if clk == nil {
-		clk = clock.Real()
-	}
 	return &RootCodeBudget{
 		maxLLMQueries: maxQueries,
 		maxAgentRuns:  maxAgents,
 		maxTokens:     maxTokens,
-		deadline:      cfg.Deadline,
-		clk:           clk,
 	}
-}
-
-func (b *RootCodeBudget) checkDeadlineLocked() error {
-	if !b.deadline.IsZero() && !b.clk.Now().Before(b.deadline) {
-		return &BudgetError{
-			Resource: "deadline",
-			Sentinel: ErrBudgetDeadlineExceeded,
-		}
-	}
-	return nil
 }
 
 func (b *RootCodeBudget) checkTokensLocked() error {
@@ -168,8 +140,8 @@ func (b *RootCodeBudget) checkTokensLocked() error {
 }
 
 // ResetTurn zeroes the per-turn query, agent-run, and token counters so a new
-// root user turn starts from a fresh budget. Configured limits and the deadline
-// survive: they are tree-scoped, not turn-scoped. Safe on a nil receiver.
+// root user turn starts from a fresh budget. Configured limits survive: they are
+// tree-scoped, not turn-scoped. Safe on a nil receiver.
 func (b *RootCodeBudget) ResetTurn() {
 	if b == nil {
 		return
@@ -190,9 +162,6 @@ func (b *RootCodeBudget) AdmitLLMQuery() error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.checkDeadlineLocked(); err != nil {
-		return err
-	}
 	if err := b.checkTokensLocked(); err != nil {
 		return err
 	}
@@ -217,9 +186,6 @@ func (b *RootCodeBudget) CheckTokens() error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.checkDeadlineLocked(); err != nil {
-		return err
-	}
 	return b.checkTokensLocked()
 }
 
@@ -232,10 +198,6 @@ func (b *RootCodeBudget) ReserveAgentRun() (func(), error) {
 	}
 
 	b.mu.Lock()
-	if err := b.checkDeadlineLocked(); err != nil {
-		b.mu.Unlock()
-		return nil, err
-	}
 	if b.maxAgentRuns > 0 && b.agentRunsUsed+1 > b.maxAgentRuns {
 		used := int64(b.agentRunsUsed)
 		limit := int64(b.maxAgentRuns)
@@ -307,11 +269,6 @@ func (b *RootCodeBudget) Snapshot() BudgetSnapshot {
 	}
 	if b.maxTokens > 0 {
 		snap.TokensRemaining = max(b.maxTokens-tokensSpent, 0)
-	}
-	if !b.deadline.IsZero() {
-		snap.DeadlineUnixMS = b.deadline.UnixMilli()
-		rem := max(b.deadline.Sub(b.clk.Now()).Milliseconds(), 0)
-		snap.RemainingMS = &rem
 	}
 	return snap
 }

@@ -100,7 +100,7 @@ func resolveRootCodeBudget(cfg SessionConfig, workerPool *codemode.WorkerPool) *
 		mode = ToolModeHybrid
 	}
 	if cfg.CodeMode && mode != ToolModeDirect && workerPool != nil && workerPool.HasSpawnFn() {
-		return codemode.NewRootCodeBudget(codemode.BudgetConfig{Clock: cfg.clock})
+		return codemode.NewRootCodeBudget(codemode.BudgetConfig{})
 	}
 	return nil
 }
@@ -148,7 +148,7 @@ APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
 - artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
-- llm.query(prompt,{system?,model?,schema?,max_tokens?,cache?,repair?,intent?}) | llm.map(items,buildPrompt,{concurrency?,on_error?,...})
+- llm.query(prompt,{system?,model?,schema?,max_tokens?,repair?,intent?}) | llm.map(items,buildPrompt,{concurrency?,on_error?,...})
 - helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel, workspace.budget().
 Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
 )
@@ -1317,18 +1317,6 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingR
 	return nil
 }
 
-func (s *Session) llmPromptCache() *codemode.PromptCache {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.codeLLMPromptCache == nil {
-		s.codeLLMPromptCache = codemode.NewPromptCache(0)
-	}
-	return s.codeLLMPromptCache
-}
-
 func (h *sessionCodeBridgeHost) LLMQuery(ctx context.Context, req codemode.BridgeLLMRequest) codemode.BridgeLLMResult {
 	s := h.session
 	intent := req.Intent
@@ -1350,46 +1338,30 @@ func (h *sessionCodeBridgeHost) LLMQuery(ctx context.Context, req codemode.Bridg
 	if req.Repair != nil && !*req.Repair {
 		maxRepairs = 0
 	}
-	useCache := req.Cache == nil || *req.Cache
 
-	runQuery := func(callCtx context.Context) codemode.BridgeLLMResult {
-		res := s.completeSingleShot(callCtx, singlecall.Request{
-			Prompt:                  req.Prompt,
-			System:                  req.System,
-			Model:                   req.Model,
-			ReasoningEffort:         req.ReasoningEffort,
-			DefaultLowEffort:        strings.TrimSpace(req.ReasoningEffort) == "",
-			Schema:                  req.Schema,
-			MaxTokens:               req.MaxTokens,
-			MaxSchemaRepairs:        maxRepairs,
-			AutoFastForSimpleSchema: true,
-			QueryID:                 req.QueryID,
-			CellID:                  h.cellID,
-			ParentCallID:            h.outerCallID,
-		})
-		return codemode.BridgeLLMResult{
-			Text:           res.Text,
-			Data:           res.Data,
-			HasSchema:      req.Schema != nil,
-			RequestedRoute: res.RequestedRoute,
-			ActualRoute:    res.ActualRoute,
-			AttemptGroupID: res.AttemptGroupID,
-			Usage:          res.Usage,
-			DurationMS:     res.DurationMS,
-			Err:            res.Err,
-		}
-	}
-
-	var out codemode.BridgeLLMResult
-	if useCache {
-		activeRoute := strings.TrimSpace(s.cfg.CodeLLMModel)
-		if prof := s.currentProfile(); prof != nil {
-			cheapProv, cheapModel := prof.CheapModelRef()
-			activeRoute = prof.ID() + "/" + prof.Model() + "|" + cheapProv + "/" + cheapModel + "|" + activeRoute
-		}
-		out, _ = s.llmPromptCache().Do(ctx, codemode.PromptCacheKey(activeRoute, req), runQuery)
-	} else {
-		out = runQuery(ctx)
+	res := s.completeSingleShot(ctx, singlecall.Request{
+		Prompt:           req.Prompt,
+		System:           req.System,
+		Model:            req.Model,
+		ReasoningEffort:  req.ReasoningEffort,
+		DefaultLowEffort: strings.TrimSpace(req.ReasoningEffort) == "",
+		Schema:           req.Schema,
+		MaxTokens:        req.MaxTokens,
+		MaxSchemaRepairs: maxRepairs,
+		QueryID:          req.QueryID,
+		CellID:           h.cellID,
+		ParentCallID:     h.outerCallID,
+	})
+	out := codemode.BridgeLLMResult{
+		Text:           res.Text,
+		Data:           res.Data,
+		HasSchema:      req.Schema != nil,
+		RequestedRoute: res.RequestedRoute,
+		ActualRoute:    res.ActualRoute,
+		AttemptGroupID: res.AttemptGroupID,
+		Usage:          res.Usage,
+		DurationMS:     res.DurationMS,
+		Err:            res.Err,
 	}
 
 	endStatus := "completed"

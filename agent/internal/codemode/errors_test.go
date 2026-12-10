@@ -570,7 +570,6 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			MaxLLMQueries: 10,
 			MaxAgentRuns:  5,
 			MaxTokens:     50_000,
-			Clock:         clk,
 		})
 		resCh := make(chan CellResult, 1)
 		go func() {

@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -15,12 +13,7 @@ func TestRootCodeBudget_SpentOnlyAccounting(t *testing.T) {
 
 	t.Run("defaults and snapshot", func(t *testing.T) {
 		t.Parallel()
-		clk := agenttest.NewFakeClockAt(time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC))
-		deadline := clk.Now().Add(30 * time.Second)
-		b := NewRootCodeBudget(BudgetConfig{
-			Clock:    clk,
-			Deadline: deadline,
-		})
+		b := NewRootCodeBudget(BudgetConfig{})
 
 		snap := b.Snapshot()
 		if snap.MaxLLMQueries != DefaultMaxTreeLLMQueries {
@@ -36,9 +29,6 @@ func TestRootCodeBudget_SpentOnlyAccounting(t *testing.T) {
 			snap.AgentRunsRemaining != DefaultMaxTreeAgentRuns ||
 			snap.TokensRemaining != DefaultMaxTreeTokens {
 			t.Fatalf("unexpected initial remaining snapshot: %+v", snap)
-		}
-		if snap.RemainingMS == nil || *snap.RemainingMS != 30_000 {
-			t.Fatalf("RemainingMS = %v, want 30000", snap.RemainingMS)
 		}
 	})
 
@@ -72,15 +62,12 @@ func TestRootCodeBudget_SpentOnlyAccounting(t *testing.T) {
 		}
 	})
 
-	t.Run("query cap, agent run cap with refund, and deadline", func(t *testing.T) {
+	t.Run("query cap and agent run cap with refund", func(t *testing.T) {
 		t.Parallel()
-		clk := agenttest.NewFakeClockAt(time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC))
 		b := NewRootCodeBudget(BudgetConfig{
 			MaxLLMQueries: 1,
 			MaxAgentRuns:  1,
 			MaxTokens:     10_000,
-			Deadline:      clk.Now().Add(10 * time.Second),
-			Clock:         clk,
 		})
 
 		if err := b.AdmitLLMQuery(); err != nil {
@@ -102,17 +89,6 @@ func TestRootCodeBudget_SpentOnlyAccounting(t *testing.T) {
 		refund()
 		if _, err := b.ReserveAgentRun(); err != nil {
 			t.Fatalf("ReserveAgentRun after refund: %v", err)
-		}
-
-		clk.Advance(10 * time.Second)
-		if err := b.CheckTokens(); !errors.Is(err, ErrBudgetDeadlineExceeded) {
-			t.Fatalf("CheckTokens after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
-		}
-		if err := b.AdmitLLMQuery(); !errors.Is(err, ErrBudgetDeadlineExceeded) {
-			t.Fatalf("AdmitLLMQuery after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
-		}
-		if _, err := b.ReserveAgentRun(); !errors.Is(err, ErrBudgetDeadlineExceeded) {
-			t.Fatalf("ReserveAgentRun after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
 		}
 	})
 
@@ -182,14 +158,10 @@ func TestRootCodeBudget_SpentOnlyAccounting(t *testing.T) {
 
 func TestRootCodeBudget_ResetTurn(t *testing.T) {
 	t.Parallel()
-	clk := agenttest.NewFakeClockAt(time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC))
-	deadline := clk.Now().Add(10 * time.Second)
 	b := NewRootCodeBudget(BudgetConfig{
 		MaxLLMQueries: 1,
 		MaxAgentRuns:  1,
 		MaxTokens:     100,
-		Deadline:      deadline,
-		Clock:         clk,
 	})
 
 	if err := b.AdmitLLMQuery(); err != nil {
@@ -217,9 +189,6 @@ func TestRootCodeBudget_ResetTurn(t *testing.T) {
 	if snap.MaxLLMQueries != 1 || snap.MaxAgentRuns != 1 || snap.MaxTokens != 100 {
 		t.Fatalf("snapshot after ResetTurn = %+v, want configured limits preserved", snap)
 	}
-	if snap.DeadlineUnixMS != deadline.UnixMilli() {
-		t.Fatalf("DeadlineUnixMS = %d, want %d preserved", snap.DeadlineUnixMS, deadline.UnixMilli())
-	}
 
 	// Every counter is usable again from zero.
 	if err := b.AdmitLLMQuery(); err != nil {
@@ -230,12 +199,6 @@ func TestRootCodeBudget_ResetTurn(t *testing.T) {
 	}
 	if err := b.CheckTokens(); err != nil {
 		t.Fatalf("CheckTokens after reset: %v", err)
-	}
-
-	// The deadline is not reset with the counters.
-	clk.Advance(10 * time.Second)
-	if err := b.CheckTokens(); !errors.Is(err, ErrBudgetDeadlineExceeded) {
-		t.Fatalf("CheckTokens after deadline err = %v, want ErrBudgetDeadlineExceeded", err)
 	}
 }
 
