@@ -203,15 +203,15 @@ test("the first submission commits while startup discovery is stalled", async ({
 
 test("reset retires an outbox discovery before the next runtime starts", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
-  let finishOldDiscovery!: (targetRefs: string[]) => void;
-  const oldDiscovery = new Promise<string[]>((resolve) => {
+  let finishOldDiscovery!: (scan: { targetRefs: string[]; hasWaitingWork: boolean }) => void;
+  const oldDiscovery = new Promise<{ targetRefs: string[]; hasWaitingWork: boolean }>((resolve) => {
     finishOldDiscovery = resolve;
   });
   let announceDiscovery: (() => void) | undefined;
   const discoveryStarted = new Promise<void>((resolve) => {
     announceDiscovery = resolve;
   });
-  vi.spyOn(oldStorage, "listTargetRefs").mockImplementationOnce(() => {
+  vi.spyOn(oldStorage, "scanTargetRefs").mockImplementationOnce(() => {
     announceDiscovery?.();
     return oldDiscovery;
   });
@@ -220,7 +220,7 @@ test("reset retires an outbox discovery before the next runtime starts", async (
   const oldRead = readMutationPersistence();
   await discoveryStarted;
   await oldRead;
-  expect(oldStorage.listTargetRefs).toHaveBeenCalledTimes(1);
+  expect(oldStorage.scanTargetRefs).toHaveBeenCalledTimes(1);
   resetThreadsStoreForTests();
 
   const newStorage = new MutationOutboxIndexedDB();
@@ -242,7 +242,7 @@ test("reset retires an outbox discovery before the next runtime starts", async (
   await threadsStore.getState().send("new_ref", "new runtime");
   await dispatched;
 
-  finishOldDiscovery(["stale_ref"]);
+  finishOldDiscovery({ targetRefs: ["stale_ref"], hasWaitingWork: true });
   await newStorage.listOutbox();
 
   expect(fake.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).not.toContainEqual(
@@ -345,8 +345,8 @@ test("reset retires an in-flight pin refresh before it can repin the next runtim
 
 test("reset retires a ready scan before it can pin refs in the next runtime", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
-  let finishOldReadyScan!: (targetRefs: string[]) => void;
-  const oldReadyScan = new Promise<string[]>((resolve) => {
+  let finishOldReadyScan!: (scan: { targetRefs: string[]; hasWaitingWork: boolean }) => void;
+  const oldReadyScan = new Promise<{ targetRefs: string[]; hasWaitingWork: boolean }>((resolve) => {
     finishOldReadyScan = resolve;
   });
   let oldReadyScanStarted!: () => void;
@@ -354,9 +354,9 @@ test("reset retires a ready scan before it can pin refs in the next runtime", as
     oldReadyScanStarted = resolve;
   });
   let scans = 0;
-  vi.spyOn(oldStorage, "listTargetRefs").mockImplementation(() => {
+  vi.spyOn(oldStorage, "scanTargetRefs").mockImplementation(() => {
     scans += 1;
-    if (scans === 1) return Promise.resolve([]);
+    if (scans === 1) return Promise.resolve({ targetRefs: [], hasWaitingWork: false });
     oldReadyScanStarted();
     return oldReadyScan;
   });
@@ -368,9 +368,9 @@ test("reset retires a ready scan before it can pin refs in the next runtime", as
 
   resetThreadsStoreForTests();
   const newStorage = new MutationOutboxIndexedDB();
-  vi.spyOn(newStorage, "listTargetRefs").mockResolvedValue([]);
+  vi.spyOn(newStorage, "scanTargetRefs").mockResolvedValue({ targetRefs: [], hasWaitingWork: false });
   setMutationStorageForTests(newStorage);
-  finishOldReadyScan(["stale_ref"]);
+  finishOldReadyScan({ targetRefs: ["stale_ref"], hasWaitingWork: true });
   await settleCallerContinuations();
 
   const newClient = new FakeClient("ready");

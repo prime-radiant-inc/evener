@@ -825,9 +825,11 @@ test("periodic discovery stops re-reading a hydrated waiting ref until a durable
 
     // The acceptance advanced the ref's mutation generation. The next pass is
     // the one read that carries any reply or settlement, then the snapshot is
-    // current and further passes have nothing to recover.
+    // current and further passes have nothing to recover. The idle pass above
+    // found no durable work, so the interval is partway through its backoff:
+    // this unannounced write lands on the second tick, not the next one.
     const readsBefore = reads();
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(4000);
     await flushIndexedDBUntil(() => reads() > readsBefore);
     expect(reads()).toBe(readsBefore + 1);
     await drain();

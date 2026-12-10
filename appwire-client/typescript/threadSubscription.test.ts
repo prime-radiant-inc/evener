@@ -52,6 +52,41 @@ test("a status frame keeps shared metadata current across a closed and re-opened
   transcript.release();
 });
 
+// Holders of the shared metadata compare it by identity to tell a real update
+// from a frame that repeats what they already have. A frame carrying the same
+// status and flags must leave the object (and its status arrays) alone.
+test("an unchanged status frame keeps the shared metadata identity", async () => {
+  const client = activityClient();
+  client.on("thread/read", () => ({
+    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
+  }));
+  const lease = acquireThreadSubscription(client, activityRef);
+  await lease.ensure();
+  const first = lease.metadata();
+  expect(first).not.toBeNull();
+
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
+  });
+  expect(lease.metadata()).toBe(first);
+
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "active", activeFlags: ["streaming"] } },
+  });
+  const changed = lease.metadata();
+  expect(changed).not.toBe(first);
+  expect(changed?.status).toEqual({ type: "active", activeFlags: ["streaming"] });
+
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "active", activeFlags: ["streaming"] } },
+  });
+  expect(lease.metadata()).toBe(changed);
+  lease.release();
+});
+
 test("a read issued before a newer status frame cannot revert the shared status", async () => {
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),
