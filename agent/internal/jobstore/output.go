@@ -40,13 +40,15 @@ var ErrInvalidOffset = errors.New("jobstore: invalid offset")
 // concurrent change; durable reopeners surface it to their caller.
 var errOutputPendingHandoff = errors.New("jobstore: output pending metadata handoff")
 
-// outputMetaSyncInterval paces an append's barriers. Append publishes metadata
-// content on every write, because readers of a running job take the log's
-// lifetime counters from it, but it fsyncs the log and that metadata only this
-// often. A power crash can then lose the log's unsynced tail while the sidecar
-// rename survives, so metadata records the log as of the last barrier and
-// readers fall back to it rather than refusing the job (Jesse's 2026-11-16
-// ruling: lose the tail, never corrupt).
+// outputMetaSyncInterval paces an append's barriers. Append writes log bytes
+// without publishing: the sidecar is rewritten and fsynced at most once per
+// interval (Flush, compaction, and Close always publish). A running job's
+// metadata therefore lags its log by at most one interval's appends: readers
+// inside the process take its bytes from the live store, and readers outside
+// it see the published prefix. A power crash can lose the log's unsynced tail
+// while the sidecar rename survives, so metadata records the log as of the
+// last barrier and readers fall back to it rather than refusing the job
+// (Jesse's 2026-11-16 ruling: lose the tail, never corrupt).
 const outputMetaSyncInterval = time.Second
 
 // SearchOptions bounds a retained-output line search. All offsets are lifetime
@@ -94,11 +96,6 @@ type OutputStore struct {
 	// metaSyncInterval paces append barriers; lastMetaSync anchors that pace.
 	metaSyncInterval time.Duration
 	lastMetaSync     time.Time
-	// durableFileSize and durableSHA256 are the retained log as of the last
-	// barrier. A reader that finds the log shorter than its metadata uses them
-	// to tell a lost unsynced tail from a file something replaced.
-	durableFileSize int64
-	durableSHA256   string
 	// synced says the log's durable anchor describes every byte appended.
 	synced bool
 	closed bool
@@ -326,43 +323,30 @@ func (o *OutputStore) Append(b []byte) (int, error) {
 	if err := o.refreshVisibleLocked(); err != nil {
 		return n, err
 	}
-	// Publish metadata content so a reader of the running job sees the log's
-	// current counters, then pay the barriers at most once per interval.
-	if err := o.writeMetaLocked(false); err != nil {
-		return n, err
-	}
+	// Publish at most once per interval. Rewriting and fsyncing the sidecar on
+	// every append held o.mu across the fsync and stalled readers of the
+	// running job; the sidecar now describes the last barrier and recovery
+	// clamps to that window, losing at most the log's unsynced tail.
 	if err := o.syncMetaTickLocked(); err != nil {
 		return n, err
 	}
 	return n, nil
 }
 
-// writeMetaLocked replaces the metadata file. synced also fsyncs the log before
-// the sidecar that describes it, so metadata is never durable ahead of the log
-// bytes whose anchor it carries.
-func (o *OutputStore) writeMetaLocked(synced bool) error {
+// writeMetaLocked replaces the metadata file after fsyncing the log, so the
+// sidecar is never durable ahead of the log bytes whose anchor it carries.
+func (o *OutputStore) writeMetaLocked() error {
 	if o.metaPath == "" {
 		return nil
 	}
-	syncWrites := synced && !o.disableSync
-	var meta outputMeta
-	var err error
-	if syncWrites {
-		meta, err = o.outputMetaLocked()
-	} else {
-		meta, err = o.outputMetaContentLocked()
-	}
+	meta, err := o.outputMetaLocked()
 	if err != nil {
 		return err
 	}
-	if syncWrites {
+	if !o.disableSync {
 		// This write follows the log's fsync, so it names the log as it stands:
 		// the sidecar and its anchor describe the same bytes.
 		meta.DurableFileSize, meta.DurableSHA256 = new(o.total-o.retainedStart), meta.RetainedSHA256
-	} else if o.hasDurableAnchor() {
-		meta.DurableFileSize, meta.DurableSHA256 = new(o.durableFileSize), o.durableSHA256
-	} else {
-		meta.DurableFileSize, meta.DurableSHA256 = nil, ""
 	}
 	// The bytes are synced before every rename, not only at a barrier: a rename
 	// that survives a power loss while the file's contents do not would replace
@@ -370,12 +354,10 @@ func (o *OutputStore) writeMetaLocked(synced bool) error {
 	// barrier is the barrier's job alone — a rewrite over an existing name only
 	// has to make ITS contents durable, and the next barrier commits the rename
 	// along with the log (#6402).
-	if err := writeOutputMetaFileFsSyncDir(o.fs, o.metaPath, meta, !o.disableSync, syncWrites); err != nil {
+	if err := writeOutputMetaFileFsSyncDir(o.fs, o.metaPath, meta, !o.disableSync, !o.disableSync); err != nil {
 		return err
 	}
-	if syncWrites {
-		o.durableFileSize = o.total - o.retainedStart
-		o.durableSHA256 = meta.RetainedSHA256
+	if !o.disableSync {
 		o.synced = true
 		o.lastMetaSync = time.Now()
 	}
@@ -1015,34 +997,36 @@ func (o *OutputStore) pruneLocked() error {
 	o.retainedStartPartial = retainedStartPartial
 	o.retainedHash = sha256.New()
 	o.retainedHash.Write(tail)
-	// The compaction replaced the retained file, so the previous anchor names
-	// bytes that are no longer in it. The replacement was synced above, which
-	// makes the compacted tail itself durable: seed the anchor from it so an
-	// append before the next barrier cannot publish metadata with no anchor.
-	o.durableFileSize, o.durableSHA256 = keep, outputBytesSHA256(tail)
+	// The compaction replaced the retained file, so the anchor the previous
+	// sidecar carried names bytes that are no longer in it. The replacement
+	// was synced above, which makes the compacted tail itself durable.
 	o.synced = false
 	if err := oldFile.Close(); err != nil {
 		return fmt.Errorf("jobstore: close replaced output: %w", err)
 	}
-	if o.disableSync {
-		return nil
+	if !o.disableSync {
+		if err := syncParentDir(o.fs, o.path); err != nil {
+			return err
+		}
+		// The replacement log's bytes and the rename that installed it are
+		// durable now, so the handoff below has no log barrier left to pay.
+		// Withdraw the claim if the handoff fails, so a later flush repays it.
+		o.synced = true
 	}
-	if err := syncParentDir(o.fs, o.path); err != nil {
-		return err
-	}
-	// The replacement log's bytes and the rename that installed it are durable
-	// now, so the handoff below has no log barrier left to pay. Withdraw the
-	// claim if the handoff fails, so a later flush repays it.
-	o.synced = true
 	// The compaction is a handoff, and it has to be durable as one step. Until
 	// the replacement FINAL sidecar and the removal of the journal are both
 	// committed, a crash leaves the pre-compaction sidecar bound to the
 	// compacted log — a state in which the anchor names bytes the log no longer
 	// holds and recovery refuses output that survived intact. Paying both here
 	// keeps it to one round per compaction rather than one per append.
-	if err := o.writeMetaLocked(true); err != nil {
-		o.synced = false
+	if err := o.writeMetaLocked(); err != nil {
+		if !o.disableSync {
+			o.synced = false
+		}
 		return err
+	}
+	if o.disableSync {
+		return nil
 	}
 	// writeMetaLocked removed the journal. This barrier commits that removal,
 	// which is what keeps a crash from restoring a stale journal against the
@@ -1056,7 +1040,7 @@ func (o *OutputStore) pruneLocked() error {
 // persistMetaLocked writes metadata and pays the barriers that make the log and
 // its sidecar survive a power crash together.
 func (o *OutputStore) persistMetaLocked() error {
-	return o.writeMetaLocked(true)
+	return o.writeMetaLocked()
 }
 
 func (o *OutputStore) outputMetaLocked() (outputMeta, error) {
@@ -1089,13 +1073,6 @@ func (o *OutputStore) outputMetaContentLocked() (outputMeta, error) {
 	}
 	meta.RetainedSHA256 = hex.EncodeToString(o.retainedHash.Sum(nil))
 	return meta, nil
-}
-
-// hasDurableAnchor reports whether the log's durable anchor describes bytes the
-// log still holds. A compaction replaces the log, so an anchor from before it
-// no longer names the retained file.
-func (o *OutputStore) hasDurableAnchor() bool {
-	return o.durableSHA256 != "" && o.durableFileSize <= o.total-o.retainedStart
 }
 
 // writeOutputMetaFile atomically writes meta on the OS filesystem.
