@@ -46,6 +46,8 @@ const (
 // resolution and the empty-ref/legacy-bucket oracle branch was dead.
 const trenderLegacySession = "034UFS34rc5EKcH0qp1gaT"
 
+const trenderKeyedEntry = `{"kind":"entry","seq":0,"turn":{"kind":"STEERING","message":{"role":"user","content":[{"kind":"text","text":"notice","SCHEMA_DISCLOSURE_KEYS":["tool:key"]}]}}}`
+
 // This file fuzzes four transcript-rendering/lookup seams that unit tests
 // exercise but no fuzz target reaches:
 //
@@ -157,15 +159,9 @@ func trender_isOmittedKind(line string) bool {
 
 // trender_canonicalEntry re-encodes one JSONL line into the form the projection
 // oracle compares: "seq" dropped (the renderer renumbers it), and - on the
-// source side (redactPrivate) - the private turn keys and every spelling of
-// original_ordinal dropped. The rendered side keeps original_ordinal, so a
-// render that leaks it cannot match. The key loop mirrors production's
-// case-insensitive redaction rather than calling it, which keeps the oracle an
-// independent definition.
-//
-// The shallow map round-trip matches the renderer's own, so object key order and
-// inter-token whitespace agree on both sides without the oracle reaching into
-// nested values.
+// source side (redactPrivate) - private turn and message-part fields dropped.
+// Untouched nested values stay raw. The rendered side keeps all fields, so a
+// private key there cannot match its redacted source.
 //
 // A line that is not a JSON object is returned unchanged; it can then never
 // equal a rendered entry line, which is the comparison outcome we want.
@@ -186,6 +182,9 @@ func trender_canonicalEntry(line string, redactPrivate bool) string {
 					delete(turn, key)
 				}
 			}
+			if msg, ok := turn["message"]; ok {
+				turn["message"] = trender_publicMessage(msg)
+			}
 		}
 		encodedTurn, err := json.Marshal(turn)
 		if err != nil {
@@ -198,6 +197,37 @@ func trender_canonicalEntry(line string, redactPrivate bool) string {
 		return line
 	}
 	return string(encoded)
+}
+
+func trender_publicMessage(raw json.RawMessage) json.RawMessage {
+	var msg map[string]json.RawMessage
+	var parts []json.RawMessage
+	if json.Unmarshal(raw, &msg) != nil || json.Unmarshal(msg["content"], &parts) != nil {
+		return raw
+	}
+	hasKeys := false
+	for i, rawPart := range parts {
+		var part map[string]json.RawMessage
+		if json.Unmarshal(rawPart, &part) != nil {
+			continue
+		}
+		count := len(part)
+		for k, v := range part {
+			if strings.EqualFold(k, "schema_disclosure_keys") {
+				hasKeys = hasKeys || string(v) != "null"
+				delete(part, k)
+			}
+		}
+		if len(part) != count {
+			parts[i], _ = json.Marshal(part)
+		}
+	}
+	if !hasKeys {
+		return raw
+	}
+	msg["content"], _ = json.Marshal(parts)
+	projected, _ := json.Marshal(msg)
+	return projected
 }
 
 // trender_assertDerivedSeq asserts the numbering the projection oracle drops:
@@ -283,6 +313,12 @@ func TestTrenderEntryLinesAreProjection(t *testing.T) {
 			name:     "private turn key retained by the render",
 			file:     []string{trenderHeader, at(private, 9)},
 			rendered: []string{at(private, 0)},
+			want:     false,
+		},
+		{
+			name:     "private part key retained by the render",
+			file:     []string{trenderHeader, trenderKeyedEntry},
+			rendered: []string{trenderKeyedEntry},
 			want:     false,
 		},
 		{
@@ -415,6 +451,8 @@ not json
 		{"\n\n\n", 0, 5},
 		{`{"kind":"header","format_version":2,"session_id":"s4"}
 {"kind":"entry"}`, 5, 2},
+		{`{"kind":"header","format_version":2,"session_id":"s5"}` + "\n" + trenderKeyedEntry + "\n", 0, 0},
+		{`{"kind":"header","format_version":2,"session_id":"s6"}` + "\n" + strings.Replace(trenderKeyedEntry, `["tool:key"]`, `null`, 1) + "\n", 0, 0},
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s.content), s.start, s.end)
