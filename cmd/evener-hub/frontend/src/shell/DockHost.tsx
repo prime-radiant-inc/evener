@@ -682,6 +682,8 @@ export function DockHost() {
 
     if (routedPrimary?.type === "settings") {
       workspaceStore.getState().replacePrimary("settings", routedPrimary.params);
+    } else if (routedPrimary?.type === "schedules") {
+      workspaceStore.getState().replacePrimary("schedules", routedPrimary.params);
     } else if (routedPrimary?.type === "spawn") {
       workspaceStore.getState().replacePrimary("spawn", routedPrimary.params);
     } else if (routedPrimary?.type === "session") {

@@ -2818,6 +2818,26 @@ test("a routed Settings primary replaces a stale saved layout", async () => {
   expect(screen.queryByText(/doc pane: saved_/)).toBeNull();
 });
 
+test("a routed Schedules primary replaces a stale saved layout", async () => {
+  workspaceStore.getState().openPane("doc", { ref: "saved_a" });
+  workspaceStore.getState().openPane("doc", { ref: "saved_b" });
+  const { unmount } = render(<DockHost />);
+  await screen.findByText(/doc pane: saved_b/);
+
+  unmount();
+  expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
+  resetWorkspaceStoreForTests();
+
+  workspaceStore.getState().openPane("schedules", {});
+  render(<DockHost />);
+
+  expect(await screen.findByTestId("schedules-actions")).toBeTruthy();
+  const panes = workspaceStore.getState().panes;
+  expect(panes).toHaveLength(1);
+  expect(panes[0]).toMatchObject({ type: "schedules", params: {}, slot: "main" });
+  expect(screen.queryByText(/doc pane: saved_/)).toBeNull();
+});
+
 test("a corrupt saved layout never suppresses a routed Settings primary", async () => {
   localStorage.setItem(LAYOUT_KEY, JSON.stringify({ nonsense: true }));
   workspaceStore.getState().openPane("settings", { section: "theme" });
