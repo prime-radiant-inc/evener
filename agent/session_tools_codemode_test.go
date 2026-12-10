@@ -2419,6 +2419,352 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 			t.Fatalf("ReserveLLMQuery after exhaustion = %v, want ErrBudgetTokensExceeded", err)
 		}
 	})
+
+	t.Run("CompleteSingleShot reserves schema+MaxTokens and reconciles attempt 1 before admitting 1-shot repair under one query slot", func(t *testing.T) {
+		t.Parallel()
+		bigSchema := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"summary": map[string]any{
+					"type":        "string",
+					"description": strings.Repeat("detailed schema requirement ", 40),
+				},
+			},
+			"required": []any{"summary"},
+		}
+
+		// Case 1: Schema + MaxTokens exceeds remaining budget -> refused before provider call.
+		var calls1 atomic.Int32
+		client1 := llm.NewClient()
+		client1.Register(&codeModeCallbackAdapter{
+			provider: "openai",
+			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				calls1.Add(1)
+				return llm.Response{Message: llm.Assistant(`{"summary":"ok"}`), Usage: llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}}, nil
+			},
+		})
+		budget1 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 2, MaxTokens: 150})
+		dir1 := t.TempDir()
+		sess1, err := NewSession(client1, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir1), SessionConfig{
+			StateDir:       dir1,
+			CodeMode:       true,
+			rootCodeBudget: budget1,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession1: %v", err)
+		}
+		t.Cleanup(sess1.Close)
+		res1 := sess1.completeSingleShot(tripwireCtx(t), singlecall.Request{
+			Prompt:    "hi",
+			Schema:    bigSchema,
+			MaxTokens: 200,
+		})
+		if !errors.Is(res1.Err, codemode.ErrBudgetTokensExceeded) {
+			t.Fatalf("oversized schema+MaxTokens err = %v, want ErrBudgetTokensExceeded", res1.Err)
+		}
+		if calls1.Load() != 0 {
+			t.Fatalf("provider called %d times despite schema+MaxTokens exceeding budget", calls1.Load())
+		}
+
+		// Case 2: Attempt 1 spends 100/120 tokens returning invalid JSON; repair attempt
+		// needs >=40 tokens and must be blocked before calling provider, preserving attempt 1 usage.
+		var calls2 atomic.Int32
+		client2 := llm.NewClient()
+		client2.Register(&codeModeCallbackAdapter{
+			provider: "openai",
+			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				calls2.Add(1)
+				return llm.Response{
+					Message: llm.Assistant(`{"score":99}`),
+					Usage:   llm.Usage{InputTokens: 80, OutputTokens: 20, TotalTokens: 100},
+				}, nil
+			},
+		})
+		scoreSchema := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           map[string]any{"score": map[string]any{"type": "integer", "minimum": 0, "maximum": 10}},
+			"required":             []any{"score"},
+		}
+		budget2 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1, MaxTokens: 120})
+		dir2 := t.TempDir()
+		sess2, err := NewSession(client2, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir2), SessionConfig{
+			StateDir:       dir2,
+			CodeMode:       true,
+			rootCodeBudget: budget2,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession2: %v", err)
+		}
+		t.Cleanup(sess2.Close)
+		res2 := sess2.completeSingleShot(tripwireCtx(t), singlecall.Request{
+			Prompt:           "rate",
+			Schema:           scoreSchema,
+			MaxTokens:        40,
+			MaxSchemaRepairs: 1,
+		})
+		if !errors.Is(res2.Err, codemode.ErrBudgetTokensExceeded) {
+			t.Fatalf("post-attempt-1 repair budget err = %v, want ErrBudgetTokensExceeded", res2.Err)
+		}
+		if calls2.Load() != 1 {
+			t.Fatalf("provider calls = %d, want 1 (repair blocked after attempt 1 reconciled 100/120 tokens)", calls2.Load())
+		}
+		if snap := budget2.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 100 {
+			t.Fatalf("budget2 snapshot = %+v, want queries=1 tokens=100", snap)
+		}
+		if res2.Usage.TotalTokens != 100 {
+			t.Fatalf("res2.Usage.TotalTokens = %d, want 100", res2.Usage.TotalTokens)
+		}
+
+		// Case 3: Attempt 1 + repair both fit in token budget under MaxLLMQueries=1 (1 logical query slot).
+		var calls3 atomic.Int32
+		client3 := llm.NewClient()
+		client3.Register(&codeModeCallbackAdapter{
+			provider: "openai",
+			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				if calls3.Add(1) == 1 {
+					return llm.Response{Message: llm.Assistant(`{"score":99}`), Usage: llm.Usage{InputTokens: 30, OutputTokens: 10, TotalTokens: 40}}, nil
+				}
+				return llm.Response{Message: llm.Assistant(`{"score":7}`), Usage: llm.Usage{InputTokens: 40, OutputTokens: 10, TotalTokens: 50}}, nil
+			},
+		})
+		budget3 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1, MaxTokens: 500})
+		dir3 := t.TempDir()
+		sess3, err := NewSession(client3, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir3), SessionConfig{
+			StateDir:       dir3,
+			CodeMode:       true,
+			rootCodeBudget: budget3,
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession3: %v", err)
+		}
+		t.Cleanup(sess3.Close)
+		res3 := sess3.completeSingleShot(tripwireCtx(t), singlecall.Request{
+			Prompt:           "rate",
+			Schema:           scoreSchema,
+			MaxTokens:        40,
+			MaxSchemaRepairs: 1,
+		})
+		if res3.Err != nil {
+			t.Fatalf("repaired query under MaxLLMQueries=1 failed: %v", res3.Err)
+		}
+		if snap := budget3.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 90 {
+			t.Fatalf("budget3 snapshot = %+v, want queries=1 tokens=90", snap)
+		}
+	})
+
+	t.Run("descendant compact_context tool charges inherited RootCodeBudget and preserves deterministic checkpoint on exhaustion", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		client := llm.NewClient()
+		client.Register(&codeModeCallbackAdapter{
+			provider: "openai",
+			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				calls.Add(1)
+				return llm.Response{
+					Message: llm.Assistant("## Summary\n- summarized"),
+					Usage:   llm.Usage{InputTokens: 200, OutputTokens: 50, TotalTokens: 250},
+				}, nil
+			},
+		})
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
+		rec, err := budget.ReserveModelTokens(100)
+		if err != nil {
+			t.Fatalf("ReserveModelTokens: %v", err)
+		}
+		rec(100)
+
+		dir := t.TempDir()
+		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:                dir,
+			CodeMode:                true,
+			TurnEndsProcess:         true,
+			rootCodeBudget:          budget,
+			rootCodeBudgetInherited: true,
+			testOnly:                testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+
+		sess.mu.Lock()
+		for i := range 6 {
+			sess.history = append(sess.history,
+				schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("user step %d with details %s", i, strings.Repeat("x", 120)))),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("assistant step %d done", i))),
+			)
+		}
+		sess.mu.Unlock()
+
+		before := calls.Load()
+		ok, refusal := sess.foldWithForceCompact(tripwireCtx(t), "", nil, triggerManual, false)
+		if !ok || refusal != nil {
+			t.Fatalf("descendant foldWithForceCompact = (ok:%v, refusal:%v), want deterministic checkpoint publish", ok, refusal)
+		}
+		if calls.Load() != before {
+			t.Fatalf("descendant foldWithForceCompact called summarizer %d -> %d times despite exhausted inherited RootCodeBudget", before, calls.Load())
+		}
+		sess.mu.Lock()
+		hasCheckpoint := false
+		hasSummary := false
+		for _, turn := range sess.history {
+			if turn.Kind == schema.TurnCheckpoint {
+				hasCheckpoint = true
+			}
+			if turn.Kind == schema.TurnSummary {
+				hasSummary = true
+			}
+		}
+		sess.mu.Unlock()
+		if !hasCheckpoint || hasSummary {
+			t.Fatalf("post-fold history hasCheckpoint=%v hasSummary=%v, want deterministic checkpoint preserved without LLM summary", hasCheckpoint, hasSummary)
+		}
+	})
+
+	t.Run("delegate_send follow-up run reserves agent run slot while steering running delegate does not", func(t *testing.T) {
+		t.Parallel()
+		client := llm.NewClient()
+		var delegateCallSeq atomic.Int32
+		gate := make(chan struct{})
+		started := make(chan struct{})
+		var startOnce sync.Once
+		client.Register(&codeModeCallbackAdapter{
+			provider: "openai",
+			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				n := delegateCallSeq.Add(1)
+				if n == 1 {
+					startOnce.Do(func() { close(started) })
+					<-gate
+				}
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        fmt.Sprintf("dlg_comm_%d", n),
+								Name:      "communicate",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"message":"delegate done"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					Usage:  llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+				}, nil
+			},
+		})
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
+			MaxAgentRuns: 1,
+			MaxTokens:    100_000,
+		})
+		dir := t.TempDir()
+		sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         dir,
+			CodeMode:         true,
+			MaxSubagentDepth: 2,
+			rootCodeBudget:   budget,
+			testOnly:         testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(func() {
+			select {
+			case <-gate:
+			default:
+				close(gate)
+			}
+			sess.Close()
+		})
+
+		ctx := tripwireCtx(t)
+		created := sess.createDelegate(ctx, delegateArgs{Task: "first task", DelegationAllowance: new(0)})
+		if created.Err != nil {
+			t.Fatalf("createDelegate: %v", created.Err)
+		}
+		if snap := budget.Snapshot(); snap.AgentRunsUsed != 1 {
+			t.Fatalf("AgentRunsUsed after create = %d, want 1", snap.AgentRunsUsed)
+		}
+		<-started
+
+		// Steering an already-running delegate must succeed without consuming another agent-run slot.
+		steered := (delegateRuntime{owner: sess}).send(ctx, created.DelegateID, "keep going", 0).result
+		if steered.Err != nil || steered.Action != "steered" {
+			t.Fatalf("steering running delegate = %+v, want Action=steered nil err", steered)
+		}
+		if snap := budget.Snapshot(); snap.AgentRunsUsed != 1 {
+			t.Fatalf("AgentRunsUsed after steering = %d, want 1", snap.AgentRunsUsed)
+		}
+
+		close(gate)
+		child := sess.subagents.get(created.ChildSessionID)
+		child.mu.Lock()
+		done := child.done
+		child.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatalf("delegate run did not finish: %v", ctx.Err())
+		}
+		testwait.Until(t, "delegate reaches idle", func() bool {
+			for _, row := range delegateRowsForSession(sess, true) {
+				if row.snapshot.id == created.DelegateID {
+					return row.snapshot.phase == "idle"
+				}
+			}
+			return false
+		})
+
+		// Follow-up delegate_send starts a second run and must be refused under MaxAgentRuns=1.
+		followUp := (delegateRuntime{owner: sess}).send(ctx, created.DelegateID, "second task", 0).result
+		if !errors.Is(followUp.Err, codemode.ErrBudgetAgentRunsExceeded) {
+			t.Fatalf("follow-up delegate_send err = %v (action=%q), want ErrBudgetAgentRunsExceeded", followUp.Err, followUp.Action)
+		}
+	})
+
+	t.Run("resuming a saved CodeMode session with ToolModeDirect creates no root budget", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		const sid = "02wMz5Txv1C3Hut0M8GCeF"
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+			ID:        sid,
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    schema.ConfigSnapshot{CodeMode: true, ToolMode: ToolModeHybrid},
+			CreatedAt: time.Unix(1, 0).UTC(),
+			UpdatedAt: time.Unix(2, 0).UTC(),
+		}); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		meta, err := schema.LoadSessionMeta(stateDir, sid)
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai"))
+		restored, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), meta, RestoreSessionConfig{
+			StateDir:       stateDir,
+			ToolMode:       ToolModeDirect,
+			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			testOnly:       testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		t.Cleanup(restored.Close)
+		if restored.rootCodeBudget != nil {
+			t.Fatalf("restored ToolModeDirect session created non-nil rootCodeBudget %+v, want nil", restored.rootCodeBudget.Snapshot())
+		}
+	})
 }
 
 func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
@@ -2472,9 +2818,10 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 	client.Register(adapter)
 
 	sess, err := NewSession(client, baseProfile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir: dir,
-		CodeMode: true,
-		testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		StateDir:       dir,
+		CodeMode:       true,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)

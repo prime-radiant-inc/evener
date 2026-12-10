@@ -86,14 +86,18 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 	return codemode.NewWorkerPool(poolCfg), true
 }
 
-func resolveRootCodeBudget(cfg SessionConfig) *codemode.RootCodeBudget {
+func resolveRootCodeBudget(cfg SessionConfig, workerPool *codemode.WorkerPool) *codemode.RootCodeBudget {
 	if cfg.rootCodeBudgetInherited {
 		return cfg.rootCodeBudget
 	}
 	if cfg.rootCodeBudget != nil {
 		return cfg.rootCodeBudget
 	}
-	if cfg.CodeMode {
+	mode, err := NormalizeToolMode(cfg.ToolMode)
+	if err != nil {
+		mode = ToolModeHybrid
+	}
+	if cfg.CodeMode && mode != ToolModeDirect && workerPool != nil && workerPool.HasSpawnFn() {
 		return codemode.NewRootCodeBudget(codemode.BudgetConfig{Clock: cfg.clock})
 	}
 	return nil

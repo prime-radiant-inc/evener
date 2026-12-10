@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 )
@@ -243,61 +244,72 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
 
-	prov := &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(req llm.Request) llm.Response {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-1",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
-			},
-			func(req llm.Request) llm.Response {
-				return scriptedCommunicate("seeded")
-			},
-			func(req llm.Request) llm.Response {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-2",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9 };"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
-			},
-			func(req llm.Request) llm.Response {
-				lastMsg := req.Messages[len(req.Messages)-1]
-				var gotText strings.Builder
-				for _, p := range lastMsg.Content {
-					if p.ToolResult != nil {
-						if s, ok := p.ToolResult.Content.(string); ok {
-							gotText.WriteString(s)
+	prov := &codeModeEndToEndProvider{
+		scriptedProvider: &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "rc-1",
+									Name:      "run_code",
+									Type:      "function",
+									Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;"}`),
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
 						}
 					}
-				}
-				return scriptedCommunicate(gotText.String())
+					return scriptedCommunicate("seeded:" + gotText.String())
+				},
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "rc-2",
+									Name:      "run_code",
+									Type:      "function",
+									Arguments: json.RawMessage(`{"code":"const mapped = await llm.map(['alpha', 'beta', 'gamma'], (item) => 'upper:' + item, { concurrency: 3 }); return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9, mapped };"}`),
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
+						}
+					}
+					return scriptedCommunicate(gotText.String())
+				},
 			},
 		},
 	}
@@ -316,9 +328,14 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	sessID := sess1.ID()
-	if _, err := sess1.ProcessInput(context.Background(), "seed workspace", nil); err != nil {
+	seedMsg, err := sess1.ProcessInput(context.Background(), "seed workspace", nil)
+	if err != nil {
 		sess1.Close()
 		t.Fatalf("sess1 ProcessInput: %v", err)
+	}
+	if !strings.Contains(seedMsg, "42") {
+		sess1.Close()
+		t.Fatalf("sess1 rc-1 output = %q, want 42", seedMsg)
 	}
 	sess1.Close()
 
@@ -340,7 +357,56 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sess2 ProcessInput: %v", err)
 	}
-	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) || !strings.Contains(finalMsg, `"keyedOK":true`) || !strings.Contains(finalMsg, `"bytesOK":true`) {
-		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true", finalMsg)
+	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) || !strings.Contains(finalMsg, `"keyedOK":true`) || !strings.Contains(finalMsg, `"bytesOK":true`) || !strings.Contains(finalMsg, `"mapped":["ALPHA","BETA","GAMMA"]`) {
+		t.Fatalf("restored QuickJS workspace + llm.map output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true, mapped=[ALPHA,BETA,GAMMA]", finalMsg)
 	}
+
+	// Verify persisted TurnToolResults carries the 3 llm.map calls and their summed billed usage.
+	tf, err := os.Open(filepath.Join(stateDir, "sessions", sessID+".transcript.jsonl"))
+	if err != nil {
+		t.Fatalf("open transcript: %v", err)
+	}
+	defer tf.Close()
+	foundMappedTurn := false
+	if _, err := transcript.Scan(context.Background(), tf, 0, func(_ []byte, entry transcript.Entry) error {
+		if entry.Turn.Kind != schema.TurnToolResults {
+			return nil
+		}
+		for _, cc := range entry.Turn.CodeCalls.Slice() {
+			if cc.OuterCallID == "rc-2" {
+				foundMappedTurn = true
+				if len(cc.LLMCalls) != 3 {
+					t.Errorf("rc-2 persisted LLMCalls = %d, want 3", len(cc.LLMCalls))
+				}
+				if entry.Turn.Usage.InputTokens != 90 || entry.Turn.Usage.OutputTokens != 30 || entry.Turn.Usage.TotalTokens != 120 {
+					t.Errorf("rc-2 persisted TurnToolResults.Usage = %+v, want in=90 out=30 total=120", entry.Turn.Usage)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("transcript.Scan: %v", err)
+	}
+	if !foundMappedTurn {
+		t.Fatal("persisted transcript missing rc-2 TurnToolResults entry with llm.map CodeCalls")
+	}
+}
+
+type codeModeEndToEndProvider struct {
+	*scriptedProvider
+}
+
+func (p *codeModeEndToEndProvider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if req.RequireNoTools && len(req.Messages) > 0 {
+		prompt := req.Messages[len(req.Messages)-1].Text()
+		if suffix, ok := strings.CutPrefix(prompt, "upper:"); ok {
+			return llm.Response{
+				Provider: p.name,
+				Model:    req.Model,
+				Message:  llm.Assistant(strings.ToUpper(suffix)),
+				Usage:    llm.Usage{InputTokens: 30, OutputTokens: 10, TotalTokens: 40},
+			}, nil
+		}
+	}
+	return p.scriptedProvider.Complete(ctx, req)
 }

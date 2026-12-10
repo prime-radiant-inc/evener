@@ -98,6 +98,13 @@ type Result struct {
 // "model") relative to the active session profile.
 type RouteResolver func(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error)
 
+// AttemptReserver optionally reserves token/query budget against an assembled
+// single-shot request right before dispatch. When explicitMaxTokens is false,
+// the reserver may tighten req.MaxTokens to fit inside remaining budget.
+// isRepair is true on the 1-shot schema-repair follow-up so callers can charge
+// tokens without burning a second logical query slot.
+type AttemptReserver func(req *llm.Request, explicitMaxTokens bool, isRepair bool) (reconcile func(llm.Usage), err error)
+
 // Config configures a singlecall Caller.
 type Config struct {
 	Client         *llm.Client
@@ -105,6 +112,7 @@ type Config struct {
 	Cheap          *cheapmodel.Caller
 	DefaultModel   string
 	ResolveRoute   RouteResolver
+	ReserveAttempt AttemptReserver
 	AdapterTimeout func() *llm.AdapterTimeout
 	ApplyMetadata  func(req *llm.Request)
 	Now            func() time.Time
@@ -117,6 +125,7 @@ type Caller struct {
 	profileFn      func() *provider.Profile
 	cheap          *cheapmodel.Caller
 	resolveRoute   RouteResolver
+	reserveAttempt AttemptReserver
 	adapterTimeout func() *llm.AdapterTimeout
 	applyMetadata  func(*llm.Request)
 	now            func() time.Time
@@ -138,6 +147,7 @@ func New(cfg Config) *Caller {
 		profileFn:      cfg.Profile,
 		cheap:          cheap,
 		resolveRoute:   cfg.ResolveRoute,
+		reserveAttempt: cfg.ReserveAttempt,
 		adapterTimeout: cfg.AdapterTimeout,
 		applyMetadata:  cfg.ApplyMetadata,
 		now:            nowFn,
@@ -216,7 +226,19 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)
 
 	start := c.now()
+	explicitMaxTokens := req.MaxTokens > 0
+	var reconcileAttempt func(llm.Usage)
+	if c.reserveAttempt != nil {
+		var rErr error
+		reconcileAttempt, rErr = c.reserveAttempt(&llmReq, explicitMaxTokens, false)
+		if rErr != nil {
+			return Result{RequestedRoute: requestedRoute, Err: rErr}
+		}
+	}
 	resp, groupID, actualRoute, callErr := c.executeAttempt(ctx, base, target, requestedRoute, llmReq)
+	if reconcileAttempt != nil {
+		reconcileAttempt(resp.Usage)
+	}
 
 	res := Result{
 		RequestedRoute: requestedRoute,
@@ -242,7 +264,19 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			)
 			repairReq.Messages = repairMsgs
 
+			var reconcileRepair func(llm.Usage)
+			if c.reserveAttempt != nil {
+				var rErr error
+				reconcileRepair, rErr = c.reserveAttempt(&repairReq, explicitMaxTokens, true)
+				if rErr != nil {
+					res.Err = rErr
+					return res
+				}
+			}
 			repairResp, repairGroupID, repairRoute, repairErr := c.executeAttempt(ctx, base, target, requestedRoute, repairReq)
+			if reconcileRepair != nil {
+				reconcileRepair(repairResp.Usage)
+			}
 			res.Usage = res.Usage.Add(repairResp.Usage)
 			res.DurationMS = max(c.now().Sub(start).Milliseconds(), 0)
 			if repairGroupID != "" {

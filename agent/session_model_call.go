@@ -790,11 +790,6 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// included — even for an empty note. A FORCED operation is never
 			// captured here; only its round-tail dispatch claims it.
 			compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
-			if s.cfg.rootCodeBudgetInherited {
-				if budget := s.effectiveRootCodeBudget(compactionCtx); budget != nil {
-					compactionCtx = codemode.WithRootBudget(compactionCtx, budget)
-				}
-			}
 			commit.captured = s.capturableAutomaticCompaction()
 			if err := s.strategy.ManageContext(compactionCtx, &historyTurns, sysLen, emitFn); err != nil {
 				s.emit(bareWarningDataFromError("context strategy error", err))

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -15,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestCompleteSingleShot_UsageAccountingAndPressureIsolation(t *testing.T) {
@@ -345,5 +348,129 @@ func TestCompleteSingleShot_EmitsSubLMUsageEventIncludingSchemaError(t *testing.
 	})
 	if turn.Model != "" {
 		t.Fatalf("withEntryModel stamped Model=%q on TurnToolResults carrying CodeCalls, want empty", turn.Model)
+	}
+}
+
+type blockingListModelsProtocol struct {
+	id         string
+	mu         sync.Mutex
+	armBlock   bool
+	listedCh   chan struct{}
+	canceledCh chan struct{}
+	once       sync.Once
+}
+
+func (p *blockingListModelsProtocol) ID() string            { return p.id }
+func (*blockingListModelsProtocol) PrunablePaths() []string { return nil }
+func (*blockingListModelsProtocol) BuildBody(llm.Request, registry.Resolved) (map[string]any, error) {
+	return map[string]any{}, nil
+}
+func (*blockingListModelsProtocol) Complete(_ context.Context, req llm.Request, _ registry.Resolved) (llm.Response, error) {
+	return llm.Response{Provider: req.Provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+}
+func (*blockingListModelsProtocol) Stream(context.Context, llm.Request, registry.Resolved) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+func (*blockingListModelsProtocol) CountTokens(context.Context, llm.Request, registry.Resolved) (int, error) {
+	return 0, llm.ErrInputTokenCountUnsupported
+}
+func (p *blockingListModelsProtocol) ListModels(ctx context.Context, _ registry.Resolved) ([]registry.Model, error) {
+	p.mu.Lock()
+	block := p.armBlock
+	p.mu.Unlock()
+	if !block {
+		return []registry.Model{{ID: "gpt-5.6"}}, nil
+	}
+	p.once.Do(func() { close(p.listedCh) })
+	<-ctx.Done()
+	close(p.canceledCh)
+	return nil, ctx.Err()
+}
+
+func TestCompleteSingleShot_CancelsLiveModelListingPromptlyOnContextCancel(t *testing.T) {
+	const protoID = "test-proto-singlecall-blocking-list"
+	proto := &blockingListModelsProtocol{
+		id:         protoID,
+		listedCh:   make(chan struct{}),
+		canceledCh: make(chan struct{}),
+	}
+	if existing, ok := llm.ProtocolFor(protoID); ok {
+		p := existing.(*blockingListModelsProtocol)
+		p.mu.Lock()
+		p.armBlock = false
+		p.listedCh = make(chan struct{})
+		p.canceledCh = make(chan struct{})
+		p.once = sync.Once{}
+		p.mu.Unlock()
+		proto = p
+	} else {
+		llm.RegisterProtocol(proto)
+	}
+
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"sc-home":   {Base: "openai-codex", Protocol: protoID},
+			"sc-target": {Base: "openai-codex", Protocol: protoID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		if inst.Name != "sc-home" && inst.Name != "sc-target" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	prof, err := provider.Resolve(r, "sc-home/gpt-5.6")
+	if err != nil {
+		t.Fatalf("provider.Resolve: %v", err)
+	}
+	dir := t.TempDir()
+	sess, err := NewSession(client, prof, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: dir,
+		ResolveProfile: func(ref string) (*provider.Profile, error) {
+			return provider.Resolve(r, ref)
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	proto.mu.Lock()
+	proto.armBlock = true
+	proto.mu.Unlock()
+
+	callCtx, cancel := context.WithCancel(tripwireCtx(t))
+	defer cancel()
+
+	done := make(chan singlecall.Result, 1)
+	go func() {
+		done <- sess.completeSingleShot(callCtx, singlecall.Request{
+			Prompt: "hello",
+			Model:  "sc-target/gpt-5.6",
+		})
+	}()
+
+	select {
+	case <-proto.listedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ListModels to start")
+	}
+	cancel()
+
+	select {
+	case <-proto.canceledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListModels context was not canceled promptly when cell context canceled")
+	}
+	res := <-done
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Fatalf("completeSingleShot err after cancel = %v, want context.Canceled", res.Err)
 	}
 }

@@ -25,13 +25,25 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	}
 	ctx = s.apiLogContext(ctx)
 
-	var reconcileBudget func(int64)
+	var reserveAttempt singlecall.AttemptReserver
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		est := codemode.EstimateTextTokens(len(req.System) + len(req.Prompt))
-		var err error
-		reconcileBudget, err = budget.ReserveLLMQuery(est)
-		if err != nil {
-			return singlecall.Result{Err: err}
+		reserveAttempt = func(builtReq *llm.Request, explicitMaxTokens, isRepair bool) (func(llm.Usage), error) {
+			promptEst := codemode.EstimateLLMRequestTokens(*builtReq)
+			var maxComp int64
+			if builtReq.MaxTokens != nil && *builtReq.MaxTokens > 0 {
+				maxComp = int64(*builtReq.MaxTokens)
+			}
+			admittedComp, reconcile, err := budget.ReserveTokensCapped(promptEst, maxComp, !explicitMaxTokens, !isRepair)
+			if err != nil {
+				return nil, err
+			}
+			if !explicitMaxTokens && builtReq.MaxTokens != nil && admittedComp > 0 && admittedComp < maxComp {
+				clamped := int(admittedComp)
+				builtReq.MaxTokens = &clamped
+			}
+			return func(u llm.Usage) {
+				reconcile(codemode.UsageBudgetTokens(u))
+			}, nil
 		}
 	}
 
@@ -41,14 +53,12 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 		Cheap:          s.cheap,
 		DefaultModel:   s.cfg.CodeLLMModel,
 		ResolveRoute:   s.resolveSingleCallRoute,
+		ReserveAttempt: reserveAttempt,
 		AdapterTimeout: s.providerAdapterTimeout,
 		ApplyMetadata:  s.applyModelRequestMetadata,
 		Now:            s.sclock().Now,
 	})
 	res := caller.Query(ctx, req)
-	if reconcileBudget != nil {
-		reconcileBudget(codemode.UsageBudgetTokens(res.Usage))
-	}
 	if hasSingleCallUsage(res.Usage) {
 		if s.contextMgr != nil {
 			s.contextMgr.AddUsage(res.Usage)
@@ -74,7 +84,7 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	return res
 }
 
-func (s *Session) resolveSingleCallRoute(_ context.Context, base *provider.Profile, ref string) (*provider.Profile, error) {
+func (s *Session) resolveSingleCallRoute(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error) {
 	resolved, crossProvider, err := s.resolveProfileForRef(base, ref)
 	if err != nil {
 		return nil, fmt.Errorf("model override %q: %w", ref, err)
@@ -82,7 +92,7 @@ func (s *Session) resolveSingleCallRoute(_ context.Context, base *provider.Profi
 	if crossProvider {
 		resolved = resolved.WithCommunicateOverridesFrom(base)
 	}
-	resolved, _, _, err = resolveModelSwitchTarget(s.client, resolved, s.id, *s.providerAdapterTimeout(), "", nil)
+	resolved, _, _, err = resolveModelSwitchTargetContext(ctx, s.client, resolved, s.id, *s.providerAdapterTimeout(), "", nil)
 	if err != nil {
 		return nil, fmt.Errorf("model override %q: %w", ref, err)
 	}

@@ -160,42 +160,69 @@ func (b *RootCodeBudget) checkDeadlineLocked() error {
 // dispatch. The returned reconcile closure is idempotent and replaces the
 // reservation with actualTokens upon completion.
 func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int64), error) {
-	return b.reserveTokens(estTokens, true)
+	_, reconcile, err := b.ReserveTokensCapped(estTokens, 0, false, true)
+	return reconcile, err
 }
 
-func (b *RootCodeBudget) reserveTokens(estTokens int64, countQuery bool) (func(actualTokens int64), error) {
+// ReserveTokensCapped atomically reserves promptEst + completion tokens against
+// the tree budget. When clampCompletion is true, maxCompletion is reduced to
+// the remaining budget after promptEst (requiring at least 1 completion token
+// when maxCompletion > 0) so defaulted wire caps neither starve tight remaining
+// budgets nor let providers exceed them. When countQuery is true, one LLM query
+// slot is reserved alongside the tokens.
+func (b *RootCodeBudget) ReserveTokensCapped(promptEst, maxCompletion int64, clampCompletion, countQuery bool) (int64, func(actualTokens int64), error) {
+	maxCompletion = max(maxCompletion, 0)
 	if b == nil {
-		return func(int64) {}, nil
+		return maxCompletion, func(int64) {}, nil
 	}
-	estTokens = max(estTokens, 0)
+	promptEst = max(promptEst, 0)
 
 	b.mu.Lock()
 	if err := b.checkDeadlineLocked(); err != nil {
 		b.mu.Unlock()
-		return nil, err
+		return 0, nil, err
 	}
 	if countQuery && b.maxLLMQueries > 0 && b.llmQueriesUsed+1 > b.maxLLMQueries {
 		used := int64(b.llmQueriesUsed)
 		limit := int64(b.maxLLMQueries)
 		b.mu.Unlock()
-		return nil, &BudgetError{
+		return 0, nil, &BudgetError{
 			Resource: "llm_queries",
 			Limit:    limit,
 			Used:     used,
 			Sentinel: ErrBudgetLLMQueriesExceeded,
 		}
 	}
-	if b.maxTokens > 0 && b.tokensSpent+b.tokensReserved+estTokens > b.maxTokens {
+	admittedCompletion := maxCompletion
+	if b.maxTokens > 0 {
 		used := b.tokensSpent + b.tokensReserved
-		limit := b.maxTokens
-		b.mu.Unlock()
-		return nil, &BudgetError{
-			Resource: "tokens",
-			Limit:    limit,
-			Used:     used,
-			Sentinel: ErrBudgetTokensExceeded,
+		avail := b.maxTokens - used
+		if clampCompletion && maxCompletion > 0 {
+			room := avail - promptEst
+			if room < 1 {
+				limit := b.maxTokens
+				b.mu.Unlock()
+				return 0, nil, &BudgetError{
+					Resource: "tokens",
+					Limit:    limit,
+					Used:     used,
+					Sentinel: ErrBudgetTokensExceeded,
+				}
+			}
+			admittedCompletion = min(maxCompletion, room)
+		}
+		if used+promptEst+admittedCompletion > b.maxTokens {
+			limit := b.maxTokens
+			b.mu.Unlock()
+			return 0, nil, &BudgetError{
+				Resource: "tokens",
+				Limit:    limit,
+				Used:     used,
+				Sentinel: ErrBudgetTokensExceeded,
+			}
 		}
 	}
+	estTokens := promptEst + admittedCompletion
 	if countQuery {
 		b.llmQueriesUsed++
 	}
@@ -203,7 +230,7 @@ func (b *RootCodeBudget) reserveTokens(estTokens int64, countQuery bool) (func(a
 	b.mu.Unlock()
 
 	var once sync.Once
-	return func(actualTokens int64) {
+	return admittedCompletion, func(actualTokens int64) {
 		once.Do(func() {
 			actualTokens = max(actualTokens, 0)
 			b.mu.Lock()
@@ -258,7 +285,8 @@ func (b *RootCodeBudget) ReserveAgentRun() (func(), error) {
 // descendant compaction summarization). The returned reconcile closure is
 // idempotent and settles the reservation with actualTokens on completion.
 func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens int64), error) {
-	return b.reserveTokens(estTokens, false)
+	_, reconcile, err := b.ReserveTokensCapped(estTokens, 0, false, false)
+	return reconcile, err
 }
 
 // RecordTokens adds actualTokens spent by an un-gated caller (such as the

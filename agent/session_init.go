@@ -480,7 +480,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
-	rootBudget := resolveRootCodeBudget(cfg)
+	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
@@ -1150,7 +1150,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
-	rootBudget := resolveRootCodeBudget(cfg)
+	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {

@@ -16,8 +16,9 @@ import (
 const defaultPromptCacheMaxEntries = 512
 
 type promptCacheEntry struct {
-	done chan struct{}
-	res  BridgeLLMResult
+	done              chan struct{}
+	res               BridgeLLMResult
+	leaderCtxCanceled bool
 }
 
 // PromptCache deduplicates identical in-flight and completed single-shot
@@ -29,6 +30,7 @@ type PromptCache struct {
 	mu         sync.Mutex
 	entries    map[string]*promptCacheEntry
 	order      []string
+	onJoinWait func() // test seam: notified when a caller joins an existing entry
 }
 
 // NewPromptCache constructs a bounded PromptCache. Non-positive maxEntries
@@ -84,15 +86,25 @@ func (c *PromptCache) Do(ctx context.Context, key string, fn func(context.Contex
 		c.mu.Lock()
 		existing, ok := c.entries[key]
 		if ok {
+			onJoin := c.onJoinWait
 			c.mu.Unlock()
+			if onJoin != nil {
+				onJoin()
+			}
 			select {
 			case <-existing.done:
 			case <-ctx.Done():
 				return BridgeLLMResult{Err: ctx.Err()}, false
 			}
 			if existing.res.Err != nil {
-				// Leader failed and removed its entry; retry as a fresh leader.
-				continue
+				// Retry fresh only when the leader aborted because its own
+				// caller canceled while this waiter's context is still live.
+				// Provider errors (such as rate limits) propagate directly to
+				// all waiting callers with zero usage to prevent stampedes.
+				if existing.leaderCtxCanceled && ctx.Err() == nil {
+					continue
+				}
+				return cloneFailedLLMResult(existing.res), true
 			}
 			return cloneCachedLLMResult(existing.res), true
 		}
@@ -122,6 +134,7 @@ func (c *PromptCache) executeLeader(ctx context.Context, key string, entry *prom
 
 	res := fn(ctx)
 	entry.res = res
+	entry.leaderCtxCanceled = ctx.Err() != nil
 
 	c.mu.Lock()
 	if res.Err != nil {
@@ -173,6 +186,19 @@ func cloneCachedLLMResult(res BridgeLLMResult) BridgeLLMResult {
 		AttemptGroupID: res.AttemptGroupID,
 		Usage:          llm.Usage{},
 		DurationMS:     0,
+	}
+}
+
+func cloneFailedLLMResult(res BridgeLLMResult) BridgeLLMResult {
+	return BridgeLLMResult{
+		Text:           res.Text,
+		HasSchema:      res.HasSchema,
+		RequestedRoute: res.RequestedRoute,
+		ActualRoute:    res.ActualRoute,
+		AttemptGroupID: res.AttemptGroupID,
+		Usage:          llm.Usage{},
+		DurationMS:     0,
+		Err:            res.Err,
 	}
 }
 
