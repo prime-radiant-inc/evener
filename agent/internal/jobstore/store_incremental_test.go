@@ -641,6 +641,45 @@ type adjustableTimeFs struct {
 	afero.Fs
 	mu  sync.Mutex
 	now time.Time
+	// advanceOnWrite, when non-zero, moves the clock after each write lands, so
+	// a test can make an append itself the write that moves the modification
+	// time: the stat before the append still sees the old time, the stat after
+	// it sees the next tick.
+	advanceOnWrite time.Duration
+}
+
+// armAdvanceOnWrite makes every later write move the fake clock by d.
+func (f *adjustableTimeFs) armAdvanceOnWrite(d time.Duration) {
+	f.mu.Lock()
+	f.advanceOnWrite = d
+	f.mu.Unlock()
+}
+
+func (f *adjustableTimeFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := f.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &adjustableTimeFile{File: file, fs: f}, nil
+}
+
+type adjustableTimeFile struct {
+	afero.File
+	fs *adjustableTimeFs
+}
+
+func (f *adjustableTimeFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	if n > 0 {
+		f.fs.advanceAfterWrite()
+	}
+	return n, err
+}
+
+func (f *adjustableTimeFs) advanceAfterWrite() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(f.advanceOnWrite)
 }
 
 func (f *adjustableTimeFs) Stat(name string) (os.FileInfo, error) {
@@ -651,12 +690,6 @@ func (f *adjustableTimeFs) Stat(name string) (os.FileInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return adjustableTimeInfo{FileInfo: info, mod: f.now}, nil
-}
-
-func (f *adjustableTimeFs) advance(d time.Duration) {
-	f.mu.Lock()
-	f.now = f.now.Add(d)
-	f.mu.Unlock()
 }
 
 type adjustableTimeInfo struct {
@@ -750,10 +783,16 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 // TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves covers the other half
 // of the calibration: a later append that moves the modification time proves
 // the filesystem can resolve a write again, so the content comparison is
-// dropped and the cursor returns to trusting size and mtime.
+// dropped and the cursor returns to trusting size and mtime — while keeping
+// its decoded prefix, so that load decodes only the lines appended since the
+// prime load. The mtime moves as a consequence of the store's own write, which
+// is how a local filesystem behaves: the stat before the append still sees the
+// calibrated time.
 func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	t.Parallel()
-	fs := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
+	var bytesRead int64
+	clock := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
+	fs := countingFs{Fs: clock, bytesRead: &bytesRead}
 	const path = "/jobs.jsonl"
 	s, err := openFs(fs, path)
 	if err != nil {
@@ -773,12 +812,15 @@ func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	if !s.cursor.mtimeUseless {
 		t.Fatal("a same-tick append must arm prefix verification")
 	}
-	fs.advance(time.Second)
+	clock.armAdvanceOnWrite(time.Second)
 	if err := s.Append(incrementalTestEvent(2)); err != nil {
 		t.Fatalf("third append: %v", err)
 	}
 	if s.cursor.mtimeUseless {
 		t.Fatal("an append that moved the mtime must release prefix verification")
+	}
+	if !s.cursor.valid {
+		t.Fatal("an append that moved the mtime must keep the cursor and its decoded prefix")
 	}
 	state, err := s.CommittedJournal(context.Background())
 	if err != nil {
@@ -787,8 +829,22 @@ func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	if !state.MetadataResolvesWrites {
 		t.Fatal("the calibration must report that size and mtime resolve writes again")
 	}
-	if _, err := s.LoadEvents(); err != nil {
+	info, err := fs.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	logSize, offset := info.Size(), s.cursor.offset
+	before := bytesRead
+	events, err := s.LoadEvents()
+	if err != nil {
 		t.Fatalf("LoadEvents: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("load after the release returned %d events, want 3", len(events))
+	}
+	// The trailing-byte probe every read makes explains the one-byte allowance.
+	if got := bytesRead - before; got > logSize-offset+1 {
+		t.Fatalf("load after the release read %d bytes of a %d byte log from offset %d; want only the lines appended since the prime load", got, logSize, offset)
 	}
 }
 
