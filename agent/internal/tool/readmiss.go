@@ -143,13 +143,16 @@ func (t *readMissTracker) record(env execenv.ExecutionEnvironment, rawPath strin
 		if sorted[readMissLimit-1]-sorted[0] != readMissLimit-1 {
 			return
 		}
-		t.slots[idx].misses = max(t.slots[idx].misses, readMissLimit)
 		maxNum := sorted[readMissLimit-1]
-		if t.lastStem.crosses && !slices.ContainsFunc(t.latchedStems, func(ls latchedStem) bool { return ls.stem == stem }) {
-			if len(t.latchedStems) >= readMissMaxSlots {
-				t.latchedStems = t.latchedStems[1:]
+		if t.lastStem.crosses {
+			if !slices.ContainsFunc(t.latchedStems, func(ls latchedStem) bool { return ls.stem == stem }) {
+				if len(t.latchedStems) >= readMissMaxSlots {
+					t.latchedStems = t.latchedStems[1:]
+				}
+				t.latchedStems = append(t.latchedStems, latchedStem{stem: stem, minNum: maxNum})
 			}
-			t.latchedStems = append(t.latchedStems, latchedStem{stem: stem, minNum: maxNum})
+		} else {
+			t.slots[idx].misses = max(t.slots[idx].misses, readMissLimit)
 		}
 		t.lastStem = readMissStem{}
 	}
@@ -207,6 +210,47 @@ func (t *readMissTracker) splitWave(env execenv.ExecutionEnvironment, calls []ll
 		wave = append(wave, idx)
 	}
 	return wave, deferred
+}
+
+func (t *readMissTracker) recordDiscovery(env execenv.ExecutionEnvironment, name string, args map[string]any, res ExecResult) {
+	if res.IsError {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch name {
+	case "list_dir":
+		rawDir, _ := args["path"].(string)
+		if strings.TrimSpace(rawDir) == "" {
+			rawDir = "."
+		}
+		dir := normalizeReadMissDir(env, rawDir)
+		depth, _ := args["depth"].(float64)
+		t.clearDirLocked(dir, int(depth) > 1)
+	case "glob":
+		sv, _ := res.StructuredValue.(map[string]any)
+		paths, _ := sv["paths"].([]string)
+		for _, p := range paths {
+			if dir, _, _, _ := readMissKey(env, p); dir != "" {
+				t.clearDirLocked(dir, false)
+			}
+		}
+	}
+}
+
+func (t *readMissTracker) clearDirLocked(dir string, recursive bool) {
+	prefix := dir + string(filepath.Separator)
+	t.slots = slices.DeleteFunc(t.slots, func(s readMissSlot) bool {
+		return s.dir == dir || (recursive && (dir == "." || strings.HasPrefix(s.dir, prefix)))
+	})
+}
+
+func normalizeReadMissDir(env execenv.ExecutionEnvironment, rawDir string) string {
+	p := strings.TrimSpace(rawDir)
+	if !filepath.IsAbs(p) && env != nil && env.WorkingDirectory() != "" {
+		p = filepath.Join(env.WorkingDirectory(), p)
+	}
+	return filepath.Clean(p)
 }
 
 func readMissKey(env execenv.ExecutionEnvironment, rawPath string) (dir, stem string, num int, hasNum bool) {

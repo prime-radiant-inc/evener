@@ -1113,8 +1113,11 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	ctx = context.WithValue(ctx, ctxIntentKey{}, strings.TrimSpace(intent))
 	v, err := t.Exec(ctx, env, args)
 	res := dispatchedResult(name, callID, dispatchLimit(name, t.Limit, args), v, err)
-	if name == "read_file" {
+	switch name {
+	case "read_file":
 		r.readMiss.record(env, readMissPath, res.IsError, res.Err)
+	case "list_dir", "glob":
+		r.readMiss.recordDiscovery(env, name, args, res)
 	}
 	if judged {
 		if !res.IsError && schema.IsQuietCommunicateState(res.ToolState) {

@@ -29,9 +29,32 @@ func newReadMissTestRegistry(t *testing.T, handler func(path string) (any, error
 		t.Fatalf("Register(read_file): %v", err)
 	}
 	if err := r.Register(RegisteredTool{
+		Definition: DefListDir(),
+		ReadOnly:   true,
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			path, _ := args["path"].(string)
+			if path == "missing_dir" {
+				return "", fs.ErrNotExist
+			}
+			return StructuredResult{
+				Output: "existing.go\n",
+				Value:  map[string]any{"entries": []string{"existing.go"}, "truncated": false},
+			}, nil
+		},
+	}); err != nil {
+		t.Fatalf("Register(list_dir): %v", err)
+	}
+	if err := r.Register(RegisteredTool{
 		Definition: DefGlob(),
 		ReadOnly:   true,
-		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			pat, _ := args["pattern"].(string)
+			if pat == "none" {
+				return StructuredResult{Output: "", Value: map[string]any{"paths": []string{}, "truncated": false}}, nil
+			}
+			if pat == "found_c" {
+				return StructuredResult{Output: "pkg/c/found.go", Value: map[string]any{"paths": []string{"pkg/c/found.go"}, "truncated": false}}, nil
+			}
 			return "a.go", nil
 		},
 	}); err != nil {
@@ -107,6 +130,36 @@ func TestReadMiss_ThreeConsecutiveMissesLatchAndResetOnNewTurn(t *testing.T) {
 	}
 	if *execCalls != 5 {
 		t.Fatalf("execCalls after turn reset = %d, want 5", *execCalls)
+	}
+
+	// Finding 1: list_dir or non-empty glob clears the latch for the discovered directory.
+	for i := 1; i <= 3; i++ {
+		r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("ld_m%d", i), fmt.Sprintf("pkg/a/ld_m%d.go", i)))
+	}
+	listArgs, _ := json.Marshal(map[string]any{"path": "pkg/a"})
+	listRes := r.ExecuteCall(ctx, nil, llm.ToolCallData{ID: "ld", Name: "list_dir", Arguments: listArgs, Type: "function"})
+	if listRes.IsError {
+		t.Fatalf("list_dir failed: %+v", listRes)
+	}
+	afterList := r.ExecuteCall(ctx, nil, readMissCall("after_list", "pkg/a/existing.go"))
+	if afterList.IsError || afterList.Rejected {
+		t.Fatalf("pkg/a read after list_dir failed: %+v", afterList)
+	}
+
+	for i := 1; i <= 3; i++ {
+		r.ExecuteCall(ctx, nil, readMissCall(fmt.Sprintf("c%d", i), fmt.Sprintf("pkg/c/m%d.go", i)))
+	}
+	emptyGlob, _ := json.Marshal(map[string]any{"pattern": "none", "path": "pkg/c"})
+	r.ExecuteCall(ctx, nil, llm.ToolCallData{ID: "g_empty", Name: "glob", Arguments: emptyGlob, Type: "function"})
+	stillLatched := r.ExecuteCall(ctx, nil, readMissCall("c_latched", "pkg/c/m4.go"))
+	if !stillLatched.Rejected {
+		t.Fatalf("pkg/c read after empty glob: Rejected=%v, want true", stillLatched.Rejected)
+	}
+	foundGlob, _ := json.Marshal(map[string]any{"pattern": "found_c", "path": "pkg/c"})
+	r.ExecuteCall(ctx, nil, llm.ToolCallData{ID: "g_found", Name: "glob", Arguments: foundGlob, Type: "function"})
+	afterGlob := r.ExecuteCall(ctx, nil, readMissCall("c_found", "pkg/c/m4.go"))
+	if afterGlob.Rejected {
+		t.Fatalf("pkg/c read after non-empty glob: Rejected=%v, want false", afterGlob.Rejected)
 	}
 }
 
@@ -199,6 +252,14 @@ func TestReadMiss_LockstepNumberedBasenamesLatchAcrossDirs(t *testing.T) {
 	}
 	if *execCalls != 3 {
 		t.Fatalf("execCalls = %d, want 3", *execCalls)
+	}
+	// Finding 3: cross-directory stem latch must not force-latch d3/ for unrelated filenames.
+	unrelated := r.ExecuteCall(ctx, nil, readMissCall("n_readme", "d3/README.md"))
+	if unrelated.Rejected {
+		t.Fatalf("d3/README.md after cross-dir stem latch: Rejected=%v, want false", unrelated.Rejected)
+	}
+	if *execCalls != 4 {
+		t.Fatalf("execCalls after d3/README.md = %d, want 4", *execCalls)
 	}
 
 	// Out-of-order completion within a parallel wave (e.g. 002, 003, 001) still latches.

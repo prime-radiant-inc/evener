@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -165,16 +164,14 @@ func TestSession_ReadMissInterleavedHitAndTurnReset(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "turn 1", nil); err != nil {
+	if _, err := sess.ProcessInput(tripwireCtx(t), "turn 1", nil); err != nil {
 		t.Fatalf("ProcessInput turn 1: %v", err)
 	}
 	if got := env.totalReads(); got != 7 {
 		t.Fatalf("turn 1 env.totalReads = %d, want 7 (m6.go must be refused)", got)
 	}
 
-	if _, err := sess.ProcessInput(ctx, "turn 2", nil); err != nil {
+	if _, err := sess.ProcessInput(tripwireCtx(t), "turn 2", nil); err != nil {
 		t.Fatalf("ProcessInput turn 2: %v", err)
 	}
 	if got := env.totalReads(); got != 8 {
@@ -323,9 +320,7 @@ func TestLoopDetection_ShellIdenticalNonEmptyOutputStreak(t *testing.T) {
 			t.Fatalf("NewSession: %v", err)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := sess.ProcessInput(ctx, "run empty shell cmds", nil); err != nil {
+		if _, err := sess.ProcessInput(tripwireCtx(t), "run empty shell cmds", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		sess.mu.Lock()
@@ -346,6 +341,59 @@ func TestLoopDetection_ShellIdenticalNonEmptyOutputStreak(t *testing.T) {
 			if ev.Kind == events.EventLoopDetection {
 				t.Fatalf("unexpected EventLoopDetection for empty shell outputs: %+v", ev)
 			}
+		}
+	})
+
+	t.Run("identical_windowed_shell_outputs_with_distinct_job_refs", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		bigPayload := strings.Repeat("repeated-line-0123456789\n", 300) // > 6 KiB -> retained job ref per call
+		if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(bigPayload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmds := []string{
+			"cat big.txt",
+			"head -n 500 big.txt",
+			"tail -n 500 big.txt",
+			"sed -n '1,500p' big.txt",
+			"awk '{print}' big.txt",
+			"grep -F repeated big.txt",
+		}
+		steps := make([]func(llm.Request) llm.Response, 0, len(cmds)+1)
+		for i, cmd := range cmds {
+			args, _ := json.Marshal(map[string]any{"command": cmd})
+			call := llm.ToolCallData{
+				ID:        fmt.Sprintf("big_%d", i),
+				Name:      "shell",
+				Arguments: args,
+				Type:      "function",
+			}
+			steps = append(steps, func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(call)
+			})
+		}
+		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+
+		c := llm.NewClient()
+		c.Register(newFakeAdapter("openai", steps...))
+		enable := true
+		sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			EnableLoopDetection:   &enable,
+			LoopDetectionWindow:   10,
+			MaxToolRoundsPerInput: 20,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		if _, err := sess.ProcessInput(tripwireCtx(t), "run windowed identical shell cmds", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		sess.mu.Lock()
+		detections := sess.loopDetectionCount
+		sess.mu.Unlock()
+		if detections == 0 {
+			t.Fatalf("loopDetectionCount = %d, want >= 1 for 6 windowed shell outputs with identical stdout", detections)
 		}
 	})
 

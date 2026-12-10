@@ -167,8 +167,11 @@ func canonicalLoopArgs(name string, rawArgs []byte) []byte {
 
 func shellComparableOutput(res tool.ExecResult) string {
 	if sv, ok := res.StructuredValue.(map[string]any); ok {
-		if rawOut, hasOut := sv["output"].(string); hasOut && strings.TrimSpace(rawOut) == "" {
-			return ""
+		if rawOut, hasOut := sv["output"].(string); hasOut {
+			if strings.TrimSpace(rawOut) == "" {
+				return ""
+			}
+			return rawOut
 		}
 	}
 	out := res.FullOutput
