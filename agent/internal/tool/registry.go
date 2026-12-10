@@ -92,7 +92,7 @@ func numbersAsFloat64(v any) bool {
 	switch x := v.(type) {
 	case map[string]any:
 		for key, value := range x {
-			converted, ok := numbersAsFloat64Value(value)
+			converted, ok := NumbersAsFloat64Value(value)
 			if !ok {
 				return false
 			}
@@ -100,7 +100,7 @@ func numbersAsFloat64(v any) bool {
 		}
 	case []any:
 		for i, value := range x {
-			converted, ok := numbersAsFloat64Value(value)
+			converted, ok := NumbersAsFloat64Value(value)
 			if !ok {
 				return false
 			}
@@ -110,10 +110,12 @@ func numbersAsFloat64(v any) bool {
 	return true
 }
 
-// numbersAsFloat64Value returns the value encoding/json would have placed at
+// NumbersAsFloat64Value returns the value encoding/json would have placed at
 // one position: a number becomes its float64, and a nested container is
-// converted in place and returned unchanged.
-func numbersAsFloat64Value(v any) (any, bool) {
+// converted in place and returned unchanged. It reports false when a number is
+// outside the range encoding/json accepts, leaving the caller to replay its own
+// default decode for the exact error.
+func NumbersAsFloat64Value(v any) (any, bool) {
 	if number, ok := v.(json.Number); ok {
 		f, err := number.Float64()
 		if err != nil {
