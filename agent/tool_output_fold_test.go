@@ -2021,13 +2021,63 @@ func TestToolOutputFold_TruncatedPreviewRescuesMiddleFailuresWithoutDuplicatingH
 	if strings.Count(preview, "ERROR: visible in tail only") != 1 {
 		t.Fatalf("tail failure line duplicated in preview:\n%s", preview)
 	}
+
+	t.Run("tail_repeated_failures_do_not_starve_distinct_middle_failure", func(t *testing.T) {
+		t.Parallel()
+		var rlines []string
+		for i := range 600 {
+			switch {
+			case i >= 250 && i < 258:
+				rlines = append(rlines, fmt.Sprintf("ERROR: repeated tail failure %d %s", i-250, strings.Repeat("r", 300)))
+			case i == 260:
+				rlines = append(rlines, "--- FAIL: TestRescuedAfterTailRepeats (0.03s)")
+			case i >= 590 && i < 598:
+				rlines = append(rlines, fmt.Sprintf("ERROR: repeated tail failure %d %s", i-590, strings.Repeat("r", 300)))
+			default:
+				rlines = append(rlines, fmt.Sprintf("ok  \tpkg%03d\t0.01s\t%s", i, strings.Repeat("p", 50)))
+			}
+		}
+		raw := strings.Join(rlines, "\n") + "\n"
+		footer := `[exit 0 · output windowed · read_transcript(transcript_ref="job:job_0123456789abcdef_0123456789ab")]`
+		got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+		if !strings.Contains(got, "TestRescuedAfterTailRepeats") {
+			t.Fatalf("repeated long tail failures starved TestRescuedAfterTailRepeats:\n%s", got)
+		}
+		if strings.Count(got, "ERROR: repeated tail failure 0") != 1 {
+			t.Fatalf("long tail failure line leaked duplicate into rescued hints:\n%s", got)
+		}
+	})
+
+	t.Run("shrink_retry_rescues_failure_pushed_out_of_tail", func(t *testing.T) {
+		t.Parallel()
+		// Build a 16 KiB input with maxBytes=8192 so iteration 0's tail holds an
+		// inner-edge failure line that gets pushed into omitted when ~1.2 KiB of
+		// middle excerpts force a second sizing iteration.
+		var slines []string
+		for i := range 220 {
+			switch {
+			case i >= 80 && i < 85:
+				slines = append(slines, fmt.Sprintf("ERROR: middle filler %d %s", i, strings.Repeat("m", 220)))
+			case i == 152:
+				slines = append(slines, "ERROR: EDGE_FAILURE_ON_SHRINK")
+			default:
+				slines = append(slines, fmt.Sprintf("ok  \tline%03d\t%s", i, strings.Repeat("s", 60)))
+			}
+		}
+		raw := strings.Join(slines, "\n") + "\n"
+		got := boundOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", 8192)
+		if !strings.Contains(got, "EDGE_FAILURE_ON_SHRINK") {
+			t.Fatalf("failure line pushed from tail into omitted on retry disappeared:\n%s", got)
+		}
+	})
 }
 
 func TestToolOutputFold_TruncatedJSONPreviewIncludesShapeAndRejectsLogText(t *testing.T) {
 	t.Parallel()
 	var items []string
 	for i := range 150 {
-		items = append(items, fmt.Sprintf(`{"identifier":"ISS-%d","createdAt":"2026-12-09T00:00:00Z","title":"Item %d","body":%q}`, i+1, i+1, strings.Repeat("b", 320)))
+		_ = i
+		items = append(items, fmt.Sprintf(`{"identifier":"ISS","createdAt":"2026-12-09T00:00:00Z","title":"row","body":%q}`, strings.Repeat("b", 320)))
 	}
 	jsonPayload := "[" + strings.Join(items, ",") + "]"
 	if len(jsonPayload) < 40*1024 {
@@ -2038,10 +2088,15 @@ func TestToolOutputFold_TruncatedJSONPreviewIncludesShapeAndRejectsLogText(t *te
 	if len(preview) > oneTurnPreviewItemMaxBytes {
 		t.Fatalf("preview len = %d, want <= %d", len(preview), oneTurnPreviewItemMaxBytes)
 	}
-	for _, want := range []string{"150", "identifier", "createdAt", "title", "body"} {
-		if !strings.Contains(preview, want) {
-			t.Fatalf("JSON preview missing %q:\n%s", want, preview)
-		}
+	if !strings.Contains(preview, "150") {
+		t.Fatalf("JSON preview missing item count 150 (absent from retained payload):\n%s", preview)
+	}
+
+	// Object with a key in the middle that is absent from retained head and tail.
+	objPayload := fmt.Sprintf(`{"headKey":%q,"secretMidKey_9941":"val","tailKey":%q}`, strings.Repeat("h", 20_000), strings.Repeat("t", 25_000))
+	objPreview := formatOneTurnPreview(objPayload, int64(len(objPayload)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+	if !strings.Contains(objPreview, "secretMidKey_9941") {
+		t.Fatalf("JSON object preview missing elided middle key secretMidKey_9941:\n%s", objPreview)
 	}
 
 	// Plain log text starting with "[INFO]" must emit no JSON shape hint.

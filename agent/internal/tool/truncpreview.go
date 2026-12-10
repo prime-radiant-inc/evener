@@ -37,8 +37,9 @@ func OmittedSlice(full string, strategy schema.TruncationStrategy, headKeepBytes
 }
 
 // ExtractNotableMiddleLines scans omitted line-by-line for failure markers,
-// capping each line at 256 UTF-8 runes within maxLines and maxBytes.
-func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int) []string {
+// skipping lines already visible in visibleEnds before capping at 256 UTF-8 runes
+// within maxLines and maxBytes.
+func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int, visibleEnds ...string) []string {
 	if omitted == "" || maxLines <= 0 || maxBytes <= 0 {
 		return nil
 	}
@@ -49,7 +50,7 @@ func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int) []string 
 		rawLine, rest, _ = strings.Cut(rest, "\n")
 		trimmed := strings.TrimSpace(rawLine)
 		loc := notableLineRe.FindStringIndex(trimmed)
-		if trimmed == "" || loc == nil {
+		if trimmed == "" || loc == nil || containsTrimmedLine(visibleEnds, trimmed) {
 			continue
 		}
 		capped := capNotableLine(trimmed, loc[0], loc[1], truncMaxLineRunes)
@@ -70,6 +71,20 @@ func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int) []string 
 		used += sep + len(capped)
 	}
 	return out
+}
+
+func containsTrimmedLine(sections []string, target string) bool {
+	for _, sec := range sections {
+		if sec == "" || !strings.Contains(sec, target) {
+			continue
+		}
+		for line := range strings.SplitSeq(sec, "\n") {
+			if strings.TrimSpace(line) == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func capNotableLine(s string, matchStart, matchEnd, maxRunes int) string {

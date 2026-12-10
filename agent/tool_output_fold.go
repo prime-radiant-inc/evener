@@ -26,24 +26,20 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 	}
 	effTotal := max(total, int64(len(raw)))
 	jsonShape := tool.SummarizeJSONShape(raw)
-	var cachedHints string
-	hintsComputed := false
-	markerSlack := 320
+	markerSlack := 320 + len(jsonShape)
 	for range 4 {
 		avail := max(maxBytes-markerSlack, 512)
 		headBudget := (avail * 3) / 10
 		tailBudget := max(avail-headBudget, 256)
 		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
-		if !hintsComputed {
-			omitted := tool.OmittedSlice(raw, schema.TruncHeadTail, len(head), len(tail))
-			notable := filterAbsentFromEnds(tool.ExtractNotableMiddleLines(omitted, 8, 2048), string(head), string(tail))
-			cachedHints = tool.FormatTruncationHints(jsonShape, notable, max(maxBytes/4, 256))
-			hintsComputed = true
-		}
+		omitted := tool.OmittedSlice(raw, schema.TruncHeadTail, len(head), len(tail))
+		notable := tool.ExtractNotableMiddleLines(omitted, 8, 2048, string(head), string(tail))
+		hints := tool.FormatTruncationHints(jsonShape, notable, max(maxBytes/4, 256))
 		digest := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
 		assembled := digest
-		if _, tailPart, ok := splitDigestAt(digest, len(head), false); ok && cachedHints != "" {
-			assembled = digest[:len(digest)-len(tailPart)] + cachedHints + tailPart
+		if hints != "" {
+			at := len(digest) - len(tail)
+			assembled = digest[:at] + hints + digest[at:]
 		}
 		if len(assembled) <= maxBytes {
 			return assembled
@@ -53,28 +49,8 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 	return runetrim.Cut(raw, maxBytes)
 }
 
-func filterAbsentFromEnds(notable []string, headPart, tailPart string) []string {
-	if len(notable) == 0 {
-		return nil
-	}
-	want := make(map[string]struct{}, len(notable))
-	for _, l := range notable {
-		want[l] = struct{}{}
-	}
-	for _, part := range []string{headPart, tailPart} {
-		for l := range strings.SplitSeq(part, "\n") {
-			if len(want) == 0 {
-				return nil
-			}
-			delete(want, strings.TrimSpace(l))
-		}
-	}
-	return slices.DeleteFunc(notable, func(l string) bool { _, keep := want[l]; return !keep })
-}
-
-func splitDigestAt(digest string, searchFrom int, requireElisionMarker bool) (headPart, tailPart string, ok bool) {
-	base := min(max(searchFrom, 0), len(digest))
-	for offset := base; offset < len(digest); {
+func splitDigestMarker(digest string) (headPart, tailPart string, ok bool) {
+	for offset := 0; offset < len(digest); {
 		rel := strings.Index(digest[offset:], "…[")
 		if rel < 0 {
 			return "", "", false
@@ -84,7 +60,7 @@ func splitDigestAt(digest string, searchFrom int, requireElisionMarker bool) (he
 		if !closed {
 			return "", "", false
 		}
-		if !requireElisionMarker || (strings.Contains(marker, "elided") && strings.Contains(marker, "read_transcript(")) {
+		if strings.Contains(marker, "elided") && strings.Contains(marker, "read_transcript(") {
 			return digest[:mStart], strings.TrimPrefix(tailPart, "\n"), true
 		}
 		offset = mStart + len("…[")
@@ -94,7 +70,7 @@ func splitDigestAt(digest string, searchFrom int, requireElisionMarker bool) (he
 
 func enrichFoldDigest(digest, full string, maxChars int) string {
 	budget := maxChars - len(digest) - 1
-	headPart, tailPart, ok := splitDigestAt(digest, 0, true)
+	headPart, tailPart, ok := splitDigestMarker(digest)
 	if !ok || budget <= 0 {
 		return digest
 	}
@@ -102,7 +78,7 @@ func enrichFoldDigest(digest, full string, maxChars int) string {
 	if strings.HasPrefix(full, headPart) && strings.HasSuffix(full, tailPart) {
 		omitted = tool.OmittedSlice(full, schema.TruncHeadTail, len(headPart), len(tailPart))
 	}
-	notable := filterAbsentFromEnds(tool.ExtractNotableMiddleLines(omitted, 8, 2048), headPart, tailPart)
+	notable := tool.ExtractNotableMiddleLines(omitted, 8, 2048, headPart, tailPart)
 	if hints := tool.FormatTruncationHints(tool.SummarizeJSONShape(full), notable, budget); hints != "" {
 		return digest[:len(digest)-len(tailPart)] + hints + tailPart
 	}

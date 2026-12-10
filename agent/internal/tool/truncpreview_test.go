@@ -56,6 +56,22 @@ func TestTruncPreview_ExtractNotableMiddleLines(t *testing.T) {
 		}
 	})
 
+	t.Run("excludes_visible_end_lines_before_cap_so_later_failures_rescue", func(t *testing.T) {
+		t.Parallel()
+		var mid []string
+		var tail []string
+		for i := range 9 {
+			longErr := fmt.Sprintf("ERROR %d: %s", i, strings.Repeat("x", 320))
+			mid = append(mid, longErr)
+			tail = append(tail, longErr)
+		}
+		mid = append(mid, "--- FAIL: TestNinthDistinctFailure (0.01s)")
+		got := ExtractNotableMiddleLines(strings.Join(mid, "\n"), 8, 2048, "", strings.Join(tail, "\n"))
+		if len(got) != 1 || !strings.Contains(got[0], "TestNinthDistinctFailure") {
+			t.Fatalf("got = %v, want only TestNinthDistinctFailure after excluding long visible tail lines", got)
+		}
+	})
+
 	t.Run("ignores_non_boundary_words_and_deduplicates", func(t *testing.T) {
 		t.Parallel()
 		omitted := strings.Join([]string{
