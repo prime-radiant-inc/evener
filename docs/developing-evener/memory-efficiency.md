@@ -86,10 +86,12 @@ This includes `append`: appending to a slice with spare capacity writes into
 the existing array.
 
 A read-only slice is only read-only if no caller can append into spare
-capacity or assign an element. Return `slices.Clip(out)` from a builder when
-the caller must not alias the builder's buffer; it sets capacity to length and
-forces the next append to allocate. `slices.Clip` is cheap and does not copy
-the elements.
+capacity, assign an element, or sort it. `slices.Clip(out)` sets the capacity
+to the length, so a caller's append allocates instead of writing into the
+builder's spare capacity. It does not copy the elements: an index write or an
+in-place sort still mutates the shared array. When the caller needs
+independent storage, return `slices.Clone(out)` instead, and clone any
+reference-typed elements the caller may mutate.
 
 Other slice rules that matter in evener:
 
