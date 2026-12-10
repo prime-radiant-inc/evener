@@ -9,7 +9,7 @@ import type {
   OutlineCacheWrite,
   ThreadItemPosition,
 } from "@evener/appwire-client";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IndexedDBTranscriptCachePort, TRANSCRIPT_CACHE_DATABASE_VERSION } from "./indexedDBTranscriptCache";
 import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
@@ -156,7 +156,7 @@ function body(transcriptKey: string, version: number, encodedBytes: number, text
     version,
     encodedBytes,
     accessedAt: NOW,
-    item: { id: transcriptKey, turnId: "turn-1", type: "agentMessage", text },
+    item: { id: transcriptKey, turnId: "turn-1", type: "commandExecution", text },
   };
 }
 
@@ -534,7 +534,10 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
     const fence = await cache.readFence(HUB, [REF]);
     expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("session-missing");
-    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    const tool = outlineItem(1);
+    expect(
+      await cache.putOutline(outlineWrite({ items: [{ ...tool, item: { ...tool.item, type: "commandExecution" } }] })),
+    ).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-1"])).size).toBe(0);
     expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("applied");
     const fresh = await cache.readFence(HUB, [REF]);
@@ -1016,6 +1019,196 @@ describe("IndexedDBTranscriptCachePort", () => {
     } finally {
       fourth.close();
       await deleteDatabase(indexedDB, name);
+    }
+  });
+});
+
+describe("incremental browser transcript storage", () => {
+  const stores = (contexts: readonly unknown[]): string[] => contexts.map((store) => (store as IDBObjectStore).name);
+
+  it.each([10, 100])("touches only incoming records in a session with %i items and turns", async (size) => {
+    const { port, dispose } = indexedDBHarness();
+    const items = Array.from({ length: size }, (_, i) => outlineItem(i + 1));
+    const turns = items.map((row) => turn(row.item.turnId));
+    try {
+      await port.putOutline(outlineWrite({ items, turns }));
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      const deletes = vi.spyOn(IDBObjectStore.prototype, "delete");
+      const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+      const scans = vi.spyOn(IDBObjectStore.prototype, "getAll");
+      const indexed = vi.spyOn(IDBIndex.prototype, "getAll");
+      const keys = vi.spyOn(IDBIndex.prototype, "getAllKeys");
+      const delta = outlineWrite({ mode: "delta", baseSnapshotLength: 10 });
+      expect(await port.putOutline(delta)).toBe("applied");
+      expect(stores(puts.mock.contexts)).toEqual(["sessionMeta"]);
+      expect(deletes).not.toHaveBeenCalled();
+      expect(scans).not.toHaveBeenCalled();
+      expect(indexed).not.toHaveBeenCalled();
+      expect(keys).not.toHaveBeenCalled();
+      expect(stores(reads.mock.contexts)).toEqual(expect.not.arrayContaining(["itemBodies"]));
+      expect(stores(reads.mock.contexts).filter((s) => s === "outlineItems" || s === "turns")).toEqual([]);
+
+      puts.mockClear();
+      reads.mockClear();
+      const changed = outlineItem(1, { version: 2 });
+      expect(await port.putOutline({ ...delta, items: [changed], turns: [turn("turn-1", 2)] })).toBe("applied");
+      expect(stores(puts.mock.contexts).sort()).toEqual(["outlineItems", "sessionMeta", "turns"]);
+      expect(stores(reads.mock.contexts).filter((s) => s === "outlineItems" || s === "turns")).toHaveLength(2);
+      expect(deletes).not.toHaveBeenCalled();
+      expect(scans).not.toHaveBeenCalled();
+      expect(indexed).not.toHaveBeenCalled();
+      expect(keys).not.toHaveBeenCalled();
+      puts.mockClear();
+      await port.putOutline({ ...delta, items: [changed], turns: [turn("turn-1", 2)] });
+      expect(stores(puts.mock.contexts)).toEqual(["sessionMeta"]);
+      const restored = (await port.getSessionByRef(HUB, REF)).session;
+      expect(restored?.items).toHaveLength(size);
+      expect(restored?.turns).toHaveLength(size);
+      expect(restored?.items[0]?.version).toBe(2);
+    } finally {
+      vi.restoreAllMocks();
+      await dispose();
+    }
+  });
+
+  it("compares duplicate touches against the stored session key once", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const held = outlineItem(1, { version: 3 });
+    const write = outlineWrite({ items: [held], turns: [turn("turn-1", 3)] });
+    try {
+      await port.putOutline(write);
+      const before = (await port.getSessionByRef(HUB, REF)).session;
+      for (const cacheKey of [write.cacheKey, "other-requested-key"]) {
+        const older = outlineItem(1, { version: 2 });
+        expect(
+          await port.putOutline({
+            ...write,
+            cacheKey,
+            mode: "delta",
+            baseSnapshotLength: 10,
+            items: [older, older],
+            turns: [turn("turn-1", 2), turn("turn-1", 2)],
+          }),
+        ).toBe("applied");
+        const after = (await port.getSessionByRef(HUB, REF)).session;
+        expect(after?.items).toEqual(before?.items);
+        expect(after?.turns).toEqual(before?.turns);
+        expect(after?.meta.outlineBytes).toBe(before?.meta.outlineBytes);
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("enriches a short chat in its one row and keeps it across matching preview replays", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const fullText = "界".repeat(400);
+    const row = outlineItem(1);
+    const preview = { ...row, item: { ...row.item, text: fullText.slice(0, 120), bodyOmitted: true } };
+    const write = outlineWrite({ items: [preview] });
+    const full = { ...body(row.transcriptKey, 1, fullText.length * 3), item: { ...row.item, text: fullText } };
+    try {
+      await port.putOutline(write);
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      expect(await port.putBodies(HUB, write.cacheKey, [full], write.fence, [REF])).toBe("applied");
+      expect(stores(puts.mock.contexts)).toContain("outlineItems");
+      expect(stores(puts.mock.contexts)).not.toContain("itemBodies");
+      expect((await port.getBodies(HUB, write.cacheKey, [row.transcriptKey])).get(row.transcriptKey)?.item.text).toBe(
+        fullText,
+      );
+      expect(await port.putBodies(OTHER_HUB, write.cacheKey, [full], write.fence, [REF])).toBe("session-missing");
+      for (const replay of [{ ...write, mode: "delta" as const, baseSnapshotLength: 10 }, write]) {
+        expect(await port.putOutline(replay)).toBe("applied");
+        const held = (await port.getSessionByRef(HUB, REF)).session?.items;
+        expect(held).toHaveLength(1);
+        expect(held?.[0]?.item.text).toBe(fullText);
+        expect(held?.[0]?.item.bodyOmitted).not.toBe(true);
+      }
+      await port.putOutline({ ...write, items: [{ ...preview, version: 2 }] });
+      await port.putBodies(HUB, write.cacheKey, [full], write.fence, [REF]);
+      const newer = (await port.getSessionByRef(HUB, REF)).session?.items[0];
+      expect(newer?.version).toBe(2);
+      expect(newer?.item.bodyOmitted).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      await dispose();
+    }
+  });
+
+  it.each(["recorded", "hydrated"])(
+    "restores %s oversized chat on demand without loading full text on open",
+    async (arrival) => {
+      const { port, dispose } = indexedDBHarness();
+      const row = outlineItem(1);
+      const text = "界".repeat(20_000);
+      const item = { ...row.item, position: row.position, transcriptKey: row.transcriptKey, text };
+      const full = {
+        ...body(row.transcriptKey, row.version, new TextEncoder().encode(JSON.stringify(item)).length),
+        item,
+      };
+      const preview = { ...row, item: { ...item, text: text.slice(0, 100), bodyOmitted: true, bodyBytes: 60_000 } };
+      const write = outlineWrite({ items: [arrival === "recorded" ? { ...row, item } : preview] });
+      const hydrate = () => port.getBodies(HUB, write.cacheKey, [row.transcriptKey]);
+      try {
+        const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+        await port.putOutline(write);
+        if (arrival === "hydrated") {
+          expect((await hydrate()).size).toBe(0);
+          await port.putBodies(HUB, write.cacheKey, [full], write.fence, [REF]);
+        }
+        const fullPuts = () => puts.mock.calls.filter(([value]) => JSON.stringify(value).includes(text));
+        expect(fullPuts()).toHaveLength(1);
+        const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+        const scans = vi.spyOn(IDBIndex.prototype, "getAll");
+        const held = (await port.getSessionByRef(HUB, REF)).session?.items[0];
+        expect(held?.item.bodyOmitted).toBe(true);
+        expect(held?.item.text.length).toBeGreaterThan(0);
+        expect(new TextEncoder().encode(held?.item.text).length).toBeLessThanOrEqual(512);
+        expect(stores(reads.mock.contexts)).not.toContain("messageText");
+        expect(scans.mock.contexts.map((index) => (index as IDBIndex).objectStore.name)).not.toContain("messageText");
+        expect((await hydrate()).get(row.transcriptKey)?.item.text).toBe(text);
+        for (const replay of [{ ...write, mode: "delta" as const, baseSnapshotLength: 10 }, write]) {
+          await port.putOutline({ ...replay, items: [preview] });
+          const before = (await port.getSessionByRef(HUB, REF)).session?.meta.outlineBytes;
+          await port.putBodies(HUB, write.cacheKey, [full], write.fence, [REF]);
+          expect((await hydrate()).get(row.transcriptKey)?.item.text).toBe(text);
+          expect((await port.getSessionByRef(HUB, REF)).session?.meta.outlineBytes).toBe(before);
+        }
+        expect(fullPuts()).toHaveLength(1);
+        await port.putOutline({ ...write, items: [{ ...preview, version: 2 }] });
+        await port.putBodies(HUB, write.cacheKey, [full], write.fence, [REF]);
+        expect((await hydrate()).size).toBe(0);
+        const wrongPosition = { ...full, version: 2, item: { ...item, position: position(2) } };
+        await port.putBodies(HUB, write.cacheKey, [wrongPosition], write.fence, [REF]);
+        expect((await hydrate()).size).toBe(0);
+        await port.deleteSessionsByRefs(HUB, [REF]);
+        expect((await hydrate()).size).toBe(0);
+        const fence = await port.readFence(HUB, [REF]);
+        await port.putOutline({ ...write, fence, items: [preview] });
+        expect((await hydrate()).size).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+        await dispose();
+      }
+    },
+  );
+
+  it("reads tool detail without writing or crossing hub scopes", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const write = outlineWrite({ items: [outlineItem(1)] });
+    const detail = { ...body("tool-key", 1, 256), item: { ...outlineItem(1).item, type: "commandExecution" } };
+    try {
+      await port.putOutline(write);
+      await port.putBodies(HUB, write.cacheKey, [detail], write.fence, [REF]);
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      expect(
+        (await port.getBodies(HUB, write.cacheKey, [detail.transcriptKey])).get(detail.transcriptKey)?.version,
+      ).toBe(1);
+      expect((await port.getBodies(OTHER_HUB, write.cacheKey, [detail.transcriptKey])).size).toBe(0);
+      expect(puts).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      await dispose();
     }
   });
 });

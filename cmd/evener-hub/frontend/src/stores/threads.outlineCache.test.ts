@@ -1158,75 +1158,82 @@ describe("archive state", () => {
 });
 
 describe("outline live history", () => {
-  it("stores a live chat row whole, keeps its preview in the model, and writes no optional body", async () => {
-    let readParams: { itemsView?: string; heldSnapshot?: unknown } | undefined;
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
-        readParams = params;
-        return responseFixture({
-          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+  it.each(["agentMessage", "steering"] as const)(
+    "caches confirmed %s as conversation and writes no optional body",
+    async (type) => {
+      let readParams: { itemsView?: string; heldSnapshot?: unknown } | undefined;
+      const fake = connectOutlineClient((client) => {
+        client.on("thread/read", (params) => {
+          readParams = params;
+          return responseFixture({
+            turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+          });
         });
       });
-    });
-    await threadsStore.getState().ensureThread(REF);
-    expect(readParams?.itemsView).toBe("outline");
-    await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
-    const bigText = "spilled body ".repeat(2000);
-    const liveItem = itemFixture({
-      id: "item_live",
-      turnId: "turn_1",
-      text: bigText,
-      position: { entry: 2, item: 0 },
-      transcriptKey: "key_live",
-      version: 1,
-    });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [liveItem],
-      },
-    });
-    await flushUntil(
-      () =>
-        threadsStore
-          .getState()
-          .threads.get(REF)
-          ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "item_live")) === true,
-      "live row applied",
-    );
-    if (session === undefined) throw new Error("missing outline session");
-    await flushLiveWrite(session);
-    await settleOutlineWritesForTests();
-    const liveModel = threadsStore.getState().threads.get(REF);
-    const storedItem = liveModel?.history?.turns.flatMap((turn) => turn.items).find((item) => item.id === "item_live");
-    expect(storedItem?.bodyOmitted).toBe(true);
-    expect(storedItem?.text.length).toBeLessThan(bigText.length);
-    expect(
-      session.hydrator.bodyFor({ transcriptKey: storedItem?.transcriptKey, version: storedItem?.version })?.text,
-    ).toBe(bigText);
-    expect(port.writes).toContain("delta");
-    expect(port.bodies).toHaveLength(0);
-    const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
-      (row) => row.transcriptKey === "key_live",
-    );
-    expect(cachedRow?.item.text).toBe(bigText);
-    expect(cachedRow?.textOmitted).toBeUndefined();
+      await threadsStore.getState().ensureThread(REF);
+      expect(readParams?.itemsView).toBe("outline");
+      await settleOutlineWritesForTests();
+      const session = outlineSessionForTests(REF);
+      expect(session).toBeDefined();
+      const bigText = "spilled body ".repeat(2000);
+      const liveItem = itemFixture({
+        id: "item_live",
+        turnId: "turn_1",
+        type,
+        ...(type === "steering" ? { source: "user" } : {}),
+        text: bigText,
+        position: { entry: 2, item: 0 },
+        transcriptKey: "key_live",
+        version: 1,
+      });
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          threadId: THREAD_ID,
+          ref: REF,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          items: [liveItem],
+        },
+      });
+      await flushUntil(
+        () =>
+          threadsStore
+            .getState()
+            .threads.get(REF)
+            ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "item_live")) === true,
+        "live row applied",
+      );
+      if (session === undefined) throw new Error("missing outline session");
+      await flushLiveWrite(session);
+      await settleOutlineWritesForTests();
+      const liveModel = threadsStore.getState().threads.get(REF);
+      const storedItem = liveModel?.history?.turns
+        .flatMap((turn) => turn.items)
+        .find((item) => item.id === "item_live");
+      expect(storedItem?.bodyOmitted).toBe(true);
+      expect(storedItem?.text.length).toBeLessThan(bigText.length);
+      expect(
+        session.hydrator.bodyFor({ transcriptKey: storedItem?.transcriptKey, version: storedItem?.version })?.text,
+      ).toBe(bigText);
+      expect(port.writes).toContain("delta");
+      expect(port.bodies).toHaveLength(0);
+      const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
+        (row) => row.transcriptKey === "key_live",
+      );
+      expect(cachedRow?.item.text).toBe(bigText);
+      expect(cachedRow?.textOmitted).toBeUndefined();
 
-    closeOutlineSession(REF);
-    const reopened = await openCachedOutline(undefined, REF);
-    const restored = reopened?.model?.history?.turns
-      .flatMap((turn) => turn.items)
-      .find((item) => item.transcriptKey === "key_live");
-    expect(restored?.text).toBe(bigText);
-    expect(restored?.bodyOmitted).not.toBe(true);
-  });
+      closeOutlineSession(REF);
+      const reopened = await openCachedOutline(undefined, REF);
+      const restored = reopened?.model?.history?.turns
+        .flatMap((turn) => turn.items)
+        .find((item) => item.transcriptKey === "key_live");
+      expect(restored?.text).toBe(bigText);
+      expect(restored?.bodyOmitted).not.toBe(true);
+    },
+  );
 
   it("keeps streamed overlay deltas out of durable storage and off the fence read", async () => {
     const fake = connectOutlineClient((client) => {

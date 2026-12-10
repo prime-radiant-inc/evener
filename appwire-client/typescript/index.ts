@@ -969,7 +969,9 @@ export type {
 } from "./transcriptCachePlanners";
 export {
   compareOutlineRows,
+  isCompleteChat,
   isExpiredSession,
+  isTranscriptChat,
   outlineRow,
   planBodyWrite,
   planEviction,

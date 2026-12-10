@@ -24,6 +24,7 @@ import type {
 import {
   comparePositions,
   historyFallback,
+  isTranscriptChat,
   itemIsIdentityOnly,
   itemTextPresence,
   readDisposition,
@@ -547,11 +548,6 @@ function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
     ...(textOmitted ? { textOmitted: true } : {}),
     item: isTranscriptChat(item) ? item : normalizeItemToOutline(item),
   };
-}
-
-/** Chat text is kept whole in the durable outline; tool bytes are not. */
-function isTranscriptChat(item: Pick<ItemModel, "type">): boolean {
-  return item.type === "agentMessage" || item.type === "userMessage";
 }
 
 /** True when a model's history still holds background-pruned identity-only placeholders. */

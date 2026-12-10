@@ -6,6 +6,8 @@ import type {
   CacheWriteOutcome,
   OutlineCacheWrite,
 } from "@evener/appwire-client";
+import { comparePositions, isCompleteChat, isTranscriptChat } from "@evener/appwire-client";
+import { normalizeItemToOutline } from "./bodyHydrator";
 import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
 import { SESSION_CACHE_DATABASE_NAME, SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import type {
@@ -23,9 +25,9 @@ import type {
 } from "./transcriptCachePort";
 import {
   isExpiredSession,
-  planBodyWrite,
   planEviction,
   planOutlineWrite,
+  positionKey,
   TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES,
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
   TRANSCRIPT_CACHE_TTL_MS,
@@ -43,6 +45,7 @@ const SESSION_REF_STORE = "sessionRefs";
 const OUTLINE_ITEM_STORE = "outlineItems";
 const TURN_STORE = "turns";
 const ITEM_BODY_STORE = "itemBodies";
+const MESSAGE_TEXT_STORE = "messageText";
 
 interface IndexedEvictionSession extends EvictionSession<string> {
   readonly cacheKey: string;
@@ -60,6 +63,7 @@ const TRANSCRIPT_CACHE_STORES = [
   OUTLINE_ITEM_STORE,
   TURN_STORE,
   ITEM_BODY_STORE,
+  MESSAGE_TEXT_STORE,
 ] as const;
 
 // Every store version 4 or earlier could have left behind. The cache is
@@ -84,6 +88,23 @@ const TRANSCRIPT_CACHE_WRITE_DEADLINE_MS = 15_000;
 
 function hasStore(database: IDBDatabase, name: string): boolean {
   return database.objectStoreNames.contains(name);
+}
+
+async function pointRows<T>(store: IDBObjectStore, keys: IDBValidKey[]): Promise<T[]> {
+  const unique = new Map(keys.map((key) => [JSON.stringify(key), key]));
+  return (await Promise.all(Array.from(unique.values(), (key) => requestResult(store.get(key))))).filter(
+    (row) => row !== undefined,
+  );
+}
+
+function messageTextKey(row: TranscriptOutlineRow): IDBValidKey[] {
+  return [row.cacheKey, row.transcriptKey, positionKey(row.position), row.version];
+}
+
+function itemAt(transaction: IDBTransaction, cacheKey: string, key: string): Promise<TranscriptOutlineRow | undefined> {
+  return requestResult(
+    transaction.objectStore(OUTLINE_ITEM_STORE).index("cacheKey_transcriptKey").get([cacheKey, key]),
+  );
 }
 
 /** Creates the v5 stores and drops every legacy v4 store on upgrade. */
@@ -122,6 +143,7 @@ export function upgradeTranscriptCache(database: IDBDatabase): void {
     bodies.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
     bodies.createIndex("accessedAt", "accessedAt", { unique: false });
   }
+  if (!hasStore(database, MESSAGE_TEXT_STORE)) database.createObjectStore(MESSAGE_TEXT_STORE);
 }
 
 export interface IndexedDBTranscriptCachePortOptions extends TranscriptCachePortOptions {
@@ -270,13 +292,12 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
 
   async #findStoredMeta(transaction: IDBTransaction, write: OutlineCacheWrite): Promise<CachedSessionMeta | undefined> {
     const identity = write.meta.resolvedIdentity;
-    const rows = (await requestResult(
+    return requestResult(
       transaction
         .objectStore(SESSION_META_STORE)
         .index(IDENTITY_INDEX)
-        .getAll(this.#keyRange.only([write.hubScope, identity.hostId, identity.sessionId])),
-    )) as CachedSessionMeta[];
-    return rows[0];
+        .get([write.hubScope, identity.hostId, identity.sessionId]),
+    );
   }
 
   async #deleteByIndex(
@@ -291,6 +312,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   async #deleteSessionRows(transaction: IDBTransaction, cacheKey: string): Promise<void> {
+    transaction.objectStore(MESSAGE_TEXT_STORE).delete(this.#keyRange.bound([cacheKey], [cacheKey, []]));
     await this.#deleteByIndex(transaction, OUTLINE_ITEM_STORE, OUTLINE_INDEX, cacheKey);
     await this.#deleteByIndex(transaction, TURN_STORE, OUTLINE_INDEX, cacheKey);
     await this.#deleteByIndex(transaction, ITEM_BODY_STORE, OUTLINE_INDEX, cacheKey);
@@ -430,9 +452,25 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     );
   }
 
+  async #putItem(transaction: IDBTransaction, row: TranscriptOutlineRow): Promise<number> {
+    if (isCompleteChat(row)) {
+      const preview = normalizeItemToOutline(row.item);
+      if (preview.bodyOmitted) {
+        const store = transaction.objectStore(MESSAGE_TEXT_STORE);
+        const key = messageTextKey(row);
+        if ((await requestResult(store.getKey(key))) === undefined) {
+          store.delete(this.#keyRange.bound([row.cacheKey, row.transcriptKey], [row.cacheKey, row.transcriptKey, []]));
+          store.put(row.item.text, key);
+        }
+        row = { ...row, item: preview };
+      }
+    }
+    transaction.objectStore(OUTLINE_ITEM_STORE).put(row);
+    return row.item.bodyBytes ?? row.item.text.length * 2;
+  }
+
   async putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome> {
     const now = this.#now();
-    const maxBytes = await this.#budget();
     const refs = write.meta.requestedRefs;
     const outcome = await this.#run(
       TRANSCRIPT_CACHE_STORES,
@@ -441,8 +479,17 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       async (transaction, complete) => {
         const fence = await this.#fenceIn(transaction, write.hubScope, refs);
         const stored = await this.#findStoredMeta(transaction, write);
-        const storedItems = stored === undefined ? [] : await this.#outlineRows(transaction, stored.cacheKey);
-        const storedTurns = stored === undefined ? [] : await this.#turnRows(transaction, stored.cacheKey);
+        const itemStore = transaction.objectStore(OUTLINE_ITEM_STORE);
+        const turnStore = transaction.objectStore(TURN_STORE);
+        const cacheKey = write.mode === "replace" ? write.cacheKey : (stored?.cacheKey ?? write.cacheKey);
+        const storedItems = await pointRows<TranscriptOutlineRow>(
+          itemStore,
+          write.items.map(({ position: p }) => [cacheKey, p.entry, p.item, p.sub ?? 0]),
+        );
+        const storedTurns = await pointRows<TranscriptTurnRow>(
+          turnStore,
+          write.turns.map((t) => [cacheKey, t.turnId]),
+        );
         const generations = fence.refGenerations;
         const plan = planOutlineWrite({
           write,
@@ -452,23 +499,33 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           clearEpoch: fence.clearEpoch,
           generations,
           now,
+          touchedOnly: true,
         });
         if (plan.outcome !== "applied") {
           await complete;
           return plan.outcome;
         }
         for (const key of plan.prunedCacheKeys) await this.#deleteSessionRows(transaction, key);
-        await this.#deleteByIndex(transaction, OUTLINE_ITEM_STORE, OUTLINE_INDEX, plan.meta.cacheKey);
-        await this.#deleteByIndex(transaction, TURN_STORE, OUTLINE_INDEX, plan.meta.cacheKey);
-        const itemStore = transaction.objectStore(OUTLINE_ITEM_STORE);
-        for (const row of plan.items) itemStore.put(row);
-        const turnStore = transaction.objectStore(TURN_STORE);
-        for (const row of plan.turns) turnStore.put(row);
-        await this.#replaceRefs(transaction, plan.meta, now);
-        const bodyBytes = await this.#sumBodyBytes(transaction, plan.meta.cacheKey);
-        const meta: CachedSessionMeta = { ...plan.meta, bodyBytes };
-        transaction.objectStore(SESSION_META_STORE).put(meta);
-        await this.#applyEviction(transaction, meta.cacheKey, 0, maxBytes, now);
+        const same = stored?.cacheKey === plan.meta.cacheKey ? stored : undefined;
+        const replace = write.mode === "replace" && same !== undefined;
+        if (replace) {
+          const range = this.#keyRange.bound([write.cacheKey], [write.cacheKey, []]);
+          itemStore.delete(range);
+          turnStore.delete(range);
+        }
+        const held = new Set<TranscriptOutlineRow | TranscriptTurnRow>([...storedItems, ...storedTurns]);
+        for (const row of plan.items) if (replace || !held.has(row)) await this.#putItem(transaction, row);
+        for (const row of plan.turns) if (replace || !held.has(row)) turnStore.put(row);
+        if (
+          !same ||
+          same.requestedRefs.length !== plan.meta.requestedRefs.length ||
+          !same.requestedRefs.every((ref) => plan.meta.requestedRefs.includes(ref))
+        ) {
+          await this.#replaceRefs(transaction, plan.meta, now);
+        }
+        transaction
+          .objectStore(SESSION_META_STORE)
+          .put({ ...plan.meta, bodyBytes: same?.bodyBytes ?? 0, accessedAt: same?.accessedAt ?? now });
         await complete;
         return "applied" as const;
       },
@@ -478,24 +535,32 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   async getBodies(hubScope: string, cacheKey: string, keys: readonly string[]): Promise<Map<string, CachedItemBody>> {
-    const now = this.#now();
-    return this.#run(
-      [ITEM_BODY_STORE, SESSION_META_STORE],
-      "readwrite",
-      this.#lookupDeadlineMs,
+    return this.#read(
+      [ITEM_BODY_STORE, MESSAGE_TEXT_STORE, SESSION_META_STORE, OUTLINE_ITEM_STORE],
       async (transaction, complete) => {
         const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
         const metaStore = transaction.objectStore(SESSION_META_STORE);
         const meta = (await requestResult(metaStore.get(cacheKey))) as CachedSessionMeta | undefined;
         const found = new Map<string, CachedItemBody>();
-        for (const key of keys) {
-          const row = (await requestResult(bodyStore.get([cacheKey, key]))) as TranscriptBodyRow | undefined;
-          if (row === undefined) continue;
-          const bumped: TranscriptBodyRow = { ...row, accessedAt: now };
-          bodyStore.put(bumped);
-          found.set(key, bumped);
+        for (const key of meta?.hubScope === hubScope ? keys : []) {
+          const chat = await itemAt(transaction, cacheKey, key);
+          if (chat && isTranscriptChat(chat.item)) {
+            const text: string | undefined = isCompleteChat(chat)
+              ? chat.item.text
+              : await requestResult(transaction.objectStore(MESSAGE_TEXT_STORE).get(messageTextKey(chat)));
+            if (text !== undefined)
+              found.set(key, {
+                transcriptKey: key,
+                version: chat.version,
+                item: { ...chat.item, text, bodyOmitted: false },
+                encodedBytes: chat.item.bodyBytes ?? text.length * 2,
+                accessedAt: meta?.accessedAt ?? 0,
+              });
+          } else {
+            const row: TranscriptBodyRow | undefined = await requestResult(bodyStore.get([cacheKey, key]));
+            if (row) found.set(key, row);
+          }
         }
-        if (meta !== undefined && meta.hubScope === hubScope) metaStore.put({ ...meta, accessedAt: now });
         await complete;
         return found;
       },
@@ -509,8 +574,6 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     fence: CacheFence,
     requestedRefs: readonly string[],
   ): Promise<CacheWriteOutcome> {
-    const now = this.#now();
-    const maxBytes = await this.#budget();
     try {
       const outcome = await this.#run(
         TRANSCRIPT_CACHE_STORES,
@@ -531,42 +594,47 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           }
           const metaStore = transaction.objectStore(SESSION_META_STORE);
           const meta = (await requestResult(metaStore.get(cacheKey))) as CachedSessionMeta | undefined;
-          if (meta === undefined) {
+          if (meta?.hubScope !== hubScope) {
             await complete;
             return "session-missing" as const;
           }
           const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
-          const storedRows = (await requestResult(
-            bodyStore.index(OUTLINE_INDEX).getAll(this.#keyRange.only(cacheKey)),
-          )) as TranscriptBodyRow[];
-          const stored = new Map<string, CachedItemBody>();
-          for (const row of storedRows) stored.set(row.transcriptKey, row);
-          const bodyPlan = planBodyWrite({ bodies, stored, maxBytes });
-          if (bodyPlan.outcome === "skipped") {
-            await complete;
-            return "skipped" as const;
+          let outlineBytes = meta.outlineBytes;
+          let bodyBytes = meta.bodyBytes;
+          for (const body of bodies) {
+            if (isTranscriptChat(body.item)) {
+              const chat = await itemAt(transaction, cacheKey, body.transcriptKey);
+              if (
+                !chat ||
+                chat.version !== body.version ||
+                chat.item.type !== body.item.type ||
+                isCompleteChat(chat) ||
+                body.item.bodyOmitted ||
+                body.item.ephemeralFlush ||
+                (body.item.position !== undefined && comparePositions(chat.position, body.item.position) !== 0) ||
+                (body.item.transcriptKey !== undefined && body.item.transcriptKey !== body.transcriptKey)
+              )
+                continue;
+              if (
+                chat.item.bodyOmitted &&
+                (await requestResult(transaction.objectStore(MESSAGE_TEXT_STORE).getKey(messageTextKey(chat)))) !==
+                  undefined
+              )
+                continue;
+              const { identityOnly: _identity, textOmitted: _omitted, ...row } = chat;
+              const bytes = await this.#putItem(transaction, { ...row, item: body.item });
+              outlineBytes += bytes - (chat.item.bodyBytes ?? chat.item.text.length * 2);
+            } else {
+              const old = (await requestResult(bodyStore.get([cacheKey, body.transcriptKey]))) as
+                | TranscriptBodyRow
+                | undefined;
+              if (old && old.version >= body.version) continue;
+              bodyStore.put({ ...body, cacheKey });
+              bodyBytes += body.encodedBytes - (old?.encodedBytes ?? 0);
+            }
           }
-          if (bodyPlan.outcome === "noop") {
-            await complete;
-            return "applied" as const;
-          }
-          const eviction = await this.#applyEviction(
-            transaction,
-            cacheKey,
-            Math.max(0, bodyPlan.addedBytes),
-            maxBytes,
-            now,
-            bodyPlan.replaced,
-          );
-          if (eviction.used + Math.max(0, bodyPlan.addedBytes) > maxBytes) {
-            await complete;
-            return "skipped" as const;
-          }
-          for (const candidate of bodyPlan.effective) {
-            bodyStore.put({ ...candidate, cacheKey, accessedAt: now });
-          }
-          const bodyBytes = await this.#sumBodyBytes(transaction, cacheKey);
-          metaStore.put({ ...meta, bodyBytes, accessedAt: now });
+          if (bodyBytes !== meta.bodyBytes || outlineBytes !== meta.outlineBytes)
+            metaStore.put({ ...meta, bodyBytes, outlineBytes });
           await complete;
           return "applied" as const;
         },
