@@ -57,7 +57,11 @@ if (testRun.exit_code !== 0) {
   return { ok: false, step: "test", exit_code: testRun.exit_code, tail: lines(testRun.stdout).slice(-25) };
 }
 
-const head = (await tools.shell({ command: "git rev-parse --short HEAD", intent: "Read HEAD SHA for checkpoint key" })).stdout.trim();
+const headRes = await tools.shell({ command: "git rev-parse --short HEAD", intent: "Read HEAD SHA for checkpoint key" });
+if (headRes.exit_code !== 0) {
+  return { ok: false, step: "git_head", exit_code: headRes.exit_code, tail: lines(headRes.stdout).slice(-20) };
+}
+const head = headRes.stdout.trim();
 const audit = await checkpoint(`release:audit:${head}`, async () => {
   const res = await agents.run({
     agent_type: "explorer",
@@ -141,7 +145,7 @@ for (let wave = 1; wave <= MAX_WAVES; wave++) {
     schema: findingsSchema,
     intent: `Hunt wave ${wave} excluding ${seenIds.size} seen findings`,
   });
-  if (!res.structured_valid || !res.data || !Array.isArray(res.data.findings)) {
+  if (res.status !== "completed" || !res.structured_valid || !res.data || !Array.isArray(res.data.findings)) {
     return { incomplete: true, wave, status: res.status, structured_valid: res.structured_valid, text: res.text, seen: seenIds.size, confirmed };
   }
   const fresh = res.data.findings.filter((f) => !seenIds.has(f.id));
@@ -208,7 +212,9 @@ const reviewSchema = {
 };
 
 async function runSDDTask(cfg, task) {
-  const doneKey = `sdd:task:${task.num}:done`;
+  const planId = cfg.planId || cfg.planFile;
+  if (!planId) return { interrupt: "missing_plan_id", task: task.num };
+  const doneKey = `sdd:${planId}:task:${task.num}:done`;
   if (checkpoint.has(doneKey)) {
     return checkpoint(doneKey, () => null);
   }
@@ -235,7 +241,7 @@ async function runSDDTask(cfg, task) {
     prompt: `${task.contextLine}\nRead ${briefPath} first — it is your requirements with exact values.\nWrite full report to ${reportPath}. Never dispatch subagents or reviewers.`,
     intent: `Implement task ${task.num}: ${task.title}`,
   });
-  if (!impl.structured_valid || !impl.data) {
+  if (impl.status !== "completed" || !impl.structured_valid || !impl.data) {
     return { interrupt: "implementer_invalid_report", task: task.num, status: impl.status, delegate_id: impl.delegate_id, reportPath, text: impl.text };
   }
   const implReport = impl.data;
@@ -265,7 +271,7 @@ async function runSDDTask(cfg, task) {
     prompt: `Review task ${task.num} for spec compliance and task quality.\nBrief: ${briefPath}\nReport: ${reportPath}\nDiff package: ${pkgPath}\nGlobal constraints:\n${cfg.globalConstraints}`,
     intent: `Review task ${task.num} spec and quality`,
   });
-  if (!rev.structured_valid || !rev.data) {
+  if (rev.status !== "completed" || !rev.structured_valid || !rev.data) {
     return { interrupt: "reviewer_failed", task: task.num, status: rev.status, structured_valid: rev.structured_valid, text: rev.text };
   }
   let verdict = rev.data;
@@ -279,10 +285,11 @@ async function runSDDTask(cfg, task) {
     }
     const openBlocking = verdict.findings.filter((f) => f.severity === "Critical" || f.severity === "Important");
     const fixPrompt = `Fix round ${round}/5. Open findings (verbatim):\n${JSON.stringify(openBlocking, null, 2)}\nRe-run covering tests, append fix report (tests, command, output) to ${reportPath}, and commit.`;
+    let fixRes;
     if (round <= 3) {
-      await agents.send(impl.delegate_id, fixPrompt, { phase: `task-${task.num}-fix-${round}`, intent: `Fix task ${task.num} round ${round} (warm)` });
+      fixRes = await agents.send(impl.delegate_id, fixPrompt, { phase: `task-${task.num}-fix-${round}`, intent: `Fix task ${task.num} round ${round} (warm)` });
     } else {
-      await agents.run({
+      fixRes = await agents.run({
         agent_type: "subagent",
         model: task.escalatedModel,
         delegation_allowance: 0,
@@ -291,6 +298,12 @@ async function runSDDTask(cfg, task) {
         prompt: `A prior implementer attempted this task ${round - 1} times; you own it now. Read ${briefPath} and ${reportPath} for what was tried.\n${fixPrompt}`,
         intent: `Fix task ${task.num} round ${round} (escalated)`,
       });
+    }
+    if (fixRes.status !== "completed" || !fixRes.structured_valid || !fixRes.data) {
+      return { interrupt: "fix_implementer_invalid_report", task: task.num, round, status: fixRes.status, delegate_id: fixRes.delegate_id || impl.delegate_id, reportPath, text: fixRes.text };
+    }
+    if (fixRes.data.status !== "DONE") {
+      return { interrupt: "fix_implementer_status", task: task.num, round, status: fixRes.data.status, delegate_id: fixRes.delegate_id || impl.delegate_id, reportPath, implReport: fixRes.data };
     }
     reviewBase = headSHA;
     const fixHeadRes = await tools.shell({ command: "git rev-parse HEAD", intent: `Read HEAD after fix round ${round}` });
@@ -312,7 +325,7 @@ async function runSDDTask(cfg, task) {
       prompt: `Scoped re-review round ${round}/5. Verify only these open findings and any new breakage in ${fixPkg}:\n${JSON.stringify(openBlocking, null, 2)}\nBrief: ${briefPath}\nReport: ${reportPath}`,
       intent: `Scoped re-review task ${task.num} round ${round}`,
     });
-    if (!reRev.structured_valid || !reRev.data) {
+    if (reRev.status !== "completed" || !reRev.structured_valid || !reRev.data) {
       return { interrupt: "reviewer_failed", task: task.num, round, status: reRev.status, structured_valid: reRev.structured_valid, text: reRev.text };
     }
     verdict = reRev.data;
@@ -332,29 +345,45 @@ async function runSDDTask(cfg, task) {
 Use `scheduleDAG(tasks, { deps, run, concurrency, on_error })` when tasks form a dependency graph: cycles and missing dependencies fail upfront with `DAGError` before spending a token, independent tasks run in parallel, and dependent tasks start the instant their prerequisites settle. Put rules, invariants, and budgets in JS and reserve `llm.*`/`agents.*` for judgment:
 
 ```js
-// Dependency DAG across worktree-isolated subagents
+// Dependency DAG across worktree-isolated subagents: prerequisite lanes commit in their
+// own worktrees and return commit SHAs; the integration lane cherry-picks them into its
+// fresh worktree before running integration checks against the combined tree.
+const dagCommitSchema = {
+  type: "object",
+  properties: {
+    commit: { type: "string" },
+    summary: { type: "string" },
+  },
+  required: ["commit", "summary"],
+  additionalProperties: false,
+};
 const dagOut = await scheduleDAG(
   [
-    { id: "auth", deps: [], prompt: "Implement pkg/auth fix and tests" },
-    { id: "billing", deps: [], prompt: "Implement pkg/billing fix and tests" },
-    { id: "integrate", deps: ["auth", "billing"], prompt: "Run integration checks across auth and billing" },
+    { id: "auth", deps: [], prompt: "Implement pkg/auth fix and tests, commit in your worktree, and return the commit SHA." },
+    { id: "billing", deps: [], prompt: "Implement pkg/billing fix and tests, commit in your worktree, and return the commit SHA." },
+    { id: "integrate", deps: ["auth", "billing"], prompt: "Apply the upstream commits into your fresh worktree with git cherry-pick --no-edit (fail immediately on conflict), verify both fixes are present, run integration checks across auth and billing, and return the combined HEAD commit SHA." },
   ],
   {
     concurrency: 3,
     on_error: "collect",
     run: async (task, depResults) => {
+      const upstreamCommits = task.deps.map((id) => depResults[id]?.commit).filter(Boolean);
+      const depNote = upstreamCommits.length
+        ? `\nApply these upstream commits first: git cherry-pick --no-edit ${upstreamCommits.join(" ")}\nUpstream summaries: ${JSON.stringify(depResults)}`
+        : "";
       const res = await agents.run({
         agent_type: "subagent",
         isolation: "worktree",
         delegation_allowance: 0,
         phase: `dag-${task.id}`,
-        prompt: `${task.prompt}\nUpstream: ${JSON.stringify(depResults)}`,
+        schema: dagCommitSchema,
+        prompt: `${task.prompt}${depNote}`,
         intent: `Execute DAG task ${task.id}`,
       });
-      if (res.status !== "completed") {
+      if (res.status !== "completed" || !res.structured_valid || !res.data || !res.data.commit.trim()) {
         throw new Error(`task ${task.id} ended ${res.status}: ${res.text}`);
       }
-      return { status: res.status, worktree: res.worktree, text: res.text };
+      return { status: res.status, commit: res.data.commit.trim(), summary: res.data.summary, worktree: res.worktree };
     },
   }
 );
