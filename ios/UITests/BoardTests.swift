@@ -36,17 +36,18 @@ final class BoardTests: EvenerUITestCase {
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         let identifier = row.identifier
         row.press(forDuration: 1.2)
-        tap("board.rowAction.manage")
-        tap("session.settings.model")
+        tap("board.rowAction.info")
+        tap("overview.info.model")
         waitFor("session.model.option")
         tap("BackButton")
-        let field = element("manage.name")
-        field.scrollIntoView(in: app)
-        field.tap()
+        tap("overview.info.name")
         let suffix = String(UUID().uuidString.prefix(6))
-        field.typeText(suffix)
-        tap("manage.rename")
+        type(suffix, into: "overview.info.name.editor")
+        tap("overview.info.name.done")
+        waitFor(element("overview.info.name", holding: suffix))
+        tap("sheet.overview.done")
         waitFor(element(identifier, holding: suffix))
+        XCTAssertFalse(element("transcript").exists)
     }
 
     func testBoardRowOpensItsConversationDirectly() {
@@ -56,17 +57,41 @@ final class BoardTests: EvenerUITestCase {
         waitFor("dock.field")
     }
 
-    func testForkingFromBoardSessionSettingsOpensTheChild() {
+    func testCreatingAndRemovingAPinKeepsSessionInfoOpen() {
         launch("-demo", "idle")
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.press(forDuration: 1.2)
-        tap("board.rowAction.manage")
-        tap("session.settings.aside")
+        tap("board.rowAction.info")
+        XCTAssertFalse(element("overview.info.section.editor").exists)
+        tap("overview.info.pin")
+        tap("overview.info.pin.new")
+        let name = "Review " + String(UUID().uuidString.prefix(6))
+        type(name, into: "overview.info.section.editor")
+        tap("overview.info.section.submit")
+        waitFor(element("overview.info.pin", holding: name))
+        tap("overview.info.pin")
+        tap("overview.info.pin.unpin")
+        waitUntilGone(element("overview.info.pin", holding: name))
+        waitFor("sheet.overview.done")
+    }
+
+    func testForkingFromBoardSessionInfoOpensTheChild() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.info")
+        let actions = element("overview.info.actions")
+        actions.scrollIntoView(in: app)
+        waitFor(actions).tap()
+        tap("overview.info.action.aside")
         tap("session.aside.confirm")
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        let child = element("overview.about.sessionID", holding: "sess-fork-")
+        tap("overview.directory.info")
+        let technical = element("overview.info.technical")
+        technical.scrollIntoView(in: app)
+        waitFor(technical).tap()
+        let child = element("overview.info.sessionID", holding: "sess-fork-")
         child.scrollIntoView(in: app)
         waitFor(child)
     }
@@ -101,8 +126,11 @@ final class BoardTests: EvenerUITestCase {
         }
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        let session = element("overview.about.sessionID", holding: sessionID)
+        tap("overview.directory.info")
+        let technical = element("overview.info.technical")
+        technical.scrollIntoView(in: app)
+        waitFor(technical).tap()
+        let session = element("overview.info.sessionID", holding: sessionID)
         session.scrollIntoView(in: app)
         waitFor(session)
     }
