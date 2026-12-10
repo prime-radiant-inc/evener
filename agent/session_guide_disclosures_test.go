@@ -24,7 +24,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestGuideDisclosures_RunCodeAgentCallsWantJobGuides(t *testing.T) {
+func TestGuideDisclosures_RunCodeAgentCallsWantWorkflowGuide(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	out := s.classifyToolRoundDisclosures(
@@ -36,17 +36,35 @@ func TestGuideDisclosures_RunCodeAgentCallsWantJobGuides(t *testing.T) {
 			},
 		}},
 	)
-	if !out.guideWants[0] {
-		t.Fatal("run_code result carrying AgentCalls did not request the delegate/job guide")
-	}
 	if !out.guideWants[4] {
 		t.Fatal("run_code result carrying AgentCalls did not request writing-code-workflows")
 	}
 	if !out.needReadTranscript {
 		t.Fatal("run_code result carrying AgentCalls did not request read_transcript")
 	}
-	if out.jobLeadNote == "" {
-		t.Fatal("run_code result carrying AgentCalls did not set a job lead note")
+	if out.guideWants[0] {
+		t.Fatal("run_code result carrying inline AgentCalls requested the running-jobs guide, but inline agents settle before the cell returns")
+	}
+	if out.jobLeadNote != "" {
+		t.Fatalf("run_code result carrying inline AgentCalls set jobLeadNote %q, but inline agents get no completion wake", out.jobLeadNote)
+	}
+
+	// A nested background delegate launched inside the cell through
+	// tools.delegate is not cell-owned, so it must still request the job guide.
+	nested := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_2", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output: "cell finished",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				ToolCalls: []schema.CodeToolCallRecord{{Tool: "delegate", OK: true}},
+			},
+		}},
+	)
+	if !nested.guideWants[0] {
+		t.Fatal("run_code result carrying a successful nested delegate call did not request the delegate/job guide")
+	}
+	if nested.jobLeadNote == "" {
+		t.Fatal("run_code result carrying a successful nested delegate call did not set a job lead note")
 	}
 
 	errOut := s.classifyToolRoundDisclosures(
@@ -135,11 +153,11 @@ func TestGuideDisclosures_RunCodeFailedCellAutoDisclosesUsingCodeMode(t *testing
 	requireSkillInventoryOrdinary(t, sess, skill.UsingCodeModeSkillName, "auto_disclosure")
 }
 
-// TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides runs a
-// real tool round: a run_code cell whose evidence records an inline agent call
-// must deliver both the running-jobs and writing-code-workflows guides on the
-// next model request.
-func TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides(t *testing.T) {
+// TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide runs a real
+// tool round: a run_code cell whose evidence records an inline agent call must
+// deliver the writing-code-workflows guide but not the running-jobs guide on
+// the next model request, because inline agents settle before the cell returns.
+func TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide(t *testing.T) {
 	t.Parallel()
 	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 		args, _ := json.Marshal(map[string]any{"prompt": "inline child", "intent": "run inline agent"})
@@ -185,11 +203,12 @@ func TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides(t *tes
 	if len(reqs) < 2 {
 		t.Fatalf("expected at least 2 model requests, got %d", len(reqs))
 	}
-	for _, name := range []string{skill.RunningJobsSkillName, skill.WritingCodeWorkflowsSkillName} {
-		if got := countSkillContextEnvelopes(t, reqs[1], name); got != 1 {
-			t.Fatalf("after inline agents.run: %s envelopes = %d, want 1; result=%q", name, got, toolResultTextForCall(reqs[1], "rc_agent"))
-		}
-		requireSkillInventoryOrdinary(t, sess, name, "auto_disclosure")
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.WritingCodeWorkflowsSkillName); got != 1 {
+		t.Fatalf("after inline agents.run: writing-code-workflows envelopes = %d, want 1; result=%q", got, toolResultTextForCall(reqs[1], "rc_agent"))
+	}
+	requireSkillInventoryOrdinary(t, sess, skill.WritingCodeWorkflowsSkillName, "auto_disclosure")
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.RunningJobsSkillName); got != 0 {
+		t.Fatalf("after inline agents.run: running-jobs envelopes = %d, want 0; result=%q", got, toolResultTextForCall(reqs[1], "rc_agent"))
 	}
 }
 

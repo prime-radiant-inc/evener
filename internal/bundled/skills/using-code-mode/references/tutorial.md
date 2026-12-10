@@ -15,10 +15,10 @@ Inside `run_code`:
 
 ## 2. Pattern 1: Collapse a multi-step build into gated pipeline cells
 
-Instead of burning separate turns for `ls`, `tar`, `configure`, `make`, `install`, and `verify`, combine every step that has a deterministic next action into one gated cell:
+Instead of burning separate turns for `ls`, `tar`, `configure`, `make`, and `verify`, combine every step that has a deterministic next action into one gated cell:
 
 ```js
-// Cell 1: unpack, configure, build, install, and verify with exit_code gates
+// Cell 1: unpack, configure, build, and verify with exit_code gates
 phase("build-sqlite-gcov");
 const setup = await tools.shell({
   command: "mkdir -p /app/sqlite && tar -xzf /app/vendor/sqlite-src.tar.gz -C /app/sqlite --strip-components=1",
@@ -39,12 +39,9 @@ if (build.exit_code !== 0) {
 }
 
 const verify = await tools.shell({
-  command: [
-    "ln -sfn /app/sqlite/sqlite3 /usr/local/bin/sqlite3",
-    "sqlite3 :memory: 'SELECT 1+1;'",
-    "ls /app/sqlite/*.gcda | head -5",
-  ].join("\n"),
-  intent: "Symlink sqlite3 and verify gcov .gcda emission",
+  cwd: "/app/sqlite",
+  command: "./sqlite3 :memory: 'SELECT 1+1;' && ls /app/sqlite/*.gcda | head -5",
+  intent: "Verify built sqlite3 binary and gcov .gcda emission",
 });
 const buildResult = {
   ok: verify.exit_code === 0,

@@ -99,7 +99,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 			}
 			if res.CodeCallEvidence != nil && !res.Rejected && !res.PrevalOnly {
 				if len(res.CodeCallEvidence.AgentCalls) > 0 {
-					out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", false)
+					out.needReadTranscript = true
 					out.guideWants[4] = true
 				}
 				for _, tc := range res.CodeCallEvidence.ToolCalls {
