@@ -2466,11 +2466,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		// Queue a loud warning per UNKNOWN event name: not a recognized Claude or
 		// evener event (likely a typo), so the hook will never fire. This is the
 		// headline diagnostic — an unknown event must never fail silently.
-		unknown := make([]string, 0, len(p.UnknownHooks))
-		for event := range p.UnknownHooks {
-			unknown = append(unknown, event)
-		}
-		slices.Sort(unknown)
+		unknown := slices.Sorted(maps.Keys(p.UnknownHooks))
 		for _, event := range unknown {
 			s.pendingHookWarnings = append(s.pendingHookWarnings, events.WarningData{
 				Source:     "hooks",
@@ -2988,11 +2984,7 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 // with the session's default model and full tool access. Warned once per
 // command at load time, not per invocation.
 func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
-	names := make([]string, 0, len(p.Commands))
-	for name := range p.Commands {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(p.Commands))
 
 	var out []events.WarningData
 	for _, name := range names {

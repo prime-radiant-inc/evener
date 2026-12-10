@@ -1,10 +1,11 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -682,11 +683,11 @@ func nearestIndexes(indexes []int, failedLine int, limit int) []int {
 		}
 		candidates = append(candidates, candidate{index: idx, dist: dist})
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].dist == candidates[j].dist {
-			return candidates[i].index < candidates[j].index
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
 		}
-		return candidates[i].dist < candidates[j].dist
+		return cmp.Compare(a.index, b.index)
 	})
 	out := make([]int, 0, limit)
 	for i := 0; i < limit && i < len(candidates); i++ {

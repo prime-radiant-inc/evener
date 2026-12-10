@@ -1,12 +1,12 @@
 package hubcore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -811,7 +811,7 @@ func sessionsGone(prev map[string]LiveEntry, prevUnconfirmed []rendezvous.Entry,
 		}
 		gone = append(gone, CloneLiveEntry(was))
 	}
-	sort.Slice(gone, func(i, j int) bool { return gone[i].SessionID < gone[j].SessionID })
+	slices.SortFunc(gone, func(a, b LiveEntry) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	return gone
 }
 
@@ -1160,9 +1160,7 @@ func (r *Roster) listLocked() []LiveEntry {
 	for _, e := range bySession {
 		out = append(out, e)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return liveEntryLess(out[i], out[j])
-	})
+	slices.SortStableFunc(out, liveEntryCompare)
 	return out
 }
 
