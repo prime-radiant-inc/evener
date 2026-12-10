@@ -465,3 +465,79 @@ func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) 
 		t.Fatalf("decoded cell2Result = len(output)=%d exit_code=%d truncated=%v job_id=%q, want len=10100 exit_code=0 truncated=false non-empty job_id", len(decoded.Output), decoded.ExitCode, decoded.Truncated, decoded.JobID)
 	}
 }
+
+func TestCodeMode_RealQuickJSWorkerRawShellHeredocRuntimeHint(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	var cellErrResult string
+	prov := &scriptedProvider{
+		name: "openai",
+		steps: []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				args, _ := json.Marshal(map[string]any{
+					"code":   "cat <<EOF\nhello\nEOF",
+					"intent": "Testing raw shell heredoc runtime error hint",
+				})
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-heredoc-rt",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: args,
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				for _, msg := range slices.Backward(req.Messages) {
+					for _, p := range msg.Content {
+						if p.ToolResult != nil && p.ToolResult.ToolCallID == "rc-heredoc-rt" {
+							cellErrResult, _ = p.ToolResult.Content.(string)
+						}
+					}
+				}
+				return scriptedCommunicate("done")
+			},
+		},
+	}
+
+	client := llm.NewClient()
+	client.Register(prov)
+	sess, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-test"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		CodeWorkerCommand: workerCmd,
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(context.Background(), "run heredoc", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if !strings.Contains(cellErrResult, "ReferenceError") || !strings.Contains(cellErrResult, "tools.shell") {
+		t.Fatalf("cellErrResult = %q, want ReferenceError and tools.shell hint", cellErrResult)
+	}
+}

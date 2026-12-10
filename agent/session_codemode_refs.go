@@ -202,29 +202,43 @@ func normalizeArtifactsRef(ref string) string {
 	return ref
 }
 
-func (s *Session) preResolveArtifactsRef(op, ref string) (*outerToolResult, string) {
-	switch {
-	case op == "last":
-		if entry, ok := s.lastOuterToolResult(ref); ok {
-			return &entry, normalizeArtifactsRef(entry.Ref)
-		}
-	case strings.HasPrefix(ref, "call:") || ref == "last" || strings.HasPrefix(ref, "last:"):
-		if entry, err := s.resolveOuterToolResultRef(ref); err == nil {
-			return &entry, normalizeArtifactsRef(entry.Ref)
-		}
-	}
-	return nil, ""
+func isCanonicalJobRef(ref string) bool {
+	rest, ok := strings.CutPrefix(ref, "job:")
+	return ok && strings.TrimSpace(rest) != ""
 }
 
-func validArtifactsRef(ref string) bool {
-	if validArtifactTranscriptRef(ref) || strings.HasPrefix(ref, "job_") || ref == "last" || strings.HasPrefix(ref, "last:") {
-		return true
-	}
-	if rest, ok := strings.CutPrefix(ref, "job:"); ok {
-		return strings.TrimSpace(rest) != ""
-	}
+func isConcreteArtifactsRef(ref string) bool {
+	return validArtifactTranscriptRef(ref) || isCanonicalJobRef(ref)
+}
+
+func isCallResultRef(ref string) bool {
 	rest, ok := strings.CutPrefix(ref, "call:")
 	return ok && strings.TrimSpace(rest) != ""
+}
+
+func isSelectorArtifactsRef(ref string) bool {
+	return ref == "last" || strings.HasPrefix(ref, "last:") || isCallResultRef(ref)
+}
+
+func (s *Session) resolveSelectorForArtifactOp(op, ref string) (*outerToolResult, string, error) {
+	switch {
+	case op == "last":
+		entry, ok := s.lastOuterToolResult(ref)
+		if !ok {
+			return nil, "", &codemode.ArtifactHostError{
+				Code:    codeErrToolError,
+				Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref)),
+			}
+		}
+		return &entry, normalizeArtifactsRef(entry.Ref), nil
+	case op != "list" && isSelectorArtifactsRef(ref):
+		entry, err := s.resolveOuterToolResultRef(ref)
+		if err != nil {
+			return nil, "", err
+		}
+		return &entry, normalizeArtifactsRef(entry.Ref), nil
+	}
+	return nil, "", nil
 }
 
 func (s *Session) resolveOuterToolResultRef(ref string) (outerToolResult, error) {
@@ -267,7 +281,7 @@ type closeWrapReaderAt struct{ io.ReaderAt }
 
 func (closeWrapReaderAt) Close() error { return nil }
 
-// openArtifactsReader resolves any accepted ref form to a bounded reader plus total size.
+// openArtifactsReader opens a concrete artifact:<id> or job:<job_id> ref to a bounded reader plus total size.
 func (s *Session) openArtifactsReader(deps *toolDeps, ref string) (artifactsSource, int64, error) {
 	if validArtifactTranscriptRef(ref) {
 		reader, total, err := openArtifactTranscript(deps, ref)
@@ -276,21 +290,14 @@ func (s *Session) openArtifactsReader(deps *toolDeps, ref string) (artifactsSour
 		}
 		return reader, total, nil
 	}
-	if norm := normalizeArtifactsRef(ref); strings.HasPrefix(norm, "job:") {
+	if norm := normalizeArtifactsRef(ref); isCanonicalJobRef(norm) {
 		rAt, window, err := s.openJobRetainedReader(deps, norm)
 		if err != nil {
 			return nil, 0, err
 		}
 		return closeWrapReaderAt{rAt}, window, nil
 	}
-	entry, err := s.resolveOuterToolResultRef(ref)
-	if err != nil {
-		return nil, 0, err
-	}
-	if entry.Ref != "" {
-		return s.openArtifactsReader(deps, entry.Ref)
-	}
-	return closeWrapReaderAt{strings.NewReader(entry.Output)}, int64(len(entry.Output)), nil
+	return nil, 0, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a concrete artifact:<id> or job:<job_id>`}
 }
 
 // jobRetainedReaderAt adapts a job's retained output window to io.ReaderAt anchored at retainedStart.

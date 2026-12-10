@@ -126,6 +126,37 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 		}
 	})
 
+	t.Run("raw shell heredoc failing with runtime ReferenceError gets tools.shell hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			code   string
+			errMsg string
+		}{
+			{"bare_heredoc_runtime", "cat <<EOF\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"single_quoted_heredoc_runtime", "cat <<'EOF'\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"double_quoted_heredoc_runtime", "cat <<\"EOF\"\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"tab_stripped_heredoc_runtime", "cat <<-EOF\n\thello\n\tEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    codemodewire.ErrCodeRuntime,
+					ErrorMessage: tc.errMsg,
+				})
+				if !strings.Contains(got, "tools.shell") {
+					t.Fatalf("case %s missing tools.shell guidance:\n%s", tc.name, got)
+				}
+				lines := strings.Split(got, "\n")
+				if len(lines) < 2 || !strings.HasPrefix(lines[1], "Hint:") {
+					t.Fatalf("case %s expected Hint line immediately after error header:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
 	t.Run("valid JS patterns and runtime JSON.parse SyntaxError do not false-positive raw shell paste hint", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
@@ -150,6 +181,10 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"js_assign_shift_no_closing_delim", "x = a << PY\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"js_const_shift_with_py_line", "const x = 1 << PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"js_flags_shift_spaced_no_closing_delim", "flags << MASK\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"runtime_ref_assign_shift_with_delim_line", "x = missingVar << PY\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"runtime_ref_const_shift_with_delim_line", "const PY = 1;\nconst x = missingVar << PY;\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"runtime_ref_shell_prefix_without_heredoc", "python - 1", codemodewire.ErrCodeRuntime, "ReferenceError: 'python' is not defined"},
+			{"runtime_typeerror_not_undefined_name", "cat <<EOF\nhello\nEOF", codemodewire.ErrCodeRuntime, "TypeError: not a function"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

@@ -491,66 +491,67 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		req.IgnoreCase = false
 	}
 	dispatchCtx := nestedDispatchContext(ctx, h.outerTurnCtx, h.outerCallID, innerCallID)
-	runPreHook := func(target *codemode.BridgeArtifactRequest) (llm.ToolCallData, error) {
-		hookArgs := map[string]any{}
-		switch target.Op {
-		case "list":
-		case "last":
-			if target.Ref != "" {
-				hookArgs["tool"] = target.Ref
-			}
-		default:
-			hookArgs["transcript_ref"] = target.Ref
-		}
-		if (target.Op == "read" || target.Op == "search") && (target.OffsetSet || target.OffsetBytes > 0) {
-			hookArgs["offset_bytes"] = target.OffsetBytes
-		}
-		if target.Op == "search" {
-			hookArgs["output_match"] = target.Pattern
-			if target.ContextLines > 0 {
-				hookArgs["context_lines"] = target.ContextLines
-			}
-		}
-		rawArgs, _ := json.Marshal(hookArgs)
-		c := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
-		if early, changed := s.runPreToolHooks(dispatchCtx, &c, prepareResult{Call: c}); early != nil {
-			return c, &codemode.ArtifactHostError{Code: codeErrRejected, Message: early.Output}
-		} else if changed {
-			if err := applyArtifactHookUpdatedInput(target, c.Arguments); err != nil {
-				return c, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
-			}
-		}
-		if err := checkFences(); err != nil {
-			return c, err
-		}
-		if target.Op != "list" && target.Op != "last" && !validArtifactsRef(target.Ref) {
-			return c, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a valid artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
-		}
-		return c, nil
+	var preResolved *outerToolResult
+	var backingRef string
+	var resolveErr error
+	if req.Op == "last" || (req.Op != "list" && isSelectorArtifactsRef(req.Ref)) {
+		preResolved, backingRef, resolveErr = s.resolveSelectorForArtifactOp(req.Op, req.Ref)
 	}
-	call, err := runPreHook(&req)
-	if err != nil {
+
+	hookArgs := map[string]any{}
+	initialHookRef := ""
+	switch {
+	case req.Op == "list":
+	case preResolved != nil:
+		if backingRef != "" {
+			initialHookRef = backingRef
+		} else {
+			initialHookRef = "call:" + preResolved.CallID
+		}
+		hookArgs["transcript_ref"] = initialHookRef
+	case req.Op == "last":
+		if req.Ref != "" {
+			hookArgs["tool"] = req.Ref
+		}
+	default:
+		initialHookRef = req.Ref
+		hookArgs["transcript_ref"] = req.Ref
+	}
+	if (req.Op == "read" || req.Op == "search") && (req.OffsetSet || req.OffsetBytes > 0) {
+		hookArgs["offset_bytes"] = req.OffsetBytes
+	}
+	if req.Op == "search" {
+		hookArgs["output_match"] = req.Pattern
+		if req.ContextLines > 0 {
+			hookArgs["context_lines"] = req.ContextLines
+		}
+	}
+	rawArgs, _ := json.Marshal(hookArgs)
+	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
+	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prepareResult{Call: call}); early != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: early.Output}
+	} else if changed {
+		if resolveErr != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: PreToolUse updatedInput cannot rewrite an unresolved selector"}
+		}
+		var backingPtr *string
+		if preResolved != nil {
+			backingPtr = &backingRef
+		}
+		if err := applyArtifactHookUpdatedInput(&req, backingPtr, initialHookRef, call.Arguments); err != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
+		}
+	}
+	if err := checkFences(); err != nil {
 		return nil, err
 	}
-	ref := req.Ref
-	preResolved, backingRef := s.preResolveArtifactsRef(req.Op, ref)
-	if backingRef != "" {
-		targetReq := req
-		if targetReq.Op == "last" {
-			targetReq = codemode.BridgeArtifactRequest{Op: "read"}
-		}
-		targetReq.Ref = backingRef
-		call, err = runPreHook(&targetReq)
-		if err != nil {
-			return nil, err
-		}
-		backingRef = targetReq.Ref
-		req.OffsetBytes = targetReq.OffsetBytes
-		req.OffsetSet = targetReq.OffsetSet
-		if req.Op != "last" {
-			req.Pattern, req.ContextLines = targetReq.Pattern, targetReq.ContextLines
-		}
+	if resolveErr != nil {
+		return nil, resolveErr
 	}
+	if req.Op != "list" && preResolved == nil && !isConcreteArtifactsRef(req.Ref) {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a valid artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
+	}
+	ref := req.Ref
 
 	s.emitCodeCallActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
@@ -784,7 +785,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		out := outerToolResultLastValue(*preResolved)
 		if backingRef != "" {
 			out["handle"] = backingRef
-			if norm := normalizeArtifactsRef(backingRef); strings.HasPrefix(norm, "job:") {
+			if norm := normalizeArtifactsRef(backingRef); isCanonicalJobRef(norm) {
 				jobID, target, meta, jErr := s.openJobRetainedTarget(deps, norm)
 				if jErr != nil {
 					if ctx.Err() != nil {
@@ -832,6 +833,21 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			out["bytes"] = int(total)
 			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
 		}
+		if backingRef == "" && (req.OffsetSet || req.OffsetBytes > 0) {
+			total := int64(len(preResolved.Output))
+			offset := req.OffsetBytes
+			if offset < 0 || offset > total {
+				return nil, &codemode.ArtifactHostError{
+					Code:    codeErrValidation,
+					Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
+				}
+			}
+			page, pErr := readArtifactUTF8SafePage(ctx, strings.NewReader(preResolved.Output), 0, total, offset, outerToolResultEntryInlineCap)
+			if pErr != nil {
+				return nil, pErr
+			}
+			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
+		}
 		return out, nil
 	}
 
@@ -840,7 +856,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		effectiveRef = backingRef
 	}
 	if (preResolved == nil || backingRef != "") && (req.Op == "read" || req.Op == "search") {
-		if norm := normalizeArtifactsRef(effectiveRef); strings.HasPrefix(norm, "job:") {
+		if norm := normalizeArtifactsRef(effectiveRef); isCanonicalJobRef(norm) {
 			if req.Op == "search" && req.Pattern == "" {
 				return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
 			}
@@ -1210,7 +1226,7 @@ type artifactSearchMatch struct {
 	After      []string `json:"after,omitempty"`
 }
 
-func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs json.RawMessage) error {
+func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingRef *string, initialHookRef string, rawArgs json.RawMessage) error {
 	var updated map[string]any
 	if err := json.Unmarshal(rawArgs, &updated); err != nil {
 		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
@@ -1231,30 +1247,32 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs 
 			if _, ok := v.(string); !ok {
 				return errors.New("invalid_request: intent must be a string")
 			}
-		case "tool":
-			s, ok := v.(string)
-			if !ok {
-				return errors.New("invalid_request: tool must be a string")
-			}
-			if req.Op != "last" {
-				return fmt.Errorf("invalid_request: hook updatedInput field %q cannot be honored by artifacts.%s", k, req.Op)
-			}
-			req.Ref = strings.TrimSpace(s)
 		case "transcript_ref":
 			s, ok := v.(string)
 			if !ok {
 				return errors.New("invalid_request: transcript_ref must be a string")
 			}
-			if req.Op == "list" || req.Op == "last" {
+			if req.Op == "list" {
 				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", req.Op)
 			}
-			req.Ref = normalizeArtifactsRef(s)
+			s = normalizeArtifactsRef(s)
+			if backingRef != nil && *backingRef == "" && isCallResultRef(initialHookRef) && s == initialHookRef {
+				continue
+			}
+			if !isConcreteArtifactsRef(s) {
+				return errors.New("invalid_request: PreToolUse updatedInput.transcript_ref must be a concrete artifact:<id> or job:<job_id>")
+			}
+			if backingRef != nil {
+				*backingRef = s
+			} else {
+				req.Ref = s
+			}
 		case "offset_bytes":
 			off, err := parseNonNegInt64(k, v)
 			if err != nil {
 				return err
 			}
-			if req.Op != "read" && req.Op != "search" {
+			if req.Op != "read" && req.Op != "search" && req.Op != "last" {
 				if off != 0 {
 					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", req.Op)
 				}

@@ -44,7 +44,7 @@ func FormatCellError(ctx CellErrorContext) string {
 	ambientHint := ""
 	templateEscape := isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum)
 	switch {
-	case ctx.ErrorCode == codemodewire.ErrCodeSyntax && isRawShellOrPythonPasteError(ctx.Code):
+	case isRawShellOrPythonPasteError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
 		ambientHint = `Hint: run_code executes JavaScript (ES2020), not shell or Python; run shell or Python commands via: const r = await tools.shell({ command: "...", intent: "..." }); return r.output;`
 	case isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
 		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()) and artifacts.* instead."
@@ -119,35 +119,58 @@ func renderSourceExcerpt(code string, failLine int) string {
 	return b.String()
 }
 
-func isRawShellOrPythonPasteError(code string) bool {
+func isRawShellOrPythonPasteError(errCode, errMsg, code string) bool {
+	isSyntax := errCode == codemodewire.ErrCodeSyntax
+	isUndefRuntime := errCode == codemodewire.ErrCodeRuntime && isUndefinedNameError(errMsg)
+	if !isSyntax && !isUndefRuntime {
+		return false
+	}
 	trimmed := strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n"))
 	if trimmed == "" {
 		return false
 	}
 	firstLine, rest, hasNL := strings.Cut(trimmed, "\n")
 	firstLine = strings.TrimSpace(firstLine)
-	if strings.HasPrefix(firstLine, "#!/") {
+	if isSyntax && strings.HasPrefix(firstLine, "#!/") {
 		return true
 	}
-	for _, jsPrefix := range []string{"const ", "let ", "var ", "return ", "await ", "function ", "async ", "import ", "export ", "(", "{", "[", "//", "/*"} {
-		if strings.HasPrefix(firstLine, jsPrefix) {
-			return false
-		}
+	if startsWithJSLinePrefix(firstLine) {
+		return false
 	}
-	fields := strings.Fields(firstLine)
-	if len(fields) >= 2 {
-		switch fields[0] {
-		case "python3", "python", "bash", "pytest", "cargo":
-			if rawShellArgRegex.MatchString(fields[1]) || isShellStdinDash(fields) {
-				return true
-			}
-		case "sh":
-			return fields[1] == "-c"
-		case "go":
-			return fields[1] == "test"
-		}
+	if isSyntax && hasRawShellCommandPrefix(firstLine) {
+		return true
 	}
 	return hasNL && hasShellHeredoc(firstLine, rest)
+}
+
+func isUndefinedNameError(errMsg string) bool {
+	return strings.Contains(errMsg, "ReferenceError") && strings.Contains(errMsg, "is not defined")
+}
+
+func startsWithJSLinePrefix(firstLine string) bool {
+	for _, jsPrefix := range []string{"const ", "let ", "var ", "return ", "await ", "function ", "async ", "import ", "export ", "(", "{", "[", "//", "/*"} {
+		if strings.HasPrefix(firstLine, jsPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRawShellCommandPrefix(firstLine string) bool {
+	fields := strings.Fields(firstLine)
+	if len(fields) < 2 {
+		return false
+	}
+	switch fields[0] {
+	case "python3", "python", "bash", "pytest", "cargo":
+		return rawShellArgRegex.MatchString(fields[1]) || isShellStdinDash(fields)
+	case "sh":
+		return fields[1] == "-c"
+	case "go":
+		return fields[1] == "test"
+	default:
+		return false
+	}
 }
 
 func isShellStdinDash(fields []string) bool {

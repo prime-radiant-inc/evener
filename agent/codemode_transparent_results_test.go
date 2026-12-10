@@ -1345,14 +1345,36 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		}
 	})
 
-	t.Run("updatedInput transcript_ref is rejected on list and last", func(t *testing.T) {
+	t.Run("updatedInput transcript_ref rejects list and alias targets while preserving concrete handle rewrites", func(t *testing.T) {
 		t.Parallel()
-		for _, op := range []string{"list", "last"} {
-			req := codemode.BridgeArtifactRequest{Op: op}
-			err := applyArtifactHookUpdatedInput(&req, json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`))
+		listReq := codemode.BridgeArtifactRequest{Op: "list"}
+		if err := applyArtifactHookUpdatedInput(&listReq, nil, "", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err == nil {
+			t.Fatal("applyArtifactHookUpdatedInput(list, transcript_ref) = nil, want error")
+		}
+		for _, badRef := range []string{"last", "last:other", "call:c1", "bogus"} {
+			req := codemode.BridgeArtifactRequest{Op: "read", Ref: "artifact:0123456789abcdef0123456789abcdef"}
+			err := applyArtifactHookUpdatedInput(&req, nil, req.Ref, json.RawMessage(fmt.Sprintf(`{"transcript_ref":%q}`, badRef)))
 			if err == nil {
-				t.Fatalf("applyArtifactHookUpdatedInput(%s, transcript_ref) = nil, want error", op)
+				t.Fatalf("applyArtifactHookUpdatedInput(read, %q) = nil, want error", badRef)
 			}
+		}
+		// Inline selector with offset_bytes-only hook keeps call:<id> untouched.
+		inlineReq := codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"}
+		inlineBacking := ""
+		if err := applyArtifactHookUpdatedInput(&inlineReq, &inlineBacking, "call:c-inline", json.RawMessage(`{"transcript_ref":"call:c-inline","offset_bytes":4}`)); err != nil {
+			t.Fatalf("applyArtifactHookUpdatedInput(inline offset_bytes): %v", err)
+		}
+		if inlineBacking != "" || !inlineReq.OffsetSet || inlineReq.OffsetBytes != 4 {
+			t.Fatalf("inline rewrite state = backing=%q offsetSet=%v offsetBytes=%d, want empty/true/4", inlineBacking, inlineReq.OffsetSet, inlineReq.OffsetBytes)
+		}
+		// Backed last allows concrete transcript_ref rewrite.
+		lastReq := codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"}
+		lastBacking := "job:job_old"
+		if err := applyArtifactHookUpdatedInput(&lastReq, &lastBacking, "job:job_old", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err != nil {
+			t.Fatalf("applyArtifactHookUpdatedInput(last concrete rewrite): %v", err)
+		}
+		if lastBacking != "artifact:0123456789abcdef0123456789abcdef" {
+			t.Fatalf("lastBacking = %q, want rewritten concrete artifact ref", lastBacking)
 		}
 	})
 
@@ -1474,6 +1496,229 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		var artErr *codemode.ArtifactHostError
 		if !errors.As(oobErr, &artErr) || artErr.Code != codeErrValidation {
 			t.Fatalf("artifacts.last(shell) out-of-range offset_bytes err = %v, want ArtifactHostError(code=%q)", oobErr, codeErrValidation)
+		}
+	})
+
+	t.Run("backed last:shell and artifacts.last invoke PreToolUse exactly once with concrete backing handle", func(t *testing.T) {
+		t.Parallel()
+		logPath := filepath.Join(t.TempDir(), "pre-hook-calls.jsonl")
+		preCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"a").write(json.dumps({"id":d.get("tool_use_id",""),"input":d.get("tool_input",{})})+"\n"); print("{}")'`, logPath)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		if err := hookSess.reg.Register(tool.RegisteredTool{
+			Definition: defRunCode(),
+			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+		}); err != nil {
+			t.Fatalf("register run_code: %v", err)
+		}
+		owner := identifier.MustNewSessionID()
+		jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "single-hook-line\n", 1<<20)
+		res := tool.ExecResult{
+			ToolName:   "shell",
+			CallID:     "c-single-hook",
+			Output:     "digest",
+			FullOutput: "digest",
+			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, jobID, total)),
+		}
+		hookSess.noteOuterToolResult(transparentResultsCall("c-single-hook", "shell", `{}`), nil, res, "")
+		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-single", "cell-single", nil)
+
+		readCalls := func() []map[string]any {
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("read hook log: %v", err)
+			}
+			var out []map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+				if line == "" {
+					continue
+				}
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("decode hook log line %q: %v", line, err)
+				}
+				out = append(out, rec)
+			}
+			return out
+		}
+
+		if _, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell", CallID: "call-read-once"}); err != nil {
+			t.Fatalf("artifacts.read(last:shell): %v", err)
+		}
+		calls := readCalls()
+		if len(calls) != 1 {
+			t.Fatalf("artifacts.read(last:shell) invoked PreToolUse %d times (want 1): %#v", len(calls), calls)
+		}
+		if in, _ := calls[0]["input"].(map[string]any); in["transcript_ref"] != "job:"+jobID {
+			t.Fatalf("artifacts.read(last:shell) PreToolUse input = %#v, want transcript_ref=%q", in, "job:"+jobID)
+		}
+
+		if err := os.Truncate(logPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell", CallID: "call-last-once"}); err != nil {
+			t.Fatalf("artifacts.last(shell): %v", err)
+		}
+		calls = readCalls()
+		if len(calls) != 1 {
+			t.Fatalf("artifacts.last(shell) invoked PreToolUse %d times (want 1): %#v", len(calls), calls)
+		}
+		if in, _ := calls[0]["input"].(map[string]any); in["transcript_ref"] != "job:"+jobID {
+			t.Fatalf("artifacts.last(shell) PreToolUse input = %#v, want transcript_ref=%q", in, "job:"+jobID)
+		}
+	})
+
+	t.Run("PreToolUse updatedInput rewriting transcript_ref to an alias fails with validation error", func(t *testing.T) {
+		t.Parallel()
+		for _, aliasRef := range []string{"last:other", "call:c-other"} {
+			t.Run(aliasRef, func(t *testing.T) {
+				t.Parallel()
+				preCmd := fmt.Sprintf(`python3 -c 'import json; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":%q}}}))'`, aliasRef)
+				cfgJSON, err := json.Marshal(map[string]any{
+					"hooks": map[string]any{
+						"PreToolUse": []any{
+							map[string]any{
+								"matcher": "read_transcript",
+								"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+							},
+						},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hookSess, _ := intg_hookSession(t, string(cfgJSON))
+				if err := hookSess.reg.Register(tool.RegisteredTool{
+					Definition: defRunCode(),
+					Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+				}); err != nil {
+					t.Fatalf("register run_code: %v", err)
+				}
+				owner := identifier.MustNewSessionID()
+				jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "backing-line\n", 1<<20)
+				res := tool.ExecResult{
+					ToolName:   "shell",
+					CallID:     "c-backed",
+					Output:     "digest",
+					FullOutput: "digest",
+					ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, jobID, total)),
+				}
+				hookSess.noteOuterToolResult(transparentResultsCall("c-backed", "shell", `{}`), nil, res, "")
+				hookSess.noteOuterToolResult(transparentResultsCall("c-other", "other", `{}`), nil, transparentResultsExecResult("other", "c-other", "other-output", false), "")
+				hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-alias-rw", "cell-alias-rw", nil)
+
+				for _, req := range []codemode.BridgeArtifactRequest{
+					{Op: "read", Ref: "last:shell"},
+					{Op: "read", Ref: "job:" + jobID},
+					{Op: "last", Ref: "shell"},
+				} {
+					_, opErr := hookHost.ArtifactOp(context.Background(), req)
+					var artErr *codemode.ArtifactHostError
+					if !errors.As(opErr, &artErr) || artErr.Code != codeErrValidation {
+						t.Fatalf("ArtifactOp(%+v) with alias rewrite %q err = %v, want ArtifactHostError(code=%q)", req, aliasRef, opErr, codeErrValidation)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("PreToolUse updatedInput rewriting last:shell to a pruned concrete job honors lifetime byte coordinates", func(t *testing.T) {
+		t.Parallel()
+		owner := identifier.MustNewSessionID()
+		var b strings.Builder
+		for i := 1; i <= 100; i++ {
+			fmt.Fprintf(&b, "pruned-target-line %03d %s\n", i, strings.Repeat("p", 60))
+		}
+		payload2 := b.String()
+
+		// Build session with a placeholder hook, then seed jobs and wire hook to job2.
+		targetFile := filepath.Join(t.TempDir(), "target-ref.txt")
+		preCmd := fmt.Sprintf(`python3 -c 'import json; ref=open(%q).read().strip(); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":ref}}}))'`, targetFile)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		if err := hookSess.reg.Register(tool.RegisteredTool{
+			Definition: defRunCode(),
+			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+		}); err != nil {
+			t.Fatalf("register run_code: %v", err)
+		}
+		job1, total1, _ := transparentResultsSeedJob(t, hookSess, owner, "original-job-output\n", 1<<20)
+		job2, total2, retained2 := transparentResultsSeedJob(t, hookSess, owner, payload2, 2048)
+		if retained2 <= 0 {
+			t.Fatalf("fixture: expected pruned job2, got retainedStart=%d", retained2)
+		}
+		if err := os.WriteFile(targetFile, []byte("job:"+job2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res1 := tool.ExecResult{
+			ToolName:   "shell",
+			CallID:     "c-rw-pruned",
+			Output:     "digest",
+			FullOutput: "digest",
+			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, job1, total1)),
+		}
+		hookSess.noteOuterToolResult(transparentResultsCall("c-rw-pruned", "shell", `{}`), nil, res1, "")
+		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-rw-pruned", "cell-rw-pruned", nil)
+
+		rd, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{
+			Op:       "read",
+			Ref:      "last:shell",
+			MaxBytes: 32,
+		})
+		if err != nil {
+			t.Fatalf("read(last:shell) rewritten to pruned job2: %v", err)
+		}
+		if rd["offsetBytes"] != retained2 || rd["totalBytes"] != total2 || rd["data"] != payload2[retained2:retained2+32] {
+			t.Fatalf("read(last:shell -> job2) = %#v, want offsetBytes=%d totalBytes=%d data=%q", rd, retained2, total2, payload2[retained2:retained2+32])
+		}
+
+		_, err = hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
+			Op:          "read",
+			Ref:         "last:shell",
+			OffsetBytes: 0,
+			OffsetSet:   true,
+		})
+		var artErr *codemode.ArtifactHostError
+		if !errors.As(err, &artErr) || artErr.Code != codeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
+			t.Fatalf("read(last:shell -> job2, offsetBytes=0) err = %v, want tool_error with output_unavailable", err)
+		}
+
+		last, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{
+			Op:  "last",
+			Ref: "shell",
+		})
+		if err != nil {
+			t.Fatalf("last(shell) rewritten to pruned job2: %v", err)
+		}
+		if last["handle"] != "job:"+job2 {
+			t.Fatalf("last(shell -> job2) handle = %#v, want %q", last["handle"], "job:"+job2)
+		}
+		if got, _ := last["data"].(string); !strings.HasPrefix(got, payload2[retained2:retained2+32]) {
+			t.Fatalf("last(shell -> job2) data prefix = %q, want %q", got[:min(len(got), 32)], payload2[retained2:retained2+32])
 		}
 	})
 }
