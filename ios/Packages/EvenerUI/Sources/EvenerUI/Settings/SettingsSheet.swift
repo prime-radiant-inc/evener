@@ -144,9 +144,9 @@ private struct DownloadedHistorySection: View {
             Text("Storage").settingsCaption()
         } footer: {
             if hub.isDemo {
-                Text("Clears the demo’s downloaded conversations.").settingsCaption()
+                Text("Clears the demo’s downloaded conversations until you open one or return to Evener.").settingsCaption()
             } else {
-                Text("Removes this iPhone’s copies of conversations from all paired hubs. Your drafts and queued messages stay here.")
+                Text("Removes this iPhone’s copies of conversations from all paired hubs. Your drafts and queued messages stay here. A conversation downloads again when you open it, and Board sessions download again the next time you return to Evener.")
                     .settingsCaption()
             }
         }

@@ -26,6 +26,7 @@ actor ConversationCache {
         let instanceID: String
         var size: Int
         var revision: UUID?
+        var mark: ConversationMark?
 
         var recordKey: String { revision.map { key + ".manifest." + $0.uuidString } ?? key }
         func bodyKey(_ part: Part) -> String { key + ".item." + instanceID + "." + part.digest }
@@ -52,15 +53,20 @@ actor ConversationCache {
         }
     }
 
-    /// The most recently read or saved window lets a working session reuse unchanged
+    /// The most recently read or saved windows let a working session reuse unchanged
     /// bodies without encoding or hashing them again on each recorded update.
+    /// Several sessions save in turn while the app keeps them current, so one
+    /// is kept per conversation, up to `residentLimit`, the least recent
+    /// dropped first.
     private struct Resident {
         var entry: Entry
         var checkpoint: ConversationCheckpoint
         var manifest: Manifest
 
     }
-    private var resident: Resident?
+    private var residents: [String: Resident] = [:]
+    private var residentOrder: [String] = []
+    static let residentLimit = 12
 
     private let persistence: any Persistence
     private let files: FilePersistence?
@@ -106,6 +112,15 @@ actor ConversationCache {
             bindings[hub.id] = active
             return active
         }
+    }
+
+    /// Every saved conversation of the hub, by ref, with the Board mark it was
+    /// saved under. Reads the index only, never a conversation.
+    func marks(_ binding: Access) -> [String: ConversationMark?] {
+        guard current(binding), let entries = try? index() else { return [:] }
+        var marks: [String: ConversationMark?] = [:]
+        for entry in entries where entry.namespace == binding.namespace { marks[entry.conversation.ref] = .some(entry.mark) }
+        return marks
     }
 
     func list(_ binding: Access) -> [SavedConversation] {
@@ -170,7 +185,7 @@ actor ConversationCache {
                         return item
                     }
                 }
-                resident = Resident(entry: entry, checkpoint: result, manifest: manifest)
+                keepResident(Resident(entry: entry, checkpoint: result, manifest: manifest))
                 record = result
             } else { record = nil }
             if let record, record.ref == ref, record.instanceID == entry.instanceID { return record }
@@ -202,10 +217,10 @@ actor ConversationCache {
             let existing = try index()
             var entry = Entry(hubID: binding.hubID, namespace: binding.namespace,
                 conversation: SavedConversation(ref: record.ref, title: record.title),
-                instanceID: record.instanceID, size: byteLimit, revision: UUID())
+                instanceID: record.instanceID, size: byteLimit, revision: UUID(), mark: record.boardMark)
             let prior = existing.firstIndex { $0.key == entry.key }
             let previous = prior.map { existing[$0] }
-            let baseline = resident.flatMap { $0.entry == previous && $0.entry.instanceID == entry.instanceID ? $0 : nil }
+            let baseline = residents[entry.key].flatMap { $0.entry == previous && $0.entry.instanceID == entry.instanceID ? $0 : nil }
             let oldManifest = try previous.flatMap { try self.manifest(of: $0) }
             let carried = previous?.instanceID == entry.instanceID ? oldManifest?.parts ?? [] : []
             let encoder = JSONEncoder()
@@ -254,7 +269,7 @@ actor ConversationCache {
             for turn in kept.turns.indices {
                 kept.turns[turn].items = Array(record.turns[first + turn].items.suffix(manifest.items[turn].count))
             }
-            resident = Resident(entry: entry, checkpoint: kept, manifest: manifest)
+            keepResident(Resident(entry: entry, checkpoint: kept, manifest: manifest))
             return true
         } catch {
             for key in staged { try? persistence.remove(forKey: key) }
@@ -296,7 +311,8 @@ actor ConversationCache {
         let pending = writes.withLock { $0.values.map(\.task) }
         for task in pending { _ = await task.value }
         defer {
-            resident = nil
+            residents = [:]
+            residentOrder = []
             entries = nil
         }
         if let files {
@@ -339,7 +355,7 @@ actor ConversationCache {
 
     private func manifest(of entry: Entry) throws -> Manifest? {
         guard entry.revision != nil else { return nil }
-        if resident?.entry == entry { return resident?.manifest }
+        if let resident = residents[entry.key], resident.entry == entry { return resident.manifest }
         return try persistence.load(Manifest.self, forKey: entry.recordKey)
     }
 
@@ -348,7 +364,20 @@ actor ConversationCache {
             for part in old.parts.subtracting(keeping) { try? persistence.remove(forKey: entry.bodyKey(part)) }
         }
         try? persistence.remove(forKey: entry.recordKey)
-        if resident?.entry == entry { resident = nil }
+        if residents[entry.key]?.entry == entry {
+            residents[entry.key] = nil
+            residentOrder.removeAll { $0 == entry.key }
+        }
+    }
+
+    private func keepResident(_ resident: Resident) {
+        let key = resident.entry.key
+        residents[key] = resident
+        residentOrder.removeAll { $0 == key }
+        residentOrder.append(key)
+        while residentOrder.count > Self.residentLimit {
+            residents[residentOrder.removeFirst()] = nil
+        }
     }
 
     private func current(_ binding: Access) -> Bool {
