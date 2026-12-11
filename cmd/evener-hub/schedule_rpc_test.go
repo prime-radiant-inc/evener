@@ -159,6 +159,7 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 	}
 
 	// delete removes the definition file and cancels a live run.
+	f.waitIdle(ctx, t, runNowResp.Run.Ref)
 	var liveRunResp appwire.ScheduleRunNowResponse
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "morning"}, &liveRunResp); err != nil {
 		t.Fatalf("schedule/run_now(second): %v", err)

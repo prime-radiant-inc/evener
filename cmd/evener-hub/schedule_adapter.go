@@ -97,9 +97,15 @@ func isLocalScheduleRef(ref string) bool {
 }
 
 func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
+	var pending []string
+	for _, m := range resp.Thread.Evener.PendingMutations {
+		if id := strings.TrimSpace(m.TurnID); id != "" {
+			pending = append(pending, id)
+		}
+	}
 	return schedule.Target{
 		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: isScheduleThreadBusy(resp.Thread), Exists: true,
-		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), ResumeRequired: resp.Thread.Evener.ResumeRequired,
+		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
 	}
 }
 

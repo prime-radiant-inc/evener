@@ -323,9 +323,17 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 			pollCtx, cancelPoll := l.adapterCallContext(ctx)
 			rs, pollErr := l.adapter.PollTurn(pollCtx, ref, run.SessionID, run.TurnID)
 			cancelPoll()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if pollErr != nil && !errors.Is(pollErr, ErrTargetMissing) {
+				return pollErr
+			}
 			if pollErr == nil {
 				if terminal, ok := mapTurnStatus(rs.Status); ok {
 					finalStatus, finalErr = terminal, rs.Error
+				} else if rs.Status == StatusRunning && !rs.DaemonDead {
+					return ErrActiveRun
 				}
 			}
 		}

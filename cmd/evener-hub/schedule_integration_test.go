@@ -120,6 +120,7 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	}
 
 	// Fire 2 reuses the sticky session and blocks mid-turn.
+	f.waitIdle(ctx, t, daemon.ref)
 	t2 := t0.Add(2 * time.Minute)
 	clock.Set(t2)
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {

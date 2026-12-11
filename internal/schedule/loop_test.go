@@ -761,3 +761,39 @@ func TestTickBoundsAdapterCallDeadlineAndContinuesToOtherJobs(t *testing.T) {
 		t.Fatalf("healthy job creates = %+v, want b-healthy dispatched in same pass", h.ad.creates)
 	}
 }
+
+func TestCancelPreservesLiveRunWhenPollReportsRunning(t *testing.T) {
+	def := testDef("pending-start")
+	js := &JobState{
+		LastSlot: baseNow,
+		ActiveRun: &Run{
+			RunID: "run_pending", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	}
+	h := newHarness(t, def, js)
+	svc := NewService(h.dir, h.store, h.loop)
+
+	// Target has not yet published ActiveTurnID (e.g. pending start or conflict),
+	// while PollTurn confirms the turn is still live.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurnID: ""}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+
+	if err := svc.Delete(h.ctx, "pending-start"); !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("Delete while PollTurn still reports live run = %v, want ErrActiveRun", err)
+	}
+	if cur := h.stateFor(t, "pending-start"); cur == nil || cur.ActiveRun == nil || cur.ActiveRun.RunID != "run_pending" {
+		t.Fatalf("state after unconfirmed cancel = %+v, want ActiveRun retained", cur)
+	}
+
+	// Once the target projects the pending start turn ID (with no other active turn),
+	// orphan cleanup interrupts and settles the run cleanly.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, PendingTurnIDs: []string{"t1"}}
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts for pending-start turn = %d, want 1", len(h.ad.interrupts))
+	}
+	if cur := h.stateFor(t, "pending-start"); cur == nil || cur.ActiveRun != nil || len(cur.Runs) != 1 || cur.Runs[0].Status != StatusCancelled {
+		t.Fatalf("state after pending-start cancel = %+v, want settled cancelled run", cur)
+	}
+}

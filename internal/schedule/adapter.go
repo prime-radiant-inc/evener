@@ -45,6 +45,7 @@ type Target struct {
 	Cwd            string
 	Model          string
 	ActiveTurnID   string
+	PendingTurnIDs []string
 	ResumeRequired bool
 }
 

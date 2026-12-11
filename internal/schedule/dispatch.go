@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -275,6 +276,8 @@ func resolveDispatchTarget(sessionMode, targetSession string) (string, bool) {
 }
 
 func sameActiveTurn(run Run, target Target) bool {
-	return run.TurnID != "" && target.ActiveTurnID == run.TurnID &&
-		(run.InstanceID == "" || target.InstanceID == "" || target.InstanceID == run.InstanceID)
+	if run.TurnID == "" || (run.InstanceID != "" && target.InstanceID != "" && target.InstanceID != run.InstanceID) {
+		return false
+	}
+	return target.ActiveTurnID == run.TurnID || (target.ActiveTurnID == "" && slices.Contains(target.PendingTurnIDs, run.TurnID))
 }
