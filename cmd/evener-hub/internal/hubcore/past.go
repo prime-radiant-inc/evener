@@ -1519,6 +1519,16 @@ func ftsQuery(q string) string {
 	return strings.Join(parts, " AND ")
 }
 
+// pastSearchTokens splits a past-session search into words the way the trigram
+// mirror indexes them: SearchTokens' letter/digit runs, with combining marks
+// kept attached to the letter they modify. Splitting at a mark would leave a
+// Thai word as fragments too short to reach the mirror.
+func pastSearchTokens(q string) []string {
+	return strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !IsIndexWordRune(r) && !unicode.Is(unicode.Mn, r)
+	})
+}
+
 // pastFTSQuery is q as a match over the trigram-tokenized past mirror: every
 // word of it as a quoted phrase, all required, so each word matches anywhere
 // inside a field. A word shorter than a trigram produces no token at all, and
@@ -1526,7 +1536,7 @@ func ftsQuery(q string) string {
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
 	trimmed := strings.TrimSpace(q)
-	tokens := SearchTokens(trimmed)
+	tokens := pastSearchTokens(trimmed)
 	if len(tokens) == 0 {
 		// Punctuation-only text still has trigrams, and the full-prompt scan
 		// this replaced matched it; send it as one escaped literal. A one- or
@@ -1558,7 +1568,7 @@ func matches(row PastRow, lowerQ string) bool {
 	if len(strings.Fields(q)) <= 1 {
 		return residentTextContains(row, q)
 	}
-	tokens := SearchTokens(q)
+	tokens := pastSearchTokens(q)
 	if len(tokens) == 0 {
 		return residentTextContains(row, q)
 	}
@@ -1579,21 +1589,32 @@ func residentTextContains(row PastRow, foldedText string) bool {
 		strings.Contains(searchFold(row.WorkingDir), foldedText)
 }
 
-// searchFold lowercases s and strips combining marks, matching the diacritic
-// folding the trigram mirror applies through remove_diacritics. The resident
-// fallback answers short queries the mirror cannot tokenize, so without it a
-// query such as "re" would stop finding a title saved as "Réconciliation".
+// searchFold lowercases s and strips combining marks that follow a Latin
+// letter, matching the diacritic folding the trigram mirror applies through
+// remove_diacritics. The resident fallback answers short queries the mirror
+// cannot tokenize, so without it a query such as "re" would stop finding a
+// title saved as "Réconciliation". Marks after other scripts' letters stay:
+// in kana they distinguish letters, and stripping them would make "パン"
+// match "ハンバーガー".
 func searchFold(s string) string {
 	lower := strings.ToLower(s)
 	if isASCII(lower) {
 		return lower
 	}
-	return strings.Map(func(r rune) rune {
+	var b strings.Builder
+	b.Grow(len(lower))
+	latin := false
+	for _, r := range norm.NFD.String(lower) {
 		if unicode.Is(unicode.Mn, r) {
-			return -1
+			if latin {
+				continue
+			}
+		} else {
+			latin = unicode.Is(unicode.Latin, r)
 		}
-		return r
-	}, norm.NFD.String(lower))
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func isASCII(s string) bool {

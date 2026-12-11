@@ -142,6 +142,54 @@ func TestShortResidentQueryFoldsDiacritics(t *testing.T) {
 	}
 }
 
+// Combining marks belong to the letter they modify, so a Thai word is one
+// query token, not fragments too short for the trigram mirror. Splitting at the
+// marks would leave a word beyond the title prefix unreachable.
+func TestFTSFindsACombiningMarkWordBeyondTheTitlePrefix(t *testing.T) {
+	prompt := strings.Repeat("prefix words ", 20) + "ตั้งค่า"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "thai")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if !containsEntryID(idx.Search("ตั้งค่า", 10, 0), id) {
+		t.Error("Search did not reach a combining-mark word beyond the title prefix")
+	}
+	admitted := idx.SearchAdmitted("ตั้งค่า", 10, func(PastEntry) bool { return true })
+	if !containsEntryID(admitted, id) {
+		t.Error("SearchAdmitted did not reach a combining-mark word beyond the title prefix")
+	}
+	if !idx.MatchIDs([]string{id}, "ตั้งค่า")[id] {
+		t.Error("MatchIDs did not reach a combining-mark word beyond the title prefix")
+	}
+}
+
+// Folding strips combining marks only after Latin letters: in kana they
+// distinguish letters, so stripping them would make パン match ハンバーガー.
+func TestShortResidentQueryKeepsNonLatinMarks(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "kana")
+	id := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "ハンバーガー", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := idx.Search("パン", 10, 0); len(got) != 0 {
+		t.Fatalf("a kana mark was stripped: %q matched %d rows", "パン", len(got))
+	}
+	if !containsEntryID(idx.Search("ハン", 10, 0), id) {
+		t.Error("the resident fallback stopped matching the unmarked kana")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as an escaped literal so prompt text beyond the title
