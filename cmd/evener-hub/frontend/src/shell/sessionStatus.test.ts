@@ -28,9 +28,18 @@ describe("cadenceStateFor", () => {
     expect(cadenceStateFor("awaiting", { approvalPending: true })).toBe("needs-you");
   });
 
-  test("a waiting rest maps to the idle cadence family, whatever wakes it", () => {
+  test("a rest waiting on running children draws the working signal", () => {
+    expect(cadenceStateFor("idle", { runningChildren: true })).toBe("working");
+    expect(cadenceStateFor("awaiting", { wakePending: true, runningChildren: true })).toBe("working");
+  });
+
+  test("a rest waiting only on a job or a watch stays in the idle cadence family", () => {
     expect(cadenceStateFor("idle", { wakePending: true, runningJobs: true, armedWatches: true })).toBe("idle");
-    expect(cadenceStateFor("awaiting", { runningChildren: true })).toBe("idle");
     expect(SIGNAL_STATES.has(cadenceStateFor("idle", { wakePending: true }))).toBe(false);
+  });
+
+  test("running children never lift a needs-you class into working", () => {
+    expect(cadenceStateFor("awaiting", { askPending: true, runningChildren: true })).toBe("needs-you");
+    expect(cadenceStateFor("idle", { approvalPending: true, runningChildren: true })).toBe("needs-you");
   });
 });

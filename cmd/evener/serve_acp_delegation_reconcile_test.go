@@ -1,0 +1,120 @@
+//go:build unix
+
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/acpbridge"
+)
+
+// TestServeACPDelegationRestartMaterializesChildArchive pins restart
+// reconciliation for a child whose admission committed but whose archive never
+// reached disk: a resumed worker rebuilds the child's owner journal, meta and
+// empty transcript under the bare child session id, and keeps the child
+// readable.
+func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
+	const harnessID = "child-reconcile"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	rootRow := func() string { return f.wireHarness("acp-wire-resumable-peer") }
+	children := func() string {
+		return f.delegationChildHarness(harnessID, recordDir, "block") +
+			fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID)
+	}
+	f.writeHarnesses(rootRow() + children())
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	_ = f.startHeldTurn(client, entry)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	initializeMCPHelper(t, session)
+
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "reconcile",
+		"brief": "lose the archive", "request_id": "req-reconcile-1",
+	})
+	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
+
+	childSessionID := delegationChildSessionID(t, child)
+	childDir := delegationChildDir(t, f.state, child)
+
+	// The owner exits, then the child's on-disk archive is removed: the journal
+	// committed its admission, but no child files survived the crash.
+	session.close()
+	closeOwner()
+	if err := os.RemoveAll(childDir); err != nil {
+		t.Fatalf("drop the child archive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("child archive acp.json survived the simulated crash: %v", err)
+	}
+
+	f.writeHarnesses(rootRow() + children())
+	client, entry, closeOwner = f.boot("--resume", entry.SessionID)
+	defer closeOwner()
+	held := f.startHeldTurnAs(client, entry, "mcp-hold-reconcile")
+	defer f.cancelHeldTurnAs(client, entry, held.Turn, "mcp-hold-reconcile")
+	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
+	session = launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	// The reload rebuilds the archive under the bare child session id, never
+	// the dlg_ child identity. Session metadata stays in the flat canonical
+	// file every reader uses.
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); err != nil {
+		t.Fatalf("reconciled child acp.json: %v", err)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(f.state, childSessionID)); err != nil {
+		t.Fatalf("reconciled child session meta: %v", err)
+	}
+	meta, err := schema.LoadSessionMeta(f.state, childSessionID)
+	if err != nil {
+		t.Fatalf("load the reconciled child session meta: %v", err)
+	}
+	if meta.ParentSessionID != entry.SessionID {
+		t.Fatalf("reconciled child meta parent = %q, want the root session %q", meta.ParentSessionID, entry.SessionID)
+	}
+	profile, err := acpbridge.ProfileForSession(f.state, meta)
+	if err != nil {
+		t.Fatalf("profile of the reconciled child: %v", err)
+	}
+	if profile == "" {
+		t.Fatal("reconciled child has no saved ACP profile")
+	}
+	if _, err := acpbridge.ReadMutationStatus(f.state, meta, nil); err != nil {
+		t.Fatalf("mutation status of the reconciled child: %v", err)
+	}
+
+	transcriptPath := schema.SessionTranscriptPath(f.state, childSessionID)
+	file, err := os.Open(transcriptPath)
+	if err != nil {
+		t.Fatalf("open the reconciled child transcript: %v", err)
+	}
+	header, err := transcript.ReadHeader(f.ctx, bufio.NewReader(file), 16<<20)
+	if closeErr := file.Close(); closeErr != nil {
+		t.Fatalf("close the reconciled child transcript: %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("read the reconciled child transcript header: %v", err)
+	}
+	if header.ParentSessionID != entry.SessionID {
+		t.Fatalf("reconciled child transcript parent = %q, want the root session %q", header.ParentSessionID, entry.SessionID)
+	}
+
+	manifest := readDelegationManifest(t, session, 20)
+	if !slices.ContainsFunc(manifest.Children, func(row delegationManifestRow) bool {
+		return row.ChildID == child.ChildID
+	}) {
+		t.Fatalf("delegate_read manifest = %+v, want the reconciled child %q", manifest.Children, child.ChildID)
+	}
+}

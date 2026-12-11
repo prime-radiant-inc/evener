@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // TestSpawnAndResumeRequestsCarryCanonicalProjectSeparatelyFromWorkingDir

@@ -49,6 +49,10 @@ public final class BoardStore {
     /// again. A request can stand there alone, so the Board is whole only
     /// once both have.
     private(set) var needsYouLoaded = false
+    /// Needs you has loaded to its last page over the current binding. A
+    /// page that cannot be read leaves it false: the rows past it are
+    /// unknown, not gone.
+    private(set) var needsYouWalked = false
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
@@ -129,7 +133,7 @@ public final class BoardStore {
     /// to check.
     @ObservationIgnored private var organizationBinding = 0
     /// The connection generation the Board last bound.
-    @ObservationIgnored private var boundGeneration = 0
+    @ObservationIgnored private(set) var boundGeneration = 0
 
     /// The Board for `session`, which supplies the connection and the
     /// clock, with archive changes journaled in `persistence`, the device's
@@ -680,6 +684,7 @@ public final class BoardStore {
     private func unbind() {
         guard let readers else { return }
         self.readers = nil
+        if needsYouWalked { needsYouWalked = false }
         manifestSourcesChanged?(nil)
         for page in readers.pages { page.cancel() }
         for group in readers.groups.values { group.cancel() }
@@ -814,6 +819,8 @@ public final class BoardStore {
                 // stops the walk, and what has landed is the Board.
                 let walked = readers.needsYou.state.remaining == 0 || readers.needsYou.state.failed
                 if walked, !needsYouLoaded { needsYouLoaded = true }
+                let read = readers.needsYou.state.remaining == 0
+                if needsYouWalked != read { needsYouWalked = read }
             }
             if readers.pins.state.loaded { kept.pins = nil }
             if readers.manifest.state.loaded { kept.manifest = nil }

@@ -12,8 +12,8 @@ import (
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // hubSpawnSlashCatalog answers evener/spawn/slashCatalog: the slash inventory

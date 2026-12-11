@@ -72,6 +72,10 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
         return await center.deliveredNotifications().map(\.request.identifier)
     }
 
+    public func flush() async {
+        await work?.value
+    }
+
     public func setBadge(_ count: Int) {
         // Not one of the ordered requests: the center may never answer a
         // badge change, and nothing waits on one.

@@ -12,11 +12,11 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -51,6 +51,8 @@ type WebConfig struct {
 	PublicURL                 string                   // optional external origin used for mobile pairing QR codes
 	HubStateRoot              string                   // root of hub-level machine state (auth-token, index.db, deletions/); defaults to cmdutil.DefaultStateRoot()
 	LaunchConfigRoot          string                   // root of the layered launch config (launch.toml, projects/<id>/{launch.toml,meta.toml}); user-editable, so distinct from HubStateRoot — defaults to cmdutil.DefaultConfigRoot() when empty
+	UserConfigRoot            string                   // host user config root holding the personal AGENTS.md; EVENER_LAUNCH_CONFIG_ROOT does not move it
+	NoLaunchConfigUserLayer   bool                     // LaunchConfigRoot is explicitly empty (EVENER_LAUNCH_CONFIG_ROOT=""): apply no user-level launch layer and never fall back to the default root
 	MachineRoots              []string                 // the hub's own machine's project roots (hub.toml's top-level roots), reported in ServerInfo so a client can show them beside a host's; nil means none
 	TranscriptDisplayStore    *TranscriptDisplayStore  // hub-authoritative Desktop/Mobile transcript-display defaults; nil → load from HubStateRoot
 	TranscriptDisplayStoreErr error                    // diagnostic returned while loading the injected store; retained for startup diagnostics

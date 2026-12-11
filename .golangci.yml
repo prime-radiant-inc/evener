@@ -124,7 +124,7 @@ linters:
           - pkg: internal/appprojector
             rules:
               json: camel
-          - pkg: cmd/evener-hub/internal/launchconfig
+          - pkg: internal/launchconfig
             rules:
               json: camel
           # The deploy pipeline's operation store persists spec 08b §4's record

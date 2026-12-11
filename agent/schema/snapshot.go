@@ -146,8 +146,12 @@ type SessionMeta struct {
 	// MCPToolsEnabled is a nonsecret marker recording that this ACP session
 	// started with its MCP surface tools opted in. It is set once at session
 	// start and persists so a resume keeps the session's surfaces.
-	MCPToolsEnabled bool   `json:"mcp_tools_enabled,omitempty"`
-	Model           string `json:"model"` // model name the session is driving
+	MCPToolsEnabled bool `json:"mcp_tools_enabled,omitempty"`
+	// MCPChildrenEnabled is a nonsecret marker recording the harness ids whose
+	// MCP child surfaces this ACP session supplied. It is set once at session
+	// start and persists so a resume keeps the same curated child set.
+	MCPChildrenEnabled []string `json:"mcp_children_enabled,omitempty"`
+	Model              string   `json:"model"` // model name the session is driving
 	// CheapModel is the configured cheap/fast model for side calls, as a
 	// WithCheapModel ref ("provider/model" when cross-provider, else bare model).
 	// Empty when none is configured. Persisted so the cheap routing survives

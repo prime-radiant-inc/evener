@@ -29,8 +29,8 @@ describe("levelFromState", () => {
   test("warning is needs_you", () => expect(levelFromState("warning")).toBe("needs_you"));
   test("errored is error", () => expect(levelFromState("errored")).toBe("error"));
   test("idle is idle", () => expect(levelFromState("idle")).toBe("idle"));
-  test("waiting is idle (a rest that will wake on its own)", () =>
-    expect(levelFromState("idle", { wakePending: true, runningJobs: true, armedWatches: true })).toBe("idle"));
+  test("waiting is working (a rest that will wake on its own is still in flight)", () =>
+    expect(levelFromState("idle", { wakePending: true, runningJobs: true, armedWatches: true })).toBe("working"));
   test("ended is idle", () => expect(levelFromState("ended")).toBe("idle"));
   test("unknown is idle", () => expect(levelFromState("notLoaded")).toBe("idle"));
 });

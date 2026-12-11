@@ -210,26 +210,99 @@ describe("Live bands (spec 7.1)", () => {
     ["warning", "needsYou"],
     ["restartNeeded", "needsYou"],
     ["working", "working"],
+    ["waiting", "working"],
     ["idle", "idle"],
     ["shutDown", null],
   ] as const)("%s → %s", (state, band) => {
     expect(bandOf(state)).toBe(band);
   });
 
-  it("bands a waiting rest with Idle, above the rows resting for good", () => {
-    expect(bandOf("waiting")).toBe("idle");
+  // The wake facts an older hub sends (no wake_pending) and the hub's own
+  // flag file a rest the same way.
+  const restsThatWillWake = (hubFlag: boolean) => [
+    row("children", {
+      state: "idle",
+      subagents: { running: 2, failed: 0, done: 0 },
+      wake_pending: hubFlag || undefined,
+      turn_ended_at: at(7),
+    }),
+    row("job", { state: "idle", running_job_count: 1, wake_pending: hubFlag || undefined, turn_ended_at: at(9) }),
+    row("watch", { state: "idle", armed_watch_count: 1, wake_pending: hubFlag || undefined, turn_ended_at: at(3) }),
+    row("finished", {
+      state: "awaiting",
+      running_job_count: 1,
+      wake_pending: hubFlag || undefined,
+      turn_ended_at: at(5),
+    }),
+  ];
+
+  it.each([
+    ["the hub's wake_pending flag", true],
+    ["an older hub's counts alone", false],
+  ])("files a rest that will wake in Working, as waiting, from %s", (_, hubFlag) => {
     const live = [
-      row("dead-new", { state: "idle", turn_ended_at: at(9) }),
-      row("wait-old", { state: "idle", wake_pending: true, turn_ended_at: at(2) }),
+      row("dead-new", { state: "idle", turn_ended_at: at(10) }),
+      ...restsThatWillWake(hubFlag),
       row("dead-old", { state: "idle", turn_ended_at: at(1) }),
-      row("wait-new", { state: "idle", running_job_count: 1, turn_ended_at: at(8) }),
     ];
-    expect(liveBands(live, [], never).idle.map((item) => [item.row.ref, item.state])).toEqual([
-      ["wait-new", "waiting"],
-      ["wait-old", "waiting"],
-      ["dead-new", "idle"],
-      ["dead-old", "idle"],
+    const bands = liveBands(live, [], never);
+    expect(bands.working.map((item) => [item.row.ref, item.state])).toEqual([
+      ["job", "waiting"],
+      ["children", "waiting"],
+      ["finished", "waiting"],
+      ["watch", "waiting"],
     ]);
+    expect(bands.idle.map((item) => item.row.ref)).toEqual(["dead-new", "dead-old"]);
+    expect(bands.needsYou).toEqual([]);
+  });
+
+  it("files a rest the hub flags as waking with no count behind it in Working", () => {
+    const bands = liveBands([row("flagged", { state: "idle", wake_pending: true })], [], never);
+    expect(bands.working.map((item) => [item.row.ref, item.state])).toEqual([["flagged", "waiting"]]);
+  });
+
+  it("leads Working with the sessions whose own turn runs, stuck first, then the waiting rests newest-ended first", () => {
+    const live = [
+      row("wait-old", { state: "idle", wake_pending: true, turn_ended_at: at(2), updated_at: at(20) }),
+      row("work-a", { state: "active", updated_at: at(1) }),
+      row("wait-new", { state: "idle", running_job_count: 1, turn_ended_at: at(8), updated_at: at(9) }),
+      row("work-b-stuck", { state: "active", updated_at: at(3) }),
+      row("work-c", { state: "active", updated_at: at(4) }),
+      // A waiting rest the activity read calls stuck still follows every
+      // active turn: its own turn is over.
+      row("wait-mid-stuck", { state: "idle", armed_watch_count: 1, turn_ended_at: at(5) }),
+    ];
+    const isStuck = (r: NavigationSessionSummary) => r.ref.endsWith("-stuck");
+    expect(liveBands(live, [], never, isStuck).working.map((item) => item.row.ref)).toEqual([
+      "work-b-stuck",
+      "work-a",
+      "work-c",
+      "wait-new",
+      "wait-mid-stuck",
+      "wait-old",
+    ]);
+  });
+
+  it("keeps a session blocked on a person in Needs you whatever will wake it", () => {
+    const wake = {
+      wake_pending: true,
+      running_job_count: 1,
+      armed_watch_count: 1,
+      subagents: { running: 3, failed: 0, done: 0 },
+    };
+    const live = [
+      row("question", { state: "awaiting", ask_pending: true, ...wake }),
+      row("answer", { state: "awaiting", awaiting_answer: true, ...wake }),
+      row("approval", { state: "idle", approval_pending: true, ...wake }),
+      row("restart", { state: "restartRequired", ...wake }),
+      row("failed", { state: "errored", ...wake }),
+    ];
+    const bands = liveBands(live, [], never);
+    expect(bands.needsYou.map((item) => item.row.ref).sort()).toEqual(
+      ["answer", "approval", "failed", "question", "restart"].sort(),
+    );
+    expect(bands.working).toEqual([]);
+    expect(bands.idle).toEqual([]);
   });
 
   it("sorts Needs you by failed, then question or approval, then warning or restart-needed, then oldest first", () => {

@@ -234,7 +234,7 @@ import Testing
     @Test func bandsFollowTheState() {
         #expect([BoardState.failed, .question, .approval, .warning, .restartNeeded].allSatisfy { $0.band == .needsYou })
         #expect(BoardState.working.band == .working)
-        #expect(BoardState.waiting.band == .idle)
+        #expect(BoardState.waiting.band == .working)
         #expect(BoardState.idle.band == .idle)
         #expect(BoardState.shutDown.band == nil)
     }
@@ -327,6 +327,37 @@ import Testing
         // The turn ends while the person watches it.
         #expect(tracker.update(bands([stopped], seen: { _ in true }), complete: true).raised.isEmpty)
         #expect(tracker.update(bands([stopped]), complete: true).raised.isEmpty)
+    }
+
+    /// What can wake a resting session.
+    enum WakeSource: CaseIterable, Sendable {
+        case children, job, watch, hubFlag
+
+        func arm(_ row: inout NavigationSessionSummary) {
+            switch self {
+            case .children: row.subagents = NavigationSubagentTally(running: 1, failed: 0, done: 0)
+            case .job: row.runningJobCount = 1
+            case .watch: row.armedWatchCount = 1
+            case .hubFlag: row.wakePending = true
+            }
+        }
+    }
+
+    @Test(arguments: WakeSource.allCases)
+    func aTurnThatEndsWaitingRaisesNoStopUntilNothingWillWakeIt(wake: WakeSource) throws {
+        let working = row("session") { $0.state = "active" }
+        var waiting = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        wake.arm(&waiting)
+        let rested = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        #expect(bands([waiting]).working.first?.state == .waiting)
+        #expect(tracker.update(bands([waiting]), complete: true).raised.isEmpty)
+        // The wake source spends itself and the session truly rests: the stop
+        // is raised now, once.
+        let stop = tracker.update(bands([rested]), complete: true)
+        #expect(stop.raised.map(\.kind) == [.stopped])
+        #expect(stop.raised.first?.state == .idle)
     }
 
     @Test func aStopRaisedOnceIsNotRaisedAgainByReadingOrPaging() throws {
@@ -468,15 +499,86 @@ import Testing
         #expect(result.idle.map(\.unseen) == [true, false, false, true])
     }
 
-    @Test func bandsAWaitingRestWithIdleAboveTheRowsRestingForGood() {
-        let result = bands([
-            row("dead-new") { $0.turnEndedAt = at(9) },
-            row("wait-old") { $0.wakePending = true; $0.turnEndedAt = at(2) },
-            row("dead-old") { $0.turnEndedAt = at(1) },
-            row("wait-new") { $0.runningJobCount = 1; $0.turnEndedAt = at(8) },
+    /// The rests that will wake, from the hub's wake_pending flag or, against
+    /// an older hub, from the counts alone.
+    func restsThatWillWake(hubFlag: Bool) -> [NavigationSessionSummary] {
+        [
+            row("children") {
+                $0.subagents = NavigationSubagentTally(running: 2, failed: 0, done: 0)
+                $0.wakePending = hubFlag; $0.turnEndedAt = self.at(7)
+            },
+            row("job") { $0.runningJobCount = 1; $0.wakePending = hubFlag; $0.turnEndedAt = self.at(9) },
+            row("watch") { $0.armedWatchCount = 1; $0.wakePending = hubFlag; $0.turnEndedAt = self.at(3) },
+            row("finished") {
+                $0.state = "awaiting"; $0.runningJobCount = 1; $0.wakePending = hubFlag; $0.turnEndedAt = self.at(5)
+            },
+        ]
+    }
+
+    @Test(arguments: [true, false])
+    func filesARestThatWillWakeInWorkingAsWaiting(hubFlag: Bool) {
+        let result = bands(
+            [row("dead-new") { $0.turnEndedAt = at(10) }] + restsThatWillWake(hubFlag: hubFlag)
+                + [row("dead-old") { $0.turnEndedAt = at(1) }])
+        #expect(result.working.map(\.ref) == ["job", "children", "finished", "watch"])
+        #expect(result.working.allSatisfy { $0.state == .waiting })
+        #expect(result.idle.map(\.ref) == ["dead-new", "dead-old"])
+        #expect(result.needsYou.isEmpty)
+    }
+
+    @Test func onlyARestWaitingOnRunningSubagentsShowsWorkInFlight() {
+        let rows = bands(restsThatWillWake(hubFlag: true) + [
+            row("turn") { $0.state = "active"; $0.subagents = NavigationSubagentTally(running: 1, failed: 0, done: 0) },
+            row("dead"),
         ])
-        #expect(result.idle.map(\.ref) == ["wait-new", "wait-old", "dead-new", "dead-old"])
-        #expect(result.idle.map(\.state) == [.waiting, .waiting, .idle, .idle])
+        let all = rows.working + rows.idle
+        #expect(Set(all.filter(\.waitsOnRunningSubagents).map(\.ref)) == ["children"])
+    }
+
+    @Test func filesARestTheHubFlagsAsWakingWithNoCountBehindItInWorking() {
+        let result = bands([row("flagged") { $0.wakePending = true }])
+        #expect(result.working.map(\.ref) == ["flagged"])
+        #expect(result.working.first?.state == .waiting)
+    }
+
+    @Test func leadsWorkingWithRunningTurnsStuckFirstThenWaitingRestsNewestEndedFirst() {
+        let result = bands(
+            [
+                row("wait-old") { $0.wakePending = true; $0.turnEndedAt = self.at(2); $0.updatedAt = self.at(20) },
+                row("work-a") { $0.state = "active"; $0.updatedAt = self.at(1) },
+                row("wait-new") { $0.runningJobCount = 1; $0.turnEndedAt = self.at(8); $0.updatedAt = self.at(9) },
+                row("work-b-stuck") { $0.state = "active"; $0.updatedAt = self.at(3) },
+                row("work-c") { $0.state = "active"; $0.updatedAt = self.at(4) },
+                // A waiting rest the activity read calls stuck still follows
+                // every running turn: its own turn is over.
+                row("wait-mid-stuck") { $0.armedWatchCount = 1; $0.turnEndedAt = self.at(5) },
+            ],
+            activity: { ref in
+                ref.hasSuffix("-stuck") ? self.activity(ref, quietFor: SessionActivityRules.stuckAfter) : nil
+            })
+        #expect(result.working.map(\.ref) == ["work-b-stuck", "work-a", "work-c", "wait-new", "wait-mid-stuck", "wait-old"])
+    }
+
+    @Test func keepsASessionBlockedOnAPersonInNeedsYouWhateverWillWakeIt() {
+        func waking(_ edit: @escaping (inout NavigationSessionSummary) -> Void) -> (inout NavigationSessionSummary) -> Void {
+            { row in
+                row.wakePending = true
+                row.runningJobCount = 1
+                row.armedWatchCount = 1
+                row.subagents = NavigationSubagentTally(running: 3, failed: 0, done: 0)
+                edit(&row)
+            }
+        }
+        let result = bands([
+            row("question", waking { $0.state = "awaiting"; $0.askPending = true }),
+            row("answer", waking { $0.state = "awaiting"; $0.awaitingAnswer = true }),
+            row("approval", waking { $0.approvalPending = true }),
+            row("restart", waking { $0.state = "restartRequired" }),
+            row("failed", waking { $0.state = "errored" }),
+        ])
+        #expect(Set(result.needsYou.map(\.ref)) == ["question", "answer", "approval", "restart", "failed"])
+        #expect(result.working.isEmpty)
+        #expect(result.idle.isEmpty)
     }
 
     @Test func dotsALiveSessionWithAnythingNewAndNothingElse() {
@@ -624,9 +726,9 @@ import Testing
             row("warning") { $0.state = "warning"; $0.runningJobCount = 1 },
             row("failed") { $0.state = "errored"; $0.runningJobCount = 1 },
         ])
-        #expect(result.idle.map(\.ref) == ["job", "offline", "unloaded"])
-        #expect(result.idle.first?.state == .waiting)
-        #expect(result.working.map(\.ref) == ["warning"])
+        #expect(result.idle.map(\.ref) == ["offline", "unloaded"])
+        #expect(result.working.map(\.ref) == ["warning", "job"])
+        #expect(result.working.last?.state == .waiting)
         #expect(result.needsYou.map(\.ref) == ["failed"])
     }
 

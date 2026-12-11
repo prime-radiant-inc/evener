@@ -204,7 +204,8 @@ describe("BodyHydrator", () => {
   test("reads bodies from the transcript cache before the network", async () => {
     const cached = wireItem(7, "FROM_CACHE");
     const getBodies = vi.fn(async () => new Map([[cached.transcriptKey ?? "tk7", cachedBody(cached)]]));
-    const { hydrator, calls } = makeHydrator({ port: fakePort({ getBodies }) });
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator, calls } = makeHydrator({ port: fakePort({ getBodies, putBodies }) });
     const item = bodyOf(wireItem(7, ""));
 
     hydrator.requestItems([item], "visible");
@@ -212,6 +213,13 @@ describe("BodyHydrator", () => {
 
     expect(getBodies).toHaveBeenCalledWith("hub", "cache_key", ["tk7"]);
     expect(calls).toHaveLength(0);
+    expect(hydrator.bodyFor(item)?.text).toBe("FROM_CACHE");
+
+    hydrator.requestItems([item], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).not.toHaveBeenCalled();
     expect(hydrator.bodyFor(item)?.text).toBe("FROM_CACHE");
   });
 
@@ -270,6 +278,13 @@ describe("BodyHydrator", () => {
     expect(putBodies).toHaveBeenCalledTimes(1);
     const written = putBodies.mock.calls[0] as unknown as [string, string, CachedItemBody[]];
     expect(written[2][0]?.transcriptKey).toBe("tk3");
+
+    hydrator.requestItems([item], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(1);
+    expect(hydrator.bodyFor(item)?.text).toBe("BODY_3");
   });
 
   test("keeps remainingPositions pending for the next bounded fetch and resolves only on a body or missingPositions", async () => {
@@ -404,6 +419,30 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(scanned)).toBeUndefined();
     expect(hydrator.isPinned("liveWrite", "tk7")).toBe(false);
   });
+
+  test("persists a resident body once for each resident item lifetime", async () => {
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
+    const resident = bodyOf(wireItem(9, "FULL BODY"));
+    hydrator.remember([resident]);
+    const request = bodyOf(wireItem(9, ""));
+
+    hydrator.requestItems([request], "disclosure");
+    hydrator.requestItems([request], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(1);
+
+    const replacement = bodyOf(wireItem(9, "REPLACED BODY"));
+    hydrator.remember([replacement]);
+    hydrator.requestItems([request], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(2);
+    expect(hydrator.bodyFor(request)?.text).toBe("REPLACED BODY");
+  });
 });
 
 describe("normalizeItemToOutline", () => {
@@ -472,6 +511,18 @@ describe("normalizeItemToOutline", () => {
     expect(outline.output).toBe("");
     expect(outline.bodyOmitted).toBe(true);
     expect(item.argumentsJSON).toBe(args);
+  });
+
+  test.each([
+    ["pwd\necho done", "pwd"],
+    [`${"x".repeat(118)}🦉`, "x".repeat(118)],
+  ])("keeps only a bounded first command line when storing shell detail on demand", (cmd, target) => {
+    const item = bodyOf(
+      wireItem(1, "", { type: "commandExecution", toolName: "exec_command", argumentsJson: JSON.stringify({ cmd }) }),
+    );
+    const outline = normalizeItemToOutline(item, "on-demand");
+    expect(outline.outlineMeta?.summaryTarget).toBe(target);
+    expect(outline.argumentsJSON).toBe("");
   });
 
   test("keeps ask_user arguments up to its wider limit without inventing outline metadata", () => {

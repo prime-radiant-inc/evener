@@ -138,8 +138,15 @@ final class BoardTests: EvenerUITestCase {
 
 
     func testApprovalCardOpensTheSessionWithItsDecisionStillPending() {
-        launch("-demo")
-        let card = waitFor(card(holding: "board.card.approvalSummary"))
+        // The person must be able to scroll the decision out of sight, so the
+        // conversation has to be taller than the screen while its approval
+        // card still fits on it. At the largest standard text size the
+        // demo's approval conversation is both.
+        launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
+        waitFor("board.section.needsYou")
+        let card = card(holding: "board.card.approvalSummary")
+        card.scrollIntoView(in: app)
+        waitFor(card)
         let summary = card.descendants(matching: .any).matching(identifier: "board.card.approvalSummary").firstMatch
         let sessionID = String(card.identifier.split(separator: ":").last ?? "")
         XCTAssertFalse(sessionID.isEmpty)
@@ -150,6 +157,8 @@ final class BoardTests: EvenerUITestCase {
         summary.tap()
         waitUntil("the approval decision is in view") { self.element("transcript.approval.allow").isHittable }
         shot("board-approval-opened")
+        XCTAssertFalse(element("transcript.row.user").isHittable,
+                       "the whole conversation fits on screen, so nothing can scroll its decision away")
         let transcript = waitFor("transcript")
         transcript.swipeDown()
         waitFor("transcript.jumpToApproval")
@@ -158,7 +167,8 @@ final class BoardTests: EvenerUITestCase {
         waitFor("palette.query").typeText("board")
         tap("palette.board")
         waitFor("board.title")
-        waitFor(summary).scrollIntoView(in: app)
+        summary.scrollIntoView(in: app)
+        waitFor(summary)
         summary.tap()
         waitUntil("the pending decision is immediately reachable") {
             self.element("transcript.approval.allow").isHittable
@@ -320,11 +330,14 @@ final class BoardTests: EvenerUITestCase {
         let options = element("board.projects.options")
         for _ in 0..<12 where !options.isHittable { app.swipeUp() }
         waitFor(options).tap()
-        // UIKit exposes the single-host picker as a collection of three
-        // buttons in catalog order. Its menu rows have no app identifiers.
+        // UIKit exposes the menu as one collection whose first three cells
+        // are the catalog picker's rows, in catalog order, ahead of the
+        // session-order picker's. Menu picker rows carry no app identifiers.
         let menu = waitFor(app.collectionViews.firstMatch)
-        XCTAssertEqual(menu.cells.count, 3)
-        menu.cells.element(boundBy: 2).buttons.firstMatch.tap()
+        let catalog = (0..<3).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
+        XCTAssertEqual(catalog.map(\.isSelected), [true, false, false],
+                       "the menu's first three rows are not the catalog picker's, with Projects chosen")
+        catalog[2].tap()
         waitFor("board.projects.empty")
 
         let field = openSearch()

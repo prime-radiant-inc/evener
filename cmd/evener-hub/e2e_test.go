@@ -11,7 +11,7 @@ import (
 	"primeradiant.com/evener/internal/e2ecap"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )

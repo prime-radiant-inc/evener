@@ -216,7 +216,7 @@ Do not infer live-session reload from a settings page updating. If a provider ch
 
 ## Reference and recovery
 
-The exact launch field catalog is [schema.go](../cmd/evener-hub/internal/launchconfig/schema.go); file behavior is defined by [resolver.go](../cmd/evener-hub/internal/launchconfig/resolver.go), [merge.go](../cmd/evener-hub/internal/launchconfig/merge.go), [paths.go](../cmd/evener-hub/internal/launchconfig/paths.go), and [runtime_defaults.go](../cmd/evener-hub/internal/launchconfig/runtime_defaults.go). These are implementation links, not alternate user procedures.
+The exact launch field catalog is [schema.go](../internal/launchconfig/schema.go); file behavior is defined by [resolver.go](../internal/launchconfig/resolver.go), [merge.go](../internal/launchconfig/merge.go), [paths.go](../internal/launchconfig/paths.go), and [runtime_defaults.go](../internal/launchconfig/runtime_defaults.go). These are implementation links, not alternate user procedures.
 
 Next: [Connect a provider](connecting-a-provider.md), [operate the hub](evener-hub.md), or [troubleshoot a setting](troubleshooting.md). Before moving state or upgrading, read [storage and backups](security.md#storage-and-backups).
 

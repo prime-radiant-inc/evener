@@ -625,6 +625,8 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
 
     retryMode = "terminal";
     retries[0]?.();
+    await waitFor(() => expect(ensureSettled || retries.length > 1).toBe(true));
+    expect(retries).toHaveLength(1);
     await ensuring;
     expect(ensureRejected).toBe(false);
     expect(foregroundHolds(retryRef)).toBe(1);
@@ -635,7 +637,6 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
         .threads.get(retryRef)
         ?.turns[0]?.items.some((i) => i.transcriptKey === "tk_1"),
     ).toBe(true);
-    expect(retries).toHaveLength(1);
 
     // Next ready pass refreshes the still-owned model.
     retryMode = "ok";

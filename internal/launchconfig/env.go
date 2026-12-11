@@ -2,8 +2,10 @@ package launchconfig
 
 import (
 	"maps"
+	"path/filepath"
 
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 )
 
 // EnvInputs bundles everything ToEnv needs.
@@ -25,6 +27,14 @@ type EnvInputs struct {
 	// resolves credentials out of the same credentials.toml the hub's pane
 	// writes.
 	CredentialsPath string
+	// LaunchConfigRoot and NoLaunchConfigUserLayer are the paired tri-state
+	// passed as EVENER_LAUNCH_CONFIG_ROOT. Unset resolves to the default user
+	// config root, NoLaunchConfigUserLayer emits a present-but-empty value (no
+	// user layer), and an absolute LaunchConfigRoot is forwarded verbatim. A
+	// relative root is never forwarded: it would resolve against the child's
+	// working directory, letting a checkout choose the user launch config.
+	LaunchConfigRoot        string
+	NoLaunchConfigUserLayer bool
 	// ProjectEnvExclusions names child environment variables that feed
 	// provider endpoint resolution. The checkout-controlled project layer
 	// may not choose them: its value is dropped, and the global or trusted
@@ -62,6 +72,22 @@ func ToEnv(in EnvInputs) []string {
 	}
 	if in.CredentialsPath != "" {
 		out = envvars.Set(out, envvars.EVENERCredentialsConfig.Name, in.CredentialsPath)
+	}
+	switch {
+	case in.NoLaunchConfigUserLayer:
+		out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, "")
+	default:
+		root := in.LaunchConfigRoot
+		if root == "" {
+			root = userdirs.DefaultConfigRoot()
+		}
+		if filepath.IsAbs(root) {
+			out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, root)
+		} else {
+			// No absolute root resolved; disabling the user layer keeps a
+			// relative inherited value from reaching the child.
+			out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, "")
+		}
 	}
 
 	// 1. Per-launch env: applied last so it wins, in sorted key order

@@ -53,12 +53,16 @@ type admission struct {
 }
 
 type journal struct {
-	ThreadID string                `json:"thread_id"`
-	Profile  string                `json:"profile"`
-	CWD      string                `json:"cwd"`
-	VendorID string                `json:"vendor_id,omitempty"`
-	Receipts map[string]*admission `json:"receipts"`
-	Active   string                `json:"active,omitempty"`
+	ThreadID string `json:"thread_id"`
+	Profile  string `json:"profile"`
+	CWD      string `json:"cwd"`
+	VendorID string `json:"vendor_id,omitempty"`
+	// SupportsResume records the harness's initialize advertisement for this
+	// session. Omitted reads as false: a peer that advertised nothing is not
+	// resumable, and a stored report never claims otherwise.
+	SupportsResume bool                  `json:"supports_resume,omitempty"`
+	Receipts       map[string]*admission `json:"receipts"`
+	Active         string                `json:"active,omitempty"`
 	// Only an admitted user record crosses the two-file commit boundary here.
 	// Once the native transcript holds it, receipts retain no prompt contents.
 	PendingText string `json:"pending_text,omitempty"`
@@ -72,6 +76,9 @@ type Store struct {
 	release                           func()
 	writer                            *transcript.Writer
 	published                         func(int64, *appwire.ConversationProvenanceState)
+	// child is the lineage a hosted child archive records at creation and must
+	// still carry on every reopen. Nil for an ordinary ACP root.
+	child *ChildLineage
 	// A failed write may already be visible but not proven durable. Only reopen,
 	// under sole ownership, may decide what crossed the boundary.
 	fault error
@@ -168,9 +175,36 @@ func readJournal(stateDir, path, id string) (journal, error) {
 	return j, nil
 }
 
-func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
+// ChildLineage is the creation-time lineage a hosted ACP child records in its
+// archive: its parent session, the root of its job tree, and the harness and
+// name the parent delegated it under. Writing it at creation keeps a hub scan
+// from ever seeing the child unlabeled.
+type ChildLineage struct {
+	ParentSessionID      string
+	JobTreeRootSessionID string
+	ACPHarness           string
+	Name                 string
+}
+
+type openOptions struct {
+	child *ChildLineage
+}
+
+// Option configures an Open.
+type Option func(*openOptions)
+
+// WithChild opens the archive as a hosted child and pins its lineage.
+func WithChild(lineage ChildLineage) Option {
+	return func(opts *openOptions) { opts.child = &lineage }
+}
+
+func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, error) {
 	if stateDir == "" || profile == "" || cwd == "" {
 		return nil, errors.New("ACP owner requires project state, profile and workspace")
+	}
+	var opts openOptions
+	for _, option := range options {
+		option(&opts)
 	}
 	dir, err := schema.SessionDir(stateDir, threadID)
 	if err != nil {
@@ -184,7 +218,7 @@ func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
 	if !applied {
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
-	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release}
+	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release, child: opts.child}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -195,11 +229,17 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	j, err := readJournal(stateDir, s.journalPath, id)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		for _, path := range []string{schema.SessionMetaPath(stateDir, id), s.path} {
-			if _, err := os.Lstat(path); err == nil {
-				return fmt.Errorf("session %s already has native history or metadata", id)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
+		// A hosted child rebuilds a journal its worker lost: the surviving
+		// transcript and metadata are the child's own, and verifyChildLineage
+		// proves it before the rebuilt journal is used. A root must never adopt
+		// a session that already holds native history.
+		if s.child == nil {
+			for _, path := range []string{schema.SessionMetaPath(stateDir, id), s.path} {
+				if _, err := os.Lstat(path); err == nil {
+					return fmt.Errorf("session %s already has native history or metadata", id)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 			}
 		}
 		if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
@@ -230,7 +270,11 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	var entries []transcript.Entry
 	s.writer, entries, err = transcript.OpenWriterForSession(s.path, id)
 	if errors.Is(err, os.ErrNotExist) && len(s.disk.Receipts) == 0 {
-		s.writer, err = transcript.NewWriter(s.path, transcript.Header{SessionID: id, ProfileID: profile, WorkingDir: cwd, CreatedAt: time.Now().UTC()})
+		header := transcript.Header{SessionID: id, ProfileID: profile, WorkingDir: cwd, CreatedAt: time.Now().UTC()}
+		if s.child != nil {
+			header.ParentSessionID = s.child.ParentSessionID
+		}
+		s.writer, err = transcript.NewWriter(s.path, header)
 	}
 	if err != nil {
 		return err
@@ -247,12 +291,49 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 	}
 	_, err = os.Lstat(schema.SessionMetaPath(stateDir, id))
 	if errors.Is(err, os.ErrNotExist) {
-		err = schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id, ProfileID: profile, ACPHarness: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()})
+		meta := schema.SessionMeta{ID: id, ProfileID: profile, ACPHarness: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()}
+		if s.child != nil {
+			meta.IsSubagent = true
+			meta.ParentSessionID = s.child.ParentSessionID
+			meta.JobTreeRootSessionID = s.child.JobTreeRootSessionID
+			meta.Name = s.child.Name
+		}
+		err = schema.SaveSessionMeta(stateDir, meta)
 	}
 	if err != nil {
 		return err
 	}
+	if s.child != nil {
+		if _, err := verifyChildLineage(stateDir, id, header, *s.child); err != nil {
+			return err
+		}
+	}
 	return s.recover(entries)
+}
+
+// verifyChildLineage proves a hosted child's archive still carries the lineage
+// it was created with. A reopen under a different parent or harness is a
+// different child, and reporting it as this one would mislabel its rows.
+func verifyChildLineage(stateDir, id string, header transcript.Header, lineage ChildLineage) (schema.SessionMeta, error) {
+	meta, err := schema.LoadSessionMeta(stateDir, id)
+	if err != nil {
+		return schema.SessionMeta{}, fmt.Errorf("ACP child lineage: %w", err)
+	}
+	switch {
+	case !meta.IsSubagent:
+		return schema.SessionMeta{}, errors.New("ACP child session is not marked a subagent")
+	case meta.ParentSessionID != lineage.ParentSessionID:
+		return schema.SessionMeta{}, fmt.Errorf("ACP child parent %q does not match %q", meta.ParentSessionID, lineage.ParentSessionID)
+	case meta.JobTreeRootSessionID != lineage.JobTreeRootSessionID:
+		return schema.SessionMeta{}, fmt.Errorf("ACP child job tree root %q does not match %q", meta.JobTreeRootSessionID, lineage.JobTreeRootSessionID)
+	case meta.ACPHarness != lineage.ACPHarness:
+		return schema.SessionMeta{}, fmt.Errorf("ACP child harness %q does not match %q", meta.ACPHarness, lineage.ACPHarness)
+	case meta.Name != lineage.Name:
+		return schema.SessionMeta{}, fmt.Errorf("ACP child name %q does not match %q", meta.Name, lineage.Name)
+	case header.ParentSessionID != lineage.ParentSessionID:
+		return schema.SessionMeta{}, fmt.Errorf("ACP child transcript parent %q does not match %q", header.ParentSessionID, lineage.ParentSessionID)
+	}
+	return meta, nil
 }
 
 func (s *Store) recover(entries []transcript.Entry) error {
@@ -316,6 +397,50 @@ func (s *Store) SetVendorID(id string) error {
 	}
 	s.disk.VendorID = id
 	return s.save()
+}
+
+// SetSupportsResume records whether the harness advertised session resume on
+// initialize. The fact belongs to the session, not to one turn, so a resumed
+// worker can decide whether its vendor session may be resumed at all.
+func (s *Store) SetSupportsResume(supported bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return s.fault
+	}
+	if s.disk.SupportsResume == supported {
+		return nil
+	}
+	s.disk.SupportsResume = supported
+	return s.save()
+}
+
+// SupportsResumeRecorded reports the recorded initialize advertisement, so a
+// worker that restarted can tell whether its vendor session may be resumed.
+func (s *Store) SupportsResumeRecorded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disk.SupportsResume
+}
+
+// acpObservationBytes bounds one child transcript observation.
+const acpObservationBytes = 4 << 10
+
+// RecordSystemObservation appends one bounded SYSTEM row recording something
+// the owner observed on the session's behalf, such as auto-cancelling a
+// delegated child's permission request. The row is bookkeeping, never prompt
+// content, and it is capped so one observation cannot grow the transcript.
+func (s *Store) RecordSystemObservation(text string) error {
+	if len(text) > acpObservationBytes {
+		text = text[:acpObservationBytes]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return s.fault
+	}
+	turn := schema.NewTurn(schema.TurnSystem, llm.UserMachinery(text))
+	return s.record(turn, transcript.PlaceSession)
 }
 func (s *Store) Lookup(id string) (Receipt, bool) {
 	s.mu.Lock()

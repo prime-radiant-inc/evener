@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,6 +29,26 @@ const (
 
 var errACPItemLimit = errors.New("ACP observation exceeds item limit")
 
+// errACPObservedActivityLimit is the sentinel a run crosses when a child emits
+// more distinct tool calls than a run may observe. It is distinct from the
+// item-size limit so the owner can settle the run as cancelled rather than
+// failed.
+var errACPObservedActivityLimit = errors.New("ACP observed activity exceeds the per-run call limit")
+
+// acpObservedActivityLimit is the most distinct tool calls one delegated
+// child's run may announce. The 65th call breaches it.
+const acpObservedActivityLimit = 64
+
+// acpBreach is the typed bound one run crossed. Once it is set the run's
+// observation is frozen: no later update may change what the store will see.
+type acpBreach uint8
+
+const (
+	breachNone acpBreach = iota
+	breachObservedActivity
+	breachItemLimit
+)
+
 type acpObservedRow struct {
 	turn   schema.Turn
 	result *schema.Turn
@@ -42,9 +63,96 @@ type acpObservedCall struct {
 	rawPreview       string // Nonempty when rawOutput was too large to retain.
 }
 
+// acpTrailingCapBytes is the most trailing assistant text one run report keeps.
+const acpTrailingCapBytes = 256 << 10
+
+// acpTrailingText captures the assistant text a run leaves behind: the final
+// report a delegate_read answers. A fresh tool call marks a new report, so the
+// capture resets on a new ToolCall id and on a tracked ToolCallUpdate; duplicate
+// and unknown ids never touch it. The text accumulates across MessageIds and is
+// capped on a UTF-8 rune boundary.
+type acpTrailingText struct {
+	mu        sync.Mutex
+	text      strings.Builder
+	truncated bool
+	frozen    bool
+	seen      map[string]struct{}
+}
+
+func newACPTrailingText() *acpTrailingText {
+	return &acpTrailingText{seen: map[string]struct{}{}}
+}
+
+// Apply folds one session update into the trailing capture.
+func (t *acpTrailingText) Apply(u acp.SessionUpdate) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.frozen {
+		return
+	}
+	switch {
+	case u.AgentMessageChunk != nil:
+		if delta := visibleACPText(u.AgentMessageChunk.Content); delta != "" {
+			t.appendLocked(delta)
+		}
+	case u.ToolCall != nil:
+		id := string(u.ToolCall.ToolCallId)
+		if id == "" {
+			return
+		}
+		if _, seen := t.seen[id]; seen {
+			return
+		}
+		t.seen[id] = struct{}{}
+		t.resetLocked()
+	case u.ToolCallUpdate != nil:
+		id := string(u.ToolCallUpdate.ToolCallId)
+		if id == "" {
+			return
+		}
+		if _, seen := t.seen[id]; !seen {
+			return
+		}
+		t.resetLocked()
+	}
+}
+
+// Freeze seals the capture at settlement; later updates are ignored.
+func (t *acpTrailingText) Freeze() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frozen = true
+}
+
+// Result answers the captured report and whether the cap truncated it.
+func (t *acpTrailingText) Result() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.text.String(), t.truncated
+}
+
+func (t *acpTrailingText) resetLocked() {
+	t.text.Reset()
+	t.truncated = false
+}
+
+func (t *acpTrailingText) appendLocked(delta string) {
+	if t.truncated {
+		return
+	}
+	remain := acpTrailingCapBytes - t.text.Len()
+	if len(delta) <= remain {
+		t.text.WriteString(delta)
+		return
+	}
+	t.text.WriteString(acpTextPrefix(delta, remain))
+	t.truncated = true
+}
+
 // acpUpdates tracks one serialized prompt. Calls may finish out of order;
 // the row queue preserves where each call appeared, including intervening text.
 type acpUpdates struct {
+	mu         sync.Mutex
 	turnID     string
 	emit       func(events.SessionEvent)
 	appendTurn func(string, schema.Turn) error
@@ -56,10 +164,42 @@ type acpUpdates struct {
 	textRound string
 	messageID acp.MessageId
 	writeErr  error
+	// breached is the bound that ended this run's observation. A breach is
+	// terminal for the capture: later updates are dropped, while the rows
+	// captured before it still reach the store through Flush.
+	breached     acpBreach
+	observedCall int
+	observedMax  int
 }
 
 func newACPUpdates(turnID string, emit func(events.SessionEvent), appendTurn func(string, schema.Turn) error) *acpUpdates {
 	return &acpUpdates{turnID: turnID, emit: emit, appendTurn: appendTurn, calls: make(map[[sha256.Size]byte]*acpObservedCall)}
+}
+
+// limitObservedActivity pins the distinct-call ceiling this run may observe.
+// The default is no ceiling: the observed-activity bound belongs to delegated
+// child runs alone, which pin their own smaller bound.
+func (p *acpUpdates) limitObservedActivity(limit int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observedMax = limit
+}
+
+// breachKind names the bound this run crossed, or breachNone.
+func (p *acpUpdates) breachKind() acpBreach {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.breached
+}
+
+// latch records the crossed bound and answers the sentinel its caller needs to
+// classify the ending.
+func (p *acpUpdates) latch(kind acpBreach) error {
+	p.breached = kind
+	if kind == breachObservedActivity {
+		return errACPObservedActivityLimit
+	}
+	return errACPItemLimit
 }
 
 func (p *acpUpdates) startRound() string {
@@ -110,8 +250,13 @@ func acpDisplayText(s string) string {
 }
 
 func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.writeErr != nil {
 		return p.writeErr
+	}
+	if p.breached != breachNone {
+		return nil
 	}
 	switch {
 	case u.AgentMessageChunk != nil:
@@ -123,7 +268,7 @@ func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 		if next := u.AgentMessageChunk.MessageId; next != nil {
 			id = *next
 			if len(id) > acpItemBytes {
-				return errACPItemLimit
+				return p.latch(breachItemLimit)
 			}
 			if p.messageID != "" && id != p.messageID {
 				p.sealText()
@@ -135,7 +280,7 @@ func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 		for delta != "" {
 			if p.textRound == "" {
 				if len(p.rows) >= acpPendingRows {
-					return errACPItemLimit
+					return p.latch(breachItemLimit)
 				}
 				p.textRound = p.startRound()
 				p.emit(events.New(events.AssistantTextStartData{}))
@@ -161,7 +306,11 @@ func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 			return nil
 		}
 		if p.heldCalls >= acpPendingCalls || len(s.ToolCallId) > acpItemBytes {
-			return errACPItemLimit
+			return p.latch(breachItemLimit)
+		}
+		p.observedCall++
+		if p.observedMax > 0 && p.observedCall > p.observedMax {
+			return p.latch(breachObservedActivity)
 		}
 		patch := acp.SessionToolCallUpdate{
 			ToolCallId: s.ToolCallId, Name: acp.PatchFromPtr(s.Name), Title: acp.PatchSet(s.Title),
@@ -242,7 +391,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 			return err
 		}
 		if len(p.rows) >= acpPendingRows {
-			return errACPItemLimit
+			return p.latch(breachItemLimit)
 		}
 		msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: id}}}}
 		c.row = p.row(p.startRound(), schema.TurnAssistant, msg)
@@ -340,6 +489,8 @@ func (p *acpUpdates) drain() error {
 // Flush records partial prose and uncompleted calls on every terminal path.
 // A missing terminal tool status is never evidence for a tool result.
 func (p *acpUpdates) Flush() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.sealText()
 	for id, c := range p.calls {
 		if c != nil {

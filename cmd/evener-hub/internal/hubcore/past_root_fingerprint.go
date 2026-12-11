@@ -43,7 +43,7 @@ var shownMetaFields = []string{
 // SessionMeta field on neither list fails TestShownMetaFieldsCoverSessionMeta,
 // which is what forces the next added field to be classified.
 var notShownMetaFields = []string{
-	"OriginalPrompt", "ProfileID", "ACPHarness", "CheapModel", "VisionModel", "Config", "Revision",
+	"OriginalPrompt", "ProfileID", "ACPHarness", "MCPChildrenEnabled", "CheapModel", "VisionModel", "Config", "Revision",
 	"TurnBudgetWarningEmitted", "LastInputTokens", "LastInputMeasuredLen", "LastInputAnchor", "LastInputTarget",
 	"ContextWindow", "ContextWindowSource", "NameSource", "NameUpdatedAt",
 	"DivergenceTurn", "Goal", "PinnedNote", "Skills", "MemorySaveUnavailable", "HumanNote", "AgentNote",

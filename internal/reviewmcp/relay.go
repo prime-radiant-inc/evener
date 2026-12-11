@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -65,12 +66,7 @@ func (r Relay) Call(ctx context.Context, tool string, arguments json.RawMessage)
 		return Answer{}, err
 	}
 	req.Header.Set(GrantHeader, r.grant)
-	transport := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", r.addr)
-		},
-	}
+	transport := r.transport()
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	resp, err := client.Do(req)
@@ -86,4 +82,44 @@ func (r Relay) Call(ctx context.Context, tool string, arguments json.RawMessage)
 		return Answer{}, err
 	}
 	return answer, nil
+}
+
+// Tools asks the issuing worker for the tool surface this binding admits. A
+// worker that cannot answer contributes no tools: its calls still relay, so
+// the worker's admission refusal reaches the client instead of a local
+// unknown-tool error.
+func (r Relay) Tools(ctx context.Context) ([]Tool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://worker/tools", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(GrantHeader, r.grant)
+	transport := r.transport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("the issuing worker refused the tool list")
+	}
+	var tools []Tool
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tools); err != nil {
+		return nil, err
+	}
+	return tools, nil
+}
+
+// transport dials the issuing worker's private Unix service.
+func (r Relay) transport() *http.Transport {
+	return &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", r.addr)
+		},
+	}
 }

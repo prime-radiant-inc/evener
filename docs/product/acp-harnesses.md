@@ -199,6 +199,54 @@ When the harness asks its own approval for an MCP tool call, that request
 reaches the person through the same permission surface as its other requests,
 and Evener adds no second approval layer.
 
+## Delegate to another harness
+
+A root that opted in to Evener's tools can also start child harnesses. List the
+harnesses it may start in the same table:
+
+```toml
+[mcp.opencode]
+tools = true
+children = ["claude", "codex"]
+```
+
+The list is that session's delegation allowlist. `delegate_start` admits one child
+on the parent's live turn and answers the child id (`dlg_…`), a run receipt and
+the child's thread ref (`local:<childSessionID>`). `delegate_read` pages the
+child's trailing report by run, `delegate_send` delivers one follow-up to the
+same child, and `delegate_stop` ends the child's current run. A child runs in
+its own ACP process and records an archive under its own session id, so the root
+lists it as a subagent and its thread ref reads as a conversation of its own.
+
+A parent spends at most four children over its lifetime and keeps at most two of
+them inside a run at once. A child takes one follow-up; its second generation is
+its last, and the spent child closes. A start must name an allowlisted, installed
+harness that the effective configuration can launch; each failure answers its own
+refusal, as do a stale or unknown run receipt and a spent limit. A child that
+ended without advertising ACP `session/resume` cannot be resumed after its
+process exits, so the follow-up is refused and the child stays closed.
+
+A root whose profile id is `pi` never gains this surface, just as it never gains
+the tools: Pi's pinned adapter does not forward session servers. A Pi
+installation can still be a delegated child, because a child is handed no MCP
+servers of its own.
+
+A delegated child uses the same Stop verbs as any other delegate. Ending one run
+settles it `cancelled` with reason `parent_interrupt` and leaves the child
+resident for a later follow-up. Ending the child permanently cancels its run,
+closes its process and closes its resumability within one five-second stop
+budget. A worker restart keeps a resumable child re-enterable: the resumed owner
+reopens the child's archive, and a follow-up re-establishes the vendor session
+only when the child advertised resume. A child a crash left inside a run settles
+as failed/unavailable instead, and closes when its harness cannot resume.
+
+Deleting a session tree that holds ACP children marks the tree deleting first,
+reaps each child's recorded vendor process group, and requires that reaping to be
+confirmed before any file is unlinked. Children are removed before the root, and
+a partially deleted tree retries from its durable markers. A hub that cannot
+confirm a child's exit keeps the tree and reports the retry rather than leaving
+an orphaned harness process.
+
 ## Route and recover a thread
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.

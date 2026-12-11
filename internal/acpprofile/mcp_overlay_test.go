@@ -90,5 +90,5 @@ func TestMCPOverlayMalformedTopLevelMCPValueIsolatesFile(t *testing.T) {
 }
 
 func TestMCPOverlayUnknownNestedKeyIsolatesProfile(t *testing.T) {
-	witnessMCPIsolationOverlay(t, "", "\n[mcp.sibling]\ntools=true\nchildren=['x']\n")
+	witnessMCPIsolationOverlay(t, "", "\n[mcp.sibling]\ntools=true\nextra=1\n")
 }

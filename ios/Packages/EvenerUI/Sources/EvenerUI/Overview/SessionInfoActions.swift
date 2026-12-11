@@ -27,11 +27,15 @@ struct SessionInfoActions: View {
             }
         }
 
-        var message: LocalizedStringKey {
+        func message(deletesChildren: Bool) -> LocalizedStringKey {
             switch self {
-            case .shutdown: "The agent will stop. Its conversation stays on the hub."
-            case .force: "Ends the local session daemon even if it is unresponsive. In-progress work can be lost."
-            case .delete: "The hub will remove the session and its stored conversation."
+            case .shutdown: return "The agent will stop. Its conversation stays on the hub."
+            case .force: return "Ends the local session daemon even if it is unresponsive. In-progress work can be lost."
+            case .delete:
+                if deletesChildren {
+                    return "The hub will remove the session, its stored conversation, and every delegated child transcript."
+                }
+                return "The hub will remove the session and its stored conversation."
             }
         }
     }
@@ -78,7 +82,7 @@ struct SessionInfoActions: View {
             ) { action in
                 Button(action.title, role: .destructive) { confirm(action) }
                     .accessibilityIdentifier("overview.info.confirm.\(action.rawValue)")
-            } message: { Text($0.message) }
+            } message: { Text($0.message(deletesChildren: row?.deletesChildren == true)) }
             .padding(.horizontal, Metrics.pageMargin)
             .overviewRow(textInset: Metrics.pageMargin)
             .task(id: canCheckArchive) { await archiveOffer() }
@@ -134,7 +138,8 @@ struct SessionInfoActions: View {
                 case .shutdown: try await hub.shutdown(scope.ref)
                 case .force: try await hub.forceShutdown(scope.ref)
                 case .delete:
-                    let ids = try await hub.organization.deleteSession(scope.ref)
+                    let ids = try await hub.organization.deleteSession(
+                        scope.ref, includeChildren: row?.deletesChildren == true)
                     await hub.forgetDeletedSessions(ids)
                     if let ref = app.router.selectedSession, ids.contains(where: { $0 == ref || "local:\($0)" == ref }) {
                         app.router.closeConversation()

@@ -35,6 +35,7 @@ import (
 // must not name evener-internal types.
 var libraryPackages = []string{
 	"primeradiant.com/evener/agent",
+	"primeradiant.com/evener/agent/acpdelegate",
 	"primeradiant.com/evener/agent/diagnostic",
 	"primeradiant.com/evener/agent/execenv",
 	"primeradiant.com/evener/agent/mcpconfig",

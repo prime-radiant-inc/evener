@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
 

@@ -266,7 +266,7 @@ no router (reserved).
 | `evener/favorite/set` | hub | [FavoriteSetParams](#favoritesetparams) | [FavoriteSetResponse](#favoritesetresponse) | Sets or clears a project favorite and returns the committed navigation invalidation targets. |
 | `evener/archive/set` | hub | [ArchiveParams](#archiveparams) | [ArchiveResponse](#archiveresponse) | Sets or clears an explicit project or session archive decision and returns its committed navigation receipt, or marks that receipt deferred when the decision persisted but its refresh deadline expired. |
 | `evener/project/delete` | hub | [ProjectDeleteParams](#projectdeleteparams) | [ProjectDeleteResponse](#projectdeleteresponse) | Deletes every removable session in one path-validated local project and returns detailed outcomes plus its committed navigation receipt. |
-| `evener/session/delete` | hub | [SessionDeleteParams](#sessiondeleteparams) | [SessionDeleteResponse](#sessiondeleteresponse) | Deletes one ended or confirmed-crashed local session; live or concurrently reserved targets are returned in skipped, and successful cleanup includes its committed navigation receipt. |
+| `evener/session/delete` | hub | [SessionDeleteParams](#sessiondeleteparams) | [SessionDeleteResponse](#sessiondeleteresponse) | Deletes one ended or confirmed-crashed local session; by default only the named session is removed, and includeChildren also removes an ended ACP root's delegated child transcripts after its tree-delete confirmation. Live or concurrently reserved targets are returned in skipped, and successful cleanup includes its committed navigation receipt. |
 | `evener/pin-section/rename` | hub | [PinSectionRenameParams](#pinsectionrenameparams) | [PinSectionRenameResponse](#pinsectionrenameresponse) | Renames a named pin section and returns its canonical summary and committed navigation receipt. |
 | `evener/pin-section/delete` | hub | [PinSectionDeleteParams](#pinsectiondeleteparams) | [PinSectionDeleteResponse](#pinsectiondeleteresponse) | Deletes a named pin section and returns its removed membership and committed navigation receipt. |
 | `evener/session-pin/assign` | hub | [SessionPinAssignParams](#sessionpinassignparams) | [SessionPinAssignResponse](#sessionpinassignresponse) | Assigns a top-level session to a named pin section and returns the canonical assignment and committed navigation receipt. |
@@ -4667,6 +4667,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+| `includeChildren` | bool | yes |  |
 
 
 ### `SessionDeleteResponse`

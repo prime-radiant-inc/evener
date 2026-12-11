@@ -255,6 +255,11 @@ function sessionRailNode(session: RailSession, overrides: Partial<SessionRailNod
   return { id: session.row_id, kind: "session", session, expanded: false, children: [], ...overrides };
 }
 
+// The Cadence state the rendered row's signal dot draws.
+function signalState(): string | null {
+  return screen.getByTestId("rail-row-signal").querySelector("[data-state]")?.getAttribute("data-state") ?? null;
+}
+
 function projectRailNode(project: RailProject, children: ProjectRailNode["children"] = []): ProjectRailNode {
   return { id: `projectnode:${project.key}`, kind: "project", project, expanded: false, children };
 }
@@ -481,7 +486,7 @@ describe("compact session status", () => {
     expect(within(panel).getByText("Idle")).toBeTruthy();
   });
 
-  test("failed descendants never read as the row's own failure, and running work reads as a waiting rest", () => {
+  test("failed descendants never read as the row's own failure, and running children draw the working signal", () => {
     const session = apiNode({
       state: "idle",
       running_job_count: 2,
@@ -489,9 +494,9 @@ describe("compact session status", () => {
     });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    // A resting row with live work behind it is waiting: it draws no signal of
-    // its own, and a failed child never becomes the row's own failure.
-    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+    // A resting row waiting on running children has work in flight on its
+    // behalf, and a failed child never becomes the row's own failure.
+    expect(signalState()).toBe("working");
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
   });
@@ -531,12 +536,11 @@ describe("compact session status", () => {
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
   });
 
-  test("a running descendant leaves a quiet session waiting, without a spinner", () => {
+  test("a running descendant leaves a quiet session waiting on it, with the working spinner", () => {
     const session = apiNode({ state: "idle", subagents: { running: 1, failed: 0, done: 0 } });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
-    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
+    expect(signalState()).toBe("working");
   });
 
   test("a running job leaves a quiet session waiting, without a spinner", () => {

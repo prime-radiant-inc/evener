@@ -1,9 +1,12 @@
 import type { ItemModel, TurnModel } from "@evener/appwire-client";
+import { freshNotes, taskMutationSummary } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ComponentType, lazy } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { type PaneProps, registerPaneForTests } from "../../../../shell/paneRegistry";
 import { isPaneOpen, workspaceStore } from "../../../../shell/workspace";
+import { normalizeItemToOutline } from "../../../../stores/bodyHydrator";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import visuallyHiddenStyles from "../../../../widgets/visuallyhidden/visuallyhidden.module.css";
@@ -40,6 +43,13 @@ function taskItem(args: unknown, output = "", overrides: Partial<ItemModel> = {}
 
 function renderItem(item: ItemModel, sessionRef?: string) {
   return render(<ToolCallItem item={item} turn={turn} live={false} sessionRef={sessionRef} />);
+}
+
+function foldedSummary(item: ItemModel) {
+  const { unmount } = renderItem(item);
+  const summary = screen.queryByTestId("tool-row-summary")?.textContent;
+  unmount();
+  return summary;
 }
 
 // The reworked card settles folded at every verbosity level (the descriptor's
@@ -82,6 +92,113 @@ function mainUpdate(): ItemModel {
 }
 
 // ---- suppression: what renders at all --------------------------------
+
+test.each(["started", "reasserted", "view", "failed"] as const)(
+  "a short %s task call keeps its rendered outcome in the disk outline",
+  (operation) => {
+    const view = operation === "view";
+    const failed = operation === "failed";
+    const step = toolWireStep(view ? "call_task_list_view" : "call_task_list_start");
+    if (!Array.isArray(step.raw)) throw new Error("recorded task snapshot missing");
+    const label = "TASK_7C2B";
+    // The Go outline projection reports the requested update even when the
+    // daemon's started:false marker says this task was already in progress.
+    const online = normalizeItemToOutline({
+      ...step,
+      ...(view
+        ? {}
+        : failed
+          ? { status: "failed", error: "TASK_E01", raw: undefined, output: "" }
+          : {
+              raw: step.raw.map((t) =>
+                t.id === 1 ? { ...t, description: label, started: operation === "started" } : t,
+              ),
+            }),
+      outlineMeta: {
+        summaryTarget: "task_list",
+        taskMutation: !view,
+        ...(view ? {} : { taskSummary: failed ? "in_progress" : `${label} · in_progress` }),
+      },
+    });
+    const cached = normalizeItemToOutline(online, "on-demand");
+    expect(online.bodyOmitted).toBe(false);
+    expect(cached).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    expect(cached.raw).toBeUndefined();
+
+    for (const item of [online, cached]) {
+      const { unmount } = renderItem(item);
+      const row = screen.queryByTestId("tool-call-item");
+      if (view || operation === "reasserted") {
+        expect(row).toBeNull();
+      } else {
+        expect(row).not.toBeNull();
+        expect(row?.getAttribute("data-failed")).toBe(failed ? "true" : null);
+        if (!failed) expect(screen.getByTestId("tool-row-summary").textContent).toContain(label);
+      }
+      unmount();
+    }
+  },
+);
+
+test.each([true, false])("a status owns its task's note in either order; other notes stay visible: %s", (noteFirst) => {
+  const state = sevenTaskState({ 5: { started: false } });
+  const note = { id: 5, notes: "NOTE_5" };
+  const status = { id: 5, status: "in_progress" };
+  const update = noteFirst ? [note, status] : [status, note];
+  const reassertion = taskItem({ update }, "", { raw: state });
+  expect(freshNotes(reassertion).get(note.id)).toBe(note.notes);
+  expect(foldedSummary(reassertion)).toBeUndefined();
+  expect(foldedSummary(normalizeItemToOutline(reassertion, "on-demand"))).toBeUndefined();
+
+  const other = { id: 6, notes: "NOTE_6" };
+  const latest = { ...other, notes: "LAST_6" };
+  const mixed = taskItem({ update: [...update, other, latest] }, "", { raw: state });
+  expect([...freshNotes(mixed, "statusless")]).toEqual([[other.id, latest.notes]]);
+  expect(taskMutationSummary(mixed)).toBe("");
+  const summary = foldedSummary(mixed);
+  expect(summary).toContain(state.find((task) => task.id === other.id)?.description);
+  expect(foldedSummary(normalizeItemToOutline(mixed, "on-demand"))).toBe(summary);
+});
+
+test.each(["raw", "argumentsJSON"] as const)(
+  "disk preserves the online result when %s was already pruned",
+  (pruned) => {
+    const large = "X".repeat(4096);
+    const item = taskItem(
+      { update: [{ id: 5, status: "in_progress", notes: pruned === "argumentsJSON" ? large : "" }] },
+      "",
+      {
+        raw: sevenTaskState({ 5: { started: pruned === "argumentsJSON", prompt: pruned === "raw" ? large : "" } }),
+        outlineMeta: { taskMutation: true, taskSummary: "fifth · in_progress", summaryTarget: "task_list" },
+      },
+    );
+    // A server-pruned row reaches the client without that input, so it never
+    // earns a summary from a body the client did not have.
+    const prunedItem =
+      pruned === "raw"
+        ? { ...item, raw: undefined, bodyOmitted: true }
+        : { ...item, argumentsJSON: "", bodyOmitted: true };
+    const partial = normalizeItemToOutline(prunedItem);
+    expect(partial[pruned]).toBe(pruned === "raw" ? undefined : "");
+    const online = foldedSummary(partial);
+    // Without raw, online has already lost the marker distinguishing a reassertion.
+    expect(online !== undefined).toBe(pruned === "raw");
+    const disk = normalizeItemToOutline(partial, "on-demand");
+    expect(foldedSummary(disk)).toBe(online);
+    expect(normalizeItemToOutline(disk, "on-demand")).toEqual(disk);
+  },
+);
+
+test("a long folded task summary reopens at a UTF-8 character boundary", () => {
+  const item = taskItem({ add: [{ description: "💡".repeat(150) }] });
+  const online = foldedSummary(item);
+  const cached = foldedSummary(normalizeItemToOutline(item, "on-demand"));
+  if (!cached) throw new Error("missing cached summary");
+  expect(online?.startsWith(cached)).toBe(true);
+  const bytes = new TextEncoder().encode(cached).length;
+  expect(bytes).toBeGreaterThan(156);
+  expect(bytes).toBeLessThanOrEqual(160);
+});
 
 test('action:"view" renders nothing at all (no card, no divider, no tool-call row)', () => {
   renderItem(taskItem({ action: "view" }, "1. [open] implement — a\n\nProgress: 0/1 tasks complete."));
@@ -1312,7 +1429,9 @@ test("the current update shape carries a status-less note into its own fallback 
 test("a lone status-less note still renders a card, in its own fallback row", () => {
   // No sibling status change renders the card, so the note itself must be
   // enough to make the row visible - otherwise the whole call is suppressed.
-  renderItem(taskItem({ action: "update", updates: [{ id: 2, notes: "fresh" }] }, "Updated 2."));
+  const note = taskItem({ action: "update", updates: [{ id: 2, notes: "fresh" }] }, "Updated 2.");
+  expect(foldedSummary(normalizeItemToOutline(note, "on-demand"))).toBe(foldedSummary(note));
+  renderItem(note);
   expect(screen.getByTestId("tool-row-summary").textContent).toBe("✎ #2");
   openRow();
   // The expanded recap falls back to the same line instead of going blank.

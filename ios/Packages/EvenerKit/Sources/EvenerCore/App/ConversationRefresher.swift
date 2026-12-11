@@ -22,8 +22,9 @@ public struct ConversationRefreshReport: Equatable, Sendable {
 /// and Recent sections current, so tapping one paints its conversation at
 /// once. It never shows anything and never blocks a view.
 ///
-/// - A live session (Needs-you or Working), up to `subscriptionLimit` of them
-///   with the most recently active first, is held: a share of its thread
+/// - A live session (Needs-you or Working, a waiting one included), up to
+///   `subscriptionLimit` of them with the waiting ones after the rest and the
+///   most recently active first, is held: a share of its thread
 ///   store and of the shared subscription lease, the same ones its
 ///   conversation joins when opened. Its frames fold into the thread model
 ///   and are written through to the saved copy `writeDelay` after they
@@ -229,12 +230,20 @@ public final class ConversationRefresher {
         let ordered = Self.ordered(bands)
         let rows = Dictionary(ordered.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         let live = ordered.filter { $0.band == .needsYou || $0.band == .working }
-        // A held session keeps its hold while it is live, so sessions near the
-        // limit do not trade holds on every tool round; free places go to the
-        // most recently active.
-        var wanted = Set(holds.keys.filter { ref in live.contains { $0.ref == ref } }.prefix(Self.subscriptionLimit))
-        for row in live.sorted(by: { Self.activity($0) > Self.activity($1) }) where wanted.count < Self.subscriptionLimit {
-            wanted.insert(row.ref)
+        // Sessions that need the person or whose own turn runs take places
+        // first; a waiting session's thread stays quiet until something wakes
+        // it, so it takes what they leave. Within each, a held session keeps its hold while it is live,
+        // so sessions near the limit do not trade holds on every tool round,
+        // and free places go to the most recently active.
+        var wanted: Set<String> = []
+        for group in [live.filter { $0.state != .waiting }, live.filter { $0.state == .waiting }] {
+            for row in group where holds[row.ref] != nil && wanted.count < Self.subscriptionLimit {
+                wanted.insert(row.ref)
+            }
+            for row in group.sorted(by: { Self.activity($0) > Self.activity($1) })
+            where wanted.count < Self.subscriptionLimit {
+                wanted.insert(row.ref)
+            }
         }
         if holding {
             for (ref, hold) in holds where !wanted.contains(ref) {

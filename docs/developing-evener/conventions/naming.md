@@ -49,8 +49,8 @@ collectively outnumber AppWire fields. This revision backs off.
 | Rendezvous files (`~/.local/state/evener/run/*.json`) | `rendezvous/` | snake_case |
 | Session save files | `agent/session.go`, `agent/transcript/` | snake_case |
 | Hub config (`~/.config/evener/hub.toml`) | `cmd/evener-hub/config.go` | snake_case |
-| Launch config (`~/.config/evener/launch.toml`, `.evener/launch.toml`) | `cmd/evener-hub/internal/launchconfig/` | snake_case |
-| Project meta (`~/.config/evener/projects/<id>/meta.toml`) | `cmd/evener-hub/internal/launchconfig/` | snake_case |
+| Launch config (`~/.config/evener/launch.toml`, `.evener/launch.toml`) | `internal/launchconfig/` | snake_case |
+| Project meta (`~/.config/evener/projects/<id>/meta.toml`) | `internal/launchconfig/` | snake_case |
 | `evener` CLI flags | `cmd/evener/`, `cmd/evener-hub/`, `cmd/llmcall/` | kebab-case |
 
 Go struct tags follow the rule directly: `json:"snake_case"` and
@@ -193,7 +193,7 @@ When you add a new TOML config file, JSON payload, or CLI flag:
 
 - `agent/session.go`, `agent/transcript/` — snake_case JSON examples
   (`session_id`, `working_dir`, `plugin_dirs`).
-- `cmd/evener-hub/internal/launchconfig/` — snake_case TOML examples
+- `internal/launchconfig/` — snake_case TOML examples
   (`reasoning_effort`, `max_rounds`, `app_replay_size`).
 - `appwire/` — camelCase JSON examples for the AppWire
   carve-out (`clientInfo`, `protocolVersion`, `pluginDirs`).

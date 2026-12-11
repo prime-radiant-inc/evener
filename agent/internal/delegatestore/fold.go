@@ -165,6 +165,10 @@ func touchedDelegates(state State, event Event) []string {
 			ids = append(ids, id)
 		}
 		return ids
+	case EventDelegateAdmissionRecorded:
+		// An admission receipt describes state outside the aggregate, so it
+		// touches no delegate and bumps no projection revision.
+		return nil
 	default:
 		return []string{event.DelegateID}
 	}
@@ -313,6 +317,18 @@ var eventKindSpecs = []eventKindSpec{
 		present: func(event *Event) bool { return event.AttentionHeld != nil },
 		clone:   func(dst, src *Event) { clonePointee(&dst.AttentionHeld, &src.AttentionHeld) },
 		apply:   applyAttentionHeld,
+	},
+	{
+		kind:    EventDelegateAdmissionRecorded,
+		present: func(event *Event) bool { return event.AdmissionRecorded != nil },
+		clone: func(dst, src *Event) {
+			if src.AdmissionRecorded != nil {
+				payload := *src.AdmissionRecorded
+				payload.Receipt = append([]byte(nil), src.AdmissionRecorded.Receipt...)
+				dst.AdmissionRecorded = &payload
+			}
+		},
+		apply: applyAdmissionRecorded,
 	},
 }
 
@@ -725,6 +741,22 @@ func applyAttentionHeld(state State, event Event) error {
 	return nil
 }
 
+// applyAdmissionRecorded validates an ACP admission receipt. The receipt is a
+// durable record of an admission the aggregate does not model, so it needs no
+// delegate aggregate and writes no state.
+func applyAdmissionRecorded(_ State, event Event) error {
+	payload := event.AdmissionRecorded
+	switch {
+	case payload.Operation == "":
+		return fmt.Errorf("delegate %q admission operation is empty", event.DelegateID)
+	case payload.Key == "":
+		return fmt.Errorf("delegate %q admission key is empty", event.DelegateID)
+	case payload.Digest == "":
+		return fmt.Errorf("delegate %q admission digest is empty", event.DelegateID)
+	}
+	return nil
+}
+
 // releaseAttentionHolds clears every hold on the delegate's queue.
 func releaseAttentionHolds(aggregate *Aggregate) {
 	for i := range aggregate.PendingAttention {
@@ -956,6 +988,11 @@ func validateDescriptor(descriptor Descriptor) error {
 	}
 	if err := validateSandboxConfigProjection(descriptor); err != nil {
 		return err
+	}
+	// An ACP harness owns its child's tool surface, so the native ceiling and
+	// its result tool do not apply.
+	if descriptor.ACPHarness != "" {
+		return nil
 	}
 	return validateToolNameCeiling(descriptor)
 }

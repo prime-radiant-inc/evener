@@ -130,7 +130,8 @@ const BANDS: Record<BoardState, Band | null> = {
   warning: "needsYou",
   restartNeeded: "needsYou",
   working: "working",
-  waiting: "idle",
+  // A waiting rest is still in flight: something it owns will wake it.
+  waiting: "working",
   idle: "idle",
   shutDown: null,
 };
@@ -155,7 +156,7 @@ function byRef(a: ClassifiedRow, b: ClassifiedRow): number {
 function oldestFirst(a: ClassifiedRow, b: ClassifiedRow): number {
   return time(a.row) - time(b.row) || byRef(a, b);
 }
-// Idle orders by when the turn ended (S4): updated_at moves on
+// Idle and Working's waiting rests order by when the turn ended (S4): updated_at moves on
 // renames and model rounds too, so it stands in only for a row without a
 // readable turn_ended_at.
 function endedTime(row: NavigationSessionSummary): number {
@@ -163,12 +164,6 @@ function endedTime(row: NavigationSessionSummary): number {
 }
 function newestEndedFirst(a: ClassifiedRow, b: ClassifiedRow): number {
   return endedTime(b.row) - endedTime(a.row) || byRef(a, b);
-}
-// Idle holds two kinds of rest: one that will wake and one that is done. The
-// waking rest sorts above the dead one - it is the band's liveliest thing -
-// and each keeps the band's own newest-ended-first order.
-function idleOrder(a: ClassifiedRow, b: ClassifiedRow): number {
-  return Number(b.state === "waiting") - Number(a.state === "waiting") || newestEndedFirst(a, b);
 }
 // Spec 7.1's order: failed leads, then a question, an approval or an awaited
 // answer, then a warning or restart-needed, regardless of age; age breaks
@@ -198,20 +193,29 @@ function needsYouRank(item: ClassifiedRow): number {
 function needsYouOrder(a: ClassifiedRow, b: ClassifiedRow): number {
   return needsYouRank(a) - needsYouRank(b) || oldestFirst(a, b);
 }
-// Stuck first, else keep relative order: Array.prototype.sort is stable, so a
-// comparator that only distinguishes stuck from not leaves the hub's own
-// order (ruling 10) untouched within each group (spec 7.1, S5).
+// Working holds two kinds of row: a session whose own turn runs and a waiting
+// rest that something it owns will wake. The running turns lead: stuck first,
+// else keep relative order - Array.prototype.sort is stable, so a comparator
+// that only distinguishes stuck from not leaves the hub's own order (ruling
+// 10) untouched within each group (spec 7.1, S5). The waiting rests follow,
+// newest finished turn first; stuck never lifts one, since its turn is over.
 function workingOrder(isStuck: (row: NavigationSessionSummary) => boolean) {
-  return (a: ClassifiedRow, b: ClassifiedRow): number => Number(isStuck(b.row)) - Number(isStuck(a.row));
+  return (a: ClassifiedRow, b: ClassifiedRow): number => {
+    const waiting = Number(a.state === "waiting") - Number(b.state === "waiting");
+    if (waiting !== 0) return waiting;
+    if (a.state === "waiting") return newestEndedFirst(a, b);
+    return Number(isStuck(b.row)) - Number(isStuck(a.row));
+  };
 }
 
 /** Splits Live into the spec's three bands. Rows from the needs_you section
  * join when Live's loaded pages don't hold them yet, so a session that needs
  * you is never hidden behind "load more"; a row in both keeps its Live copy,
  * which carries the row's children (fork originals and cluster members).
- * Working keeps the hub's Live order (ruling 10),
- * except a row isStuck marks (S5's quietState "stuck", from the activity
- * poll), which floats to the top of the band (spec 7.1). */
+ * Working keeps the hub's Live order (ruling 10) for the sessions whose own
+ * turn runs, except a row isStuck marks (S5's quietState "stuck", from the
+ * activity poll), which floats to the top of the band (spec 7.1); the waiting
+ * rests follow them, newest finished turn first. */
 export function liveBands<Row extends NavigationSessionSummary = NavigationSessionSummary>(
   live: readonly Row[],
   needsYouSection: readonly Row[],
@@ -230,7 +234,7 @@ export function liveBands<Row extends NavigationSessionSummary = NavigationSessi
     if (band) bands[band].push(item);
   }
   bands.needsYou.sort(needsYouOrder);
-  bands.idle.sort(idleOrder);
+  bands.idle.sort(newestEndedFirst);
   bands.working.sort(workingOrder(isStuck));
   return bands;
 }

@@ -1035,7 +1035,7 @@ func TestSessionDeleteRetainedDelegateAfterParentDeletion(t *testing.T) {
 		return rendezvous.Entry{}, errors.New("spawn sentinel")
 	}}}
 	web := NewWebServer(cfg)
-	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(parentID)})
+	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(parentID), IncludeChildren: true})
 	if err != nil || len(response.Deleted) != 1 {
 		t.Fatalf("delete parent: %+v %v", response, err)
 	}

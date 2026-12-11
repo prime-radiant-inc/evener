@@ -183,6 +183,19 @@ export function holdNextWriteTransaction(stores: readonly string[]) {
   return holdNextTransaction(stores, "readwrite");
 }
 
+export function holdNextTranscriptWrite() {
+  return holdNextWriteTransaction([
+    "cacheState",
+    "refGenerations",
+    "sessionMeta",
+    "sessionRefs",
+    "outlineItems",
+    "turns",
+    "itemBodies",
+    "messageText",
+  ]);
+}
+
 // One real macrotask hop, off the faked timers: MessageChannel is a task the
 // setTimeout fake does not touch. fake-indexeddb delivers open, delete and
 // versionchange events on such a task, which a fake-timer advance does not

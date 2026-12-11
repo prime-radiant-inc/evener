@@ -264,6 +264,11 @@ type ProjectDeleteConflictData struct {
 // SessionDeleteParams selects one local session by its qualified AppWire ref.
 type SessionDeleteParams struct {
 	Ref string `json:"ref"`
+	// IncludeChildren expands the delete to an ended ACP root's delegated child
+	// transcripts after its tree-delete confirmation. Omitted, the delete
+	// removes only the named session, so a ref-only caller such as Manager's
+	// session_control delete never removes saved children.
+	IncludeChildren bool `json:"includeChildren,omitempty"`
 }
 
 // DeletionSkip reports a target that could not be deleted without falsely

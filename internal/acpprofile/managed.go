@@ -57,7 +57,7 @@ func managedIDs(root string) (map[string]bool, error) {
 }
 
 func registry(root string) ([]registryRow, map[string]bool, error) {
-	manual, toolOptIns, err := manualProfiles(root)
+	manual, policies, err := manualProfiles(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -78,7 +78,8 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		p := recipes[id]
 		p.ID = id
 		p.Args = slices.Clone(p.Args)
-		p.mcpTools = toolOptIns[id]
+		p.mcpTools = policies[id].tools
+		p.mcpChildren = policies[id].children
 		dir := filepath.Join(root, "harnesses", id, "bin")
 		name := p.Command
 		p.Command = resolveCommand(name, []string{dir})
@@ -140,18 +141,39 @@ func Inventory(root string) ([]InventoryEntry, error) {
 	}
 	result := make([]InventoryEntry, 0, len(rows))
 	for _, row := range rows {
-		_, builtIn := recipes[row.ID]
-		entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
-		entry.PrivateExecutable = row.binDir != ""
-		entry.LaunchBlocked = row.launchBlocked
-		if row.manual {
-			entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
-		} else {
-			entry.LoginCommand = row.loginCommand()
-		}
-		result = append(result, entry)
+		result = append(result, inventoryEntry(root, row))
 	}
 	return result, nil
+}
+
+// Inspect resolves one harness id in the raw registry without building the
+// whole inventory. found is false when no row names the id; an entry's
+// Installed and LaunchBlocked facts are the same ones Inventory reports, so an
+// admission check can tell a missing harness from a blocked installation.
+func Inspect(root, id string) (entry InventoryEntry, found bool, err error) {
+	rows, _, err := registry(root)
+	if err != nil {
+		return InventoryEntry{}, false, err
+	}
+	for _, row := range rows {
+		if row.ID == id {
+			return inventoryEntry(root, row), true, nil
+		}
+	}
+	return InventoryEntry{}, false, nil
+}
+
+func inventoryEntry(root string, row registryRow) InventoryEntry {
+	_, builtIn := recipes[row.ID]
+	entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
+	entry.PrivateExecutable = row.binDir != ""
+	entry.LaunchBlocked = row.launchBlocked
+	if row.manual {
+		entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
+	} else {
+		entry.LoginCommand = row.loginCommand()
+	}
+	return entry
 }
 
 func Enable(root, id string) error  { return setEnabled(root, id, true) }

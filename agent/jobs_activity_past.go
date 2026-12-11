@@ -801,7 +801,10 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 					row.needsAttention = true
 				}
 			}
-			if !row.needsAttention {
+			// A foreign ACP harness owns its child's attention; the vendor
+			// transcript is not an Evener session transcript, and a child
+			// that crashed before spawn has none at all.
+			if !row.needsAttention && aggregate.Descriptor.ACPHarness == "" {
 				transcriptPath, childSessionID, err := delegateTranscriptPathFromRef(stateDir, aggregate.Descriptor.TranscriptRef)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)

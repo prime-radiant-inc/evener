@@ -3,6 +3,7 @@
 // source-authority, delta/prepend, body-version, and eviction ordering rules
 // live here once.
 
+import { isUserAuthoredSteer } from "./askShared";
 import { compareBootGeneration } from "./bootGeneration";
 import type {
   CachedItemBody,
@@ -12,6 +13,7 @@ import type {
   CacheFence,
   CacheSourceAuthority,
   CacheWriteOutcome,
+  ItemModel,
   OutlineCacheWrite,
 } from "./model";
 import { comparePositions } from "./model";
@@ -87,6 +89,8 @@ export interface OutlineWritePlanInput {
   readonly clearEpoch: number;
   readonly generations: Readonly<Record<string, number>>;
   readonly now: number;
+  /** IndexedDB supplies just the rows at the incoming keys. */
+  readonly touchedOnly?: boolean;
 }
 
 export interface AppliedOutlineWrite {
@@ -123,6 +127,18 @@ function durableItems(write: OutlineCacheWrite): CachedOutlineItem[] {
   return write.items.filter((item) => item.item.ephemeralFlush !== true);
 }
 
+export function isTranscriptChat(item: ItemModel): boolean {
+  return (
+    item.type === "userMessage" ||
+    item.type === "agentMessage" ||
+    (item.type === "steering" && isUserAuthoredSteer(item))
+  );
+}
+
+export function isCompleteChat(row: CachedOutlineItem): boolean {
+  return isTranscriptChat(row.item) && !row.identityOnly && !row.textOmitted && !row.item.bodyOmitted;
+}
+
 function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: TranscriptOutlineRow): void {
   const key = positionKey(row.position);
   const existing = rows.get(key);
@@ -131,7 +147,10 @@ function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: Transcri
   if (
     existing === undefined ||
     row.version > existing.version ||
-    (row.version === existing.version && existing.identityOnly === true && row.identityOnly !== true)
+    (row.version === existing.version &&
+      row.transcriptKey === existing.transcriptKey &&
+      ((existing.identityOnly === true && row.identityOnly !== true) ||
+        (isCompleteChat(row) && !isCompleteChat(existing))))
   ) {
     rows.set(key, row);
   }
@@ -195,6 +214,17 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
     snapshotLength = write.sourceAuthority.snapshotLength;
     items = new Map();
     for (const item of incoming) mergeOutlineItem(items, outlineRow(cacheKey, item));
+    for (const held of input.storedItems) {
+      const next = items.get(positionKey(held.position));
+      if (
+        held.cacheKey === cacheKey &&
+        next?.transcriptKey === held.transcriptKey &&
+        next.version === held.version &&
+        isCompleteChat(held)
+      ) {
+        mergeOutlineItem(items, held);
+      }
+    }
     turns = new Map();
     for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
     outlineComplete = write.meta.outlineComplete;
@@ -233,7 +263,8 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
       for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
       snapshotLength = stored.snapshotLength;
       outlineComplete = stored.outlineComplete || write.meta.outlineComplete;
-      oldest = oldestOf([...items.values()]) ?? stored.oldestOutlinePosition;
+      oldest = oldestOf([...items.values()]);
+      if (comparePositions(stored.oldestOutlinePosition, oldest) < 0) oldest = stored.oldestOutlinePosition;
     }
     requestedRefs = unionRefs(stored.requestedRefs, write.meta.requestedRefs);
   }
@@ -258,10 +289,23 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
     savedAt: write.meta.savedAt,
     accessedAt: now,
     ...(archived === undefined ? {} : { archived }),
-    outlineBytes: outlineBytesOf(finalItems, finalTurns),
+    outlineBytes: input.touchedOnly
+      ? roughBytes(finalItems, finalTurns) +
+        (write.mode === "replace" ? 0 : (stored?.outlineBytes ?? 0) - roughBytes(input.storedItems, input.storedTurns))
+      : outlineBytesOf(finalItems, finalTurns),
     bodyBytes: 0,
   };
   return { outcome: "applied", meta, items: finalItems, turns: finalTurns, prunedCacheKeys };
+}
+
+function roughBytes(items: readonly TranscriptOutlineRow[], turns: readonly TranscriptTurnRow[]): number {
+  return items.reduce(
+    (sum, { item }) =>
+      sum +
+      256 +
+      (isTranscriptChat(item) ? (item.bodyBytes ?? encoder.encode(item.text).byteLength) : item.text.length * 2),
+    turns.length * 256,
+  );
 }
 
 /** One session's size inputs. `key` identifies the row across callers, so a

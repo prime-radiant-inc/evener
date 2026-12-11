@@ -1,6 +1,6 @@
-// The one IndexedDB database the transcript cache owns. The v5 outline cache
-// is its only schema: the v4 entry-cache stores are dropped on upgrade, never
-// migrated, because every row is rebuilt from the source.
+// The one IndexedDB database the transcript cache owns. Every version is
+// rebuilt from the source, so upgrades and schema resets discard derived rows
+// instead of migrating them.
 export const SESSION_CACHE_DATABASE_NAME = "evener-session-cache";
 
 /**
@@ -9,4 +9,4 @@ export const SESSION_CACHE_DATABASE_NAME = "evener-session-cache";
  * dev browser guard names the database and its version together, and a
  * second literal would let the two drift.
  */
-export const SESSION_CACHE_DATABASE_VERSION = 5;
+export const SESSION_CACHE_DATABASE_VERSION = 6;

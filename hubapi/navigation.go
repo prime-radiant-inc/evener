@@ -302,8 +302,11 @@ type NavigationSessionSummary struct {
 	// stays reachable through a pin, and this flag lets a client suppress the
 	// row's unread dot for it. Absent when it is not, and from an
 	// older hub.
-	Archived  bool       `json:"archived,omitempty"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Archived bool `json:"archived,omitempty"`
+	// DeletesChildren says a single-session delete also permanently removes
+	// this row's delegated child transcripts: an ACP root's whole tree.
+	DeletesChildren bool       `json:"deletes_children,omitempty"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
 	// CreatedAt is when the session started. A project's rows are ordered by
 	// it, newest first, so a client that joins the Current and Recent tiers
 	// can keep that order across the tier boundary.

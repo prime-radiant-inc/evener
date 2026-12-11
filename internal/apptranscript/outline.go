@@ -105,8 +105,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	// arguments named no file leaves it empty rather than falling back to the
 	// tool name, which a client would read as a path to open.
 	namesFile := false
-	// run_code's SummaryTarget is its latest phase; a cell that never named one
-	// leaves the target empty rather than naming the tool as a phase.
+	// A missing command or code phase stays empty; the tool name is neither.
 	targetMayBeEmpty := false
 	switch item.ToolName {
 	case "read_file", "write_file", "edit_file":
@@ -155,7 +154,8 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.SummaryTarget = path
 			meta.SummaryDetail = listDirSummary(item.Output)
 		}
-	case "shell":
+	case "shell", "exec_command", "run_shell_command":
+		targetMayBeEmpty = true
 		meta.SummaryTarget = clipBytes(firstLine(envvars.FirstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
 	case "web_fetch":
 		meta.SummaryTarget = stringArg(args, "url")
