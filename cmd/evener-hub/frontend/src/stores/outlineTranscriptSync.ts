@@ -1182,13 +1182,16 @@ export function captureOutlineHistory(
         // disclosure persists the optional ones.
         session.hydrator.remember([item]);
         if (queueLiveWrites && item.position !== undefined && isNew(item)) {
-          // The queued row is normalized on demand at flush, so record its
-          // bounded summary from the complete body now; `outline` may already
-          // have dropped the raw the summary derives from.
-          session.pending.items.set(
-            item.transcriptKey,
-            isTranscriptChat(item) ? item : normalizeItemToOutline(item, "on-demand"),
-          );
+          // The flush pass derives a task_list row's bounded summary from the
+          // complete raw, which `outline` may already have dropped, so record
+          // that one row now. Every other row keeps its projected copy.
+          if (isTranscriptChat(item)) {
+            session.pending.items.set(item.transcriptKey, item);
+          } else if (item.toolName === "task_list") {
+            session.pending.items.set(item.transcriptKey, normalizeItemToOutline(item, "on-demand"));
+          } else {
+            session.pending.items.set(item.transcriptKey, outline);
+          }
         }
       }
       if (outline !== item) turnChanged = true;
