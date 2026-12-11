@@ -342,6 +342,22 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             // stretch, though an aside stands above it.
             .follows, .follows, .follows,
         ])
+
+        // An amber chip is not a small thing, and neither is a warning the
+        // thread could not place: what follows either stands apart.
+        var chip = notice
+        chip.id = "chip"
+        if case .notice(var words) = chip.content {
+            words.tone = .warning
+            chip.content = .notice(words)
+        }
+        let unplaced = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "note")
+        let chips = TranscriptBlock.arrange(
+            rows: [notice, chip, small("note", .note(text: ""), turnId: "turn-1"),
+                   small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1")],
+            verbosity: .intent, warnings: [unplaced], reply: { _ in nil })
+        #expect(shape(chips) == ["row", "row", "row", "warning", "row"])
+        #expect(chips.map(\.lead) == [.first, .follows, .follows, .follows, .follows])
     }
 
     @Test func aRunShowsEveryCallOfItsOwn() async {
@@ -756,8 +772,12 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(open.first { shape([$0]) == ["step:b:closed"] }?.position == b.position)
 
         let group = try #require(actionGroup(open))
+        // Between two of the group's members, the warning stands among them.
+        #expect(open[5].memberOf == group.block.id)
+
         let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent, warnings: [warning])
         #expect(shape(closed) == ["user", "actions:2:closed", "warning", "prose0"])
+        #expect(closed[2].memberOf == nil)
     }
 
     @Test func closingAGroupFoldsEveryThoughtAndCallItLists() async throws {

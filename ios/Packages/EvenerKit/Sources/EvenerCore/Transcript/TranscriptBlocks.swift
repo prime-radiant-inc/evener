@@ -13,9 +13,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// How a block stands to the one above it. The view turns it into space.
     ///
     /// Small things in a row sit close: an aside under an aside
-    /// `followsAside`. Anything else that begins `follows` at a full gap: a
+    /// `followsAside`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
-    /// message, which starts a new stretch of the conversation.
+    /// message, which starts a new stretch of the conversation. Under a
+    /// machinery line that is `followsMachinery`, since the line's own tap
+    /// target brings most of the gap; elsewhere it `follows`.
     public enum Lead: Hashable, Sendable {
         /// The first block.
         case first
@@ -84,14 +86,16 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
 extension TranscriptBlock.Content {
     /// Whether the block is a small thing beside the conversation: a
     /// thought, a call or an action group, a notice or notification, the
-    /// person's note, a turn's metrics, a time marker.
+    /// person's note, a turn's metrics, a time marker. A notice that needs
+    /// attention is an amber chip, which stands apart as a warning does.
     var isAside: Bool {
         switch self {
         case .actionGroup, .step:
             return true
         case .row(let row, _):
             switch row.content {
-            case .activity, .notice, .note, .metrics, .time: return true
+            case .notice(let notice): return notice.tone != .attention && notice.tone != .warning
+            case .activity, .note, .metrics, .time: return true
             case .failure(let failure):
                 if case .thought = failure.kind { return true }
                 return false
@@ -305,11 +309,16 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
+            var placedWarning = Self.warning(warning)
+            // Between two of an open group's members it stands among them.
+            if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
+                placedWarning.memberOf = group
+            }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
                 blocks[index] = blocks[index].leading(.follows)
             }
-            blocks.insert(Self.warning(warning), at: index)
+            blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
             blocks.append(Self.warning(warning, first: blocks.isEmpty))
