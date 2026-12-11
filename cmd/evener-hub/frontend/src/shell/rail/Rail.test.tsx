@@ -3976,7 +3976,7 @@ describe("host grouping (organize by)", () => {
     expect(loadProject).toHaveBeenCalledTimes(1);
   });
 
-  test("grouped Live rows keep project context in the hover card", () => {
+  test("grouped Live rows show project context on the row and keep it in the hover card", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState(
       [
@@ -3989,8 +3989,9 @@ describe("host grouping (organize by)", () => {
     );
     render(<Rail />);
     const live = sectionRoot("Live");
-    expect(within(live).queryByText("Evener")).toBeNull();
-    expect(within(live).queryByText("Radiant")).toBeNull();
+    // Live mixes projects, so its three-line rows name the project directly.
+    expect(within(live).getByText("Evener")).toBeTruthy();
+    expect(within(live).getByText("Radiant")).toBeTruthy();
 
     const panel = hoverForTooltip(within(live).getByText("Local live"));
     expect(within(panel).getByText("Evener")).toBeTruthy();
@@ -4995,7 +4996,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("retains rail-search and compact rows on narrowed fine-pointer desktop windows below 900px", () => {
+    test("retains rail-search and the three-line Live reading target on narrowed fine-pointer desktop windows below 900px", () => {
       const restoreNarrowDesktop = installMobileViewport([MOBILE_QUERY, TABLET_QUERY, FINE_HOVER_POINTER_QUERY]);
       resetMobileViewportForTests();
       try {
@@ -5010,9 +5011,11 @@ describe("archived rows come from evener/archived/list", () => {
         expect(within(screen.getByTestId("rail-header")).getByRole("searchbox")).toBeTruthy();
         const row = document.querySelector<HTMLElement>('[data-session-ref="local:s1"]');
         expect(row).not.toBeNull();
+        // The Live row is three lines even in this compact-by-pointer layout;
+        // its age lives in the metadata line inside the title's target.
         expect(within(row!).getByTestId("rail-row-time")).toBeTruthy();
         const title = within(row!).getByTestId("rail-row-title");
-        expect(within(title).queryByTestId("rail-row-time")).toBeNull();
+        expect(within(title).getByTestId("rail-row-time")).toBeTruthy();
       } finally {
         restoreNarrowDesktop();
       }
