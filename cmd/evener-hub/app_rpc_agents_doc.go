@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
 )
 
@@ -30,8 +31,13 @@ func agentsDocPath(configRoot string) string {
 // omit --agents-doc and the settings handlers refuse, which is the rule
 // agent.personalDocPath already applies on the daemon side.
 func hubAgentsDocPath(cfg hubcore.WebConfig) string {
-	root := hubLaunchConfigRoot(cfg)
+	root := cfg.LaunchConfigRoot
 	if root == "" {
+		// Not hubLaunchConfigRoot: EVENER_LAUNCH_CONFIG_ROOT="" suppresses
+		// only launch.toml, not the personal AGENTS.md.
+		root = userdirs.DefaultConfigRoot()
+	}
+	if root == "" || !filepath.IsAbs(root) {
 		return ""
 	}
 	return agentsDocPath(root)
