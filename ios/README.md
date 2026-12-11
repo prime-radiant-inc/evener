@@ -371,7 +371,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
 | `-fresh` | Runs as a fresh install that keeps nothing: no saved hubs, and nothing read from or written to the Keychain, user defaults or disk. Without `-demo` this is first run. |
-| `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
+| `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `lost` answers the first connection only (a conversation opened then is saved on the phone, and the hub is gone when the app comes back from the background), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
 | `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
 
 The arguments combine, and `-screen` (below) still stands in for the whole
@@ -432,6 +432,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
+| `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |

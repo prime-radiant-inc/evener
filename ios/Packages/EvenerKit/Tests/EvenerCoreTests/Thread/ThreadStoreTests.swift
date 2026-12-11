@@ -798,7 +798,7 @@ struct ThreadStoreTests {
         defer { handle.release() }
         let memory = InMemoryPersistence()
         func reader() -> SessionTranscript {
-            SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: memory, readingKey: "notice-place")
+            SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: memory, readingKey: "notice-place")
         }
         let first = reader()
         first.project()
@@ -848,7 +848,7 @@ struct ThreadStoreTests {
         }
         let handle = await opened()
         defer { handle.release() }
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: preset)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }
@@ -890,7 +890,7 @@ struct ThreadStoreTests {
         serve([K.turn("t", 9, [call])])
         let handle = await opened()
         defer { handle.release() }
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: .activity)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }
@@ -936,7 +936,7 @@ struct ThreadStoreTests {
         #expect(try wire.calls(to: historyRead.name).first?.decoded(ThreadReadParams.self).itemsView == "outline")
         #expect(wire.calls(to: fetch.name).isEmpty)
         let position = try #require(body.position)
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: preset)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }

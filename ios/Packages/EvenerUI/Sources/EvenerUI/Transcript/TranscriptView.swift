@@ -44,7 +44,7 @@ struct TranscriptView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if scope.transcript.showingSavedHistory {
+            if scope.transcript.showsSavedHistoryNotice {
                 Label {
                     if scope.transcript.savedHistoryHasEarlierTurns {
                         Text("Saved on this iPhone. Earlier history needs a connection.")

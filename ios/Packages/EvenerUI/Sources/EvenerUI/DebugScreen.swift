@@ -7,6 +7,7 @@ import EvenerCore
 import EvenerDesign
 import HubPairing
 import Observation
+import Synchronization
 import UniformTypeIdentifiers
 #endif
 
@@ -82,6 +83,7 @@ private struct DebugScreenReplacement: ViewModifier {
 ///   nothing read from or written to the Keychain, user defaults or disk.
 /// - `-reach <state>`: run, fresh, with one saved hub the app cannot talk
 ///   to, to look at what it says then. `unreachable` never answers,
+///   `lost` answers the first connection only,
 ///   `refused` refuses the credential, `app-update` is a hub one protocol
 ///   version ahead of this app, and `hub-update` one behind.
 struct DebugLaunch {
@@ -129,6 +131,16 @@ struct DebugLaunch {
         switch reach {
         case "unreachable":
             dependencies.connect = Self.connect { throw NoAnswer() }
+        case "lost":
+            // Answers the first connection, so a conversation opened now is
+            // saved on the phone, and no later one.
+            let demo = DemoHub(scenario: .standard)
+            let answered = Mutex(false)
+            dependencies.connect = Self.connect {
+                let again = answered.withLock { (seen: inout Bool) in defer { seen = true }; return seen }
+                if again { throw NoAnswer() }
+                return try await demo.dialer()
+            }
         case "refused":
             dependencies.connect = Self.connect { throw WireTransportError.unauthorized }
         case "app-update":

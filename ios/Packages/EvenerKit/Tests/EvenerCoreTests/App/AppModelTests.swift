@@ -338,6 +338,7 @@ struct AppModelTests {
                     PendingInput(id: "not-recorded", text: "waiting", attachmentCount: 0, delivery: .sending),
                 ]
             },
+            hubReach: { .connected },
             persistence: InMemoryPersistence(), readingKey: "reading.test")
         transcript.project()
 

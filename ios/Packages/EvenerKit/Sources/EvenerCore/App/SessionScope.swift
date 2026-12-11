@@ -107,6 +107,7 @@ public final class SessionScope {
         acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
             thread: thread, pendingInputs: { [composer] in composer.pendingInputs },
+            hubReach: context.reach,
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the
         // conversation folds.
@@ -466,6 +467,7 @@ struct SessionScopeContext {
     let persistence: any Persistence
     let cache: ConversationCache
     let cacheAccess: ConversationCache.Access
+    let reach: @MainActor () -> HubReach
     let boardRow: @MainActor (String) -> BoardRow?
     let hostSource: @MainActor (String) -> Source?
     let imageData: @MainActor (String) async throws -> Data
