@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	"primeradiant.com/evener/agent/activitybound"
@@ -291,8 +290,8 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	slices.Sort(ordered)
 	// Start after the previous admitted source so a growing journal cannot
 	// consume every summary budget while another established source waits.
-	start := sort.SearchStrings(ordered, read.index.summaryOwner)
-	if start < len(ordered) && ordered[start] == read.index.summaryOwner {
+	start, found := slices.BinarySearch(ordered, read.index.summaryOwner)
+	if found {
 		start++
 	}
 	ordered = append(ordered[start:], ordered[:start]...)
@@ -373,7 +372,8 @@ func (read *sessionActivityRead) nextKey(walk *sessionActivityWalk, after sessio
 		}
 		position := len(keys) - 1
 		if after.ID != "" {
-			position = sort.Search(len(keys), func(i int) bool { return !keys[i].before(after) }) - 1
+			at, _ := slices.BinarySearchFunc(keys, after, sessionActivityKey.compare)
+			position = at - 1
 		}
 		if position >= 0 && (!found || selected.before(keys[position])) {
 			selected = keys[position]
