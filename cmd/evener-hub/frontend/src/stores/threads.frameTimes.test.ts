@@ -1,6 +1,5 @@
-import { testThread } from "../threadTestUtils";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import "fake-indexeddb/auto";
-import type { ThreadReadResponse } from "@evener/appwire-client";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -30,16 +29,6 @@ afterEach(() => {
 });
 const connectFakeClient = () => connectReadyFakeClient((fake) => fake.on("thread/unsubscribe", () => ({})));
 
-function readResponse(ref: string, requestGeneration?: number): ThreadReadResponse {
-  return {
-    thread: testThread(ref),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: requestGeneration ?? 1,
-  };
-}
-
 async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
   for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
 }
@@ -47,7 +36,7 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 describe("useThreadsStore hook", () => {
   test("reflects store state and updates when the tracked threads map changes", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
 
     const { result } = renderHook(() => useThreadsStore((s) => s.threads.has("ref_a")));
     expect(result.current).toBe(false);
@@ -106,7 +95,7 @@ describe("appendFrameTime", () => {
 describe("frameTimes tracking (threads store)", () => {
   test("starts with no entry for a freshly-hydrated ref - only live notifications populate it", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
 
     expect(threadsStore.getState().frameTimes.get("ref_a")).toBeUndefined();
@@ -114,7 +103,7 @@ describe("frameTimes tracking (threads store)", () => {
 
   test("appends the notification's own timestamp on every applied notification - not a fresh Date.now() read", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
 
     vi.spyOn(Date, "now").mockReturnValue(5_000_000);
@@ -128,7 +117,7 @@ describe("frameTimes tracking (threads store)", () => {
 
   test("accumulates across multiple applied notifications, in arrival order", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
 
     const dateNowSpy = vi.spyOn(Date, "now");
@@ -145,7 +134,7 @@ describe("frameTimes tracking (threads store)", () => {
 
   test("a notification for an untracked ref creates no frameTimes entry", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_tracked", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_tracked", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_tracked");
 
     fake.emitNotification({
@@ -158,7 +147,7 @@ describe("frameTimes tracking (threads store)", () => {
 
   test("a matched notification the reducer treats as a same-reference no-op does not append a frame time", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
 
     // An unrecognized method still carries a matching ref (passes
@@ -172,7 +161,7 @@ describe("frameTimes tracking (threads store)", () => {
 
   test("a reconnect re-hydrate does not reset or otherwise touch existing frameTimes", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
     vi.spyOn(Date, "now").mockReturnValue(1000);
     fake.emitNotification({

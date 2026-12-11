@@ -41,13 +41,7 @@ func TestFileToolsReadEvenerContentThroughTheCredentialMask(t *testing.T) {
 			}
 			host := sbTestHost(home)
 			host.EvenerContentRoots = []string{filepath.Join(store, "cache"), filepath.Join(store, "bundled"), skills}
-			rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode}, host, worktree)
-			if err != nil {
-				t.Fatalf("Resolve(%v): %v", mode, err)
-			}
-			env := NewLocalExecutionEnvironment(worktree)
-			env.Sandbox = &rp
-			t.Cleanup(env.Cleanup)
+			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, worktree)
 
 			for path, want := range map[string]string{template: "template", userSkill: "user skill"} {
 				if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, want) {
@@ -57,7 +51,7 @@ func TestFileToolsReadEvenerContentThroughTheCredentialMask(t *testing.T) {
 			if entries, err := env.ListDirectory(filepath.Dir(template), 1); err != nil || len(entries) == 0 {
 				t.Errorf("list_dir of the skill's BaseDirectory: %d entries, err %v", len(entries), err)
 			}
-			_, err = env.ReadFile(secret, nil, nil)
+			_, err := env.ReadFile(secret, nil, nil)
 			mustDenied(t, err, "read_file of the rest of ~/.config/evener")
 			_, err = env.ReadFile(metadata, nil, nil)
 			mustDenied(t, err, "read_file of the plugin store's marketplace metadata")
@@ -88,17 +82,11 @@ func TestFileToolsRefuseAContentRootRedirectedAfterResolution(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	if err := os.Symlink(elsewhere, cache); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	_, err = env.ReadFile(filepath.Join(cache, "private.txt"), nil, nil)
+	_, err := env.ReadFile(filepath.Join(cache, "private.txt"), nil, nil)
 	mustDenied(t, err, "read_file through a content root redirected after resolution")
 }
 
@@ -148,20 +136,14 @@ func TestFileToolsHoldACarveOutToItsResolvedLocation(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	if err := os.Rename(config, filepath.Join(home, "evener-moved")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(elsewhere, config); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	_, err = env.ReadFile(filepath.Join(cache, "private.txt"), nil, nil)
+	_, err := env.ReadFile(filepath.Join(cache, "private.txt"), nil, nil)
 	mustDenied(t, err, "read_file through a carve-out whose config directory was redirected")
 }
 
@@ -185,13 +167,7 @@ func TestFileToolsReadACarveOutUnderBothSpellings(t *testing.T) {
 	}
 	host := sbTestHost(linkHome)
 	host.EvenerContentRoots = []string{filepath.Join(linkHome, ".config", "evener", "skills")}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	for _, p := range []string{filepath.Join(linkHome, ".config", "evener", "skills", "mine", "SKILL.md"), skill} {
 		if got, err := env.ReadFile(p, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 			t.Errorf("read_file %s: got %q err %v", p, got, err)
@@ -214,16 +190,10 @@ func TestFileToolsNeverWriteACarveOutThroughAWritableAlias(t *testing.T) {
 	alias := filepath.Join(home, "alias")
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
 	if err := os.Symlink(cache, alias); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
 	for _, p := range []string{filepath.Join(cache, "planted.md"), filepath.Join(alias, "planted.md")} {
 		_, err := env.WriteFile(p, "x")
 		mustDenied(t, err, "write_file %s into the carve-out", p)
@@ -251,10 +221,7 @@ func TestFileToolsHonourACaseVariantMaskOfASkillsDirCreatedLater(t *testing.T) {
 	skills := filepath.Join(config, "skills")
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
 	private := filepath.Join(skills, "mine", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
 		t.Fatal(err)
@@ -262,10 +229,7 @@ func TestFileToolsHonourACaseVariantMaskOfASkillsDirCreatedLater(t *testing.T) {
 	if err := os.WriteFile(private, []byte("private\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	_, err = env.ReadFile(private, nil, nil)
+	_, err := env.ReadFile(private, nil, nil)
 	mustDenied(t, err, "read_file under a case-variant denylisted skills dir created after resolution")
 }
 
@@ -291,13 +255,7 @@ func TestFileToolsReadACarveOutUnderAHomeSpelledInAnotherCase(t *testing.T) {
 	}
 	host := sbTestHost(spelled)
 	host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "skills")}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(filepath.Join(spelled, "project"))
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
 	path := filepath.Join(spelled, ".config", "evener", "skills", "mine", "SKILL.md")
 	if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 		t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -322,10 +280,7 @@ func TestFileToolsReadACarveOutCreatedLaterUnderAnotherCase(t *testing.T) {
 	}
 	host := sbTestHost(spelled)
 	host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "skills")}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
 
 	// The root appears after resolution under the stored spelling, and its final
 	// name is another letter case than the configured one.
@@ -336,9 +291,6 @@ func TestFileToolsReadACarveOutCreatedLaterUnderAnotherCase(t *testing.T) {
 	if err := os.WriteFile(skill, []byte("user skill\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(filepath.Join(spelled, "project"))
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
 
 	path := filepath.Join(spelled, ".config", "evener", "skills", "mine", "SKILL.md")
 	if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
@@ -381,20 +333,14 @@ func TestFileToolsAnchorAReadGrantInsideACarveOutAtTheCarveOut(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, ExtraReadRoots: []string{filepath.Join(cache, "mkt")}}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, ExtraReadRoots: []string{filepath.Join(cache, "mkt")}}, host, worktree)
 	if err := os.Rename(cache, cache+".moved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(elsewhere, cache); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	_, err = env.ReadFile(filepath.Join(cache, "mkt", "private.txt"), nil, nil)
+	_, err := env.ReadFile(filepath.Join(cache, "mkt", "private.txt"), nil, nil)
 	mustDenied(t, err, "read_file through a read grant inside a carve-out redirected after resolution")
 }
 
@@ -418,10 +364,7 @@ func TestFileToolsHonourACaseVariantMaskThroughAnotherSpellingInReadAnywhereMode
 			skills := filepath.Join(config, "skills")
 			host := sbTestHost(home)
 			host.EvenerContentRoots = []string{skills}
-			rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
-			if err != nil {
-				t.Fatalf("Resolve: %v", err)
-			}
+			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
 			private := filepath.Join(skills, "mine", "SKILL.md")
 			if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
 				t.Fatal(err)
@@ -429,11 +372,8 @@ func TestFileToolsHonourACaseVariantMaskThroughAnotherSpellingInReadAnywhereMode
 			if err := os.WriteFile(private, []byte("private\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			env := NewLocalExecutionEnvironment(worktree)
-			env.Sandbox = &rp
-			t.Cleanup(env.Cleanup)
 			for _, p := range []string{private, filepath.Join(home, ".CONFIG", "EVENER", "skills", "mine", "SKILL.md")} {
-				_, err = env.ReadFile(p, nil, nil)
+				_, err := env.ReadFile(p, nil, nil)
 				mustDenied(t, err, "read_file %s under a case-variant denylisted skills dir", p)
 			}
 		})
@@ -462,13 +402,7 @@ func TestFileToolsRefuseACachedCarveOutAMaskNowPointsInto(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	if _, err := env.ReadFile(skill, nil, nil); err != nil {
 		t.Fatalf("priming read of the skill: %v", err)
 	}
@@ -476,7 +410,7 @@ func TestFileToolsRefuseACachedCarveOutAMaskNowPointsInto(t *testing.T) {
 	if err := os.Symlink(keys, link); err != nil {
 		t.Fatal(err)
 	}
-	_, err = env.ReadFile(key, nil, nil)
+	_, err := env.ReadFile(key, nil, nil)
 	mustDenied(t, err, "read_file of a key a credential mask now points to inside the carve-out")
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -505,10 +439,7 @@ func TestFileToolsRefuseAMaskPointedIntoACarveOutThroughAWritableAlias(t *testin
 	alias := filepath.Join(home, "alias")
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
 	if err := os.Symlink(skills, alias); err != nil {
 		t.Fatal(err)
 	}
@@ -516,10 +447,7 @@ func TestFileToolsRefuseAMaskPointedIntoACarveOutThroughAWritableAlias(t *testin
 	if err := os.Symlink(keys, link); err != nil {
 		t.Fatal(err)
 	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	_, err = env.ReadFile(filepath.Join(alias, "mine", "ssh", "id_ed25519"), nil, nil)
+	_, err := env.ReadFile(filepath.Join(alias, "mine", "ssh", "id_ed25519"), nil, nil)
 	mustDenied(t, err, "read_file of a mask's new target through a writable alias of the carve-out")
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -547,13 +475,7 @@ func TestFileToolsReopenACarveOutRecreatedInPlace(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	if _, err := env.ReadFile(skill, nil, nil); err != nil {
 		t.Fatalf("priming read: %v", err)
 	}
@@ -594,13 +516,7 @@ func TestFileToolsReadACarveOutThroughTheFirmlinkSpelling(t *testing.T) {
 			host := sandbox.HostFacts{OS: "darwin", Home: home, SandboxExecPath: "/fixture/sandbox-exec"}
 			host.EvenerConfigRoot = filepath.Join(alias, ".config", "evener")
 			host.EvenerContentRoots = []string{filepath.Join(alias, ".config", "evener", "skills")}
-			rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode}, host, worktree)
-			if err != nil {
-				t.Fatalf("Resolve: %v", err)
-			}
-			env := NewLocalExecutionEnvironment(worktree)
-			env.Sandbox = &rp
-			t.Cleanup(env.Cleanup)
+			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, worktree)
 			path := filepath.Join(alias, ".config", "evener", "skills", "mine", "SKILL.md")
 			if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 				t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -627,13 +543,7 @@ func TestFileToolsCloseStaleCarveOutFdsOnceDrained(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	for i := range 3 {
 		if _, err := env.ReadFile(skill, nil, nil); err != nil {
 			t.Fatalf("read %d: %v", i, err)
@@ -685,13 +595,7 @@ func TestFileToolsReadACarveOutUnderAHomeSpelledInAnotherNormalization(t *testin
 	host := sbTestHost(configured)
 	host.EvenerContentRoots = []string{filepath.Join(configured, ".config", "evener", "skills")}
 	worktree := filepath.Join(configured, "project")
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	path := filepath.Join(configured, ".config", "evener", "skills", "mine", "SKILL.md")
 	if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 		t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -723,13 +627,7 @@ func TestFileToolsMaskGitUnderTheStoredSpellingOfAHome(t *testing.T) {
 		t.Run(mode.String(), func(t *testing.T) {
 			host := sbTestHost(spelled)
 			host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "plugins", "cache")}
-			rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode}, host, filepath.Join(spelled, "project"))
-			if err != nil {
-				t.Fatalf("Resolve: %v", err)
-			}
-			env := NewLocalExecutionEnvironment(filepath.Join(spelled, "project"))
-			env.Sandbox = &rp
-			t.Cleanup(env.Cleanup)
+			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, filepath.Join(spelled, "project"))
 			for _, h := range []string{home, spelled} {
 				p := strings.Replace(filepath.Join(plugin, ".git", "config"), home, h, 1)
 				_, err := env.ReadFile(p, nil, nil)
@@ -757,13 +655,7 @@ func TestFileExistsReportsAMissingGrantedRootMissing(t *testing.T) {
 	}
 	host := sbTestHost(home)
 	host.EvenerContentRoots = []string{skills}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
 	if env.FileExists(skills) {
 		t.Errorf("a granted root that does not exist must be reported missing")
 	}
