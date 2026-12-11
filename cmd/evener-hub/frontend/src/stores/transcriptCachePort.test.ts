@@ -1739,6 +1739,46 @@ describe("incremental browser transcript storage", () => {
     },
   );
 
+  it("prunes orphaned oversized chat text on same-key replace without scanning payloads", async () => {
+    const indexedDB = new IDBFactory();
+    const name = `transcript-cache-replace-${crypto.randomUUID()}`;
+    const port = new IndexedDBTranscriptCachePort({ indexedDB, keyRange: IDBKeyRange, databaseName: name });
+    const [row1, row2, text1, text2] = [outlineItem(1), outlineItem(2), "界".repeat(20_000), "世".repeat(20_000)];
+    const full = (r: CachedOutlineItem, text: string) => ({ ...r, item: { ...r.item, text } });
+    const preview2 = { ...row2, item: { ...row2.item, text: text2.slice(0, 100), bodyOmitted: true } };
+    const write = outlineWrite({ items: [full(row1, text1), full(row2, text2)] });
+    const ops = (s: { mock: { contexts: unknown[] } }) => stores(s.mock.contexts).filter((n) => n === "messageText");
+    const auth = (snapshotLength: number) => authority({ snapshotLength });
+    let db: IDBDatabase | undefined;
+    try {
+      expect(await port.putOutline(write)).toBe("applied");
+      const sp = ["get", "getAll", "getAllKeys", "delete"].map((m) => vi.spyOn(IDBObjectStore.prototype, m as "get"));
+      const idxAll = vi.spyOn(IDBIndex.prototype, "getAll");
+      expect(await port.putOutline({ ...write, fence: { clearEpoch: 1, refGenerations: {} } })).toBe("stale-fence");
+      expect(await port.putOutline({ ...write, sourceAuthority: auth(5) })).toBe("source-authority");
+      const hdr = { ref: REF, threadId: SESSION, name: "n", modelProvider: "p", model: "m", savedAt: NOW };
+      const delta = outlineWrite({ mode: "delta", baseSnapshotLength: 10, sourceAuthority: auth(11) });
+      expect(await port.putOutline({ ...delta, meta: { ...delta.meta, cachedHeader: hdr } })).toBe("applied");
+      expect((await port.getSessionByRef(HUB, REF)).session?.items).toHaveLength(2);
+      for (const spy of sp) expect(ops(spy)).toEqual([]);
+      expect(idxAll.mock.contexts.filter((i) => (i as IDBIndex).objectStore.name === "messageText")).toEqual([]);
+      expect(await port.putOutline(outlineWrite({ sourceAuthority: auth(12), items: [preview2] }))).toBe("applied");
+      const counts = sp.map((spy) => ops(spy).length);
+      vi.restoreAllMocks();
+      db = await openDatabase(indexedDB, name);
+      const actualKeys = await requestResult(db.transaction("messageText").objectStore("messageText").getAllKeys());
+      expect(actualKeys).toEqual([[write.cacheKey, row2.transcriptKey, "2:0:0", 1]]);
+      expect(counts).toEqual([0, 0, 1, 1]);
+      const got = await port.getBodies(HUB, write.cacheKey, [row1.transcriptKey, row2.transcriptKey]);
+      expect([got.has(row1.transcriptKey), got.get(row2.transcriptKey)?.item.text]).toEqual([false, text2]);
+    } finally {
+      vi.restoreAllMocks();
+      db?.close();
+      port.close();
+      await deleteDatabase(indexedDB, name);
+    }
+  });
+
   it("reads tool detail without writing or crossing hub scopes", async () => {
     const { port, dispose } = indexedDBHarness();
     const write = outlineWrite({ items: [outlineItem(1)] });

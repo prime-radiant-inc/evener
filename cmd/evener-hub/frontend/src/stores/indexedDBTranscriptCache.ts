@@ -499,6 +499,13 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           const range = this.#keyRange.bound([write.cacheKey], [write.cacheKey, []]);
           itemStore.delete(range);
           turnStore.delete(range);
+          const textStore = transaction.objectStore(MESSAGE_TEXT_STORE);
+          const keep = new Set(
+            plan.items.filter((row) => isTranscriptChat(row.item)).map((row) => JSON.stringify(messageTextKey(row))),
+          );
+          for (const key of (await requestResult(textStore.getAllKeys(range))) as IDBValidKey[]) {
+            if (!keep.has(JSON.stringify(key))) textStore.delete(key);
+          }
         }
         const held = replace ? undefined : new Set([...storedItems, ...storedTurns]);
         for (const row of plan.items) if (!held?.has(row)) await this.#putItem(transaction, row);
