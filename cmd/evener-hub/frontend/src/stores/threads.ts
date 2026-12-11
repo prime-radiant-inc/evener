@@ -4175,6 +4175,7 @@ async function readThreadHydration(
   // snapshot the client has not read yet cannot be claimed as what it holds.
   let wireAnswered = false;
   let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
+  let paintedPreview: ThreadModel | undefined;
   let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
   // The pane holds paging and opening placement while a tracked cached open
   // runs: the rows it paints have no bodies yet, and geometry cannot tell that
@@ -4225,6 +4226,7 @@ async function readThreadHydration(
     }
     if (tracked) putThreadModel(ref, restored);
     else putWatchedThreadModel(ref, restored);
+    if (pending.baseModel === undefined) paintedPreview = restored;
     hydrateOmittedAskUser(ref, restored);
   };
   let displayedPreview: ThreadModel | undefined;
@@ -4386,19 +4388,22 @@ async function readThreadHydration(
   // A saved fallback window cannot erase the intact older rows a poisoned
   // cached open still holds; only an authoritative window replaces them.
   const preserveFallback = (poisonedOutline || refreshDiscardsBase) && historyFallback(response);
-  const model =
-    (!discardHeldHistory || preserveFallback) && pending.baseModel?.history !== undefined
+  const mergeBase = pending.baseModel ?? paintedPreview;
+  const wire = paintedPreview && !response.deltaOnly ? hydrateThread(response, ref, now, frontier) : undefined;
+  let model =
+    (!discardHeldHistory || preserveFallback) && mergeBase?.history !== undefined
       ? tracked && !preserveFallback
         ? applyCacheGapRule(
             ref,
-            pending.baseModel,
+            mergeBase,
             response,
             now,
             threadsStore.getState().cacheLifetimes.get(ref),
             threadsStore.getState().threads.get(ref),
           )
-        : applyReadResponse(pending.baseModel, response, now, frontier)
+        : applyReadResponse(mergeBase, response, now, frontier)
       : hydrateThread(response, ref, now, frontier);
+  if (model === paintedPreview) model = wire ?? hydrateThread(response, ref, now, frontier);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -4416,7 +4421,7 @@ async function readThreadHydration(
     void commitOutlineRead({
       client,
       ref,
-      model: cutModel,
+      model: wire ?? cutModel,
       response,
       ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
       ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
