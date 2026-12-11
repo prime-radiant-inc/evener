@@ -484,8 +484,11 @@ func (r *hubRuntime) openStores() (func(), error) {
 func (r *hubRuntime) loadProviders() error {
 	r.providersConfigPath, r.noUserLayer = cmdutil.ProvidersConfigPath()
 	r.credentialsPath = cmdutil.CredentialsPath()
-	r.launchConfigRoot, r.noLaunchConfigUserLayer = r.hubLaunchConfigRoot()
 	var err error
+	r.launchConfigRoot, r.noLaunchConfigUserLayer, err = r.hubLaunchConfigRoot()
+	if err != nil {
+		return err
+	}
 	r.credsStore, err = r.deps.loadCredentials(r.credentialsPath)
 	if err != nil {
 		r.logf("credentials store: %v", err)
@@ -518,24 +521,30 @@ func (r *hubRuntime) loadProviders() error {
 	return nil
 }
 
-// normalizedLaunchConfigRoot resolves EVENER_LAUNCH_CONFIG_ROOT once into the
+// hubLaunchConfigRoot resolves EVENER_LAUNCH_CONFIG_ROOT once into the
 // paired values the hub forwards to every session it spawns: the resolved
 // absolute default when unset, no root plus the no-user-layer flag when unset
 // and unresolvable or explicitly empty, and the absolute value itself when one
-// is set. A relative value has no absolute root to forward, so it degrades to
-// the no-user-layer state rather than letting a child resolve it against its
-// working directory.
-func (r *hubRuntime) hubLaunchConfigRoot() (string, bool) {
+// is set. A relative value is refused instead of degraded to the no-user-layer
+// state, which would skip the default launch.toml sandbox policy.
+func (r *hubRuntime) hubLaunchConfigRoot() (string, bool, error) {
 	root, ok := envvars.EVENERLaunchConfigRoot.LookupEnv()
-	if !ok {
-		// userdirs, not cmdutil: this one reports an unresolvable root as
-		// empty instead of substituting a relative path.
-		root = userdirs.DefaultConfigRoot()
+	if ok {
+		if root == "" {
+			return "", true, nil
+		}
+		if !filepath.IsAbs(root) {
+			return "", false, fmt.Errorf("EVENER_LAUNCH_CONFIG_ROOT must be an absolute path, got %q", root)
+		}
+		return root, false, nil
 	}
+	// userdirs, not cmdutil: this one reports an unresolvable root as
+	// empty instead of substituting a relative path.
+	root = userdirs.DefaultConfigRoot()
 	if root == "" || !filepath.IsAbs(root) {
-		return "", true
+		return "", true, nil
 	}
-	return root, false
+	return root, false, nil
 }
 
 // openListener binds the selected listener before anything downstream needs the

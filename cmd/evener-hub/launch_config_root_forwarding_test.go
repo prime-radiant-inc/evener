@@ -210,3 +210,69 @@ func TestHubSpawnerForwardsLaunchConfigRoot(t *testing.T) {
 		}
 	})
 }
+
+// TestHubLaunchConfigRoot pins the tri-state EVENER_LAUNCH_CONFIG_ROOT contract
+// startup applies before the hub spawns anything: a relative value is refused
+// instead of silently dropping to the no-user-layer state (which would skip
+// launch.toml's sandbox policy), set-and-empty disables the user layer, an
+// absolute value is forwarded, and unset resolves the default absolute root.
+func TestHubLaunchConfigRoot(t *testing.T) {
+	t.Run("relative value is refused", func(t *testing.T) {
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "relative/config/root")
+		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
+		if err == nil {
+			t.Fatalf("relative EVENER_LAUNCH_CONFIG_ROOT resolved to (%q, %v) with no error, want a refusal", root, noUserLayer)
+		}
+	})
+
+	t.Run("startup refuses a relative root", func(t *testing.T) {
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "relative/config/root")
+		r := &hubRuntime{stderr: io.Discard}
+		if err := r.loadProviders(); err == nil {
+			t.Fatal("loadProviders accepted a relative EVENER_LAUNCH_CONFIG_ROOT")
+		}
+	})
+
+	t.Run("explicitly empty disables the user layer", func(t *testing.T) {
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
+		if err != nil || root != "" || !noUserLayer {
+			t.Fatalf("explicit empty = (%q, %v, %v), want (\"\", true, nil)", root, noUserLayer, err)
+		}
+	})
+
+	t.Run("unset resolves the absolute default", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		xdg := filepath.Join(t.TempDir(), "config")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		unsetLaunchConfigRoot(t)
+		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
+		if err != nil {
+			t.Fatalf("unset EVENER_LAUNCH_CONFIG_ROOT: %v", err)
+		}
+		if want := filepath.Join(xdg, "evener"); root != want || noUserLayer {
+			t.Fatalf("unset = (%q, %v), want (%q, false)", root, noUserLayer, want)
+		}
+	})
+
+	t.Run("unset with no resolvable root disables the user layer", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
+			t.Fatal(err)
+		}
+		unsetLaunchConfigRoot(t)
+		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
+		if err != nil || root != "" || !noUserLayer {
+			t.Fatalf("unresolvable default = (%q, %v, %v), want (\"\", true, nil)", root, noUserLayer, err)
+		}
+	})
+
+	t.Run("absolute value is forwarded", func(t *testing.T) {
+		abs := filepath.Join(t.TempDir(), "config")
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", abs)
+		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
+		if err != nil || root != abs || noUserLayer {
+			t.Fatalf("absolute value = (%q, %v, %v), want (%q, false, nil)", root, noUserLayer, err, abs)
+		}
+	})
+}
