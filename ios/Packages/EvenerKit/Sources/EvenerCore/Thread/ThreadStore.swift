@@ -108,6 +108,9 @@ public final class ThreadStore {
     /// A body fetch completes an outline read at its original position in the frame stream.
     @ObservationIgnored private var framesAfterOutline: [ThreadNotification]?
     @ObservationIgnored private var coldWarningSource: ConversationCheckpoint?
+    /// The identity of the saved checkpoint shown for this session before
+    /// any read landed.
+    @ObservationIgnored var restoredTarget: MutationTarget?
 
     var conversationCheckpoint: ConversationCheckpoint? {
         guard let model, let history = model.history, history.isLive, history.failed == nil else { return nil }

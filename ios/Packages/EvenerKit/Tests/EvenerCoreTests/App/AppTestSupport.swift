@@ -53,7 +53,10 @@ final class AppHarness {
     let keyValues = InMemoryKeyValueStore(["hubs.installed": "yes"])
     let credentials: InMemoryHubCredentialStore
     let saved: [SavedHub]
+    /// The demo hub behind each saved hub, by the saved hub's id.
+    let demos: [UUID: DemoHub]
     let app: AppModel
+    private let dependencies: AppDependencies
 
     /// - Parameters:
     ///   - scenarios: one saved hub per scenario, each a demo hub of its own;
@@ -75,6 +78,7 @@ final class AppHarness {
             demos[hub.id] = DemoHub(scenario: scenario, clock: clock)
         }
         saved = hubs
+        self.demos = demos
         credentials = InMemoryHubCredentialStore(hubs: hubs)
         var dependencies = AppDependencies(
             credentials: credentials,
@@ -88,7 +92,14 @@ final class AppHarness {
             return try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: appClock)
         }
         dependencies.makeDemo = { [clock] scenario in DemoHub(scenario: scenario, clock: clock) }
+        self.dependencies = dependencies
         app = AppModel(dependencies: dependencies)
+    }
+
+    /// Another app on this one's persistence, saved hubs and demo hubs, as
+    /// the app is after a relaunch.
+    func relaunched() -> AppModel {
+        AppModel(dependencies: dependencies)
     }
 
     /// An app running on the demo hub, its Board loaded.

@@ -20,6 +20,16 @@ extension ComposerDraft {
     public var acceptsSessionCommand: Bool {
         text.first == "/" && selections.isEmpty && attachments.isEmpty
     }
+
+    /// The Evener session command the draft invokes, when it invokes one; a
+    /// live foreign harness takes the same text as its own prompt instead.
+    var sessionCommand: SessionCommand? {
+        let words = text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard acceptsSessionCommand, let first = words.first,
+              let action = first == "/effort" ? .effort : SessionCommand(rawValue: String(first.dropFirst())),
+              words.count == 1 || action.acceptsArgument else { return nil }
+        return action
+    }
 }
 
 enum SessionCommandError: LocalizedError {
@@ -52,10 +62,7 @@ extension SessionScope {
         let words = draft.text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         // A live foreign harness takes slash-prefixed text as its own prompt;
         // Evener session commands belong to native sessions.
-        guard thread.model?.hasForeignHarness != true, draft.acceptsSessionCommand,
-              let first = words.first,
-              let action = first == "/effort" ? .effort : SessionCommand(rawValue: String(first.dropFirst())),
-              words.count == 1 || action.acceptsArgument else {
+        guard thread.model?.hasForeignHarness != true, let action = draft.sessionCommand else {
             try composer.send()
             return nil
         }

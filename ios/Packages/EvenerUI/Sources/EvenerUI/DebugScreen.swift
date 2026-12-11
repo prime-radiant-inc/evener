@@ -86,6 +86,9 @@ private struct DebugScreenReplacement: ViewModifier {
 ///   `lost` answers the first connection and drops it when the first conversation is left,
 ///   `refused` refuses the credential, `app-update` is a hub one protocol
 ///   version ahead of this app, and `hub-update` one behind.
+/// - `-lateReads <seconds>`: run fresh, and the demo hub answers every
+///   conversation read that arrives in its first `<seconds>` only once they
+///   have passed, as a slow hub would.
 struct DebugLaunch {
     private var demo: DemoScenario?
     private var session: String?
@@ -93,6 +96,7 @@ struct DebugLaunch {
     private var push: String?
     private var alert = false
     private var reach: String?
+    private var lateReads: Double?
     private var clipboardURLs: [URL] = []
     /// The app model is built on stores that live in memory only.
     private var startsFresh = false
@@ -114,6 +118,7 @@ struct DebugLaunch {
             case "-alert": alert = true
             case "-fresh": startsFresh = true
             case "-reach": reach = value()
+            case "-lateReads": lateReads = value().flatMap(Double.init)
             case "-clipboardURL":
                 if let address = value(), let url = URL(string: address) { clipboardURLs.append(url) }
             default: break
@@ -125,8 +130,18 @@ struct DebugLaunch {
     /// What the app model is built from when the arguments ask for anything
     /// but the app as it ships; nil otherwise.
     @MainActor var dependencies: AppDependencies? {
-        guard startsFresh || reach != nil else { return nil }
+        guard startsFresh || reach != nil || lateReads != nil else { return nil }
         var dependencies = AppDependencies.fresh
+        if let lateReads {
+            dependencies.makeDemo = { scenario in
+                let demo = DemoHub(scenario: scenario, holdingConversationReads: true)
+                Task {
+                    try? await Task.sleep(for: .seconds(lateReads))
+                    await demo.stopHoldingConversationReads()
+                }
+                return demo
+            }
+        }
         struct NoAnswer: Error {}
         switch reach {
         case "unreachable":

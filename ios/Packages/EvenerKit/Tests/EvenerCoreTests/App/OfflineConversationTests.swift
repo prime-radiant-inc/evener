@@ -139,7 +139,8 @@ import Testing
         #expect(offline.thread.model == nil)
         #expect(offline.attention == nil)
         #expect(offline.transcript.showingSavedHistory)
-        #expect(!offline.composer.actions.send.isAvailable)
+        // The draft can be sent now: it waits on the phone for the hub's read.
+        #expect(offline.composer.actions.send.isAvailable)
         #expect(!offline.composer.actions.stop.isAvailable)
         #expect(!offline.composer.actions.steer.isAvailable)
         #expect(offline.composer.draft.text == draft)
