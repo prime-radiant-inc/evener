@@ -371,7 +371,9 @@ func (c *Controller) closeLiveChild(childID string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 	defer cancel()
 	c.mu.Lock()
-	live := c.live[childID]
+	// A resumed bind can hold a child the controller has not marked live yet,
+	// so the driver's own liveness keeps a stop from finalizing a live handle.
+	live := c.childLiveLocked(childID)
 	c.mu.Unlock()
 	if !live {
 		return nil

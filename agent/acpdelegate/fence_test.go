@@ -31,6 +31,8 @@ type gatedStopDriver struct {
 	// closeFailures counts the close attempts for a child that must answer an
 	// error before the driver retires its vendor group.
 	closeFailures map[string]int
+	// resident names the children whose vendor session the driver holds.
+	resident map[string]bool
 	// sends counts the follow-up generations the driver was asked to run.
 	sends   map[string]int
 	seen    []string
@@ -49,6 +51,7 @@ func newGatedStopDriver() *gatedStopDriver {
 		closes:        make(map[string]*runGate),
 		endings:       make(map[string]Ending),
 		closeFailures: make(map[string]int),
+		resident:      make(map[string]bool),
 		sends:         make(map[string]int),
 		spawned:       make(chan string, 8),
 		closing:       make(chan string, 8),
@@ -70,6 +73,7 @@ func (d *gatedStopDriver) Spawn(ctx context.Context, child Child) (Ending, error
 	gate := d.gate(d.runs, child.ChildID)
 	d.mu.Lock()
 	d.seen = append(d.seen, child.ChildID)
+	d.resident[child.ChildID] = true
 	d.mu.Unlock()
 	d.spawned <- child.ChildID
 	select {
@@ -115,10 +119,20 @@ func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
 	}
 	select {
 	case <-gate.ch:
+		d.mu.Lock()
+		delete(d.resident, childID)
+		d.mu.Unlock()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// ChildLive reports whether the driver still holds the child's vendor session.
+func (d *gatedStopDriver) ChildLive(childID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.resident[childID]
 }
 
 func (d *gatedStopDriver) ReconcileChild(context.Context, Child, bool) (bool, error) {
@@ -1070,5 +1084,38 @@ func TestSendRefusesAChildWhoseIdleTeardownFailed(t *testing.T) {
 	c.mu.Unlock()
 	if closeFailed {
 		t.Fatalf("successful retry left the close failure recorded for %s", child.ChildID)
+	}
+}
+
+// TestStopChildClosesAChildTheControllerHasNotMarkedLive pins the resume-bind
+// window: the driver can hold a child whose admission the controller has not
+// marked live yet, so a stop landing there must still close the vendor session
+// instead of finalizing the child around a live handle.
+func TestStopChildClosesAChildTheControllerHasNotMarkedLive(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-unmarked-live")
+	d.releaseRun(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseIdle)
+
+	// The driver holds the session; the controller's live bit has not landed.
+	c.mu.Lock()
+	delete(c.live, child.ChildID)
+	c.mu.Unlock()
+	d.release(child.ChildID)
+
+	stop, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("StopChild(%s): %v", child.ChildID, err)
+	}
+	if stop.Status != string(delegatestore.PhaseClosed) || stop.Outcome != StopOutcomeClosed {
+		t.Fatalf("stop = %+v, want the closed answer", stop)
+	}
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("driver closes = %d for a child the driver held, want 1", closes)
+	}
+	if _, _, live := pendingStopState(c, child.ChildID); live {
+		t.Fatalf("stop left the driver-held child live")
 	}
 }
