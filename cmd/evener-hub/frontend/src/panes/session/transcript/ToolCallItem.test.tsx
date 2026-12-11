@@ -2746,14 +2746,23 @@ test.each(
     );
     expect(rows).toHaveLength(2);
     const output = rows[1]!.output ?? "";
+    // The Go outline thresholds keep a result under outlineCommandOutputLimit
+    // (512) inline; memory_read's larger result is dropped from its wire row,
+    // which records the original size.
+    const outputBytes = new TextEncoder().encode(output).length;
     const row: ThreadItem = {
       ...rows[0]!,
       ...rows[1]!,
       transcriptKey: name,
       position: { entry: 1, item: 0 },
       version: 1,
-      // The Go outline producer's fallback label for an unhandled tool.
-      ...(itemsView === "outline" ? { outlineMeta: { summaryTarget: name } } : {}),
+      ...(itemsView === "outline"
+        ? {
+            // The Go outline producer's fallback label for an unhandled tool.
+            outlineMeta: { summaryTarget: name },
+            ...(outputBytes > 512 ? { output: "", bodyOmitted: true, bodyBytes: outputBytes } : {}),
+          }
+        : {}),
     };
     const { options, socket, client, renderRow, response, bodyRequests, readBodies } = await outlineDisclosureFixture(
       { ref, key: name, row },
