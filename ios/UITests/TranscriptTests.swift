@@ -232,6 +232,108 @@ final class TranscriptTests: EvenerUITestCase {
         shot("watch-match-rule")
     }
 
+    // MARK: Notifications
+
+    /// What a delegate, a job and a watch delivered sit as rows at the
+    /// transcript's reading edge, each opening from a full-size target. The
+    /// long session's audit turn holds a routine delegate update, a finished
+    /// job, a failed job and a delegate report with a concern; the working
+    /// session holds a watch's progress and its output match.
+    func testNotificationsAreRowsAtTheReadingEdge() {
+        launch("-demo", "-session", "long")
+        let routine = scrollBack(to: "transcript.reportDetail")
+        // The audit's own calls are just above its reports.
+        let transcript = waitFor("transcript")
+        for _ in 0..<4 where onScreen("transcript.step") == nil {
+            drag(transcript, by: 160)
+            waitUntilStill(transcript, "the transcript is at rest")
+        }
+        let edge = readingEdge()
+        var rows = readNotifications("notifications-delegates-and-jobs", from: routine)
+        readBackFromLiveWatch()
+        rows += readNotifications(
+            "notifications-watch", from: visibleTranscriptAction("transcript.watch.progress", searchEarlier: true))
+
+        XCTAssertGreaterThanOrEqual(rows.count, 6, "not every kind of notification was seen")
+        for row in rows {
+            XCTAssertEqual(row.leading, edge, accuracy: 3, "\(row.name) does not start at the reading edge")
+            XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
+            for button in row.trailing {
+                XCTAssertGreaterThanOrEqual(min(button.width, button.height), 43.5, "\(row.name)'s button is under 44 points")
+            }
+        }
+    }
+
+    func testNotificationsKeepTheirTargetsAtTheLargestTextSize() {
+        launch("-demo", "-session", "long",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        let rows = readNotifications(
+            "notifications-largest-text", from: scrollBack(to: "transcript.reportDetail", swipes: 80))
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
+            XCTAssertGreaterThan(row.title.height, 0, "\(row.name)'s title is not shown")
+        }
+    }
+
+    private struct NotificationRow {
+        let name: String
+        let leading: CGFloat
+        let height: CGFloat
+        let target: CGRect
+        let title: CGRect
+        let trailing: [CGRect]
+    }
+
+    /// Reads the notification rows a few steps down from `first`, keeping
+    /// each once its title line is on screen, and saves each step as
+    /// `<name>-<step>.png`. Prints every row's height.
+    private func readNotifications(_ name: String, from first: XCUIElement) -> [NotificationRow] {
+        let transcript = waitFor("transcript")
+        // The first row to read starts near the top, so the steps down pass
+        // every row after it.
+        for _ in 0..<3 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let rise = first.frame.minY - (readableArea().minY + 24)
+            if abs(rise) < 30 { break }
+            drag(transcript, by: -max(-260, min(260, rise)))
+        }
+        var seen: [String: NotificationRow] = [:]
+        var order: [String] = []
+        for step in 0..<5 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let area = readableArea()
+            for row in onScreen(NSPredicate(format: "identifier == %@", "transcript.notification")) {
+                // The title line is the row's widest button; a trailing one
+                // is a square at its end.
+                let buttons = row.buttons.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
+                    .sorted { $0.frame.width > $1.frame.width }
+                // A row taller than the screen is read once its title line is.
+                guard let target = buttons.first, target.frame.maxY <= area.maxY else { continue }
+                let key = target.label
+                guard seen[key] == nil else { continue }
+                let title = row.staticTexts.firstMatch
+                seen[key] = NotificationRow(
+                    name: key, leading: target.frame.minX, height: row.frame.height, target: target.frame,
+                    title: title.exists ? title.frame : target.frame, trailing: buttons.dropFirst().map(\.frame))
+                order.append(key)
+                let whole = row.frame.maxY <= area.maxY ? "" : " (taller than the screen)"
+                print("NOTIFICATION HEIGHT \(name): \(Int(row.frame.height.rounded())) pt\(whole) · \(key)")
+            }
+            shot("\(name)-\(step)")
+            drag(transcript, by: -min(200, area.height * 0.5))
+        }
+        return order.compactMap { seen[$0] }
+    }
+
+    /// Where the tool call rows on screen start, which is the edge every
+    /// row of the transcript shares.
+    private func readingEdge() -> CGFloat {
+        let calls = onScreen(NSPredicate(format: "identifier == %@", "transcript.step"))
+        XCTAssertFalse(calls.isEmpty, "no tool call is on screen")
+        return calls.first?.frame.minX ?? 0
+    }
+
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("chat")

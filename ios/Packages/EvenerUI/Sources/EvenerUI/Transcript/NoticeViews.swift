@@ -6,7 +6,7 @@ import SwiftUI
 
 // What the system says in a transcript: notices as small captions,
 // warnings as amber chips, what a delegate, a job or a watch delivered as
-// cards, a failed turn's cap, time markers, and the seen divider.
+// rows, a failed turn's cap, time markers, and the seen divider.
 
 /// A system notice or a steer: a small caption. One that holds
 /// text for the agent opens to it in place.
@@ -172,9 +172,10 @@ struct WarningChip: View {
     }
 }
 
-/// What a delegate, a job or a watch delivered, as a card: who, what
-/// happened, and what it said. A card that has more behind it (a delegate's
-/// transcript, a job's log) opens it when tapped.
+/// What a delegate, a job or a watch delivered, as a row at the
+/// transcript's margin: who and what happened on a line that opens what is
+/// behind it (a delegate's transcript, a job's log, a watch), and a little
+/// of what it said under that. The rest is in what the line opens.
 struct NotificationCard: View {
     let notification: SteeringNotification
     let scope: SessionScope
@@ -188,28 +189,76 @@ struct NotificationCard: View {
 
     var body: some View {
         let words = NotificationWords(notification, watchedJob: watchedJobTitle)
-        Group {
-            if isRoutineReport, let body = words.body, let action {
-                RoutineAgentReport(words: words, finding: body, openAgent: action)
-            } else {
-                CardBody(words: words, action: action, agentProse: notification.source == .delegate,
-                         sourceJob: notification.watchId != nil || words.match != nil ? sourceJob : nil,
-                         headerIdentifier: headerIdentifier)
+        row(words)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transcript.notification")
+            // A watch's notification names its job only by id; the session's
+            // jobs say what it runs.
+            .onAppear {
+                if watchedJob != nil, jobs == nil { jobs = scope.activity.observe(.jobs) }
+                if notification.watchId != nil, (watchedJob != nil || words.match != nil), watches == nil {
+                    watches = scope.activity.observe(.watches)
+                }
+            }
+            .onDisappear {
+                jobs?.release()
+                jobs = nil
+                watches?.release()
+                watches = nil
+            }
+    }
+
+    @ViewBuilder private func row(_ words: NotificationWords) -> some View {
+        if isRoutineReport, let body = words.body, let action {
+            RoutineAgentReport(words: words, finding: body, openAgent: action)
+        } else if notification.source == .delegate {
+            // A report with more to say than a routine one gets more room
+            // for its own words.
+            NotificationRow(words: words, action: action, hint: actionHint, identifier: headerIdentifier,
+                            detailTakesTouches: true) {
+                EmptyView()
+            } detail: {
+                ReportDetail(words: words, proseLines: 4, excerptLines: 3, isAgentProse: true)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transcript.agentReport")
+        } else if let match = words.match {
+            NotificationRow(words: words, action: action, hint: actionHint, identifier: headerIdentifier,
+                            trailing: sourceJobButton(words)) {
+                EmptyView()
+            } detail: {
+                WatchMatchDetails(match: match)
+            }
+        } else {
+            NotificationRow(words: words, action: action, hint: actionHint, identifier: headerIdentifier,
+                            trailing: notification.watchId != nil ? sourceJobButton(words) : nil) {
+                if let subject = words.subject, subject != words.title {
+                    Text(verbatim: subject).textStyle(.supporting).foregroundStyle(Theme.inkSecondary).lineLimit(1)
+                }
+            } detail: {
+                if words.subject == nil {
+                    ReportDetail(words: words, proseLines: 2, excerptLines: 2, isAgentProse: false)
+                }
             }
         }
-        // A watch's notification names its job only by id; the session's
-        // jobs say what it runs.
-        .onAppear {
-            if watchedJob != nil, jobs == nil { jobs = scope.activity.observe(.jobs) }
-            if notification.watchId != nil, (watchedJob != nil || words.match != nil), watches == nil {
-                watches = scope.activity.observe(.watches)
-            }
-        }
-        .onDisappear {
-            jobs?.release()
-            jobs = nil
-            watches?.release()
-            watches = nil
+    }
+
+    /// The job a watch reports on, as the one other place its row goes.
+    private func sourceJobButton(_ words: NotificationWords) -> NotificationAction? {
+        guard let sourceJob else { return nil }
+        return .init(
+            symbol: "terminal",
+            label: words.subject.map { Text("Log of \($0)", comment: "VoiceOver label of the button on a watch's row that opens the log of the job it watches. The placeholder is what the job runs.") }
+                ?? Text("Source job log", comment: "VoiceOver label of the button on a watch's row that opens the log of the job it watches."),
+            hint: Text("Opens the source job log"), identifier: "transcript.watch.sourceJob", perform: sourceJob)
+    }
+
+    private var actionHint: Text {
+        switch notification.source {
+        case .delegate: Text("Opens the agent transcript")
+        case .job: Text("Opens the job log")
+        case .watch, .watchSend, .observerCallback:
+            notification.watchId != nil ? Text("Opens watch details") : Text("Opens the source job log")
         }
     }
 
@@ -288,161 +337,107 @@ struct NotificationCard: View {
     }
 }
 
-/// The finding stays beside its parent reply. The agent and the original report
-/// are separate destinations so reading the evidence preserves the parent's position.
-private struct RoutineAgentReport: View {
-    let words: NotificationWords
-    let finding: String
-    let openAgent: () -> Void
-    @State private var expanded = false
-    @State private var content = MarkdownContent()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Button(action: openAgent) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.accentInk)
-                            words.outcome.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                        }
-                        if !expanded {
-                            Text(verbatim: String(MarkdownLinks.inline(String(finding.prefix(512))).characters))
-                                .textStyle(.supporting)
-                                .foregroundStyle(Theme.inkSecondary).lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(CardButtonStyle())
-                .accessibilityHint("Opens the agent transcript")
-                .accessibilityIdentifier("transcript.agentReport")
-                Button {
-                    expanded.toggle()
-                } label: {
-                    Image(systemName: expanded ? "text.justify.left" : "doc.text")
-                        .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
-                }
-                .foregroundStyle(Theme.inkSecondary)
-                .accessibilityLabel(expanded ? Text("Collapse report") : Text("Read full report"))
-                .accessibilityIdentifier("transcript.reportDetail")
-            }
-            if expanded {
-                MarkdownView(content, compactHeadings: true)
-                    .environment(\.wrapsToolContent, true)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("transcript.reportText")
-                    .task(id: finding) { await content.update(finding, isStreaming: false).value }
-            }
-        }
-        .multilineTextAlignment(.leading)
-    }
+/// The one other place a notification's row goes, as a button at the end of
+/// its title line.
+private struct NotificationAction {
+    let symbol: String
+    /// Where the button goes, for VoiceOver.
+    let label: Text
+    let hint: Text?
+    let identifier: String
+    let perform: () -> Void
 }
 
-private struct CardBody: View {
+extension VerticalAlignment {
+    /// The bottom of the words in a notification's title target. Where
+    /// nothing inside says, the bottom of the whole target.
+    private enum NotificationWordsBottom: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[.bottom] }
+    }
+
+    fileprivate static let notificationWordsBottom = VerticalAlignment(NotificationWordsBottom.self)
+}
+
+/// A notification as a row at the transcript's margin. Its title line (the
+/// kind's symbol, who or what reported, how it went) is the target that
+/// opens what is behind it, and `summary` reads as part of that target.
+/// `detail` goes under it. A `trailing` button at the end of the title line
+/// goes to the one other place the row can go.
+private struct NotificationRow<Summary: View, Detail: View>: View {
     let words: NotificationWords
     let action: (() -> Void)?
-    let agentProse: Bool
-    let sourceJob: (() -> Void)?
-    let headerIdentifier: String
+    let hint: Text
+    let identifier: String
+    var trailing: NotificationAction?
+    /// Whether the start of the detail has gestures of its own (links,
+    /// selection). Such a detail starts under the targets; any other lies
+    /// over their lower part, and what lies there must let a touch through
+    /// to them (`allowsHitTesting(false)`).
+    var detailTakesTouches = false
+    @ViewBuilder let summary: Summary
+    @ViewBuilder let detail: Detail
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        if let action, agentProse {
-            // A link within the report and a long press to select text have their own gestures.
-            card.onTapGesture(perform: action)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("transcript.agentReport")
-        } else {
-            card
-        }
-    }
-
-    private var card: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(alignment: .leading, spacing: 8) {
-            if let action {
-                Button(action: action) {
-                    header.frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                    .buttonStyle(CardButtonStyle())
-                    .accessibilityElement(children: .combine)
-                    .accessibilityHint(words.match != nil ? Text("Opens watch details") : Text(""))
-                    .accessibilityIdentifier(headerIdentifier)
-            } else {
-                header.accessibilityElement(children: .combine).accessibilityIdentifier(headerIdentifier)
-            }
-            if let match = words.match {
-                WatchMatchDetails(match: match)
-            }
-            if let body = words.body {
-                Group {
-                    if agentProse, action != nil { AgentReportPreview(source: body) }
-                    else if agentProse { SessionMarkdownText(body, style: .supporting) }
-                    else { Text(verbatim: body).textStyle(.supporting) }
-                }
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(8)
-            }
-            ForEach(words.concerns, id: \.self) { concern in
-                SessionMarkdownText(concern, style: .supporting)
-                    .foregroundStyle(Signal.needsYou.ink)
-            }
-            if let excerpt = words.excerpt {
-                Text(verbatim: excerpt)
-                    .textStyle(.code)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .lineLimit(6)
-            }
-            if let sourceJob {
-                Button(action: sourceJob) {
-                    Label {
-                        words.match?.subject.map { Text(verbatim: $0) }
-                            ?? (words.match != nil ? Text("Source job") : Text("Open source job"))
-                    } icon: {
-                        Image(systemName: "terminal")
+        // The title line sits at the top of its target, and the trailing
+        // button's symbol at the top of its own, so the two read as one line
+        // however many lines the target holds. Each target reaches down,
+        // never up into the row above. A detail that takes no touches starts
+        // under the target's words rather than under the target, so a
+        // 44-point target opens no gap under a one-line title.
+        ZStack(alignment: Alignment(horizontal: .leading, vertical: .notificationWordsBottom)) {
+            HStack(alignment: .top, spacing: 4) {
+                primary
+                if let trailing {
+                    Button(action: trailing.perform) {
+                        Image(systemName: trailing.symbol)
+                            .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget, alignment: .top)
+                            .contentShape(Rectangle())
                     }
-                    .textStyle(.caption)
-                    .frame(minHeight: Metrics.minimumTarget)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityLabel(trailing.label)
+                    .accessibilityHint(trailing.hint ?? Text(""))
+                    .accessibilityIdentifier(trailing.identifier)
                 }
-                .accessibilityHint(Text("Opens the source job log"))
-                .accessibilityIdentifier("transcript.watch.sourceJob")
-            } else if let subject = words.match?.subject {
-                Text(verbatim: subject).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
             }
+            .alignmentGuide(.notificationWordsBottom) { detailTakesTouches ? $0[.bottom] : $0[.notificationWordsBottom] }
+            VStack(alignment: .leading, spacing: 2) { detail }
+                .alignmentGuide(.notificationWordsBottom) { $0[.top] - 2 }
         }
         .multilineTextAlignment(.leading)
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-        .background(Theme.raised, in: shape)
-        .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
-        .contentShape(shape)
     }
 
-    @ViewBuilder private var header: some View {
-        if words.match != nil {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.ink)
-                if action != nil {
-                    Spacer()
-                    Text("View watch").textStyle(.caption).foregroundStyle(Theme.accentInk)
-                }
+    @ViewBuilder private var primary: some View {
+        let lines = VStack(alignment: .leading, spacing: 2) {
+            titleLine
+            summary
+        }
+        .alignmentGuide(.notificationWordsBottom) { $0[.bottom] }
+        if let action {
+            Button(action: action) {
+                lines.frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .topLeading)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(CardButtonStyle())
+            .accessibilityHint(hint)
+            .accessibilityIdentifier(identifier)
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    title
-                    outcome
-                    Spacer(minLength: 8)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    title
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        outcome
-                        Spacer(minLength: 0)
-                    }
-                }
+            lines.frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+
+    /// One line when it fits; else the outcome under the title.
+    private var titleLine: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                title
+                outcome
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                title
+                outcome
             }
         }
     }
@@ -456,7 +451,8 @@ private struct CardBody: View {
             Text(verbatim: words.title)
                 .textStyle(.rowTitle)
                 .foregroundStyle(action == nil ? Theme.ink : Theme.accentInk)
-                .lineLimit(2)
+                // At the largest sizes two lines hold only a word or two.
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
         }
     }
 
@@ -468,9 +464,85 @@ private struct CardBody: View {
                 .foregroundStyle(words.signal?.ink ?? Theme.inkSecondary)
         }
     }
-
 }
 
+/// The finding stays beside its parent reply. The agent and the original report
+/// are separate destinations so reading the evidence preserves the parent's position.
+private struct RoutineAgentReport: View {
+    let words: NotificationWords
+    let finding: String
+    let openAgent: () -> Void
+    @State private var expanded = false
+    @State private var content = MarkdownContent()
+
+    var body: some View {
+        NotificationRow(
+            words: words, action: openAgent, hint: Text("Opens the agent transcript"),
+            identifier: "transcript.agentReport",
+            trailing: NotificationAction(
+                symbol: expanded ? "text.justify.left" : "doc.text",
+                label: expanded ? Text("Collapse report") : Text("Read full report"), hint: nil,
+                identifier: "transcript.reportDetail", perform: { expanded.toggle() }),
+            detailTakesTouches: true
+        ) {
+            if !expanded {
+                Text(verbatim: String(MarkdownLinks.inline(String(finding.prefix(512))).characters))
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary).lineLimit(1)
+            }
+        } detail: {
+            if expanded {
+                MarkdownView(content, compactHeadings: true)
+                    .environment(\.wrapsToolContent, true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("transcript.reportText")
+                    .task(id: finding) { await content.update(finding, isStreaming: false).value }
+            }
+        }
+    }
+}
+
+/// What a report said, within the lines its row gives it: its words, each
+/// concern in the attention ink, and its output.
+private struct ReportDetail: View {
+    let words: NotificationWords
+    let proseLines: Int
+    let excerptLines: Int
+    /// Whether the words are an agent's Markdown, whose links open and whose
+    /// text can be selected.
+    let isAgentProse: Bool
+
+    var body: some View {
+        if let body = words.body {
+            Group {
+                if isAgentProse { SessionMarkdownText(body, style: .supporting) }
+                else { Text(verbatim: body).textStyle(.supporting) }
+            }
+            .foregroundStyle(Theme.inkSecondary)
+            .lineLimit(proseLines)
+            // Anything else leaves a touch to the targets it lies over.
+            .allowsHitTesting(isAgentProse)
+        }
+        ForEach(words.concerns, id: \.self) { concern in
+            SessionMarkdownText(concern, style: .supporting)
+                .foregroundStyle(Signal.needsYou.ink)
+                .lineLimit(2)
+                .allowsHitTesting(isAgentProse)
+        }
+        // An agent's output is the envelope its words came from, so it shows
+        // only when there are no words.
+        if let excerpt = words.excerpt, !isAgentProse || words.body == nil {
+            Text(verbatim: excerpt)
+                .textStyle(.code)
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(excerptLines)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// What an output match caught: the matched output, set where it matched,
+/// and what the watch says about it. The job's log has the rest.
 private struct WatchMatchDetails: View {
     let match: NotificationWords.WatchMatch
 
@@ -482,34 +554,36 @@ private struct WatchMatchDetails: View {
                 outputText(Text(highlightedOutput(excerpt, match: range)))
             } else {
                 outputText(Text(verbatim: matched).bold())
-                if let excerpt, !excerpt.isEmpty { excerptText(excerpt) }
             }
         } else {
             Text("Matched text unavailable")
                 .textStyle(.caption)
                 .foregroundStyle(Theme.inkSecondary)
+                .allowsHitTesting(false)
                 .accessibilityIdentifier("transcript.watch.matchUnavailable")
             if let excerpt, !excerpt.isEmpty { excerptText(excerpt) }
         }
         if let message = match.message {
             SessionMarkdownText(message, style: .supporting)
-                .textSelection(.enabled)
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(1)
                 .accessibilityIdentifier("transcript.watch.message")
-        }
-        if let note = match.note {
+        } else if let note = match.note {
             Text(verbatim: note)
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(3)
+                .lineLimit(1)
                 .accessibilityIdentifier("transcript.watch.note")
         }
     }
 
+    /// The matched text from the start of its line, so the match is on the
+    /// first of the lines shown.
     private func highlightedOutput(_ excerpt: String, match: Range<String.Index>) -> AttributedString {
         let left = excerpt[..<match.lowerBound]
         let right = excerpt[match.upperBound...]
         let before = left.suffix(120).split(separator: "\n", omittingEmptySubsequences: false)
-            .suffix(2).joined(separator: "\n")
+            .suffix(1).joined(separator: "\n")
         let after = right.prefix(320)
         var output = AttributedString((before.count < left.count ? "…" : "") + before)
         var emphasis = AttributedString(String(excerpt[match]))
@@ -525,25 +599,13 @@ private struct WatchMatchDetails: View {
 
     private func outputText(_ text: Text, identifier: String = "transcript.watch.matchedOutput") -> some View {
         text.textStyle(.code)
-            .foregroundStyle(Theme.ink)
-            .lineLimit(6)
-            .textSelection(.enabled)
+            .foregroundStyle(Theme.inkSecondary)
+            .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // It lies over the title line's target, which a touch here
+            // reaches; the job's log is where to select output.
+            .allowsHitTesting(false)
             .accessibilityIdentifier(identifier)
-    }
-}
-
-/// A short reading sample of the report. The card opens the complete conversation.
-private struct AgentReportPreview: View {
-    let source: String
-    @State private var content = MarkdownContent()
-
-    var body: some View {
-        let excerpt = source.prefix(512)
-        MarkdownView(content, compactHeadings: true, maximumRows: 2)
-            .lineLimit(4)
-            .environment(\.wrapsToolContent, true)
-            .task(id: excerpt) { await content.update(String(excerpt), isStreaming: false).value }
     }
 }
 

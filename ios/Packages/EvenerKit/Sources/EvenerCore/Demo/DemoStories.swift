@@ -810,6 +810,19 @@ extension DemoWorld {
         audit.status = .ended
         markSeen(audit)
         let auditID = session.delegates[0].row.delegateId
+        addFinishedJob(to: session, command: "go test ./internal/deadletter/... -count=10",
+                       intent: "Repeat the dead-letter tests", minutesAgo: 14,
+                       output: "ok  \tgithub.example/harbor/internal/deadletter\t2.917s\n", exitCode: 0)
+        let repeated = session.jobs.last!
+        addFinishedJob(to: session, command: "golangci-lint run ./internal/signing/...",
+                       intent: "Lint the signing package", minutesAgo: 13, output: """
+                       internal/signing/signer.go:41:2: ineffectual assignment to err (ineffassign)
+                       internal/signing/keys.go:18:6: func rotateKeys is unused (unused)
+                       internal/signing/keys.go:52:9: error strings should not be capitalized (stylecheck)
+                       3 issues.
+
+                       """, exitCode: 1)
+        let lint = session.jobs.last!
         addHistory(session, [
             exchange("Give me a tour of the repository layout.", [DemoRound(prose: "Listing the top level.", tools: [
                 DemoTools.list(".", "List the repository", """
@@ -1055,6 +1068,12 @@ extension DemoWorld {
                     Replayer never consults the budget. Bulk replays (harbor deadletter replay --all) can send 5,000 \
                     requests to one endpoint in under a minute.
                     """),
+                    Self.jobEnded(repeated),
+                    Self.jobEnded(lint),
+                    Self.legacyDelegateReport(id: auditID, name: "replay-budget-audit", message: """
+                    Replays bypass the per-endpoint retry limit. The bulk path in `deadletter/replay.go` posts \
+                    every letter straight to the receiver, and nothing throttles it.
+                    """, concerns: ["Bulk replays (`--all`) were not run against a live receiver."]),
                     ThreadItem(type: DemoValue.systemMessage,
                                text: "Compacted 48,210 tokens of earlier conversation into a summary.",
                                description: "Context compacted", status: DemoValue.completed,
@@ -1138,6 +1157,40 @@ extension DemoWorld {
         return ThreadItem(
             type: DemoValue.steering,
             text: "<delegate-notification delegate_id=\"\(id)\" name=\"\(name)\" kind=\"update\" authority=\"\(authority)\">\(text)</delegate-notification>",
+            status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
+    }
+
+    /// A delegate's report from a daemon that still wrapped it in a
+    /// communicate envelope, the one frame that carries concerns
+    /// (agent/session_tools_communicate.go). Recorded transcripts keep it.
+    static func legacyDelegateReport(id: String, name: String, message: String, concerns: [String]) -> ThreadItem {
+        let envelope: [String: Any] = ["message": message, "data": ["status": "completed", "concerns": concerns]]
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]), as: UTF8.self)
+        return ThreadItem(
+            type: DemoValue.steering,
+            text: "<delegate-notification delegate_id=\"\(id)\" name=\"\(name)\" status=\"completed\">\(json)</delegate-notification>",
+            status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
+    }
+
+    /// A background job's ending as it reaches its owner, with its whole
+    /// output as the excerpt (agent/job_notify.go, formatJobNotificationBody).
+    static func jobEnded(_ job: DemoJob) -> ThreadItem {
+        let row = job.row
+        let attributes = [
+            "job_id=\"\(row.jobId)\"", "event=\"\(row.status)\"", "job_type=\"\(row.type)\"",
+            "description=\"\(row.description)\"", "status=\"\(row.status)\"", "reason=\"\"", "intent=\"\(job.intent)\"",
+            "output_bytes=\"\(row.outputBytes)\"", "exit_code=\"\(row.exitCode ?? 0)\"",
+            "transcript_ref=\"\(row.transcriptRef)\"",
+        ]
+        return ThreadItem(
+            type: DemoValue.steering,
+            text: """
+                <job-notification \(attributes.joined(separator: " "))>
+                Job \(row.jobId) \(row.status). Complete output below.
+                excerpt:
+                \(job.output)
+                </job-notification>
+                """,
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
