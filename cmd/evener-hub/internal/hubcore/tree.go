@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -1491,14 +1492,13 @@ func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta,
 
 // sortNeedsYou orders the Needs-you tier by band, then oldest first.
 func sortNeedsYou(needsYou []TreeNode) {
-	sort.SliceStable(needsYou, func(i, j int) bool {
-		a, b := &needsYou[i], &needsYou[j]
+	slices.SortStableFunc(needsYou, func(a, b TreeNode) int {
 		bi, bj := hubapi.NeedsYouBand(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
 			hubapi.NeedsYouBand(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
-		if bi != bj {
-			return bi > bj
+		if c := cmp.Compare(bj, bi); c != 0 {
+			return c
 		}
-		return a.UpdatedAt.Before(b.UpdatedAt)
+		return a.UpdatedAt.Compare(b.UpdatedAt)
 	})
 }
 

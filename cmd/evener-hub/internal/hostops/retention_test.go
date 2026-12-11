@@ -315,6 +315,22 @@ func TestRemovedHostHistoryCompactsOnlyPastTheHorizon(t *testing.T) {
 	}
 }
 
+// TestBoundedTombstonesCompactsUsingHostRelativePositions pins that the
+// per-host bound sorts the host's positions in the shared tombstone slice, not
+// positions into the host's own index slice.
+func TestBoundedTombstonesCompactsUsingHostRelativePositions(t *testing.T) {
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	tombstones := []Tombstone{
+		{ID: "other", Host: "other", CompactedAt: base},
+		{ID: "new", Host: "gone", CompactedAt: base.Add(time.Hour)},
+		{ID: "old", Host: "gone", CompactedAt: base},
+	}
+	got := boundedTombstones(tombstones, nil, nil, RetentionPolicy{TombstonesPerHost: 1})
+	if len(got) != 2 || got[0].ID != "other" || got[1].ID != "new" {
+		t.Fatalf("survivors = %+v, want the other host's tombstone and the newest gone tombstone", got)
+	}
+}
+
 // TestRemovedHostTombstonesSurviveInsideTheHorizon pins §4's retry contract:
 // inside the horizon a removed host's tombstones are never dropped, even past
 // the per-host bound — "Only past that horizon ... does a replay open fresh".
