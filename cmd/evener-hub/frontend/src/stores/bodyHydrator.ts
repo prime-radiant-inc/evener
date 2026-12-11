@@ -731,6 +731,7 @@ export class BodyHydrator {
             if (cached === undefined) continue;
             if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
+            this.#offered.add(cached.item);
             resolved.add(positionKey(pending.position));
             this.#resolve(pending, cached.item);
           }
@@ -861,6 +862,7 @@ export class BodyHydrator {
     const persistable = items.filter((item) => item.transcriptKey !== undefined && item.ephemeralFlush !== true);
     if (persistable.length === 0) return;
     for (const item of persistable) {
+      this.#offered.add(item);
       if (item.transcriptKey !== undefined) this.pin("liveWrite", item.transcriptKey);
     }
     void this.#writeBodies(persistable);
