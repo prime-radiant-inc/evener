@@ -53,7 +53,7 @@ struct BackgroundRefreshTests {
 
     @Test func aNeedThatStartedWhileAwayIsPostedOnceAndTheBadgeFollows() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let harness = try AppHarness(saved: [.standard], appClock: ManualClock(), notifications: notes)
         let hub = try await openInFront(harness)
         let ref = try await retryTheFailedSessionAndLeave(harness, hub)
         let postedInFront = notes.posted.count
@@ -79,7 +79,7 @@ struct BackgroundRefreshTests {
 
     @Test func nothingChangedRaisesNothing() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let harness = try AppHarness(saved: [.standard], appClock: ManualClock(), notifications: notes)
         let hub = try await openInFront(harness)
         await harness.app.sceneChanged(to: .background)
         let generation = hub.session.generation
@@ -95,7 +95,7 @@ struct BackgroundRefreshTests {
 
     @Test func aCauseResolvedWhileAwayIsWithdrawn() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let harness = try AppHarness(saved: [.standard], appClock: ManualClock(), notifications: notes)
         let hub = try await openInFront(harness)
         let ref = try await retryTheFailedSessionAndLeave(harness, hub)
         harness.clock.advance(by: .seconds(60))
@@ -121,7 +121,7 @@ struct BackgroundRefreshTests {
 
     @Test func theConversationLeftOpenIsNotExemptAndIsNotMarkedSeen() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.busy], notifications: notes)
+        let harness = try AppHarness(saved: [.busy], appClock: ManualClock(), notifications: notes)
         harness.app.settings.stopAlerts = true
         let hub = try await openInFront(harness)
         // A session working its first turn, which ends while the app is away.
@@ -150,7 +150,7 @@ struct BackgroundRefreshTests {
 
     @Test func everyPairedHubIsReadAndOnlyTheHubInUseSetsTheBadge() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard, .busy], notifications: notes)
+        let harness = try AppHarness(saved: [.standard, .busy], appClock: ManualClock(), notifications: notes)
         harness.app.settings.stopAlerts = true
         let hub = try await openInFront(harness)
         let other = try #require(harness.saved.first { $0.id != hub.hub.id })
@@ -283,7 +283,7 @@ struct BackgroundRefreshTests {
 
     @Test func anAppLaunchedInTheBackgroundConnectsOnlyForTheRun() async throws {
         let first = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard], notifications: first)
+        let harness = try AppHarness(saved: [.standard], appClock: ManualClock(), notifications: first)
         let hub = try await openInFront(harness)
         _ = try await retryTheFailedSessionAndLeave(harness, hub)
         hub.shutDown()
@@ -429,7 +429,7 @@ struct BackgroundRefreshTests {
 
     @Test func aRunInFrontDoesNothing() async throws {
         let notes = RecordingNotifications()
-        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let harness = try AppHarness(saved: [.standard], appClock: ManualClock(), notifications: notes)
         let hub = try await openInFront(harness)
         let generation = hub.session.generation
 
