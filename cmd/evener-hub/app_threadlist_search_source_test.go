@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,31 +14,38 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
-// searchingThreadSource is a source whose ListThreads applied the request's
-// search text itself, the contract a remote hub's list upholds.
-type searchingThreadSource struct {
-	listThreadSource
-}
-
-func (*searchingThreadSource) ThreadListSearches() bool { return true }
-
 // A row from a source that applies the search text itself must survive the
 // controller's filter even when its bounded title does not carry the term; a
-// source without that contract keeps the literal title filter.
+// source without that contract keeps the literal title filter. The remote
+// source is the real RemoteHubSource over a scripted AppWire peer, so the test
+// also pins that it advertises the contract and forwards SearchTerm.
 func TestThreadListTrustsASourceThatSearchesText(t *testing.T) {
 	const term = "щёлк"
 	thread := appwire.Thread{
 		ID:        "th_remote",
 		SessionID: "th_remote",
-		Source:    "remote",
+		Source:    "local",
 		Name:      "bounded title",
-		Evener:    appwire.EvenerThread{Ref: "remote:th_remote"},
+		Evener:    appwire.EvenerThread{Ref: "local:th_remote"},
 	}
+	remoteClient, calls := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{thread}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	remote := appsource.NewRemoteHubSource("remote", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
 	for name, tc := range map[string]struct {
 		source   appsource.Source
 		included bool
 	}{
-		"source searches text":      {source: &searchingThreadSource{listThreadSource{id: "remote", thread: thread}}, included: true},
+		"source searches text":      {source: remote, included: true},
 		"source does not search it": {source: &listThreadSource{id: "remote", thread: thread}, included: false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -52,6 +60,13 @@ func TestThreadListTrustsASourceThatSearchesText(t *testing.T) {
 			found := len(resp.Data) == 1 && resp.Data[0].ID == thread.ID
 			if found != tc.included {
 				t.Fatalf("thread list data = %+v, want included=%v", resp.Data, tc.included)
+			}
+			if !tc.included {
+				return
+			}
+			forwarded := scriptedRemoteHubParams[appwire.ThreadListParams](t, calls(), appwire.MethodThreadList)
+			if len(forwarded) != 1 || forwarded[0].SearchTerm != term {
+				t.Fatalf("forwarded thread/list params = %+v, want SearchTerm %q", forwarded, term)
 			}
 		})
 	}
