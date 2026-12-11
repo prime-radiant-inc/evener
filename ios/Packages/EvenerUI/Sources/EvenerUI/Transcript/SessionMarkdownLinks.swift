@@ -14,8 +14,7 @@ private struct SessionMarkdownLinks: ViewModifier {
     let fromBoard: Bool
     @Environment(AppModel.self) private var app
     @State private var opening: Task<Void, Never>?
-    /// Keeps the session's jobs and agents loaded, so an id in prose can read as the title.
-    @State private var observations: [ActivityObservation] = []
+    @State private var titleLists = TitleLists()
 
     func body(content: Content) -> some View {
         content.environment(\.markdownLinks) { source in
@@ -25,7 +24,7 @@ private struct SessionMarkdownLinks: ViewModifier {
             var titles: [String: String] = [:]
             for job in scope.activity.jobs.rows { titles[job.jobId] = shellJobTitle(job) }
             for delegate in scope.delegates.delegates.rows { titles[delegate.delegateId] = subagentTitle(delegate) }
-            let linked = SessionEntityLink.linkingBareIDs(in: files, titles: titles)
+            let linked = SessionEntityLink.linkingBareIDs(in: files, titles: titles) { titleLists.request(for: scope) }
             return MarkdownLinks.keepingLinks(in: linked) { url in
                 if MarkdownLinks.isExternal(url) || SessionEntityLink(url.absoluteString) != nil { return true }
                 return model.flatMap { WorkingFile(url: url, model: $0) } != nil
@@ -42,16 +41,30 @@ private struct SessionMarkdownLinks: ViewModifier {
             } else { return .discarded }
             return .handled
         })
-        .onAppear {
-            if let scope, observations.isEmpty {
-                observations = [scope.activity.observe(.jobs), scope.delegates.observe(.delegates)]
-            }
-        }
         .onDisappear {
             opening?.cancel()
-            observations = []
+            titleLists.release()
         }
     }
+}
+
+/// Loads a session's jobs and agents once a reply names one whose title is not
+/// known yet, and keeps them until the conversation goes away. A conversation
+/// with no such id reads nothing extra.
+@MainActor
+private final class TitleLists {
+    private var observations: [ActivityObservation] = []
+
+    /// Called while a view body renders, so the read starts after it.
+    func request(for scope: SessionScope) {
+        guard observations.isEmpty else { return }
+        Task {
+            guard observations.isEmpty else { return }
+            observations = [scope.activity.observe(.jobs), scope.delegates.observe(.delegates)]
+        }
+    }
+
+    func release() { observations = [] }
 }
 
 /// Short, selectable Markdown that takes the surrounding session's destinations.

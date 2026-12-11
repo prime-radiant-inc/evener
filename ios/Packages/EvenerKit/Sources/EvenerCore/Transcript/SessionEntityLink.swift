@@ -65,7 +65,10 @@ public enum SessionEntityLink: Hashable, Sendable {
 
     /// Links each bare id. The link reads as the entity's title from `titles`
     /// (keyed by id), or as a short handle when the id has no usable title.
-    public static func linkingBareIDs(in source: AttributedString, titles: [String: String] = [:]) -> AttributedString {
+    /// `untitled` runs once for each job or agent id whose title is not in `titles`.
+    public static func linkingBareIDs(
+        in source: AttributedString, titles: [String: String] = [:], untitled: () -> Void = {}
+    ) -> AttributedString {
         var edits: [(offset: Int, length: Int, id: String)] = []
         for run in source.runs where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
             let text = String(source[run.range].characters)
@@ -82,6 +85,7 @@ public enum SessionEntityLink: Hashable, Sendable {
         for edit in edits.reversed() {
             let lower = linked.characters.index(linked.startIndex, offsetBy: edit.offset)
             let upper = linked.characters.index(lower, offsetBy: edit.length)
+            if !edit.id.hasPrefix("watch_"), readableTitle(titles[edit.id], id: edit.id) == nil { untitled() }
             var label = AttributedString(readableLabel(for: edit.id, title: titles[edit.id]))
             label.link = URL(string: edit.id)
             linked.replaceSubrange(lower..<upper, with: label)
@@ -90,8 +94,13 @@ public enum SessionEntityLink: Hashable, Sendable {
     }
 
     /// The title when there is one, else the kind and the id's tail, as the web shows it.
+    private static func readableTitle(_ title: String?, id: String) -> String? {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != id else { return nil }
+        return title
+    }
+
     private static func readableLabel(for id: String, title: String?) -> String {
-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != id { return title }
+        if let title = readableTitle(title, id: id) { return title }
         let kind = id.prefix { $0 != "_" }
         let tail = kind == "job" ? String(id.split(separator: "_").last ?? "") : String(id.suffix(8))
         return "\(kind == "dlg" ? "agent" : String(kind)) \(tail)"

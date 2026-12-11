@@ -47,6 +47,22 @@ import Testing
         #expect(fallback?.contains(owner) == false)
     }
 
+    @Test func onlyAnIDWithoutAKnownTitleAsksForTheListsThatNameIt() throws {
+        let prose = MarkdownDocument.parse("Job \(job) and \(agent).")
+        guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }
+        var asked = 0
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker", agent: "Auditor"]) { asked += 1 }
+        #expect(asked == 0)
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker"]) { asked += 1 }
+        #expect(asked == 1)
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: job, agent: ""]) { asked += 1 }
+        #expect(asked == 3)
+        let plain = MarkdownDocument.parse("Nothing to name here, only `\(agent)`.")
+        guard case .paragraph(let quiet) = plain.blocks.first?.content else { Issue.record(); return }
+        _ = SessionEntityLink.linkingBareIDs(in: quiet) { asked += 1 }
+        #expect(asked == 3)
+    }
+
     @Test func theDemoReplyLinksSessionOwnsAJobThatLinksByItsId() {
         let owner = DemoWorld.replyLinksSessionID
         #expect(SessionEntityLink("job_\(owner)_000000000123") == .job(id: "job_\(owner)_000000000123", owner: owner))
