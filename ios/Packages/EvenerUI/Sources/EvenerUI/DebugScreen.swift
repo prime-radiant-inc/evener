@@ -92,6 +92,9 @@ private struct DebugScreenReplacement: ViewModifier {
 /// - `-lateReads <seconds>`: run fresh, and the demo hub answers every
 ///   conversation read that arrives in its first `<seconds>` only once they
 ///   have passed, as a slow hub would.
+/// - `-backgroundRefresh [seconds]`: each time the app goes to the
+///   background, wait `<seconds>` (5 when none is given) and then run the
+///   background refresh iOS would run, which the simulator never does.
 struct DebugLaunch {
     private var demo: DemoScenario?
     private var session: String?
@@ -101,6 +104,8 @@ struct DebugLaunch {
     private var reach: String?
     private var permission: NotificationPermission?
     private var lateReads: Double?
+    /// How long after going to the background the refresh runs; nil runs none.
+    private(set) var backgroundRefreshDelay: Double?
     private var clipboardURLs: [URL] = []
     /// The app model is built on stores that live in memory only.
     private var startsFresh = false
@@ -130,6 +135,7 @@ struct DebugLaunch {
                 default: break
                 }
             case "-lateReads": lateReads = value().flatMap(Double.init)
+            case "-backgroundRefresh": backgroundRefreshDelay = value().flatMap(Double.init) ?? 5
             case "-clipboardURL":
                 if let address = value(), let url = URL(string: address) { clipboardURLs.append(url) }
             default: break
@@ -360,6 +366,7 @@ private final class ScriptedNotifications: SessionNotifications {
     func withdraw(_ ids: [String]) {}
     func delivered() async -> [String] { [] }
     func setBadge(_ count: Int) {}
+    func flush() async {}
 }
 #endif
 

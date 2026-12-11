@@ -6,25 +6,25 @@ import SwiftUI
 
 /// The app's single root view. The app target shows this and nothing else.
 ///
-/// It applies the theme once, owns the app model (or shows one it is given),
-/// puts the model in the environment for every screen, and tells it when
-/// the scene moves between the foreground and the background.
+/// It applies the theme once, shows the app model `launch` makes (or one it
+/// is given), puts the model in the environment for every screen, and tells
+/// it when the scene moves between the foreground and the background.
 public struct EvenerRootView: View {
     @State private var app: AppModel?
     @Environment(\.scenePhase) private var scenePhase
-    private let notifications: (any SessionNotifications)?
+    private let launch: AppLaunch?
 
-    /// A root that makes the production app model on first appearance,
-    /// notifying through `notifications`.
-    public init(notifications: any SessionNotifications) {
-        app = nil
-        self.notifications = notifications
+    /// A root for the app model `launch` makes, or has already made for a
+    /// background refresh.
+    public init(launch: AppLaunch) {
+        app = launch.app
+        self.launch = launch
     }
 
     /// A root for a model made elsewhere: a preview, or a test host.
     public init(app: AppModel) {
         self.app = app
-        notifications = nil
+        launch = nil
     }
 
     public var body: some View {
@@ -37,34 +37,19 @@ public struct EvenerRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
         .task(id: scenePhase) {
-            await model().sceneChanged(to: SceneActivity(scenePhase))
+            let activity = SceneActivity(scenePhase)
+            if let launch {
+                app = launch.model(at: activity)
+                await launch.sceneChanged(to: activity)
+            } else {
+                await app?.sceneChanged(to: activity)
+            }
         }
         // A debug screen stands in for all of the above, so the app model
         // is never made behind one.
         .replacedByDebugScreen()
         .evenerTheme()
         .modifier(ReadingPreferences(settings: app?.settings))
-    }
-
-    /// The app model, made and started the first time it is asked for.
-    private func model() -> AppModel {
-        if let app { return app }
-        #if DEBUG
-        let launch = DebugLaunch(arguments: ProcessInfo.processInfo.arguments)
-        var dependencies = launch.dependencies ?? .production
-        dependencies.notifications = launch.notifications ?? notifications
-        let made = AppModel(dependencies: dependencies)
-        launch.apply(to: made)
-        #else
-        var dependencies = AppDependencies.production
-        dependencies.notifications = notifications
-        let made = AppModel(dependencies: dependencies)
-        #endif
-        app = made
-        // Launch is not tied to this view's task: a scene that changes
-        // phase mid-launch must not cut the launch short.
-        Task { await made.start() }
-        return made
     }
 }
 
