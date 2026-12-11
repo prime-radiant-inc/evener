@@ -86,6 +86,7 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"C++, Rust", `"c++" AND "rust"`},
 		{"C++,Rust", `"c++" AND "rust"`},
 		{"C++; Rust", `"c++" AND "rust"`},
+		{"C++: Rust", `"c++" AND "rust"`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {

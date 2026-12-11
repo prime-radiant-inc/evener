@@ -170,10 +170,10 @@ func TestSearchMixedTokenLiteralExcludesBareCoreMatches(t *testing.T) {
 }
 
 // A list separator ends a mixed token: "C++, Rust" asks for both C++ and Rust,
-// even though the C++ token carries a trailing comma. A row carrying only the
-// bare core and the second word is not an answer, with or without a space after
-// the comma.
-func TestSearchCommaSeparatedMixedTokenTerms(t *testing.T) {
+// even though the C++ token carries a trailing separator. A row carrying only
+// the bare core and the second word is not an answer, with or without a space
+// after the separator.
+func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 	found := "02wndAAHZT134awjb4wjgP"
 	bareCore := "02wndAAHfXERvo4Kgg3ora"
 	root := t.TempDir()
@@ -189,7 +189,7 @@ func TestSearchCommaSeparatedMixedTokenTerms(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust"} {
+	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust"} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, found) {
 			t.Fatalf("Search(%q) did not find the session through its C++ and Rust text", query)
