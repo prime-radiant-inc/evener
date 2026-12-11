@@ -30,23 +30,30 @@ struct ConversationView: View {
         // button on one value, and lets the dock stay on screen over located
         // history, where the queue is the only thing it has to show.
         let needsYou = duoRail ? nil : NeedsYouEntries.offered(hub: app.hub, scope: scope)
-        // Stop on its own, while the composer that holds it is away and no
-        // pending approval stands in for it. Reading with Find or in located
-        // history, the person is away from the card, and Stop stays.
-        let showsStop = !showsComposer && scope.composer.actions.stop.isAvailable
-            && (isReading || !scope.approvalTakesStopsPlace)
+        // Stop on its own, while the composer that holds it is away. An
+        // approval hides it only where Stop would take room from the
+        // transcript: at the card, while the hub can take its Deny, with the
+        // dock sharing the transcript's room. Reading with Find or in
+        // located history, the person is away from the card, and Stop stays.
+        let offersStop = !showsComposer && scope.composer.actions.stop.isAvailable
+        let approvalHidesStop = !isReading && scope.approvalTakesStopsPlace
+        let showsStop = offersStop && !approvalHidesStop
         // The dock's content beyond the triage queue. Without any of it the
         // dock holds only the queue's button, and its bar floats over the
         // transcript instead of ending it at the fold for one control.
         let holdsDockContent = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
             || showsStop || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
-        ConversationFrame(showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent) {
+        let showsStopWhenDivided = offersStop && approvalHidesStop
+        ConversationFrame(
+            showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided
+        ) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
         } dock: {
             ConversationDock(
                 scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
-                showsStop: showsStop, revealDraft: revealDraft, resolved: $resolved)
+                showsStop: showsStop, showsStopWhenDivided: showsStopWhenDivided,
+                revealDraft: revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {
@@ -117,12 +124,21 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
     /// The dock holds nothing but the triage queue, so its bar floats at the
     /// dock's own height instead of ending the transcript at the fold.
     private let holdsOnlyTheQueue: Bool
+    /// The turn can be stopped while a pending approval stands in for Stop.
+    /// An approval hides Stop only where Stop would take room from the
+    /// transcript: below a fold the dock owns its half, so the dock is drawn
+    /// there for Stop and the transcript still ends at the fold.
+    private let holdsStopWhenDivided: Bool
     private let transcript: Transcript
     private let dock: Dock
 
-    init(showsDock: Bool, holdsOnlyTheQueue: Bool, @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
+    init(
+        showsDock: Bool, holdsOnlyTheQueue: Bool, holdsStopWhenDivided: Bool,
+        @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock
+    ) {
         self.showsDock = showsDock
         self.holdsOnlyTheQueue = holdsOnlyTheQueue
+        self.holdsStopWhenDivided = holdsStopWhenDivided
         self.transcript = transcript()
         self.dock = dock()
     }
@@ -142,8 +158,11 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 .scrollDismissesKeyboard(.interactively)
                 // The draft and its actions sit inside the keyboard's safe area.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if showsDock {
-                        DockRegion(arrangement: holdsOnlyTheQueue ? .bar : arrangement, height: proxy.size.height) { dock }
+                    if let region = arrangement.dockRegion(
+                        showsDock: showsDock, holdsOnlyTheQueue: holdsOnlyTheQueue,
+                        holdsContentWhenDivided: holdsStopWhenDivided)
+                    {
+                        DockRegion(arrangement: region, height: proxy.size.height) { dock }
                     }
                 }
         }

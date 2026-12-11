@@ -149,7 +149,9 @@ together. Hide the composer while any approval is pending and keep its draft.
 The approval also takes the place of Stop and Needs you, so with no messages
 waiting the card ends the screen: stopping the turn is Deny, then Stop. While
 the hub is out of reach, Deny cannot be sent, so Stop stays under the card.
-Reading with Find or in located history keeps Stop too.
+Reading with Find or in located history keeps Stop too, and so does a fold
+across the conversation: the dock owns the half below it, so Stop costs the
+transcript nothing there.
 
 **Composer.** A glass capsule that grows with the text. Inside its leading
 edge, the "+" menu offers attachments, Paste, slash commands, and mentions.

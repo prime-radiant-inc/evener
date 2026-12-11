@@ -51,6 +51,37 @@ import Testing
             == .belowFold(transcriptHeight: 400, gap: 40))
     }
 
+    @Test func theDockRegionFollowsWhatTheDockHolds() {
+        let divided = ConversationArrangement(size: duoRotated, folds: [levelFold])
+        let bar = ConversationArrangement(size: duoRotated, folds: [])
+        for arrangement in [bar, divided] {
+            // Content that shares the room is drawn in the arrangement.
+            #expect(arrangement.dockRegion(showsDock: true, holdsOnlyTheQueue: false, holdsContentWhenDivided: false)
+                == arrangement)
+            // The queue alone floats in a bar, folded or not.
+            #expect(arrangement.dockRegion(showsDock: true, holdsOnlyTheQueue: true, holdsContentWhenDivided: false)
+                == .bar)
+            #expect(arrangement.dockRegion(showsDock: false, holdsOnlyTheQueue: true, holdsContentWhenDivided: false)
+                == nil)
+        }
+    }
+
+    @Test func contentForADividedDockKeepsTheHalfBelowTheFold() {
+        // Stop behind a pending approval takes no room from the transcript
+        // where the dock owns the half below a fold, so the dock stays
+        // there and the transcript ends at the fold; where the room is
+        // shared there is no dock for it.
+        let divided = ConversationArrangement(size: duoRotated, folds: [levelFold])
+        let bar = ConversationArrangement(size: duoRotated, folds: [])
+        #expect(divided.dockRegion(showsDock: false, holdsOnlyTheQueue: true, holdsContentWhenDivided: true)
+            == divided)
+        #expect(bar.dockRegion(showsDock: false, holdsOnlyTheQueue: true, holdsContentWhenDivided: true) == nil)
+        // With the queue as well, the dock still owns the half.
+        #expect(divided.dockRegion(showsDock: true, holdsOnlyTheQueue: true, holdsContentWhenDivided: true)
+            == divided)
+        #expect(bar.dockRegion(showsDock: true, holdsOnlyTheQueue: true, holdsContentWhenDivided: true) == .bar)
+    }
+
     @Test func aFoldOutsideTheConversationIsIgnored() {
         let below = CGRect(x: 0, y: 900, width: 669, height: 40)
         #expect(ConversationArrangement(size: duoRotated, folds: [below]) == .bar)

@@ -12,7 +12,8 @@ import SwiftUI
 /// lives in the rail instead. A sandbox approval's card is a row of the
 /// transcript too, and while the hub can take its Deny it stands in for the
 /// composer, Stop and the Needs you button alike: with no messages waiting,
-/// there is no dock.
+/// there is no dock. Below a fold, where the dock owns its half, Stop stays,
+/// since there it takes nothing from the transcript.
 ///
 /// The shell puts it in the conversation's bottom bar and, on a folded Duo,
 /// below the fold. It is given the conversation's width and the height
@@ -34,9 +35,14 @@ struct ConversationDock: View {
     let showsComposer: Bool
     let showsQuestion: Bool
     /// Stop on its own, in the composer's place while the composer is away
-    /// and no approval in front of the person stands in for it. Passed in so the button and the
-    /// conversation's decision to show the dock read one value.
+    /// and no approval in front of the person stands in for it. Passed in so
+    /// the button and the conversation's decision to show the dock read one
+    /// value.
     let showsStop: Bool
+    /// Stop that a pending approval stands in for where the dock shares the
+    /// transcript's room. Where the dock owns the half below a fold, Stop
+    /// takes nothing from the transcript, and shows.
+    let showsStopWhenDivided: Bool
     let revealDraft: () -> Void
 
     @Environment(\.dockRoom) private var room
@@ -112,7 +118,7 @@ struct ConversationDock: View {
                         HarnessFailureBar(scope: scope)
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if showsStop {
+                    } else if showsStop || (showsStopWhenDivided && room?.sharedWithTranscript == false) {
                         DockStop(scope: scope)
                     }
                 }

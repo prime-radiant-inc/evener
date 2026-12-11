@@ -36,4 +36,21 @@ public enum ConversationArrangement: Hashable, Sendable {
         }
         self = .bar
     }
+
+    /// How the dock's region is arranged, or nil for no region.
+    ///
+    /// - Parameters:
+    ///   - showsDock: The dock has something to show wherever it sits.
+    ///   - holdsOnlyTheQueue: All it has is the triage queue's button, which
+    ///     floats in a bar instead of ending the transcript at the fold.
+    ///   - holdsContentWhenDivided: It has content worth showing only where
+    ///     it owns the half below a fold, where that content takes no room
+    ///     from the transcript: Stop behind a pending approval.
+    public func dockRegion(showsDock: Bool, holdsOnlyTheQueue: Bool, holdsContentWhenDivided: Bool)
+        -> ConversationArrangement?
+    {
+        if self != .bar, holdsContentWhenDivided { return self }
+        guard showsDock else { return nil }
+        return holdsOnlyTheQueue ? .bar : self
+    }
 }
