@@ -593,11 +593,13 @@ private struct ComposerNotice: View {
         // calls the wait a recovery.
         if scope.thread.model?.needsHarnessReconnect == true { return nil }
         let composer = scope.composer
-        if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
         let actions = composer.actions
+        // A Send dimmed until the session's read says how it can go says so,
+        // even over an earlier copy's line.
+        if actions.send == .unavailable(.gate(.awaitingRead)) { return .blocked(.awaitingRead) }
+        if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
         if case .unavailable(.unsupported(let input)) = actions.send { return .unsupported(input) }
-        // Waiting for the session's read is no refusal; the read lands by itself.
-        if case .unavailable(.gate(let reason)) = actions.send, reason != .awaitingRead { return .blocked(reason) }
+        if case .unavailable(.gate(let reason)) = actions.send { return .blocked(reason) }
         // A session that can take nothing at all says so even to an empty
         // draft; one that is only momentarily busy does not.
         if actions.sendDecision.action == .none, ComposerWords.saidToAnEmptyDraft(actions.sendDecision.reason) {

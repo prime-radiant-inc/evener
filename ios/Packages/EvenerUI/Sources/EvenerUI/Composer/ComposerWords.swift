@@ -145,8 +145,11 @@ enum ComposerWords {
             LocalizedStringResource(
                 "Couldn't reach the hub, and this session can't hold a message until it is back",
                 comment: "Above the composer: why a message cannot be sent while the hub is out of reach.")
-        case .sendUnavailable, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume,
-             .awaitingRead:
+        case .awaitingRead:
+            LocalizedStringResource(
+                "Still loading this session",
+                comment: "Above the composer: this draft waits for the session's read to say how it can be sent.")
+        case .sendUnavailable, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume:
             LocalizedStringResource(
                 "This session can't take a message right now", comment: "Above the composer: why a message cannot be sent.")
         }

@@ -218,6 +218,16 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
     }
 
+    func testACommandTypedBeforeTheConversationIsReadSaysWhySendWaits() {
+        // A foreign harness takes this as a prompt; only the read can say
+        // which kind of session this is, and it answers a minute late.
+        launch("-demo", "-session", "long", "-lateReads", "60")
+        type("/compact", into: "dock.field")
+        XCTAssertFalse(first("transcript.row.").exists, "the read landed before the check")
+        XCTAssertFalse(element("dock.send").isEnabled)
+        waitFor("dock.notice")
+    }
+
     func testAMultilineDraftGrowsTheCapsuleAndThenScrolls() {
         launch("-demo", "-session", "long")
         let field = waitFor("dock.field")
