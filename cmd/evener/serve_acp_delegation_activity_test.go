@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -315,5 +316,115 @@ func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
 	}
 	if !settledSummary.Delegates.Known || settledSummary.Delegates.Total != 1 || settledSummary.Delegates.Active != 0 {
 		t.Fatalf("settled summary delegates = %+v, want known total=1 active=0", settledSummary.Delegates)
+	}
+}
+
+// threadListRootTally returns the root row's subagent tally as thread/list
+// publishes it, asserting the root is the row being read.
+func threadListRootTally(t *testing.T, client *appwire.Client, ref string) *appwire.SubagentTally {
+	t.Helper()
+	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{StatusOnly: true})
+	if err != nil {
+		t.Fatalf("thread/list on an ACP delegation root: %v (code %d)", err, wireErrorCode(t, err))
+	}
+	if len(list.Data) == 0 || list.Data[0].Evener.Ref != ref {
+		t.Fatalf("thread/list rows = %+v, want the root %q first", list.Data, ref)
+	}
+	return list.Data[0].Evener.Subagents
+}
+
+// settleParentTurnThroughPermission resolves the fixture's pending vendor
+// permission so the named parent turn finishes normally, leaving any child it
+// admitted running.
+func settleParentTurnThroughPermission(t *testing.T, client *appwire.Client, entry rendezvous.Entry, turnID string) {
+	t.Helper()
+	var card appwire.ACPPermission
+	testwait.Until(t, "the vendor's permission request", func() bool {
+		page, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+		if err != nil || len(page.Thread.Evener.PendingACPPermissions) != 1 {
+			return false
+		}
+		card = page.Thread.Evener.PendingACPPermissions[0]
+		return true
+	})
+	var allow appwire.ACPPermissionOption
+	for _, option := range card.Options {
+		if option.Kind == "allow_once" {
+			allow = option
+		}
+	}
+	if allow.OptionID == "" {
+		t.Fatalf("the parent permission offers no allow_once option: %+v", card.Options)
+	}
+	if err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{
+		Ref: entry.WorkspaceRef, RequestID: card.RequestID, OptionID: allow.OptionID,
+	}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatalf("resolve the parent permission: %v", err)
+	}
+	testwait.Until(t, "the parent turn to finish", func() bool {
+		page, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
+			Ref:          entry.WorkspaceRef,
+			IncludeTurns: true,
+			ItemsView:    string(appwire.TurnItemsViewFull),
+		})
+		if err != nil {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			if turn.ID == turnID && turn.Status == appwire.TurnStatusCompleted {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// TestServeACPDelegationActivityListReportsRunningChild pins that thread/list
+// publishes the root's running child after the parent's own turn ends: the
+// rail row must not look idle for the rest of a delegated run.
+func TestServeACPDelegationActivityListReportsRunningChild(t *testing.T) {
+	const harnessID = "child-tally-live"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, recordDir, "block") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	parentTurn, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "tally-permission-parent",
+		Input:              []appwire.InputItem{{Type: "text", Text: "permission"}},
+	})
+	if err != nil {
+		t.Fatalf("start the parent turn: %v", err)
+	}
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "tally-child",
+		"brief": "hold until stopped", "request_id": "req-tally-1",
+	})
+	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
+
+	// Finish an ordinary parent turn while the child keeps working, so the
+	// root row is idle and only the tally can say a child is still running.
+	settleParentTurnThroughPermission(t, client, entry, parentTurn.Turn.ID)
+	if running := threadListRootTally(t, client, entry.WorkspaceRef); running == nil ||
+		running.Running != 1 || running.Failed != 0 || running.Done != 0 {
+		t.Fatalf("root subagents tally while the parent is idle and the child runs = %+v, want running=1", running)
+	}
+
+	if _, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000); err != nil {
+		t.Fatalf("stop child: %v", err)
+	}
+	if settled := threadListRootTally(t, client, entry.WorkspaceRef); settled == nil ||
+		settled.Running != 0 || settled.Failed != 0 || settled.Done != 1 {
+		t.Fatalf("root subagents tally after the child settled = %+v, want done=1", settled)
 	}
 }

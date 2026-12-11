@@ -780,9 +780,9 @@ func (w *acpWorker) publishDelegateTransition(data events.DelegateUpdatedData) {
 	srv.RecordAppEvent(change)
 }
 
-// installActivityHooks answers the four session-activity routes on this ACP
-// root. The retained loaders resolve either the root or one delegated child
-// from the addressed ref's own saved state.
+// installActivityHooks answers the four session-activity routes and the
+// thread-list tally on this ACP root. The retained loaders resolve either the
+// root or one delegated child from the addressed ref's own saved state.
 func (w *acpWorker) installActivityHooks(srv *server.Server) {
 	srv.SetThreadActivityReadFunc(func(ctx context.Context, params appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
 		id, err := w.activitySessionID(params.Ref)
@@ -794,10 +794,9 @@ func (w *acpWorker) installActivityHooks(srv *server.Server) {
 			return appwire.SessionActivitySummary{}, err
 		}
 		if controller := w.delegates.Load(); controller != nil {
+			summary.Delegates = appwire.SessionActivityCounts{Known: true}
 			if id == w.id {
 				summary.Delegates = controller.SummaryCounts()
-			} else {
-				summary.Delegates = appwire.SessionActivityCounts{Known: true}
 			}
 		}
 		return summary, nil
@@ -823,6 +822,12 @@ func (w *acpWorker) installActivityHooks(srv *server.Server) {
 		}
 		return agent.LoadSessionActivityWatches(ctx, w.stateDir, id, params)
 	})
+	if controller := w.delegates.Load(); controller != nil {
+		srv.SetSubagentTallyFunc(func() (appwire.SubagentTally, bool) {
+			counts := controller.SummaryCounts()
+			return appwire.SubagentTally{Running: counts.Active, Failed: counts.Failed, Done: counts.Completed}, true
+		})
+	}
 }
 
 // activitySessionID resolves one activity ref to the saved session it names.
