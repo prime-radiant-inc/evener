@@ -400,7 +400,9 @@ private struct NotificationRow<Summary: View, Detail: View>: View {
                     .accessibilityIdentifier(trailing.identifier)
                 }
             }
-            .alignmentGuide(.notificationWordsBottom) { detailTakesTouches ? $0[.bottom] : $0[.notificationWordsBottom] }
+            .alignmentGuide(.notificationWordsBottom) { [detailTakesTouches] in
+                detailTakesTouches ? $0[.bottom] : $0[.notificationWordsBottom]
+            }
             VStack(alignment: .leading, spacing: 2) { detail }
                 .alignmentGuide(.notificationWordsBottom) { $0[.top] - 2 }
         }

@@ -267,8 +267,15 @@ final class TranscriptTests: EvenerUITestCase {
     func testNotificationsKeepTheirTargetsAtTheLargestTextSize() {
         launch("-demo", "-session", "long",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
-        let rows = readNotifications(
-            "notifications-largest-text", from: scrollBack(to: "transcript.reportDetail", swipes: 80))
+        // At this size the transcript is many screens long, and a fling can
+        // carry the notifications past between two looks; held drags cannot.
+        let transcript = waitFor("transcript")
+        var routine = onScreen("transcript.reportDetail")
+        for _ in 0..<160 where routine == nil {
+            drag(transcript, by: 480)
+            routine = onScreen("transcript.reportDetail")
+        }
+        let rows = readNotifications("notifications-largest-text", from: routine ?? element("transcript.reportDetail"))
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
             XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
