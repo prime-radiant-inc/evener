@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/pdfslice"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,6 +29,16 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	if err := register(tool.RegisteredTool{
 		Definition: tool.DefReadFile(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			// The launch prompt may point a delegate at a bundled SKILL.md by
+			// its bundled:// source. That source is not a workspace path, so
+			// resolve exactly the advertised skill through the embedded loader.
+			if deps.advertisedBundledSkill != nil {
+				if body, ok := deps.advertisedBundledSkill(fmt.Sprint(args["file_path"])); ok {
+					return execFileReadWithMeta(ctx, args, deps.readGuard, false, func(_ string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+						return execenv.NumberLines(body, offset, limit), execenv.ReadFileMeta{}, nil
+					})
+				}
+			}
 			return execFileRead(ctx, env, args, deps.readGuard)
 		},
 	}); err != nil {
@@ -53,6 +64,27 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	})
 
 	return nil
+}
+
+// readAdvertisedBundledSkill returns the instructions of a bundled SKILL.md
+// source the launch prompt advertised to this session. It uses the prompt's
+// own skill filter, so a read_file-only delegate can read what the prompt told
+// it to read and nothing the session was not offered.
+func (s *Session) readAdvertisedBundledSkill(source string) (string, bool) {
+	for _, descriptor := range s.skills.ModelEntries() {
+		if !descriptor.Bundled || descriptor.Meta.SkillFile != source {
+			continue
+		}
+		if !s.skillAvailableToSession(descriptor.CatalogName) || skill.IsAutoDisclosedGuideSkill(descriptor) {
+			return "", false
+		}
+		loaded, _, err := skill.Load(descriptor)
+		if err != nil {
+			return "", false
+		}
+		return loaded.Body, true
+	}
+	return "", false
 }
 
 func execFileRead(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any, guard readGuard) (any, error) {

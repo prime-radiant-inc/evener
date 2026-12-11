@@ -181,6 +181,11 @@ type toolDeps struct {
 	// tree or a filesystem doc through read_file.
 	skillLoadDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
 
+	// advertisedBundledSkill reads a bundled SKILL.md source the launch prompt
+	// advertised to this session, so a read_file-only delegate can follow the
+	// prompt's read_file pointer for a bundled skill.
+	advertisedBundledSkill func(source string) (string, bool)
+
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
 
@@ -430,13 +435,14 @@ func newToolDeps(s *Session) *toolDeps {
 			descriptor, ok := s.skills.Entries[name]
 			return descriptor.Meta, ok
 		},
-		skillActivate:         s.skillToolActivate,
-		skillLoadDoc:          s.skillToolLoadDoc,
-		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
-		stateDir:              s.stateDir,
-		sessionID:             s.id,
-		flushLiveJobOutput:    s.flushLiveJobOutput,
-		currentMeta:           s.Meta,
+		skillActivate:          s.skillToolActivate,
+		skillLoadDoc:           s.skillToolLoadDoc,
+		advertisedBundledSkill: s.readAdvertisedBundledSkill,
+		reasoningEffortLevels:  s.profile.ReasoningEffortLevels(),
+		stateDir:               s.stateDir,
+		sessionID:              s.id,
+		flushLiveJobOutput:     s.flushLiveJobOutput,
+		currentMeta:            s.Meta,
 		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
 			if s.artifactStore == nil {
 				return nil, artifactstore.ErrExpired
