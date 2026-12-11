@@ -15,8 +15,8 @@ import Observation
 
 /// What a settle read makes of one provisional message.
 enum ProvisionalDecision {
-    /// It goes to the session read, with this verb.
-    case bind(ComposerVerb)
+    /// It goes to `target` with this verb.
+    case bind(ComposerVerb, to: MutationTarget)
     /// It waits with the refused messages, for this reason.
     case refuse(SettleRefusal)
 }
@@ -199,12 +199,10 @@ public final class MutationOutboxStore {
     }
 
     /// Binds the target's provisional messages, oldest first, in one write:
-    /// each takes `target`, wire id unchanged, and the verb `decide` gives
-    /// it, or moves to recovery with the refusal `decide` gives. `decide`
-    /// sees them in order, so it can count the sends it has already bound.
-    func bindProvisional(
-        _ targetRef: String, to target: MutationTarget, decide: (MutationRecord) -> ProvisionalDecision
-    ) throws {
+    /// each takes the target and verb `decide` gives it, wire id unchanged,
+    /// or moves to recovery with the refusal `decide` gives. `decide` sees
+    /// them in order, so it can count the sends it has already bound.
+    func bindProvisional(_ targetRef: String, decide: (MutationRecord) -> ProvisionalDecision) throws {
         try commit { snapshot in
             let indices = snapshot.outbox.indices.filter {
                 let row = snapshot.outbox[$0]
@@ -216,7 +214,7 @@ public final class MutationOutboxStore {
                 var row = snapshot.outbox[index]
                 row.provisional = nil
                 switch decide(row) {
-                case .bind(let verb):
+                case .bind(let verb, let target):
                     if case .start(let placeholder) = row.payload {
                         row.payload = MutationPayload(verb, to: target, input: placeholder.input)
                         row.payload.clientMutationId = row.clientMutationId

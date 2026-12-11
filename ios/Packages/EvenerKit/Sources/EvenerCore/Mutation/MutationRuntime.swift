@@ -367,13 +367,6 @@ public final class MutationRuntime {
         // became of it, so the target stays closed and the scan reads again.
         let parked = store.outbox(for: targetRef).contains { $0.state == .blockedUnknown }
         guard isCurrent() else { return }
-        // Saved history served because the live read failed speaks for no
-        // instance, so it can neither bind a provisional message nor refuse
-        // one as fenced; the scan reads again.
-        guard !(read.isHistoryFallback && store.awaitsBinding(targetRef)) else {
-            settleFailed(targetRef)
-            return
-        }
         // Bound after the read's last suspension, so a message recorded while
         // the read was out is bound by it too and none opens the target unbound.
         do {
@@ -414,14 +407,20 @@ public final class MutationRuntime {
     /// shows it, oldest first, each decided by the composer's own gate as if
     /// it had been pressed with this read in hand. A message written against
     /// another instance than the one read now is refused, never delivered
-    /// into it.
+    /// into it. Saved history served because the live read failed names no
+    /// instance, so a message written against one keeps that fence, as a
+    /// composer holding the same read sends, and the hub enforces it.
     private func bindProvisional(_ targetRef: String, to read: ThreadHistoryReadResponse) throws {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
         let target = MutationTarget(thread)
         var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
-        try store.bindProvisional(targetRef, to: target) { record in
-            if let shown = record.instanceId, shown != target.expectedInstanceId { return .refuse(.instanceChanged) }
+        try store.bindProvisional(targetRef) { record in
+            var bound = target
+            if let shown = record.instanceId, shown != target.expectedInstanceId {
+                guard read.isHistoryFallback else { return .refuse(.instanceChanged) }
+                bound.instanceId = shown
+            }
             if let unsupported = thread.unsupportedInput(
                 attachments: record.attachments.map(\.kind),
                 selections: record.displayInput?.compactMap(CatalogSelection.from) ?? []
@@ -433,7 +432,7 @@ public final class MutationRuntime {
             // A second message bound in this pass sees the first as this
             // phone's pending send, as a second press would.
             if verb == .send || verb == .resumeAndSend { pendingSend = true }
-            return .bind(verb)
+            return .bind(verb, to: bound)
         }
     }
 
