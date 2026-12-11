@@ -1,6 +1,6 @@
 You can send a message as soon as a conversation opens, even before it finishes loading. It goes out once the session is ready, and if the session changed in the meantime, the message is held for you to edit and send again or discard.
 
-Tap any running or recent session on the Board. Its conversation should appear at once: Evener now keeps those conversations up to date while it is open.
+Tap a running or recent session on the Board. Its conversation should appear at once: while it is open, Evener now keeps those conversations up to date in the background. A session you open before Evener has caught it up, such as just after pairing, can still show loading for a moment.
 
 Switch a conversation to Intent. In an open action group, the agent's thoughts now sit among its actions, in the order they happened. Tap a thought to read it with its formatting: lists, bold, italics and code show as written.
 
