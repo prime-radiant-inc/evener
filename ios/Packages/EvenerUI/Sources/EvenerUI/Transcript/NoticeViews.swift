@@ -446,14 +446,17 @@ private struct NotificationRow<Summary: View, Detail: View>: View {
         }
     }
 
+    // The whole title line is one size, the outcome's: a label on an event,
+    // quieter than the agent's own replies around it.
     private var title: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: words.symbol)
-                .font(.system(.footnote, design: .default, weight: .regular))
+                .textStyle(.supporting)
                 .foregroundStyle(Theme.inkTertiary)
                 .accessibilityHidden(true)
             Text(verbatim: words.title)
-                .textStyle(.rowTitle)
+                .fontWeight(.semibold)
+                .textStyle(.supporting)
                 .foregroundStyle(action == nil ? Theme.ink : Theme.accentInk)
                 // At the largest sizes two lines hold only a word or two.
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
@@ -464,7 +467,7 @@ private struct NotificationRow<Summary: View, Detail: View>: View {
         HStack(alignment: .center, spacing: 6) {
             if let signal = words.signal { StatusMark(signal) }
             words.outcome
-                .textStyle(.state)
+                .textStyle(.supporting)
                 .foregroundStyle(words.signal?.ink ?? Theme.inkSecondary)
         }
     }

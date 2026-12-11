@@ -222,11 +222,17 @@ final class TranscriptTests: EvenerUITestCase {
     func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() throws {
         readBackFromLiveWatch()
         let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
-        // The match names the job it caught, as the same watch's progress
-        // update does on the line under its title.
+        // A watch with no name of its own is named by the job it watches,
+        // the job its trailing button opens, on its match and on its
+        // progress update alike; the progress update then needs no second
+        // line to say it.
         let progress = waitFor("transcript.watch.progress")
-        let watched = try XCTUnwrap(progress.label.components(separatedBy: ", ").last)
-        XCTAssertTrue(notice.label.contains(watched), "the match does not name the job it watches")
+        let source = waitFor("transcript.watch.sourceJob")
+        let watched = try XCTUnwrap(notice.label.components(separatedBy: ", ").first)
+        XCTAssertTrue(source.label.contains(watched), "the match is not named by the job it watches")
+        XCTAssertEqual(progress.label.components(separatedBy: ", ").first, watched)
+        XCTAssertEqual(progress.label.components(separatedBy: watched).count, 2,
+                       "the progress update repeats its job under its title")
         let match = waitFor("transcript.watch.matchedOutput")
         XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
         waitFor("transcript.watch.note")

@@ -199,11 +199,12 @@ struct NotificationWords {
         case .watchProgress(let job?):
             subject = notification.intent ?? notification.description
                 ?? Self.job(job, watchedJob: watchedJob).capitalizedSentence
+            // A watch with no name of its own is named by its job.
+            if notification.description == nil, notification.intent == nil, let subject { title = subject }
         case .outputMatched(let job):
             subject = notification.intent ?? notification.description ?? watchedJob
                 ?? (job == "self" ? String(localized: "This session") : nil)
-            // A match's row has no line for what it watches, so a watch
-            // with no name of its own is named by its job.
+            // A watch with no name of its own is named by its job.
             if notification.description == nil, notification.intent == nil, let subject { title = subject }
             let matched: String? = if case .outputMatched(let text, _) = notification.watchBody { text } else { nil }
             match = WatchMatch(text: matched, excerpt: output.isEmpty ? nil : notification.excerpt,
@@ -246,7 +247,7 @@ struct NotificationWords {
         case .watchDeliveryFailed: return Text("Watch delivery failed", comment: "On a watch's card.")
         case .outputMatched: return Text("Output matched")
         case .watchProgress:
-            // The row names what the update is about on the line under it.
+            // The row's title, or the line under it, names what the update is about.
             return Text("Progress update", comment: "On a periodic watch update.")
         case .timerFired: return Text("Timer fired", comment: "On a watch's card.")
         case .watchEvent(let job, let event): return Text("\(toolNameWords(event).capitalizedSentence) on \(target(job))", comment: "On a watch's card. The first placeholder is an event's name, the second what a job runs (else its id) or the words this session.")
