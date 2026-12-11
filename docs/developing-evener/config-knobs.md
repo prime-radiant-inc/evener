@@ -121,7 +121,7 @@ packages and test files do not count.
 | `GOGC` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `GOMODCACHE` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` |
 | `GOPATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `scripts/lib/private-go-home.sh` |
-| `HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `appwire-client/typescript/pathRows.ts` and 19 more |
+| `HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `appwire-client/typescript/pathRows.ts` and 20 more |
 | `LANG` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `NVM_DIR` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `PATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `internal/acpprofile` and 2 more |
@@ -142,6 +142,8 @@ Dev tooling and test rigs declare these themselves.
 
 | Variable | Doc row | Consumer |
 |---|---|---|
+| `EVENER_EXECD_BIN` | none | `containerdrv` |
+| `EVENER_EXECD_WORKER` | none | `cmd/evener-execd` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_LIVE_STACK_WARM` | none | `internal/devtool/shardrun` |
@@ -159,6 +161,7 @@ Dev tooling and test rigs declare these themselves.
 | `EVENER_WEB_VITEST_JSON` | none | `cmd/evener-dev` |
 | `GITHUB_STEP_SUMMARY` | none | `cmd/evener-go-deps` |
 | `SHARDRUN_PROBE_CHILD` | none | `internal/devtool/shardrun` |
+| `SSH_AUTH_SOCK` | [sandboxing.md](../sandboxing.md) | `cmd/evener` |
 
 ## hub.toml keys
 
