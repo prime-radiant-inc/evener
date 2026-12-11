@@ -143,6 +143,9 @@ public struct MutationAttachmentRef: Codable, Hashable, Sendable {
 public struct MutationIntent: Hashable, Sendable {
     /// This Send was requested while the hub required recovery.
     var resumeForSend = false
+    /// Pressed before this connection read the session: see
+    /// `MutationRecord.provisional`.
+    var provisional = false
     public var targetRef: String
     public var threadId: String?
     /// The instance the target carried when this was made: the same identity
@@ -212,6 +215,16 @@ public enum MutationRecoveryKind: String, Codable, Hashable, Sendable {
 public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
     /// A pending Send that authorizes resuming its session before dispatch.
     public var resumeForSend: Bool?
+    /// A Send pressed before an authoritative read on this connection named
+    /// the session's identity and status. Its target is the identity the
+    /// phone held then (no instance when it held none) and its payload a
+    /// turn/start placeholder. It never goes out, and holds every later
+    /// message on its target, until a settle read binds both or refuses it
+    /// (`MutationOutboxStore.bindProvisional`); nil once bound.
+    public var provisional: Bool?
+    /// Why a settle read refused a provisional message; nil for any other
+    /// record.
+    public var settleRefusal: SettleRefusal?
     /// Minted once, when the record is first written, and never changed.
     public let clientMutationId: String
     public var targetRef: String
@@ -274,6 +287,7 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
     init(intent: MutationIntent, clientMutationId: String, intentSequence: Int, createdAt: Date, state: MutationState, stopEpoch: Int) {
         self.clientMutationId = clientMutationId
         resumeForSend = intent.resumeForSend ? true : nil
+        provisional = intent.provisional ? true : nil
         targetRef = intent.targetRef
         threadId = intent.threadId
         instanceId = intent.instanceId
@@ -318,6 +332,25 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         if case .humanNote = payload { return true }
         return false
     }
+
+    /// Addresses the record, wire id unchanged, to `target`.
+    mutating func bind(to target: MutationTarget) {
+        threadId = target.threadId
+        instanceId = target.expectedInstanceId
+        payload.retarget(target)
+    }
+}
+
+/// Why the read that settles a provisional message refused it. The message
+/// never left the phone; it waits with the refused messages for the person.
+public enum SettleRefusal: Codable, Hashable, Sendable {
+    /// The session runs under another instance than the one the phone showed
+    /// when the message was written.
+    case instanceChanged
+    /// The session takes no message now, for the send gate's reason.
+    case notAccepted(SendQueueReason)
+    /// The session cannot take something the message carries.
+    case unsupported(ComposerActions.UnsupportedInput)
 }
 
 /// The click-time half of the stop barrier: the target's stop epoch as the

@@ -520,6 +520,84 @@ struct MutationRuntimeTests {
         #expect(!read.subscribe)
     }
 
+    /// A session that can take a message now or queue one behind its turn.
+    private let takesInput = ThreadCapabilities(send: true, queue: true)
+
+    /// A message recorded before any read named its session.
+    private func submitBeforeRead(_ runtime: MutationRuntime, _ value: String) throws -> MutationRecord {
+        try runtime.submit(
+            .send, to: MutationTarget(ref: testTarget.ref, threadId: "", instanceId: nil), input: text(value),
+            barrier: runtime.stopBarrier(for: testTarget.ref), provisional: true)
+    }
+
+    @Test func aMessageRecordedBeforeTheReadIsBoundOnlyByTheCurrentConnectionsRead() async throws {
+        let runtime = try makeRuntime()
+        let read = Gate()
+        var reads = 0
+        connection.on(.evenerThreadHistoryRead) { _ in
+            reads += 1
+            // The first connection's read saw a turn running; the second's
+            // sees the session at rest.
+            let status = reads == 1 ? ThreadStatusValue.active : ThreadStatusValue.idle
+            await read.wait()
+            return historyRead(status: status, capabilities: takesInput)
+        }
+        answerStarts()
+        let record = try submitBeforeRead(runtime, "hello")
+        #expect(await settled { read.arrivals == 1 })
+
+        connection.generation = 2
+        let reconnect = Task { await runtime.connected(generation: 2) }
+        #expect(await settled { read.arrivals == 2 })
+        read.open()
+        await reconnect.value
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+        let sent = try #require(try connection.params(of: .turnStart).first)
+        #expect(sent.clientMutationId == record.clientMutationId)
+        #expect(sent.expectedInstanceId == "instance-1")
+        #expect(sent.input == text("hello"))
+    }
+
+    @Test func aBoundMessageKeepsItsVerbOnALaterConnection() async throws {
+        let runtime = try makeRuntime()
+        var status = ThreadStatusValue.idle
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: status, capabilities: takesInput) }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.timedOut }
+        let record = try submitBeforeRead(runtime, "hello")
+        #expect(await settled { runtime.store.outbox(record.clientMutationId)?.attempted == true })
+        #expect(runtime.store.outbox(record.clientMutationId)?.provisional == nil)
+
+        // The next connection reads a running turn, which would queue a
+        // message decided now; this one was decided by the read before.
+        status = ThreadStatusValue.active
+        answerStarts()
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+        await scanPastBackoff(runtime)
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId).allSatisfy { $0 == record.clientMutationId })
+    }
+
+    @Test func aHubAtTheProtocolFloorBindsAMessageRecordedBeforeTheRead() async throws {
+        let runtime = try makeRuntime()
+        connection.handlers["evener/thread/history/read"] = { _ in
+            throw WireCallError(code: JSONRPCCode.methodNotFound, message: "no", data: nil)
+        }
+        connection.on(.threadRead) { _ in ThreadReadResponse(thread: historyRead(capabilities: takesInput).thread) }
+        answerStarts()
+        let record = try submitBeforeRead(runtime, "hello")
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        let sent = try #require(try connection.params(of: .turnStart).first)
+        #expect(sent.clientMutationId == record.clientMutationId)
+        #expect(sent.expectedInstanceId == "instance-1")
+    }
+
+    private func answerStarts() {
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+    }
+
     @Test func anAttachedThreadStoreDoesTheSettleRead() async throws {
         let runtime = try makeRuntime()
         let source = FakeThreadSource()
@@ -601,6 +679,7 @@ struct MutationRuntimeTests {
 @MainActor
 final class FakeThreadSource: MutationThreadSource {
     var thread: ThreadModel?
+    var provisionalTarget: MutationTarget?
     var response = ThreadHistoryReadResponse()
     var failure: (any Error)?
     private(set) var rereads = 0

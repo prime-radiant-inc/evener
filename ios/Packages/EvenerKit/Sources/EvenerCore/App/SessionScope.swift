@@ -18,6 +18,11 @@ extension ThreadStore: MutationThreadSource {
         return model
     }
 
+    public var provisionalTarget: MutationTarget? {
+        guard readFailure?.permanent != true else { return nil }
+        return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
+    }
+
     public func reread() async throws -> ThreadHistoryReadResponse {
         try await readLatestWindow()
     }
@@ -115,6 +120,8 @@ public final class SessionScope {
             guard let saved = await cached.value, !Task.isCancelled, let self,
                   !closed, thread.model == nil, thread.readFailure?.targetDeleted != true else { return }
             transcript.restore(saved)
+            // A message written against this window is fenced on its instance.
+            thread.restoredTarget = MutationTarget(ref: ref, threadId: saved.threadID, instanceId: saved.instanceID.nonEmpty)
         }
         threadChanged()
         follow()

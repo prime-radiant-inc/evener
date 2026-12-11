@@ -60,7 +60,7 @@ public enum SendQueueAction: Hashable, Sendable {
 }
 
 /// Why the gate chose its action.
-public enum SendQueueReason: Hashable, Sendable {
+public enum SendQueueReason: Codable, Hashable, Sendable {
     case plainSend
     case shutDownSend
     case resumeFolded
@@ -74,6 +74,10 @@ public enum SendQueueReason: Hashable, Sendable {
     case queueUnavailable
     case offlineNoQueue
     case noAction
+    /// The session has not been read on this connection: Send records the
+    /// message, and the mutation runtime's read decides it by this gate.
+    /// The native composer's own reason; the gate never returns it.
+    case awaitingRead
 }
 
 public struct SendQueueDecision: Hashable, Sendable {
@@ -262,7 +266,7 @@ public struct ComposerActions: Hashable, Sendable {
         public var isAvailable: Bool { self == .available }
     }
 
-    public enum UnsupportedInput: Hashable, Sendable {
+    public enum UnsupportedInput: Codable, Hashable, Sendable {
         case file, skill, command
         /// Staged attachments of any kind on an installed harness, which
         /// takes text only.
@@ -330,5 +334,63 @@ public struct ComposerActions: Hashable, Sendable {
         }
         stop = controls.stop ? .available : .unavailable(controls.reasons[.stop] ?? .stopUnavailable)
         primary = !hasContent && controls.stop ? .stop : .send
+    }
+}
+
+// MARK: The native composer's decision
+
+// The composer decides a Send from the thread it holds; the mutation runtime
+// decides a message pressed before that thread was read from its own settle
+// read. Both ask these, so the two can never disagree.
+
+extension ThreadModel {
+    /// The native recovery face of this thread, as the send gate takes it.
+    var sendRecovery: SendQueueRecovery {
+        guard resumeRequired else { return .none }
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        if needsHarnessReconnect { return .blocked }
+        return retainedByParent ? .blocked : .sendResumes
+    }
+
+    /// The native composer's Send decision on this thread.
+    func sendDecision(hasPendingSend: Bool, connected: Bool) -> SendQueueDecision {
+        sendQueueGate(
+            statusType: status.type,
+            capabilities: capabilities,
+            hasPendingSend: hasPendingSend,
+            connected: connected,
+            recovery: sendRecovery,
+            policy: .native
+        )
+    }
+
+    /// What of a message's attachments and catalog selections this thread
+    /// cannot take, if anything.
+    func unsupportedInput(
+        attachments: [AttachmentKind], selections: [CatalogSelection]
+    ) -> ComposerActions.UnsupportedInput? {
+        // An installed harness takes text only, whatever its descriptor
+        // offers: the rule keys on the harness identity (the phone's
+        // acceptsAttachments), never a capability flag.
+        if hasForeignHarness, !attachments.isEmpty { return .attachments }
+        if !capabilities.fileInput && attachments.contains(.file) { return .file }
+        guard let selection = selections.first(where: { !$0.supported(by: capabilities) }) else { return nil }
+        switch selection {
+        case .skill: return .skill
+        case .command: return .command
+        }
+    }
+}
+
+extension ComposerVerb {
+    /// The verb a Send decision submits; nil when the decision offers none.
+    init?(_ decision: SendQueueDecision) {
+        switch decision.action {
+        case .send: self = decision.reason == .recoverySend ? .resumeAndSend : .send
+        case .queue: self = .queue
+        case .resume: self = .send
+        case .none: return nil
+        }
     }
 }
