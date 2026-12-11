@@ -53,14 +53,17 @@ func SaveVendorGroup(stateDir, sessionID string, pgid int, startedAt time.Time) 
 }
 
 // RetireVendorGroup removes the claim once the worker confirmed the harness
-// exited. A claim that is already absent is retired; a removal that fails
-// leaves a claim the reap's identity guard still refuses to act on.
+// exited. The worker's close waits only on the leader, so the claim stays
+// while any group member still lives or cannot be probed; the reap then ends
+// the group and spends the claim on a later pass.
 func RetireVendorGroup(stateDir, sessionID string) {
-	path, err := vendorGroupPath(stateDir, sessionID)
-	if err != nil {
+	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
+	if err != nil || !ok {
 		return
 	}
-	_ = os.Remove(path)
+	if held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt); err == nil && !held {
+		_ = os.Remove(path)
+	}
 }
 
 // ReapVendorGroup ends the harness process group a departed worker left
@@ -81,12 +84,21 @@ func ReapVendorGroup(stateDir, sessionID string) int {
 	if err != nil || !ok {
 		return 0
 	}
-	if vendorGroupHeld(v.ProcessGroupID, v.StartedAt) {
-		procgroup.Kill(v.ProcessGroupID)
-		_ = os.Remove(path)
-		return 1
+	held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt)
+	if err != nil {
+		return 0
 	}
-	return 0
+	if !held {
+		_ = os.Remove(path)
+		return 0
+	}
+	procgroup.Kill(v.ProcessGroupID)
+	// Spend the claim only once the group has left the process table: an exit
+	// we cannot confirm keeps it for a strict reap or a later pass.
+	if waitVendorGroupExit(v.ProcessGroupID) == nil {
+		_ = os.Remove(path)
+	}
+	return 1
 }
 
 // loadVendorGroup reads and validates one persisted vendor-group claim. A
@@ -116,12 +128,6 @@ func loadVendorGroup(stateDir, sessionID string) (string, vendorGroup, bool, err
 		return "", vendorGroup{}, false, fmt.Errorf("vendor claim for %s names no process group", sessionID)
 	}
 	return path, v, true, nil
-}
-
-// vendorGroupHeld reports whether the claimed group may be signaled.
-func vendorGroupHeld(pgid int, startedAt time.Time) bool {
-	held, err := vendorGroupExitPending(pgid, startedAt)
-	return err == nil && held
 }
 
 // vendorGroupExitTimeout bounds how long a strict reap waits for a signaled
