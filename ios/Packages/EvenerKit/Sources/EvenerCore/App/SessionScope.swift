@@ -136,6 +136,30 @@ public final class SessionScope {
     /// Whether the hub connection is ready now.
     public var hubConnected: Bool { context.session.isConnectionReady }
 
+    /// This conversation's own question or approval waits on the person.
+    /// Its card, at the transcript's live end, takes the place of the way on
+    /// to the next session, wherever that way is placed. A harness
+    /// permission choice is not counted: it sits in the dock, beside that
+    /// way.
+    public var awaitsQuestionOrApproval: Bool {
+        !approvals.pending.isEmpty || !questions.batches.isEmpty
+    }
+
+    /// A pending approval stands in for Stop while the hub can take its
+    /// Deny: Deny is the way out of the decision, and Stop returns with the
+    /// composer once it is answered. A Deny pressed while the app connects
+    /// again waits for the connection, so that brief state changes nothing.
+    /// Out of the hub's reach, or while the hub reports the session's own
+    /// host away, Deny cannot reach the session, while a Stop waits until it
+    /// can, so Stop stays.
+    public var approvalTakesStopsPlace: Bool {
+        guard !approvals.pending.isEmpty, unavailableModelHost == nil else { return false }
+        switch context.reach() {
+        case .connected, .connecting, .paused: return true
+        case .unreachable, .credentialRefused, .appNeedsUpdate, .hubNeedsUpdate: return false
+        }
+    }
+
     public func retrySavedWork() {
         composer.retryRead()
         context.mutations.store.retryRead()
