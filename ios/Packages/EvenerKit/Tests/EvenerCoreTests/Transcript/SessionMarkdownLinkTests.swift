@@ -40,6 +40,11 @@ import Testing
         let linked = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker for forty seconds"])
         let labels = linked.runs.filter { $0.link != nil }.map { String(linked[$0.range].characters) }
         #expect(labels.first == "Ticker for forty seconds")
+        #expect(String(linked.characters).hasPrefix("Job Ticker for forty seconds is running, then agent "))
+        let bold = MarkdownDocument.parse("**\(job) failed**")
+        guard case .paragraph(let strong) = bold.blocks.first?.content else { Issue.record(); return }
+        let kept = SessionEntityLink.linkingBareIDs(in: strong, titles: [job: "Ticker"])
+        #expect(kept.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
         #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job, agent, watch])
         #expect(labels.dropFirst().allSatisfy { $0.count < 20 && !$0.contains(owner) })
         let untitled = SessionEntityLink.linkingBareIDs(in: text, titles: [job: job])

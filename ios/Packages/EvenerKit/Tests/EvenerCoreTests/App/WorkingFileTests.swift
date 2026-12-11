@@ -95,7 +95,7 @@ struct WorkingFileTests {
             span.inlinePresentationIntent = .code
             return AttributedString("See ") + span + AttributedString(".")
         }
-        for file in ["ios/README.md", "notes.md", "cmd/main.go"] {
+        for file in ["ios/README.md", "notes.md", "cmd/main.go", "dist/archive.7z"] {
             #expect(WorkingFile.linkingPaths(in: codeSpan(file), model: model).runs.contains { $0.link != nil })
         }
         for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "cmd/evener-hub", "ios/Makefile"] {

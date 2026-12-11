@@ -86,7 +86,8 @@ public enum SessionEntityLink: Hashable, Sendable {
             let lower = linked.characters.index(linked.startIndex, offsetBy: edit.offset)
             let upper = linked.characters.index(lower, offsetBy: edit.length)
             if !edit.id.hasPrefix("watch_"), readableTitle(titles[edit.id], id: edit.id) == nil { untitled() }
-            var label = AttributedString(readableLabel(for: edit.id, title: titles[edit.id]))
+            var label = AttributedString(readableLabel(for: edit.id, title: titles[edit.id]),
+                                         attributes: linked[lower..<upper].runs.first?.attributes ?? AttributeContainer())
             label.link = URL(string: edit.id)
             linked.replaceSubrange(lower..<upper, with: label)
         }
