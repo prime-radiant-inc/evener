@@ -903,11 +903,40 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
   }));
 }
 
+// Whether this ref's thread update can change what its durable read returns.
+// The projection is keyed by ref; only a first acquisition, a replaced session
+// identity, a queue revision move, or an admissions change justifies reading
+// the local mutation database again. A streamed reply replaces the thread
+// object for every tiny overlay delta and leaves all of those alone, so its
+// text reaches the pane with no durable queue read behind it.
+function pendingInputsChanged(
+  state: ReturnType<typeof threadsStore.getState>,
+  previous: ReturnType<typeof threadsStore.getState>,
+  ref: string,
+): boolean {
+  const thread = state.threads.get(ref);
+  if (thread === undefined) return false;
+  const before = previous.threads.get(ref);
+  if (before === undefined) return true;
+  return (
+    thread.instanceId !== before.instanceId ||
+    thread.threadId !== before.threadId ||
+    thread.queue?.revision !== before.queue?.revision ||
+    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref) ||
+    state.mutationSnapshotRefs.has(ref) !== previous.mutationSnapshotRefs.has(ref)
+  );
+}
+
 // Keep the singleton projection warm when an authoritative pendingMutations
 // snapshot changes even if no pending component is currently mounted.
 threadsStore.subscribe((state, previous) => {
-  if (state.threads === previous.threads) return;
+  if (
+    state.threads === previous.threads &&
+    state.mutationAuthorityRefs === previous.mutationAuthorityRefs &&
+    state.mutationSnapshotRefs === previous.mutationSnapshotRefs
+  )
+    return;
   for (const ref of state.threads.keys()) {
-    if (state.threads.get(ref) !== previous.threads.get(ref)) void refreshPendingTurnsProjection(ref);
+    if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
   }
 });
