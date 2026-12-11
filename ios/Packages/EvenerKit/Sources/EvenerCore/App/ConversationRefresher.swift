@@ -231,9 +231,8 @@ public final class ConversationRefresher {
         let rows = Dictionary(ordered.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         let live = ordered.filter { $0.band == .needsYou || $0.band == .working }
         // Sessions that need the person or whose own turn runs take places
-        // first; a waiting session's
-        // thread stays quiet until something wakes it, so it takes what they
-        // leave. Within each, a held session keeps its hold while it is live,
+        // first; a waiting session's thread stays quiet until something wakes
+        // it, so it takes what they leave. Within each, a held session keeps its hold while it is live,
         // so sessions near the limit do not trade holds on every tool round,
         // and free places go to the most recently active.
         var wanted: Set<String> = []
