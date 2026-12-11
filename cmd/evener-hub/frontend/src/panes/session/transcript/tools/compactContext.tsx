@@ -161,8 +161,6 @@ registerToolRenderer({
   // keeps the expandable body, and a failed call is never bodyless
   // (ToolCallItem).
   hasBody(item) {
-    // A durable outline row withholds its body; the omitted marker is the
-    // demand pointer the reader's disclosure fetches.
-    return item.bodyOmitted === true || compactContextParts(item).hasBody;
+    return (item.bodyOmitted === true && item.status === "completed") || compactContextParts(item).hasBody;
   },
 });
