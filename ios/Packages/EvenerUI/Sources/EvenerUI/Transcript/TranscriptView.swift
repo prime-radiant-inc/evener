@@ -188,7 +188,6 @@ private struct TranscriptPage: View {
     // A line of prose is comfortable to about seventy characters. The
     // column grows with the text size, so the count holds at every size.
     @ScaledMetric(relativeTo: .body) private var measure: CGFloat = 640
-    @Environment(\.floatingTriageHeight) private var floatingTriageHeight
 
     var body: some View {
         followed
@@ -214,10 +213,10 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // The way back to the end floats at the trailing edge of the
-            // reading column, just above the dock, where lines of prose end
-            // short. It stacks above the floating triage button when that
-            // is out.
+            // The way back to the end floats at the trailing edge, just
+            // above the dock, where lines of prose end short, and past the
+            // reading column where the window is wider than it. It stacks
+            // above the floating triage button when that is out.
             .overlay(alignment: .bottomTrailing) {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
@@ -232,9 +231,6 @@ private struct TranscriptPage: View {
                             goToEnd(animated: true)
                         }
                     }
-                    .padding(.bottom, floatingTriageHeight)
-                    .frame(maxWidth: measure, alignment: .trailing)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     // The floating triage button's own edge inset, so the
                     // two share one trailing edge.
                     .padding(.horizontal, 12)
@@ -564,8 +560,8 @@ private struct TranscriptPage: View {
     /// Where the person stands to the live end.
     private struct EndWatch: Equatable {
         let viewportHeight: CGFloat
-        /// The last of the content is in sight above the bars at the
-        /// bottom (the way back's and the dock's), or all but a line of it.
+        /// The last of the content is in sight above the dock at the
+        /// bottom, or all but a line of it.
         var atEnd: Bool
         /// Where in the content the readable part of the screen begins,
         /// under the bars at the top.
@@ -917,6 +913,7 @@ private struct JumpToLatest: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.floatingTriageHeight) private var floatingTriageHeight
 
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
@@ -927,7 +924,7 @@ private struct JumpToLatest: View {
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, 10)
+        .padding(.bottom, 10 + floatingTriageHeight)
         .animation(reduceMotion ? nil : .default, value: shown)
     }
 
