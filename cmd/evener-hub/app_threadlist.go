@@ -112,6 +112,10 @@ func stampLocalThreadRoots(ctx context.Context, cfg hubcore.WebConfig, threads [
 
 func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState, fillDetail bool) (appwire.ThreadListResponse, map[string]bool, *hubThreadFacts, error) {
 	threads := make([]appwire.Thread, 0)
+	// Live local rows whose resident title misses the text filter; the index
+	// still answers the query against the full prompt, so they resolve in one
+	// batch after discovery.
+	var liveTextMisses []appwire.Thread
 	liveIDs := map[string]struct{}{}
 	pastPending := map[string]bool{}
 	allSources := sources.All()
@@ -264,6 +268,8 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			// the page the caller actually receives.
 			if appThreadMatches(thread, params) {
 				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
+			} else if sourceID == appwire.LocalSourceID && appThreadFiltersMatch(thread, params) {
+				liveTextMisses = append(liveTextMisses, thread)
 			}
 		}
 	}
@@ -299,6 +305,20 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			if appThreadFiltersMatch(thread, params) {
 				threads = append(threads, thread)
 				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
+			}
+		}
+	}
+	if len(liveTextMisses) > 0 {
+		ids := make([]string, 0, len(liveTextMisses))
+		for _, thread := range liveTextMisses {
+			if thread.SessionID != "" {
+				ids = append(ids, thread.SessionID)
+			}
+		}
+		matched := cfg.Past.MatchIDs(ids, params.SearchTerm)
+		for _, thread := range liveTextMisses {
+			if matched[thread.SessionID] {
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
 			}
 		}
 	}

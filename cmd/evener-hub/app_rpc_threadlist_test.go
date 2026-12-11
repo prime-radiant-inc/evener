@@ -472,6 +472,49 @@ func TestHubThreadListFindsPastPromptTextBeyondTheRetainedPrefix(t *testing.T) {
 	}
 }
 
+// A live local session that still uses its opening prompt as its title takes
+// the same bounded title from the saved row. Its live row must still answer a
+// search for prompt text the index holds beyond that title, and it must keep
+// its live status.
+func TestHubThreadListFindsLivePromptTextBeyondTheRetainedPrefix(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-x-0123456789")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "02wMz5Txv1C3Hut0M8GCeF"
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(
+		filepath.Join(root, "projects", "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	sources := appsource.NewRegistry()
+	sources.Add(&listThreadSource{id: appwire.LocalSourceID, thread: appwire.Thread{
+		ID:        id,
+		SessionID: id,
+		Source:    appwire.LocalSourceID,
+		Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+		Evener:    appwire.EvenerThread{Ref: "local:" + id},
+	}})
+
+	resp, err := hubThreadList(context.Background(), hubcore.WebConfig{Past: past}, sources, appwire.ThreadListParams{SearchTerm: "needle-beyond-prefix"})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].ID != id {
+		t.Fatalf("search returned %d rows, want the live session whose prompt text lives in the index", len(resp.Data))
+	}
+	if resp.Data[0].Status.Type != appwire.ThreadStatusActive {
+		t.Fatalf("live row status = %q, want the live status", resp.Data[0].Status.Type)
+	}
+}
+
 func TestHubThreadListSearchMatchesProviderOnlyProfile(t *testing.T) {
 	sources := appsource.NewRegistry()
 	sources.Add(&listThreadSource{id: "codex-local", thread: appwire.Thread{
