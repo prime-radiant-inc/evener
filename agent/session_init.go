@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -31,6 +30,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -1927,8 +1927,15 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// keeps the render below the only way such a session gets a prompt, and keeps
 	// the --system-prompt read asked for below.
 	restoredPrompt = schema.ValidSavedSystemPrompt(restoredPrompt)
-	s.cheap = cheapmodel.New(s.client)
-	s.cheap.AdapterTimeout = s.providerAdapterTimeout()
+	s.auxLLM = singlecall.New(singlecall.Config{
+		Client:         s.client,
+		Profile:        s.currentProfile,
+		DefaultModel:   s.cfg.CodeLLMModel,
+		ResolveRoute:   s.resolveSingleCallRoute,
+		AdapterTimeout: s.providerAdapterTimeout,
+		ApplyMetadata:  s.applyModelRequestMetadata,
+		Now:            s.sclock().Now,
+	})
 	env := s.currentEnv()
 	ei := s.snapshotEnvironmentInfo(env)
 	ei.KnowledgeCutoff = s.profile.KnowledgeCutoff()
@@ -2062,7 +2069,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		return nil, err
 	}
 
-	s.contextMgr = contextmgr.NewManager(s.profile, s.client, s.cheap)
+	s.contextMgr = contextmgr.NewManager(s.profile, s.client, s.auxLLM)
 	s.contextMgr.AdapterTimeout = s.providerAdapterTimeout()
 	s.contextMgr.ResultToolName = s.resultToolName()
 

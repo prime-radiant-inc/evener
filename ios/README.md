@@ -293,7 +293,6 @@ the draft follow it. A Stop received while resuming holds the pending input.
 
 It needs Xcode 27.2 or newer, iOS 27.1 or newer, and
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
-
 ## Build and run
 
 From the repository root:

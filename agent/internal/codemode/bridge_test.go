@@ -1589,7 +1589,7 @@ func TestRewriteSnapshotBlobIDs_PreservesUnpairedUTF16Surrogates(t *testing.T) {
 	snap := []byte(`{"schema_version":1,"bindings":[` +
 		`["src",{"$t":"blob","blob_id":"blob_1_1","kind":"string","bytes":300000}],` +
 		`["hi","\ud83d"],["lo","\ude00"],` +
-		`["obj",{"$t":"obj","id":1,"e":[["\ud83d","\ude00"],["nested",{"$t":"arr","id":2,"v":[{"$t":"u8v","id":3,"buf":{"$t":"blob","id":4,"kind":"uint8array","ab":true,"blob_id":"blob_1_2","bytes":300000},"o":0,"l":300000}]}]]}],` +
+		`["obj",{"$t":"obj","id":1,"e":[["\ud83d","\ude00"],["nested",{"$t":"arr","id":2,"v":[{"$t":"u8v","id":3,"buf":{"$t":"blob","id":4,"kind":"uint8array","blob_id":"blob_1_2","bytes":300000},"o":0,"l":300000}]}]]}],` +
 		`["mp",{"$t":"map","id":5,"e":[[{"$t":"blob","blob_id":"blob_1_1","kind":"string","bytes":300000},{"$t":"set","id":6,"v":[{"$t":"sarr","id":7,"l":3,"e":[[0,{"$t":"blob","blob_id":"blob_1_2","kind":"uint8array","bytes":300000}]]}]}]]}]` +
 		`],"blobs":[{"id":"blob_1_1","kind":"string","bytes":300000},{"id":"blob_1_2","kind":"uint8array","bytes":300000}]}`)
 

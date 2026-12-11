@@ -17,6 +17,7 @@
     "approval_pending": true,
     "approval_tool": "write_file",
     "approval_target": "/home/me/sites/docs/index.md",
+    "wake_pending": true,
     "question": {
       "text": "Keep or drop the implied options?",
       "options": [
@@ -104,7 +105,8 @@
     "attentionSummary": {
       "needsYou": 4,
       "error": 1,
-      "working": 9
+      "working": 9,
+      "waiting": 2
     },
     "sections": {
       "live": {

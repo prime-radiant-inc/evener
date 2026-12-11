@@ -17,6 +17,9 @@ never touch the Keychain or a hub.
 
 Options:
   --simulator NAME|UDID  Run in this simulator (default: "Evener Native Pro").
+                         NAME must match a simulator's whole name. If several
+                         share it, the booted one is used; if that is not
+                         exactly one, the script lists them and stops.
   --only CLASS[/METHOD]  Run one test class or one test, for example
                          ShellTests or ShellTests/testEverySheetOpensAndCloses.
                          May be given more than once.
@@ -31,6 +34,8 @@ EOF
 }
 
 ios_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/simulator-udid.sh
+source "$ios_dir/scripts/lib/simulator-udid.sh"
 simulator="Evener Native Pro"
 only=()
 shots=""
@@ -65,11 +70,7 @@ xcodegen generate --quiet --spec project.yml >"$log" 2>&1 || {
   exit 1
 }
 
-udid="$(xcrun simctl list devices | grep -F "$simulator" | grep -oE '[0-9A-F-]{36}' | head -1 || true)"
-[ -n "$udid" ] || {
-  echo "ui-test.sh: no simulator matches \"$simulator\". See: xcrun simctl list devices" >&2
-  exit 1
-}
+udid="$(resolve_simulator_udid ui-test.sh "$simulator")" || exit 1
 
 # Each run gets its own result bundle; xcodebuild refuses to overwrite one.
 results="build/ui-test-results/$(date +%Y%m%d-%H%M%S).xcresult"

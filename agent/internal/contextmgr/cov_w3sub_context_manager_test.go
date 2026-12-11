@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -42,7 +41,7 @@ func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
 
 	profile := testOpenAIProfileWithContextWindow(minSummarizingWindow)
 	client := ctxmgr_scriptedClient(profile.ID(), "handoff summary body", nil)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	result, err := cm.summarizeFold(context.Background(), history, 1, "keep the plan", nil)
 	if err != nil {
@@ -74,7 +73,7 @@ func TestW3Sub_SummarizeSteered_HistoryCharCap(t *testing.T) {
 
 	profile := testOpenAIProfileWithContextWindow(1_000_000)
 	client := ctxmgr_scriptedClient(profile.ID(), "## Progress\nsummary", nil)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	result, err := cm.summarizeFold(context.Background(), history, 1, "", nil)
 	if err != nil {
@@ -96,7 +95,7 @@ func TestW3Sub_SummarizeSteered_NoRoutes(t *testing.T) {
 	// A record with no model id: the degenerate profile that routes nowhere.
 	profile := provider.FromResolved(registry.Resolved{Instance: "openai"}, nil)
 	client := ctxmgr_scriptedClient("openai", "unused", nil)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	if _, err := cm.summarizeFold(context.Background(), history, 1, "", nil); err == nil {
 		t.Fatalf("expected an empty-model error")
@@ -108,7 +107,7 @@ func TestW3Sub_SummarizeSteered_NoRoutes(t *testing.T) {
 // and a subsequent AddUsage accumulates on top of the seed rather than
 // replacing it.
 func TestSetCumulativeUsage(t *testing.T) {
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, cheapmodel.New(nil))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
 
 	cm.SetCumulativeUsage(llm.Usage{InputTokens: 10, OutputTokens: 20})
 	got := cm.CumulativeUsage()

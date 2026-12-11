@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -311,6 +313,13 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	for id := range s.pendingToolResultDocuments {
 		suppressedDocuments[id] = struct{}{}
 	}
+	var evictedImages map[string]struct{}
+	if len(s.evictedToolResultImages) > 0 {
+		evictedImages = make(map[string]struct{}, len(s.evictedToolResultImages))
+		for id := range s.evictedToolResultImages {
+			evictedImages[id] = struct{}{}
+		}
+	}
 	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
@@ -339,6 +348,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
 			return rejected
+		},
+		evictsToolResultImage: func(tr *llm.ToolResultData) bool {
+			_, evicted := evictedImages[tr.ToolCallID]
+			return evicted
 		},
 		// A dropped document was rejected for delivery, not read successfully;
 		// the request copy says so and the transcript keeps the payload (#4465).
@@ -1746,6 +1759,11 @@ func isUnsupportedImageRejection(err error) bool {
 		return false
 	}
 	haystack := sanitizedProviderErrorText(err)
+	// A per-request image-count cap is not a capability statement: the model
+	// does see images, it just cannot take this many at once (#8569).
+	if _, limited := imageCountLimitText(haystack); limited {
+		return false
+	}
 	containsAny := func(needles []string) bool {
 		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
 	}
@@ -1757,6 +1775,70 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
+}
+
+// evictToolResultImages records tool-call IDs whose image bytes Evener evicted
+// to fit a provider's per-request image cap (#8569). Request assembly omits
+// those bytes silently while keeping the result text and transcript intact.
+func (s *Session) evictToolResultImages(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.evictedToolResultImages == nil {
+		s.evictedToolResultImages = map[string]struct{}{}
+	}
+	for _, id := range ids {
+		s.evictedToolResultImages[id] = struct{}{}
+	}
+}
+
+// imageCountLimitPattern matches a stated per-request image cap, either
+// "max 16 images"/"at most 16 images"/"limit of 16 images" or
+// "maximum number of images: 16"/"max_images=16". Every branch requires an
+// explicit limit keyword so unrelated errors like "invalid image: 400" never
+// match.
+var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|no more than)(?:\s+(?:number|count|of|allowed|per|request|is))*\s*[:=]?\s*(\d+)\s+images?|(?:max(?:imum)?|limit)(?:[\s_]+(?:number|count|of|allowed|per|request))*[\s_]+images?\s*(?:is\s*)?[:=]\s*(\d+))`)
+
+// imageCountLimitPhrases name a per-request image cap without a number.
+var imageCountLimitPhrases = []string{
+	"too many images",
+	"too_many_images",
+	"maximum number of images",
+	"image limit exceeded",
+	"exceeded the image limit",
+	"exceeds the image limit",
+}
+
+// imageCountLimitText reports whether provider error text rejects a request for
+// carrying more images than the endpoint accepts, returning a stated cap.
+func imageCountLimitText(text string) (maxImages int, ok bool) {
+	if !strings.Contains(text, "image") {
+		return 0, false
+	}
+	if m := imageCountLimitPattern.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.Atoi(cmp.Or(m[1], m[2])); err == nil && n > 0 {
+			maxImages = n
+		}
+		return maxImages, true
+	}
+	return 0, slices.ContainsFunc(imageCountLimitPhrases, func(p string) bool { return strings.Contains(text, p) })
+}
+
+// imageCountLimit reports a provider 4xx rejecting a request for carrying too
+// many images, and the stated per-request cap when there is one.
+func imageCountLimit(err error) (int, bool) {
+	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
+		return 0, false
+	}
+	return imageCountLimitText(sanitizedProviderErrorText(err))
+}
+
+// isImageCountLimitRejection reports a provider 4xx rejecting too many images.
+func isImageCountLimitRejection(err error) bool {
+	_, ok := imageCountLimit(err)
+	return ok
 }
 
 type rejectedToolResultImage struct {
@@ -1852,6 +1934,84 @@ func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error,
 		return false, sideErr
 	}
 	return true, nil
+}
+
+// maxImageCapRecoveryRetries bounds same-round image-cap retries. Each retry
+// evicts at least one tool-result image and stops when none remain, so the
+// bound backs up a malformed rejection rather than defining termination.
+const maxImageCapRecoveryRetries = 64
+
+// hasToolResultImage reports whether req carries at least one tool-result
+// raster image payload, short-circuiting on the first match.
+func hasToolResultImage(req llm.Request) bool {
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil &&
+				len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requestImageSummary counts every image req carries (user ContentImage parts
+// and tool-result raster payloads) and collects deduplicated non-empty
+// tool-result image call IDs in chronological request order in a single pass.
+func requestImageSummary(req llm.Request) (total int, toolIDs []string) {
+	var seen map[string]struct{}
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			switch p.Kind {
+			case llm.ContentImage:
+				if p.Image != nil {
+					total++
+				}
+			case llm.ContentToolResult:
+				if p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+					continue
+				}
+				total++
+				id := p.ToolResult.ToolCallID
+				if id == "" {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				if seen == nil {
+					seen = map[string]struct{}{}
+				}
+				seen[id] = struct{}{}
+				toolIDs = append(toolIDs, id)
+			}
+		}
+	}
+	return total, toolIDs
+}
+
+// recoverToolResultImageCap evicts the oldest tool-result image payloads when a
+// provider rejects a request for carrying more images than its per-request cap
+// (#8569). The results' text stays, the transcript keeps the bytes, and the
+// evicted IDs are suppressed for the rest of the session.
+func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
+	maxImages, ok := imageCountLimit(err)
+	if !ok {
+		return false
+	}
+	total, toolIDs := requestImageSummary(req)
+	if len(toolIDs) == 0 {
+		return false
+	}
+	drop := max(1, len(toolIDs)/2)
+	if maxImages > 0 {
+		// A stated cap leaves room for exactly maxImages images; evict at least
+		// one so a provider counting differently still makes progress.
+		drop = max(1, total-maxImages)
+	}
+	s.evictToolResultImages(toolIDs[:min(drop, len(toolIDs))])
+	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
+	return true
 }
 
 // isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
@@ -2441,7 +2601,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// model_fallbacks: latching and retrying the primary stripped avoids falling
 	// back on every subsequent round while preserving fallback order for other
 	// failures.
-	if err != nil && isUnsupportedImageRejection(err) && len(toolResultImagesInRequest(req)) > 0 {
+	if err != nil && (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req) {
 		group.SettleResult(callCtx, err)
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
@@ -2550,7 +2710,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					usedProfile = fbProfile
 				}
 			}
-			if err != nil && isProviderContextLengthError(err) {
+			if err != nil && (isProviderContextLengthError(err) || (isImageCountLimitRejection(err) && hasToolResultImage(fbReq))) {
 				req = fbReq
 				usedProfile = fbProfile
 				group.SettleResult(callCtx, err)
@@ -2851,6 +3011,10 @@ type replayScope struct {
 	// result's media payload — a document the provider already rejected this
 	// session (#4465). Nil keeps every payload.
 	dropsToolResult func(*llm.ToolResultData) bool
+	// evictsToolResultImage reports whether the outgoing request must omit this
+	// tool result's image bytes silently after a per-request image-cap eviction
+	// (#8569). Nil keeps every payload.
+	evictsToolResultImage func(*llm.ToolResultData) bool
 	// annotateDroppedToolResult marks a request copy of a dropped tool result
 	// as a delivery failure the model can see; the transcript keeps the
 	// original payload and its success state (#4465).
@@ -3259,19 +3423,24 @@ func escapeTurnFrames(t schema.Turn, msg llm.Message) llm.Message {
 // when the scope says the request must omit them (#4465); the result's text
 // stays. It returns msg unchanged when nothing drops.
 func (rs replayScope) stripToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResult == nil {
+	if rs.dropsToolResult == nil && rs.evictsToolResultImage == nil {
 		return msg
 	}
 	changed := false
 	parts := make([]llm.ContentPart, len(msg.Content))
 	for i, p := range msg.Content {
 		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !rs.dropsToolResult(p.ToolResult) {
+		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+			continue
+		}
+		droppedDocument := rs.dropsToolResult != nil && rs.dropsToolResult(p.ToolResult)
+		evictedImage := rs.evictsToolResultImage != nil && rs.evictsToolResultImage(p.ToolResult)
+		if !droppedDocument && !evictedImage {
 			continue
 		}
 		tr := *p.ToolResult
 		tr.ImageData, tr.ImageMediaType = nil, ""
-		if rs.annotateDroppedToolResult {
+		if rs.annotateDroppedToolResult && droppedDocument {
 			annotateSuppressedToolResult(&tr)
 		}
 		parts[i].ToolResult = &tr
@@ -3375,12 +3544,15 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 						tr.Content = omittedWebSearchToolOutputText
 					}
 					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
-					if len(tr.ImageData) > 0 && (droppedDocument || scope.dropsMedia(tr.ImageMediaType)) {
+					evictedImage := len(tr.ImageData) > 0 && scope.evictsToolResultImage != nil && scope.evictsToolResultImage(p.ToolResult)
+					if len(tr.ImageData) > 0 && (droppedDocument || evictedImage || scope.dropsMedia(tr.ImageMediaType)) {
 						// The target cannot see this payload (or the provider
-						// rejected its document bytes), so the bytes are dropped
-						// rather than sent and rejected (#4217, #4465). The text
-						// form of the result stays; a switch that orphans earlier
-						// images says so in its persisted marker.
+						// rejected its document bytes / Evener evicted older
+						// images to fit a per-request image cap), so the bytes
+						// are dropped rather than sent and rejected (#4217,
+						// #4465, #8569). The text form of the result stays; a
+						// switch that orphans earlier images says so in its
+						// persisted marker.
 						tr.ImageData, tr.ImageMediaType = nil, ""
 					}
 					if droppedDocument && scope.annotateDroppedToolResult {
