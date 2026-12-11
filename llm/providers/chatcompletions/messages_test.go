@@ -206,6 +206,28 @@ func TestToChatMessages_ImageDetailHonorsRowCap(t *testing.T) {
 	}
 }
 
+// Bytes win over a URL as in every other provider's image arm, and over a
+// local path in particular: a part that carries inline bytes never becomes
+// the marker, whatever its URL field names.
+func TestToChatMessages_InlineDataWinsOverALocalPathURL(t *testing.T) {
+	t.Parallel()
+	msgs := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("opaque"), MediaType: "image/png", URL: "/tmp/pic.png"}},
+	}}}
+	out, err := toChatMessages(msgs, registry.Caps{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := out[0]["content"].([]map[string]any)
+	if len(parts) != 1 {
+		t.Fatalf("content = %#v, want the single image part", parts)
+	}
+	urlObj, ok := parts[0]["image_url"].(map[string]any)
+	if !ok || !strings.HasPrefix(urlObj["url"].(string), "data:image/png;base64,") {
+		t.Fatalf("image_url = %#v, want the inline bytes as a data URI", parts[0])
+	}
+}
+
 // TestToChatMessages_LocalPathImageNamesItselfToTheModel pins the chat
 // protocol's local-path image rule: a bare-path image part becomes a text
 // part naming its source (see buildMultimodalParts for why), not a bogus

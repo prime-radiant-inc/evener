@@ -312,6 +312,9 @@ func TestCopilotPrepareRequestVisionHeader(t *testing.T) {
 	toolImage := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c", Content: "shot", ImageData: []byte("png"), ImageMediaType: "image/png"}},
 	}}
+	markerOnly := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "/tmp/pic.png"}},
+	}}
 	tests := []struct {
 		name   string
 		msgs   []llm.Message
@@ -321,6 +324,7 @@ func TestCopilotPrepareRequestVisionHeader(t *testing.T) {
 		{name: "image part", msgs: []llm.Message{image}, wanted: "true", res: copilotVisionRes()},
 		{name: "tool result image", msgs: []llm.Message{toolImage}, wanted: "true", res: copilotVisionRes()},
 		{name: "no image", msgs: []llm.Message{llm.User("hi")}, wanted: "", res: copilotRes()},
+		{name: "local-path image is marker text, not a vision payload", msgs: []llm.Message{markerOnly}, wanted: "", res: copilotVisionRes()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -333,6 +337,28 @@ func TestCopilotPrepareRequestVisionHeader(t *testing.T) {
 				t.Fatalf("Copilot-Vision-Request = %q, want %q", got, tt.wanted)
 			}
 		})
+	}
+}
+
+// A marker-only request names a local-path image the chat wire renders as
+// text, so a text-only Copilot row must let it through: the request carries
+// no image payload for the account to refuse. A row that accepts images
+// gets no vision header for it either — nothing image-shaped rides the wire.
+func TestCopilotPrepareRequestAllowsMarkerOnlyRequestForTextOnlyModel(t *testing.T) {
+	markerOnly := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "/tmp/pic.png"}},
+	}}}
+	req := llm.Request{Model: "gpt-5.6-sol", Messages: markerOnly}
+	httpReq, _ := http.NewRequest(http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
+	res := copilotRes()
+	res.ModelID = "gpt-5.6-sol"
+	res.Caps = registry.Caps{InputModalities: []string{"text"}}
+
+	if err := (&Copilot{}).PrepareRequest(context.Background(), httpReq, nil, req, res); err != nil {
+		t.Fatalf("PrepareRequest error = %v, want none: the marker is text on the wire", err)
+	}
+	if got := httpReq.Header.Get("Copilot-Vision-Request"); got != "" {
+		t.Fatalf("Copilot-Vision-Request = %q, want none for a marker-only request", got)
 	}
 }
 

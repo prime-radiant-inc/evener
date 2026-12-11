@@ -402,14 +402,14 @@ func buildMultimodalParts(parts []llm.ContentPart, caps registry.Caps) ([]map[st
 				continue
 			}
 			imgURL := p.Image.URL
-			if imgURL == "" && len(p.Image.Data) > 0 {
+			if len(p.Image.Data) > 0 {
 				data, normalizedType, err := chatImageBytes(p.Image.Data, p.Image.MediaType)
 				if err != nil {
 					return nil, err
 				}
 				imgURL = llm.CachedDataURI(normalizedType, data)
 			}
-			if llm.IsLocalPath(imgURL) {
+			if llm.ChatRendersImageAsMarker(p.Image) {
 				// The chat route reads no local files to inline them, and a bare
 				// path is not a URL the endpoint could fetch: the image names
 				// itself to the model instead, so a prompt about an image the

@@ -194,7 +194,7 @@ func copilotRequestHasImage(messages []llm.Message) bool {
 		for _, part := range message.Content {
 			switch part.Kind {
 			case llm.ContentImage:
-				if part.Image != nil {
+				if part.Image != nil && !llm.ChatRendersImageAsMarker(part.Image) {
 					return true
 				}
 			case llm.ContentToolResult:

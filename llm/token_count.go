@@ -447,7 +447,7 @@ func estimateMessageInputParts(t targetInfo, m Message) (int, int) {
 			chars += len(p.Text)
 		case ContentImage:
 			if p.Image != nil {
-				if (t.protocol == registry.ProtocolOpenAIChat || t.namedChat) && len(p.Image.Data) == 0 && IsLocalPath(p.Image.URL) {
+				if (t.protocol == registry.ProtocolOpenAIChat || t.namedChat) && ChatRendersImageAsMarker(p.Image) {
 					// The chat wire renders a local-path image as a text marker
 					// naming it (LocalImagePathMarker), so the budget bills the
 					// marker, not an image the request never carries.

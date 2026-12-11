@@ -91,6 +91,15 @@ func LocalImagePathMarker(path string) string {
 	return "[image: " + strings.TrimSpace(path) + "]"
 }
 
+// ChatRendersImageAsMarker reports whether the chat wire renders this image
+// part as a text marker instead of an image: the part carries no inline bytes
+// and names a local file, which the chat route neither reads nor could the
+// endpoint fetch. Transport gates and budgets treat such parts as the text
+// they become.
+func ChatRendersImageAsMarker(img *ImageData) bool {
+	return img != nil && len(img.Data) == 0 && IsLocalPath(img.URL)
+}
+
 // IsImageFile returns true if the file path has a raster image extension.
 func IsImageFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
