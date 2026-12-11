@@ -324,14 +324,7 @@ final class TranscriptTests: EvenerUITestCase {
     private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity(preset)
-        scrollBack(to: "transcript.row.user")
-        // On a small screen the turn's first message fills it: read on a
-        // little at a time until the first action count shows.
-        for _ in 0..<10 where onScreen("transcript.actionGroup") == nil {
-            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
-            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -150)),
-                        withVelocity: .slow, thenHoldForDuration: 0.2)
-        }
+        readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         // Scrolling toward later messages brings the conversation's heading
         // back over the top of the transcript, so the group stops below it.
@@ -343,6 +336,18 @@ final class TranscriptTests: EvenerUITestCase {
                     withVelocity: .slow, thenHoldForDuration: 0.2)
         waitUntilStill(header, "the group came to rest")
         return header
+    }
+
+    /// Scrolls back to the first message of the idle working session, then
+    /// reads on a little at a time until an element with `identifier` shows:
+    /// on a small screen the message fills it.
+    private func readOnFromTheFirstMessage(until identifier: String) {
+        scrollBack(to: "transcript.row.user")
+        for _ in 0..<10 where onScreen(identifier) == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -150)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
     }
 
     /// The thought lines and calls on screen below `header`, top first.
@@ -479,17 +484,32 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened-at-end")
     }
 
-    func testAThoughtOpensInPlaceAndFoldsAgain() {
+    func testAThoughtOpensInPlaceAndFoldsAgain() throws {
+        // The working session's first thought is Markdown: a lead paragraph
+        // and a list of three items. Full opens thoughts.
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity("full")
-        let thought = scrollBack(to: "transcript.row.thought")
-        waitFor(first("transcript.opened", in: thought))
+        readOnFromTheFirstMessage(until: "transcript.row.thought")
+        let thought = try XCTUnwrap(onScreen("transcript.row.thought"))
+        let opened = waitFor(first("transcript.opened", in: thought))
         shot("transcript-thought-open")
 
-        thought.buttons.firstMatch.tap()
-        waitUntilGone(first("transcript.opened", in: thought))
-        thought.buttons.firstMatch.tap()
-        waitFor(first("transcript.opened", in: thought))
+        // It is set as Markdown: each paragraph and list item is a row of
+        // its own, from the line's own margin.
+        waitUntil("the opened thought holds the Markdown view's rows") { opened.staticTexts.count >= 4 }
+        let line = thought.buttons.firstMatch.frame
+        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX, line.minX, accuracy: 2)
+
+        // Every thought line shares one identifier and Full opens them all,
+        // so this one is found again by where it stands: its line stays put
+        // and its text opens just under it.
+        let openedTop = opened.frame.minY
+        let openUnderLine = { self.onScreen("transcript.opened").map { abs($0.frame.minY - openedTop) < 2 } ?? false }
+        let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: line.midX, dy: line.midY))
+        fold.tap()
+        waitUntil("the thought folds") { !openUnderLine() }
+        fold.tap()
+        waitUntil("the thought opens again") { openUnderLine() }
     }
 
     func testAMessageOffersCopyAndShare() throws {
@@ -1159,7 +1179,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     private func setTranscriptVerbosity(_ preset: String) {
         tap("settings.verbosity")
-        let option = waitFor("settings.verbosity.\(preset)")
+        let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
         tap("BackButton")

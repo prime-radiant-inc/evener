@@ -430,7 +430,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
-| `transcript.opened` | The text a thought or a notice opens to |
+| `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |

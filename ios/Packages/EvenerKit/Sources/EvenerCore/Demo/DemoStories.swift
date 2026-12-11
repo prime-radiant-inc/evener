@@ -89,7 +89,13 @@ extension DemoWorld {
 
         Plan it as tasks, and use delegates for the survey and the load test.
         """), rounds: [
-            DemoRound(thinking: "Survey first, then design the budget type, then wire it in and load test it.",
+            DemoRound(thinking: """
+                      Survey first, so the budget lands where webhooks *actually* retry:
+
+                      - find every caller of `ScheduleRetry`
+                      - design a `Budget` type keyed by endpoint
+                      - wire it in, then **load test** it against a failing receiver
+                      """,
                       prose: "I'll plan this as five tasks and start a delegate on the survey.", tools: [
                         DemoTools.delegate("retry-survey", prompt: "List every place harbor retries an outbound request.",
                                            id: session.delegates[0].row.delegateId, child: survey.id,
