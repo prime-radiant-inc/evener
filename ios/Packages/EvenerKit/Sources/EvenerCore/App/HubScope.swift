@@ -100,6 +100,11 @@ public final class HubScope {
     /// A settled Board supplies new attention rows and lets queued alerts
     /// recheck sessions that no longer need the person.
     @ObservationIgnored var attentionChanged: (@MainActor ([BoardRow]) -> Void)?
+    /// The person cleared the downloaded history on this scope.
+    @ObservationIgnored var downloadsCleared: (@MainActor () -> Void)?
+    /// Downloads were cleared since the app last came to the screen, so this
+    /// scope saves no Board session until it does. Set before `start()`.
+    @ObservationIgnored var holdsDownloads = false
 
     private final class Entry {
         let scope: SessionScope
@@ -168,6 +173,7 @@ public final class HubScope {
     /// again until the app next comes to the screen or a session is opened.
     public func clearDownloadedHistory() async throws {
         await refresher.downloadsCleared()
+        downloadsCleared?()
         try await conversationCache.clearDownloads()
         downloadedHistoryRevision += 1
     }
@@ -351,7 +357,7 @@ public final class HubScope {
         if paused {
             board.pause()
         } else {
-            refresher.resume()
+            refresher.resume(holdingDownloads: holdsDownloads)
             await session.start()
         }
     }

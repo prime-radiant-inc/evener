@@ -244,6 +244,35 @@ private final class RefresherRig {
         }
     }
 
+    @Test func clearedDownloadsStayClearedOnAnotherHubUntilTheAppReturns() async throws {
+        let harness = try AppHarness(saved: [.standard, .standard])
+        await harness.app.start()
+        let first = try #require(harness.app.hub)
+        try await settled("the first Board loads") { first.board.loaded && !first.board.retained }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await first.savedConversations().isEmpty {
+            try #require(ContinuousClock.now < deadline, "the first hub saves its sessions")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await first.clearDownloadedHistory()
+
+        // Another hub takes over while the app stays on screen.
+        harness.app.hubs.activate(harness.saved[1].id)
+        try await settled("the app moves to the other hub") { harness.app.hub?.hub.id == harness.saved[1].id }
+        let second = try #require(harness.app.hub)
+        try await settled("its Board loads") { second.board.loaded && !second.board.retained }
+        try await Task.sleep(for: .seconds(2))
+        #expect(await second.savedConversations().isEmpty)
+
+        // Returning to the app lifts the hold.
+        await harness.app.sceneChanged(to: .background)
+        await harness.app.sceneChanged(to: .active)
+        while await second.savedConversations().isEmpty {
+            try #require(ContinuousClock.now < deadline + .seconds(30), "the hub saves its sessions again")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
     @Test func anUnchangedSessionCostsNoReadAndAChangedOneCostsOneDelta() async throws {
         let rig = try Rig()
         rig.session("i1")

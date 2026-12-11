@@ -115,13 +115,17 @@ public final class ConversationRefresher {
     // MARK: Driven by the hub scope
 
     /// The app is on screen: passes may run.
-    func resume() {
+    /// - Parameter holdingDownloads: downloads were cleared since the app last
+    ///   came to the screen; keep saving stopped as `downloadsCleared()` does.
+    func resume(holdingDownloads: Bool = false) {
         guard !closed else { return }
         active = true
         failures.removeAll()
         notBefore.removeAll()
         unreadable.removeAll()
-        if savingStopped {
+        if holdingDownloads {
+            savingStopped = true
+        } else if savingStopped {
             savingStopped = false
             for hold in holds.values { save(hold) }
         }
