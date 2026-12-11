@@ -1413,4 +1413,39 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(element("find.field"))
         waitUntilGone(jumpToLatest)
     }
+
+    // MARK: A saved copy
+
+    /// Opens the first conversation under Recent and returns its Board row's
+    /// identifier, so the same one can be opened again.
+    private func openFirstRecentConversation() -> String {
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        row.tap()
+        waitFor("transcript")
+        return identifier
+    }
+
+    func testAReopenedConversationWithTheHubConnectedHasNoSavedCopyNotice() {
+        launch("-demo")
+        let row = openFirstRecentConversation()
+        backToTheBoard()
+        tap(row)
+        waitFor("transcript")
+        shot("saved-copy-hub-connected")
+        XCTAssertFalse(element("transcript.saved").exists)
+    }
+
+    func testAReopenedConversationWithTheHubGoneSaysItIsSaved() {
+        launch("-reach", "lost")
+        let row = openFirstRecentConversation()
+        // The hub drops the connection as the conversation is left, and
+        // nothing answers after that.
+        backToTheBoard()
+        waitFor("connection.line")
+        tap(row)
+        waitFor("transcript")
+        waitFor("transcript.saved")
+        shot("saved-copy-hub-gone")
+    }
 }

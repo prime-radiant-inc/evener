@@ -7,6 +7,7 @@ import EvenerCore
 import EvenerDesign
 import HubPairing
 import Observation
+import Synchronization
 import UniformTypeIdentifiers
 #endif
 
@@ -82,6 +83,7 @@ private struct DebugScreenReplacement: ViewModifier {
 ///   nothing read from or written to the Keychain, user defaults or disk.
 /// - `-reach <state>`: run, fresh, with one saved hub the app cannot talk
 ///   to, to look at what it says then. `unreachable` never answers,
+///   `lost` answers the first connection and drops it when the first conversation is left,
 ///   `refused` refuses the credential, `app-update` is a hub one protocol
 ///   version ahead of this app, and `hub-update` one behind.
 struct DebugLaunch {
@@ -129,6 +131,17 @@ struct DebugLaunch {
         switch reach {
         case "unreachable":
             dependencies.connect = Self.connect { throw NoAnswer() }
+        case "lost":
+            // Answers the first connection, and drops it when the first
+            // conversation is left, so that conversation is saved on the phone
+            // and the hub is gone for good.
+            let demo = DemoHub(scenario: .standard)
+            let answered = Mutex(false)
+            dependencies.connect = Self.connect {
+                let again = answered.withLock { (seen: inout Bool) in defer { seen = true }; return seen }
+                if again { throw NoAnswer() }
+                return HubLostAfterLeavingConversation(try await demo.dialer())
+            }
         case "refused":
             dependencies.connect = Self.connect { throw WireTransportError.unauthorized }
         case "app-update":
@@ -290,5 +303,32 @@ struct DebugLaunch {
             }
         }
     }
+}
+#endif
+
+#if DEBUG
+/// A socket to the demo hub that closes itself just after the person leaves
+/// the first conversation, once it is saved, so the hub is gone when they
+/// come back to it.
+private final class HubLostAfterLeavingConversation: WireTransport {
+    private let inner: any WireTransport
+    private let dropped = Mutex(false)
+
+    init(_ inner: any WireTransport) { self.inner = inner }
+
+    func send(_ frame: Data) async throws {
+        let text = String(decoding: frame, as: UTF8.self)
+        let isLeaving = text.contains(WireMethod.threadUnsubscribe.name)
+        if isLeaving, !dropped.withLock({ (seen: inout Bool) in defer { seen = true }; return seen }) {
+            Task { [inner] in
+                try? await Task.sleep(for: .milliseconds(500))
+                await inner.close()
+            }
+        }
+        try await inner.send(frame)
+    }
+
+    func receive() async throws -> Data { try await inner.receive() }
+    func close() async { await inner.close() }
 }
 #endif
