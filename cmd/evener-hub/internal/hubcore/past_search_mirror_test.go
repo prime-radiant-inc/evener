@@ -242,6 +242,22 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	}
 }
 
+// A full rebuild writes the full prompt its row carries, not the title
+// projection, so the mirror keeps searching text beyond the visible prefix.
+func TestFTSRebuildWritesTheRowPrompt(t *testing.T) {
+	id := hubtest.SessionID(t)
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(t.TempDir(), "*"), dbPath))
+	entry := PastEntry{row: PastRow{ID: id, OriginalPrompt: prompt}, StateDir: t.TempDir()}
+	if err := idx.rebuildFTS([]PastEntry{entry}, false); err != nil {
+		t.Fatalf("rebuildFTS: %v", err)
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
+		t.Fatalf("mirror prompt = %q, want the row's full %d-byte prompt", got, len(prompt))
+	}
+}
+
 // The resident scan answers every query the mirror cannot tokenize, so it must
 // fold text the same way the mirror does: a short query still finds an accented
 // title, and a decomposed syllable stays distinct from a longer one that
