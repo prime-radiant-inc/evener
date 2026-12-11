@@ -81,7 +81,8 @@ private struct NotificationOffer: View {
                 } label: {
                     Text("Turn on notifications", comment: "Button that asks iOS to allow Evener's notifications.")
                 }
-                .buttonStyle(.ink)
+                // A one-time offer stays quieter than the cards it sits above.
+                .buttonStyle(.quiet)
                 .accessibilityIdentifier("board.notificationOffer.allow")
             }
             Spacer(minLength: 0)
