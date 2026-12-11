@@ -450,10 +450,14 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 		t.Fatalf("SubscriberCount(%q) after create run_now = %d, want 0", resp1.Run.Ref, got)
 	}
 
-	testwait.Until(t, "fire 1 settles", func() bool {
+	testwait.Until(t, "fire 1 settles and target becomes idle", func() bool {
 		_ = f.web.schedules.loop.Tick(ctx)
 		st, err := f.web.schedules.store.Load()
-		return err == nil && st.Jobs[jobID] != nil && st.Jobs[jobID].ActiveRun == nil
+		if err != nil || st.Jobs[jobID] == nil || st.Jobs[jobID].ActiveRun != nil {
+			return false
+		}
+		target, err := f.web.schedules.adapter.ReadTarget(ctx, resp1.Run.Ref)
+		return err == nil && target.Exists && !target.Busy
 	})
 
 	// Fire 2 starts a turn on the existing sticky session.

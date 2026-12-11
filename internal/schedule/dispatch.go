@@ -203,11 +203,16 @@ func applyRunOutcomeStreak(cur *JobState, status string, enabled bool) {
 }
 
 func mapTurnStatus(status string) (string, bool) {
-	s, ok := map[string]string{
-		appwire.TurnStatusCompleted: StatusSucceeded, StatusSucceeded: StatusSucceeded,
-		appwire.TurnStatusFailed: StatusFailed, appwire.TurnStatusInterrupted: StatusInterrupted,
-	}[status]
-	return s, ok
+	switch status {
+	case appwire.TurnStatusCompleted, StatusSucceeded:
+		return StatusSucceeded, true
+	case appwire.TurnStatusFailed:
+		return StatusFailed, true
+	case appwire.TurnStatusInterrupted:
+		return StatusInterrupted, true
+	default:
+		return "", false
+	}
 }
 
 func refForRun(def Definition, js *JobState, run *Run) string {
