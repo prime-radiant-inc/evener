@@ -289,10 +289,10 @@ private final class RefresherRig {
         let unsubscribed = try #require(rig.wire.calls.firstIndex { $0.method == unsubscribe })
         let lastRead = try #require(rig.wire.calls.lastIndex { $0.method == Rig.read.name })
         #expect(unsubscribed < lastRead)
-        #expect(rig.stores.store(for: "w1") == nil)
         try rig.resolve(lastRead)
         let report = await pass.value
         #expect(report.reads == 1)
+        #expect(rig.stores.store(for: "w1") == nil)
         #expect(await rig.saved("w1")?.boardMark == ConversationMark(rig.bands.idle[0].summary))
     }
 
@@ -368,18 +368,41 @@ private final class RefresherRig {
         try await settled("a moved row is read again") { (try? rig.reads(of: "i1").count) == 2 }
     }
 
-    @Test func aReadThatOutlivedAViewOfItsSessionSavesNothing() async throws {
+    @Test func openingASessionDuringItsRefreshJoinsThatRead() async throws {
         let rig = try Rig()
         rig.session("i1")
         rig.holding = ["i1"]
         rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
         let pass = Task { await rig.refresher.refresh(until: nil, holding: false) }
         try await settled("the refresh read is out") { rig.wire.heldCalls.count == 1 }
-        // A view opens the session and leaves, saving its own copy meanwhile.
-        rig.stores.open("i1").release()
+
+        let view = rig.stores.open("i1")
+        defer { view.release() }
         try rig.resolve(0)
-        #expect(await pass.value.refreshed == 0)
-        #expect(await rig.cache.marks(rig.access)["i1"] == nil)
+        try await settled("the view has the refreshed model") { view.store.model != nil && !view.store.isReading }
+        #expect(rig.readCount == 1)
+        #expect(await pass.value.refreshed == 1)
+        // The view still holds the session, so its subscription stands.
+        #expect(rig.unsubscribed.isEmpty)
+    }
+
+    @Test func aHeldSessionServedFromTheSavedIndexKeepsItsCopy() async throws {
+        let rig = try Rig()
+        rig.session("w1", turns: 3)
+        rig.bands.idle = [Rig.row("w1", state: "idle", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        let before = try #require(await rig.saved("w1"))
+
+        rig.fallingBack = ["w1"]
+        rig.bands.idle = []
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 2)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        try await settled("the hold's read landed") { rig.stores.store(for: "w1")?.model != nil }
+        for _ in 0..<3 {
+            rig.clock.advance(by: .seconds(1))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await rig.saved("w1")?.turns == before.turns)
     }
 
     @Test func aSessionAViewHoldsCostsThePassNothing() async throws {

@@ -329,10 +329,17 @@ public final class ConversationRefresher {
     private func read(_ ref: String, mark: ConversationMark, title: String) async -> ReadOutcome {
         // A view reading the session saves its own copy.
         if savedByView(ref) { return .skipped }
-        let openings = threads.openings(of: ref)
-        let store = threads.detachedStore(ref, checkpoint: cache.load(ref, for: access))
-        defer { store.close() }
-        store.start()
+        // A share of the session's own store: a view that opens the session
+        // meanwhile joins this read and its model, and giving the share back
+        // ends the subscription the read took unless a view still holds it.
+        // (A hub subscribes a connection that reads a session with a live
+        // relay, asked or not.)
+        let shared = threads.store(for: ref) != nil
+        let handle = threads.open(ref, checkpoint: shared ? nil : cache.load(ref, for: access))
+        defer { handle.release() }
+        let store = handle.store
+        // A card holding the store read the session earlier: read it again now.
+        if shared { store.requestRead() }
         do { try await waitUntil { !store.isReading } } catch { return .skipped }
         if store.readFailure?.targetDeleted == true {
             await cache.forget(ref, for: access)
@@ -352,8 +359,8 @@ public final class ConversationRefresher {
             readFailed(ref)
             return .failed
         }
-        // A view that held the session meanwhile saved a copy at least as new.
-        if threads.openings(of: ref) != openings || Task.isCancelled { return .skipped }
+        // A view that began reading meanwhile saves its own copy.
+        if savedByView(ref) || Task.isCancelled { return .skipped }
         if record.title.isEmpty { record.title = title }
         record.boardMark = mark
         guard await cache.schedule(record, for: access).value else {
@@ -432,7 +439,10 @@ public final class ConversationRefresher {
             hold.lastSaved = nil
             return Task { [cache, access] in await cache.forget(ref, for: access) }
         }
-        guard !savedByView(ref), var record = store.conversationCheckpoint else { return nil }
+        // A saved-index answer standing in for a failed live read must not
+        // replace the copy; the hold saves again once a live read lands.
+        guard !savedByView(ref), store.model?.servingFacts?.isHistoryFallback != true,
+              var record = store.conversationCheckpoint else { return nil }
         if record.title.isEmpty, let title = bands().flatMap({ Self.row(ref, in: $0) })?.title { record.title = title }
         guard record != hold.lastSaved else { return hold.write }
         hold.lastSaved = record

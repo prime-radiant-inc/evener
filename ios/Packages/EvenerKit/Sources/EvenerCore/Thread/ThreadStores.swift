@@ -28,7 +28,6 @@ public final class ThreadStores {
     private let clock: any SessionClock
     private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var entries: [String: Entry] = [:]
-    private var openings: [String: Int] = [:]
     private var lastGeneration: Int?
     private var stopListening: (@MainActor () -> Void)?
 
@@ -88,7 +87,6 @@ public final class ThreadStores {
     }
 
     func open(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStoreHandle {
-        openings[ref, default: 0] += 1
         let entry: Entry
         if let held = entries[ref] {
             entry = held
@@ -108,31 +106,6 @@ public final class ThreadStores {
         }
         entry.holders += 1
         return ThreadStoreHandle(store: entry.store) { [weak self] in self?.release(ref) }
-    }
-
-    /// A store of its own for `ref`, for an owner that keeps no live view: it
-    /// reads once, folded by the same code as a shared store's, and hears no
-    /// notification. It holds a share of `ref`'s lease only until it is
-    /// closed. A hub subscribes a connection that reads a session with a live
-    /// relay, asked or not, so the share is what releases that subscription
-    /// when no view holds one. Start it, and close it when its read lands.
-    func detachedStore(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStore {
-        ThreadStore(
-            ref: ref,
-            wire: wire,
-            history: subscriptions.history,
-            lease: subscriptions.lease(ref),
-            clock: clock,
-            checkpoint: checkpoint,
-            diagnose: diagnose
-        )
-    }
-
-    /// How many times `ref` has been opened. A change across a detached
-    /// store's read means a view held the session meanwhile and may have saved a
-    /// newer copy than that read's.
-    func openings(of ref: String) -> Int {
-        openings[ref] ?? 0
     }
 
     /// The open store for `ref`, if any.
