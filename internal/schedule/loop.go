@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	tickInterval    = 5 * time.Second
-	failStreakLimit = 5
+	tickInterval           = 5 * time.Second
+	failStreakLimit        = 5
+	adapterCallTimeout     = 30 * time.Second
+	adapterDispatchTimeout = 3 * time.Minute
 )
 
 type loadedJob struct {
@@ -27,17 +29,30 @@ type loadedJob struct {
 }
 
 type Loop struct {
-	dir      string
-	store    *Store
-	adapter  Adapter
-	passSem  chan struct{}
-	mu       sync.Mutex
-	runMu    sync.Mutex
-	started  bool
-	cancel   context.CancelFunc
-	done     chan struct{}
-	onChange func()
-	logger   *slog.Logger
+	dir         string
+	store       *Store
+	adapter     Adapter
+	passSem     chan struct{}
+	callTimeout time.Duration
+	mu          sync.Mutex
+	runMu       sync.Mutex
+	started     bool
+	cancel      context.CancelFunc
+	done        chan struct{}
+	onChange    func()
+	logger      *slog.Logger
+}
+
+func (l *Loop) adapterCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := l.callTimeout
+	if timeout <= 0 {
+		timeout = adapterCallTimeout
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (l *Loop) adapterDispatchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, adapterDispatchTimeout)
 }
 
 func (l *Loop) SetOnChange(fn func()) { l.mu.Lock(); l.onChange = fn; l.mu.Unlock() }
@@ -240,7 +255,9 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 	}
 	def, loadErr := LoadDefinition(filepath.Join(l.dir, jobID+".toml"))
 	if loadErr != nil {
-		def = Definition{ID: jobID, KeepRuns: DefaultKeepRuns}
+		// Pass KeepRuns=0 when the definition cannot be read so archiving the
+		// cancellation does not truncate history below an unreadable keep_runs.
+		def = Definition{ID: jobID}
 	}
 	return l.cancelLockedWithKeepRuns(ctx, def, js)
 }
@@ -252,7 +269,7 @@ func (l *Loop) cancelLockedWithKeepRunsAndDrop(ctx context.Context, jobID string
 	}
 	js := st.Jobs[jobID]
 	if js != nil && js.ActiveRun != nil {
-		def := Definition{ID: jobID, KeepRuns: cmp.Or(keepRuns, DefaultKeepRuns)}
+		def := Definition{ID: jobID, KeepRuns: keepRuns}
 		if err := l.cancelLockedWithKeepRuns(ctx, def, js); err != nil {
 			return err
 		}
@@ -273,7 +290,9 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 	run := *js.ActiveRun
 	finalStatus, finalErr := StatusCancelled, ""
 	if ref := refForRun(def, js, &run); run.Status == StatusRunning && ref != "" {
-		target, readErr := l.adapter.ReadTarget(ctx, ref)
+		readCtx, cancelRead := l.adapterCallContext(ctx)
+		target, readErr := l.adapter.ReadTarget(readCtx, ref)
+		cancelRead()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -283,7 +302,9 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 		needPoll := false
 		if readErr == nil && target.Exists {
 			if sameActiveTurn(run, target) {
-				intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), def.ID+"|"+run.RunID+"|cancel")
+				intCtx, cancelInt := l.adapterCallContext(ctx)
+				intErr := l.adapter.Interrupt(intCtx, ref, cmp.Or(run.InstanceID, target.InstanceID), def.ID+"|"+run.RunID+"|cancel")
+				cancelInt()
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -299,7 +320,10 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 			}
 		}
 		if needPoll {
-			if rs, pollErr := l.adapter.PollTurn(ctx, ref, run.SessionID, run.TurnID); pollErr == nil {
+			pollCtx, cancelPoll := l.adapterCallContext(ctx)
+			rs, pollErr := l.adapter.PollTurn(pollCtx, ref, run.SessionID, run.TurnID)
+			cancelPoll()
+			if pollErr == nil {
 				if terminal, ok := mapTurnStatus(rs.Status); ok {
 					finalStatus, finalErr = terminal, rs.Error
 				}

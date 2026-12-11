@@ -294,7 +294,8 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 	st, roErr := s.loadState()
 	if js := st.Jobs[id]; js != nil {
 		if offset < len(js.Runs) {
-			return append([]Run(nil), js.Runs[offset:min(offset+limit, len(js.Runs))]...), nil
+			end := offset + min(limit, len(js.Runs)-offset)
+			return append([]Run(nil), js.Runs[offset:end]...), nil
 		}
 		return []Run{}, nil
 	}

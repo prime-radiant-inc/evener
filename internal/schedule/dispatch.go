@@ -17,7 +17,9 @@ func (l *Loop) dispatchJob(ctx context.Context, def Definition, js *JobState, sl
 	targetRef, isSticky := resolveDispatchTarget(def.Session, js.TargetSession)
 	instanceID := ""
 	if targetRef != "" {
-		target, readErr := l.adapter.ReadTarget(ctx, targetRef)
+		readCtx, cancelRead := l.adapterCallContext(ctx)
+		target, readErr := l.adapter.ReadTarget(readCtx, targetRef)
+		cancelRead()
 		if ctx.Err() != nil {
 			return Run{}, ctx.Err()
 		}
@@ -49,6 +51,9 @@ func (l *Loop) dispatchJob(ctx context.Context, def Definition, js *JobState, sl
 	if ctx.Err() != nil {
 		return Run{}, ctx.Err()
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Run{}, err
+	}
 	status, reason := StatusInterrupted, ""
 	switch {
 	case errors.Is(err, ErrTargetBusy):
@@ -74,7 +79,9 @@ func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef,
 		mutID = ClientMutationID(def.ID, run.Slot, def.Prompt)
 	}
 	if targetRef != "" {
-		res, err := l.adapter.StartTurn(ctx, TurnInput{Ref: targetRef, ExpectedInstanceID: instanceID, ClientMutationID: mutID, Input: def.Prompt})
+		startCtx, cancelStart := l.adapterDispatchContext(ctx)
+		res, err := l.adapter.StartTurn(startCtx, TurnInput{Ref: targetRef, ExpectedInstanceID: instanceID, ClientMutationID: mutID, Input: def.Prompt})
+		cancelStart()
 		if err == nil {
 			return landedTurn{ref: targetRef, sessionID: cmp.Or(res.SessionID, sessionIDFromRef(targetRef)), instanceID: res.InstanceID, turnID: res.TurnID}, nil
 		}
@@ -82,10 +89,12 @@ func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef,
 			return landedTurn{}, err
 		}
 	}
-	res, err := l.adapter.CreateSession(ctx, LaunchInput{
+	createCtx, cancelCreate := l.adapterDispatchContext(ctx)
+	res, err := l.adapter.CreateSession(createCtx, LaunchInput{
 		JobID: def.ID, Model: def.Model, Effort: def.Effort, CWD: def.CWD,
 		Input: def.Prompt, Sandbox: def.Sandbox, NonInteractive: true, ClientMutationID: mutID,
 	})
+	cancelCreate()
 	if err != nil {
 		return landedTurn{}, err
 	}
@@ -125,7 +134,9 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time) (Ru
 func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
 	run := *js.ActiveRun
 	ref := refForRun(job.def, js, &run)
-	rs, pollErr := l.adapter.PollTurn(ctx, ref, run.SessionID, run.TurnID)
+	pollCtx, cancelPoll := l.adapterCallContext(ctx)
+	rs, pollErr := l.adapter.PollTurn(pollCtx, ref, run.SessionID, run.TurnID)
+	cancelPoll()
 	if ctx.Err() != nil {
 		return js, ctx.Err()
 	}
@@ -143,7 +154,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 	if run.StartedAt.IsZero() || now.Sub(run.StartedAt) < job.def.MaxRun {
 		return js, nil
 	}
-	target, readErr := l.adapter.ReadTarget(ctx, ref)
+	readCtx, cancelRead := l.adapterCallContext(ctx)
+	target, readErr := l.adapter.ReadTarget(readCtx, ref)
+	cancelRead()
 	if ctx.Err() != nil {
 		return js, ctx.Err()
 	}
@@ -153,7 +166,10 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 	if readErr != nil || !sameActiveTurn(run, target) {
 		return js, nil //nolint:nilerr // unverifiable target; retry on the next tick
 	}
-	switch intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), job.def.ID+"|"+run.RunID+"|max_run"); {
+	intCtx, cancelInt := l.adapterCallContext(ctx)
+	intErr := l.adapter.Interrupt(intCtx, ref, cmp.Or(run.InstanceID, target.InstanceID), job.def.ID+"|"+run.RunID+"|max_run")
+	cancelInt()
+	switch {
 	case ctx.Err() != nil:
 		return js, ctx.Err()
 	case intErr == nil:

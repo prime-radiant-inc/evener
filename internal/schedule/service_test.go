@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -459,5 +460,26 @@ func TestDeletePreservesDefinitionWhenStateIsReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "keep-me.toml")); err != nil {
 		t.Fatalf("definition file removed before state check failed: %v", err)
+	}
+}
+
+func TestRunsClampsMaxIntLimitWithoutOverflow(t *testing.T) {
+	def := testDef("paged")
+	js := &JobState{
+		LastSlot: baseNow,
+		Runs: []Run{
+			{RunID: "r3", Status: StatusSucceeded, EndedAt: baseNow.Add(-1 * time.Minute)},
+			{RunID: "r2", Status: StatusSucceeded, EndedAt: baseNow.Add(-2 * time.Minute)},
+			{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-3 * time.Minute)},
+		},
+	}
+	svc, _ := newService(t, &def, js)
+
+	runs, err := svc.Runs(context.Background(), "paged", math.MaxInt, 1)
+	if err != nil {
+		t.Fatalf("Runs(MaxInt, 1): %v", err)
+	}
+	if len(runs) != 2 || runs[0].RunID != "r2" || runs[1].RunID != "r1" {
+		t.Fatalf("Runs(MaxInt, 1) = %+v, want [r2 r1]", runs)
 	}
 }

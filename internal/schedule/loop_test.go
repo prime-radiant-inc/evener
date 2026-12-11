@@ -24,6 +24,7 @@ type fakeAdapter struct {
 	createFn   func(LaunchInput) (LaunchResult, error)
 	startFn    func(TurnInput) (TurnResult, error)
 	pollFn     func(ref, sessionID, turnID string) (RunStatus, error)
+	pollCtxFn  func(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
 	creates    []LaunchInput
 	starts     []TurnInput
 	interrupts []string
@@ -71,11 +72,15 @@ func (a *fakeAdapter) StartTurn(_ context.Context, in TurnInput) (TurnResult, er
 	return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
 }
 
-func (a *fakeAdapter) PollTurn(_ context.Context, ref, sessionID, turnID string) (RunStatus, error) {
+func (a *fakeAdapter) PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error) {
 	a.mu.Lock()
 	a.polls++
+	ctxFn := a.pollCtxFn
 	fn := a.pollFn
 	a.mu.Unlock()
+	if ctxFn != nil {
+		return ctxFn(ctx, ref, sessionID, turnID)
+	}
 	if fn != nil {
 		return fn(ref, sessionID, turnID)
 	}
@@ -428,14 +433,23 @@ func TestTickSkipsBrokenDefinition(t *testing.T) {
 }
 
 func TestTickCancelsRunWhenFileRemoved(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))})
+	def := testDef("job")
+	def.KeepRuns = 50
+	existingRuns := make([]Run, 25)
+	for i := range existingRuns {
+		existingRuns[i] = Run{RunID: fmt.Sprintf("r%02d", i), Status: StatusSucceeded, EndedAt: baseNow.Add(-time.Duration(i+2) * time.Minute)}
+	}
+	h := newHarness(t, def, &JobState{
+		ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute)),
+		Runs:      existingRuns,
+	})
 	if err := os.Remove(filepath.Join(h.dir, "job.toml")); err != nil {
 		t.Fatal(err)
 	}
 	mustTick(t, h)
 	js := h.state(t)
-	if js.ActiveRun != nil || js.Runs[0].Status != StatusCancelled {
-		t.Fatalf("runs = %+v", js.Runs)
+	if js.ActiveRun != nil || len(js.Runs) != 26 || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("after missing-file cancel: ActiveRun=%v len(Runs)=%d first=%+v, want nil ActiveRun and 26 runs preserved", js.ActiveRun, len(js.Runs), js.Runs[0])
 	}
 }
 
@@ -695,5 +709,55 @@ func TestHandEditedReenableDoesNotBackfillDisabledSlot(t *testing.T) {
 	mustTick(t, h)
 	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
 		t.Fatalf("hand-edited re-enable backfilled disabled 09:00 slot: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
+}
+
+func TestTickBoundsAdapterCallDeadlineAndContinuesToOtherJobs(t *testing.T) {
+	stuckDef := testDef("a-stuck")
+	stuckDef.Session = SessionFresh
+	h := newHarness(t, stuckDef, &JobState{
+		LastSlot: baseNow,
+		ActiveRun: &Run{
+			RunID: "run_stuck", Slot: baseNow.Add(-time.Minute), Ref: "box-a:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	})
+	healthyDef := testDef("b-healthy")
+	healthyDef.Session = SessionFresh
+	healthyPath := filepath.Join(h.dir, "b-healthy.toml")
+	if err := writeDefinitionFile(healthyPath, healthyDef); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(healthyPath, healthyDef.CreatedAt, healthyDef.CreatedAt)
+
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Jobs["b-healthy"] = &JobState{LastSlot: baseNow.Add(-time.Hour)}
+	if err := h.store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	h.loop.callTimeout = 30 * time.Millisecond
+	var sawDeadline bool
+	h.ad.pollCtxFn = func(ctx context.Context, _, _, _ string) (RunStatus, error) {
+		_, sawDeadline = ctx.Deadline()
+		if !sawDeadline {
+			return RunStatus{}, errors.New("missing per-call adapter deadline")
+		}
+		<-ctx.Done()
+		return RunStatus{}, ctx.Err()
+	}
+
+	mustTick(t, h)
+	if !sawDeadline {
+		t.Fatal("PollTurn called with unbounded context (no deadline)")
+	}
+	if stuck := h.stateFor(t, "a-stuck"); stuck == nil || stuck.ActiveRun == nil || stuck.ActiveRun.RunID != "run_stuck" {
+		t.Fatalf("a-stuck state after poll timeout = %+v, want ActiveRun retained", stuck)
+	}
+	if len(h.ad.creates) != 1 || h.ad.creates[0].JobID != "b-healthy" {
+		t.Fatalf("healthy job creates = %+v, want b-healthy dispatched in same pass", h.ad.creates)
 	}
 }
