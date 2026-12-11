@@ -169,8 +169,6 @@ enum ComposerProblem: Hashable {
     case attachment(AttachmentRejection, AttachmentKind)
     case unreadable(AttachmentKind)
     case draftNotSaved
-    /// The thread has not been read yet, so there is nothing to send to.
-    case notReady
 }
 
 // MARK: The "+" menu
@@ -463,9 +461,7 @@ private struct ComposerSubmission {
             return true
         } catch ComposerSubmitError.attachments(let rejection) {
             problem = .attachment(rejection, .file)
-        } catch ComposerSubmitError.threadUnknown {
-            problem = .notReady
-        } catch ComposerSubmitError.unavailable {
+        } catch ComposerSubmitError.unavailable, ComposerSubmitError.threadUnknown {
             // The gate changed between the frame and the press; the button
             // already shows what is on offer now.
         } catch {
@@ -573,21 +569,14 @@ private struct ComposerNotice: View {
         let kind = kind
         ZStack(alignment: .leading) {
             if let kind {
-                HStack(spacing: 8) {
-                    if case .loading = kind {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityHidden(true)
-                    }
-                    Text(ComposerWords.notice(kind))
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.ink)
-                }
+                Text(ComposerWords.notice(kind))
+                .textStyle(.caption)
+                .foregroundStyle(Theme.ink)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier(isLoading(kind) ? "dock.loading" : "dock.notice")
+                .accessibilityIdentifier("dock.notice")
                 .padding(.bottom, ConversationDock.gap)
             }
         }
@@ -605,9 +594,6 @@ private struct ComposerNotice: View {
         if scope.thread.model?.needsHarnessReconnect == true { return nil }
         let composer = scope.composer
         if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
-        if scope.thread.model == nil {
-            return scope.thread.isReading ? .loading : nil
-        }
         let actions = composer.actions
         if case .unavailable(.unsupported(let input)) = actions.send { return .unsupported(input) }
         if case .unavailable(.gate(let reason)) = actions.send { return .blocked(reason) }
@@ -617,11 +603,6 @@ private struct ComposerNotice: View {
             return .blocked(actions.sendDecision.reason)
         }
         return nil
-    }
-
-    private func isLoading(_ kind: ComposerNoticeKind) -> Bool {
-        if case .loading = kind { return true }
-        return false
     }
 }
 

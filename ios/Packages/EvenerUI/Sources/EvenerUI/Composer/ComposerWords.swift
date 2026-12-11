@@ -4,7 +4,6 @@ import SwiftUI
 /// What the composer has to say above itself, as the fact behind the words,
 /// so a change of fact can be told from a redraw.
 enum ComposerNoticeKind: Hashable {
-    case loading
     case problem(ComposerProblem)
     case earlierCopy(EarlierCopyDelivery)
     /// Send is unavailable for this reason.
@@ -62,9 +61,6 @@ enum ComposerWords {
 
     static func notice(_ kind: ComposerNoticeKind) -> LocalizedStringResource {
         switch kind {
-        case .loading:
-            LocalizedStringResource(
-                "Still loading this session", comment: "Above the composer: input waits for the session's first read.")
         case .problem(let problem): self.problem(problem)
         case .earlierCopy(let delivery): earlierCopy(delivery)
         case .blocked(let reason): blocked(reason)
@@ -72,7 +68,7 @@ enum ComposerWords {
         }
     }
 
-    private static func unsupported(_ input: ComposerActions.UnsupportedInput) -> LocalizedStringResource {
+    static func unsupported(_ input: ComposerActions.UnsupportedInput) -> LocalizedStringResource {
         switch input {
         case .file: "This session can’t receive files. Remove the file to send the rest."
         case .attachments:
@@ -111,9 +107,6 @@ enum ComposerWords {
         case .draftNotSaved:
             LocalizedStringResource(
                 "Couldn't save your draft on this iPhone", comment: "Above the composer: the draft could not be stored.")
-        case .notReady:
-            LocalizedStringResource(
-                "Still loading this session", comment: "Above the composer: a message cannot be sent before the session has been read.")
         }
     }
 
@@ -131,7 +124,7 @@ enum ComposerWords {
     }
 
     /// Why the send gate offers nothing.
-    private static func blocked(_ reason: SendQueueReason) -> LocalizedStringResource {
+    static func blocked(_ reason: SendQueueReason) -> LocalizedStringResource {
         switch reason {
         case .restartRequired:
             LocalizedStringResource(
@@ -152,7 +145,8 @@ enum ComposerWords {
             LocalizedStringResource(
                 "Couldn't reach the hub, and this session can't hold a message until it is back",
                 comment: "Above the composer: why a message cannot be sent while the hub is out of reach.")
-        case .sendUnavailable, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume:
+        case .sendUnavailable, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume,
+             .awaitingRead:
             LocalizedStringResource(
                 "This session can't take a message right now", comment: "Above the composer: why a message cannot be sent.")
         }
@@ -163,7 +157,8 @@ enum ComposerWords {
     static func saidToAnEmptyDraft(_ reason: SendQueueReason) -> Bool {
         switch reason {
         case .restartRequired, .recoveryFenced, .sendUnavailable, .queueUnavailable, .offlineNoQueue: true
-        case .pendingSendInFlight, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume:
+        case .pendingSendInFlight, .noAction, .plainSend, .shutDownSend, .resumeFolded, .recoverySend, .queue, .resume,
+             .awaitingRead:
             false
         }
     }

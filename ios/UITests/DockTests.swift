@@ -196,6 +196,26 @@ final class DockTests: EvenerUITestCase {
         shot("dock-sent")
     }
 
+    func testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce() {
+        // The demo hub answers this conversation's reads 15 seconds late.
+        launch("-demo", "-session", "long", "-lateReads", "15")
+        type(message, into: "dock.field")
+        XCTAssertTrue(element("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.notice").exists)
+        tap("dock.send")
+
+        // The message is the person's at once, before anything was read.
+        waitForField(message, gone: true)
+        waitFor(element("transcript.pending", holding: message))
+        XCTAssertFalse(first("transcript.row.").exists)
+        shot("dock-sent-before-read")
+
+        // The read lands, and the message reaches the transcript once.
+        waitFor(element("transcript.row.user", holding: message))
+        waitUntilGone(element("transcript.pending", holding: message))
+        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+    }
+
     func testAMultilineDraftGrowsTheCapsuleAndThenScrolls() {
         launch("-demo", "-session", "long")
         let field = waitFor("dock.field")

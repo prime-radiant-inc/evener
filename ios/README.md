@@ -372,6 +372,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
 | `-fresh` | Runs as a fresh install that keeps nothing: no saved hubs, and nothing read from or written to the Keychain, user defaults or disk. Without `-demo` this is first run. |
 | `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
+| `-lateReads <seconds>` | Runs fresh, and the demo hub answers each conversation read that arrives in its first `<seconds>` only once they have passed, as a slow hub would. `DockTests/testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce` sends in that time. |
 | `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
 
 The arguments combine, and `-screen` (below) still stands in for the whole
