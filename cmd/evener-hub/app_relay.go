@@ -71,7 +71,18 @@ func (r *hubRelay) backgroundFenceError(ref, threadID string) error {
 
 func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
 	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID, IncludeTurns: false}
-	prepared, err := r.prepareRelay(ctx, source, readParams)
+	var (
+		prepared appwire.ThreadReadResponse
+		err      error
+	)
+	if params.RequireIdle {
+		// Scheduled RequireIdle starts must not create a daemon-side relay
+		// subscription on an unwatched target, which escalation checks count
+		// as a live viewer.
+		prepared, err = source.ReadThread(ctx, readParams)
+	} else {
+		prepared, err = r.prepareRelay(ctx, source, readParams)
+	}
 	if err != nil {
 		if isTargetDeletedError(err) {
 			if fenceErr := deletionFenceError(r.cfg, params.Ref, params.ThreadID, params.ClientMutationID); fenceErr != nil {

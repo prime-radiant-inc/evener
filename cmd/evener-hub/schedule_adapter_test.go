@@ -1116,3 +1116,38 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 		}
 	})
 }
+
+func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	prov := &scheduleScriptedProvider{handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
+		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+	}}
+	f := newScheduleRPCWebFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, false, prov)
+	f.spawner.addExistingDaemon(daemon)
+
+	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
+		t.Fatalf("initial daemon SubscriberCount(%q) = %d, want 0", daemon.ref, got)
+	}
+
+	// Scheduled RequireIdle start on an unwatched interactive session must leave
+	// the daemon's subscriber count at zero so escalation never waits on a phantom viewer.
+	f.startCompletedTurn(ctx, t, daemon, "sched-unwatched-1", "run without viewer")
+	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
+		t.Fatalf("daemon SubscriberCount(%q) after unwatched RequireIdle StartTurn = %d, want 0", daemon.ref, got)
+	}
+
+	// A genuine viewer subscription stays active across a subsequent scheduled StartTurn.
+	var readResp appwire.ThreadReadResponse
+	if err := f.client.Request(ctx, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: daemon.ref, Subscribe: true}, &readResp); err != nil {
+		t.Fatalf("viewer thread/read Subscribe: %v", err)
+	}
+	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
+		t.Fatalf("daemon SubscriberCount(%q) with viewer = %d, want 1", daemon.ref, got)
+	}
+	f.startCompletedTurn(ctx, t, daemon, "sched-watched-2", "run with viewer")
+	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
+		t.Fatalf("daemon SubscriberCount(%q) after watched RequireIdle StartTurn = %d, want 1", daemon.ref, got)
+	}
+}
