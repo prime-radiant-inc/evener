@@ -28,6 +28,7 @@ public final class ThreadStores {
     private let clock: any SessionClock
     private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var entries: [String: Entry] = [:]
+    private var openings: [String: Int] = [:]
     private var lastGeneration: Int?
     private var stopListening: (@MainActor () -> Void)?
 
@@ -87,6 +88,7 @@ public final class ThreadStores {
     }
 
     func open(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStoreHandle {
+        openings[ref, default: 0] += 1
         let entry: Entry
         if let held = entries[ref] {
             entry = held
@@ -122,6 +124,13 @@ public final class ThreadStores {
             checkpoint: checkpoint,
             diagnose: diagnose
         )
+    }
+
+    /// How many times `ref` has been opened. A change across an unsubscribed
+    /// read means a view held the session meanwhile and may have saved a
+    /// newer copy than that read's.
+    func openings(of ref: String) -> Int {
+        openings[ref] ?? 0
     }
 
     /// The open store for `ref`, if any.

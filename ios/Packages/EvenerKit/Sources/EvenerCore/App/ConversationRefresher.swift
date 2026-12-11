@@ -77,6 +77,9 @@ public final class ConversationRefresher {
     private var released: Set<String> = []
     private var failures: [String: Int] = [:]
     private var notBefore: [String: Duration] = [:]
+    private var awaitingRetry: Set<String> = []
+    /// Sessions the hub refused to serve, by the row they were read under.
+    private var unreadable: [String: ConversationMark] = [:]
     private var active = false
     private var closed = false
     private var pass: Task<Void, Never>?
@@ -113,6 +116,7 @@ public final class ConversationRefresher {
         active = true
         failures.removeAll()
         notBefore.removeAll()
+        unreadable.removeAll()
         schedulePass()
     }
 
@@ -173,6 +177,7 @@ public final class ConversationRefresher {
     public func refresh(until deadline: Duration?, holding: Bool) async -> ConversationRefreshReport {
         let started = clock.now()
         var report = ConversationRefreshReport()
+        awaitingRetry.removeAll()
         guard !closed, wire.isConnectionReady, let bands = bands() else {
             report.finished = false
             return report
@@ -180,7 +185,13 @@ public final class ConversationRefresher {
         let ordered = Self.ordered(bands)
         let rows = Dictionary(ordered.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         let live = ordered.filter { $0.band == .needsYou || $0.band == .working }
-        let wanted = Set(live.sorted { Self.activity($0) > Self.activity($1) }.prefix(Self.subscriptionLimit).map(\.ref))
+        // A held session keeps its hold while it is live, so sessions near the
+        // limit do not trade holds on every tool round; free places go to the
+        // most recently active.
+        var wanted = Set(holds.keys.filter { ref in live.contains { $0.ref == ref } }.prefix(Self.subscriptionLimit))
+        for row in live.sorted(by: { Self.activity($0) > Self.activity($1) }) where wanted.count < Self.subscriptionLimit {
+            wanted.insert(row.ref)
+        }
         if holding {
             for (ref, hold) in holds where !wanted.contains(ref) {
                 // Saved before letting go, so the copy has every frame the hold folded.
@@ -199,7 +210,13 @@ public final class ConversationRefresher {
                 if holds[ref] == nil { work.append((row, true)) }
                 continue
             }
-            if let due = notBefore[ref], due > now { continue }
+            if let due = notBefore[ref], due > now {
+                awaitingRetry.insert(ref)
+                continue
+            }
+            // A view's store follows the session and saves its own copy.
+            if threads.store(for: ref) != nil { continue }
+            if unreadable[ref] == ConversationMark(row.summary) { continue }
             let saved = marks[ref]
             let current = saved.map { $0 == ConversationMark(row.summary) } ?? false
             if !current || released.contains(ref) { work.append((row, false)) }
@@ -208,6 +225,7 @@ public final class ConversationRefresher {
         // Backoff belongs to a session this pass may still read.
         notBefore = notBefore.filter { rows[$0.key] != nil && !(holding && wanted.contains($0.key)) }
         failures = failures.filter { notBefore[$0.key] != nil }
+        unreadable = unreadable.filter { rows[$0.key] != nil }
 
         report.finished = await withTaskGroup(of: PassEvent.self, returning: Bool.self) { group in
             if let deadline {
@@ -302,6 +320,7 @@ public final class ConversationRefresher {
     private func read(_ ref: String, mark: ConversationMark, title: String) async -> ReadOutcome {
         // A view's store follows the session already and saves its own copy.
         if threads.store(for: ref) != nil { return .skipped }
+        let openings = threads.openings(of: ref)
         let store = threads.unsubscribedStore(ref, checkpoint: cache.load(ref, for: access))
         defer { store.close() }
         store.start()
@@ -310,11 +329,19 @@ public final class ConversationRefresher {
             await cache.forget(ref, for: access)
             return .skipped
         }
+        if let failure = store.readFailure,
+           failure.permanent || failure.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
+            // The hub will not serve this history until something changes:
+            // like the conversation, wait for the row to move, not a timer.
+            unreadable[ref] = mark
+            return .failed
+        }
         guard store.readFailure == nil, var record = store.conversationCheckpoint else {
             readFailed(ref)
             return .failed
         }
-        if threads.store(for: ref) != nil || Task.isCancelled { return .skipped }
+        // A view that held the session meanwhile saved a copy at least as new.
+        if threads.openings(of: ref) != openings || Task.isCancelled { return .skipped }
         if record.title.isEmpty { record.title = title }
         record.boardMark = mark
         guard await cache.schedule(record, for: access).value else {
@@ -323,11 +350,13 @@ public final class ConversationRefresher {
         }
         failures[ref] = nil
         notBefore[ref] = nil
+        unreadable[ref] = nil
         released.remove(ref)
         return .refreshed
     }
 
     private func readFailed(_ ref: String) {
+        awaitingRetry.insert(ref)
         let count = (failures[ref] ?? 0) + 1
         failures[ref] = count
         notBefore[ref] = clock.now() + RetryBackoff.delay(afterFailures: count)
@@ -337,8 +366,10 @@ public final class ConversationRefresher {
     private func scheduleRetry() {
         retry?.cancel()
         retry = nil
-        let now = clock.now()
-        guard active, !closed, let due = notBefore.values.filter({ $0 > now }).min() else { return }
+        // Only sessions the last pass failed or held back for their backoff: an
+        // older entry belongs to a session it skipped for another reason, and
+        // retrying it would only skip it again.
+        guard active, !closed, let due = awaitingRetry.compactMap({ notBefore[$0] }).min() else { return }
         retry = Task { [weak self, clock] in
             do { try await clock.sleep(until: due) } catch { return }
             self?.retry = nil

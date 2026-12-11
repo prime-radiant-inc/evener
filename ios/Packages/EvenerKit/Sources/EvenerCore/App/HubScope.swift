@@ -362,8 +362,10 @@ public final class HubScope {
         conversation?.leftFront()
         alertBaseline = BoardAlertBaseline()
         if started { board.pause() }
-        for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
+        // The refresher stops before the first wait, so a return to the front
+        // during these saves finds it stopped and starts it again.
         await refresher.suspend()
+        for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
         guard paused, !closed else { return }
         await session.suspend()
     }

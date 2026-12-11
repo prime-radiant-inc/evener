@@ -233,9 +233,13 @@ the same shared lease their conversation joins, and their frames are written
 through to the saved copy a second after they arrive. Every other session is
 read once, unsubscribed, when it has no copy or its Board row moved since the
 copy was saved; a live session that comes to rest is saved, released and read
-once more. These reads never delay the open conversation's own and keep at most
-two in flight. With outline support each subscribing or refreshing read sends
-the held snapshot, so an unchanged conversation costs an empty answer. Reading, opening details and searching fetch
+once more. Refresh reads wait while the open conversation reads and keep at
+most two in flight; a held session rereads after a reconnect as any open
+conversation does, which the hub serves alongside the conversation's read. A
+held session keeps its subscription while it stays live, and one whose history
+the hub refuses is read again only when its row moves. With outline support
+each subscribing or refreshing read sends the held snapshot, so an unchanged
+conversation costs an empty answer. Reading, opening details and searching fetch
 omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
