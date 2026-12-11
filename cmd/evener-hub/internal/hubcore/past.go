@@ -1343,56 +1343,39 @@ func (i *PastIndex) Close() error {
 // fails on a missing or corrupt meta.
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
 	return i.writeFTSTx(func(tx *sql.Tx) error {
-		if len(prompts) == len(entries) {
-			// Every entry's prompt came from this publish (a scan rebuild):
-			// rewrite the table whole.
-			if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
-				return err
-			}
-			return insertFTSEntries(tx, entries, prompts)
-		}
-		// A repair or eviction has fresh text for only some rows. Prune ids the
-		// snapshot no longer holds, then rewrite the rest around the prompt
-		// each one already has.
-		kept := make(map[string]struct{}, len(entries))
-		for _, entry := range entries {
-			kept[entry.row.ID] = struct{}{}
-		}
-		ids, err := ftsTableIDs(tx)
-		if err != nil {
-			return err
-		}
-		for start := 0; start < len(ids); start += ftsDeleteChunk {
-			chunk := ids[start:min(start+ftsDeleteChunk, len(ids))]
-			gone := make([]string, 0, len(chunk))
-			for _, id := range chunk {
-				if _, ok := kept[id]; !ok {
-					gone = append(gone, id)
-				}
-			}
-			if err := deleteFTSRows(tx, gone); err != nil {
-				return err
-			}
-		}
-		stmt, err := tx.Prepare(insertPastSessionsFTS) //nolint:noctx
-		if err != nil {
-			return err
-		}
-		defer func() { _ = stmt.Close() }()
-		for rank, entry := range entries {
-			prompt, err := resolveFTSPrompt(tx, entry, prompts)
+		if len(prompts) != len(entries) {
+			// A repair or eviction has fresh text for only some rows. Collect
+			// the mirrored text in one pass before the whole-table delete, so
+			// every unchanged row keeps its prompt without a per-row read or a
+			// decode; an id the mirror does not hold is decoded now.
+			stored, err := ftsPrompts(tx)
 			if err != nil {
 				return err
 			}
-			if err := deleteFTSRows(tx, []string{entry.row.ID}); err != nil {
-				return err
+			merged := make(map[string]string, len(entries))
+			for _, entry := range entries {
+				if prompt, ok := prompts[entry.row.ID]; ok {
+					merged[entry.row.ID] = prompt
+				} else if prompt, ok := stored[entry.row.ID]; ok {
+					merged[entry.row.ID] = prompt
+				}
 			}
-			row := entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, prompt, row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
-				return err
+			for _, entry := range entries {
+				if _, ok := merged[entry.row.ID]; ok {
+					continue
+				}
+				prompt, err := resolveFTSPrompt(tx, entry, merged)
+				if err != nil {
+					return err
+				}
+				merged[entry.row.ID] = prompt
 			}
+			prompts = merged
 		}
-		return nil
+		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
+			return err
+		}
+		return insertFTSEntries(tx, entries, prompts)
 	})
 }
 
@@ -1412,37 +1395,24 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 	return nil
 }
 
-// ftsTableIDs lists the ids the mirror currently holds.
-func ftsTableIDs(tx *sql.Tx) ([]string, error) {
-	rows, err := tx.Query(`SELECT id FROM past_sessions_fts`) //nolint:noctx
+// ftsPrompts reads the prompt text the mirror currently holds, keyed by id, in
+// one pass. A whole-table repair uses it to keep unchanged prompts before the
+// rewrite deletes the rows that hold them.
+func ftsPrompts(tx *sql.Tx) (map[string]string, error) {
+	rows, err := tx.Query(`SELECT id, original_prompt FROM past_sessions_fts`) //nolint:noctx
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []string
+	prompts := make(map[string]string)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, prompt string
+		if err := rows.Scan(&id, &prompt); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		prompts[id] = prompt
 	}
-	return ids, rows.Err()
-}
-
-// deleteFTSRows deletes ids in one statement; callers chunk to stay under
-// SQLite's bound-parameter limit.
-func deleteFTSRows(tx *sql.Tx, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	args := make([]any, len(ids))
-	for k, id := range ids {
-		args[k] = id
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	_, err := tx.Exec(`DELETE FROM past_sessions_fts WHERE id IN (`+placeholders+`)`, args...) //nolint:noctx
-	return err
+	return prompts, rows.Err()
 }
 
 // resolveFTSPrompt returns the full prompt to mirror for entry. prompts carries

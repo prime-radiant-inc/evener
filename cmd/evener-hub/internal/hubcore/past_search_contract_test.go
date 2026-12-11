@@ -259,19 +259,16 @@ func TestFTSRepairKeepsTheFullMirroredPrompt(t *testing.T) {
 		t.Fatalf("mirror prompt = %q, want the full %d-byte prompt", got, len(prompt))
 	}
 
-	// Force the repair path Search takes for a stale mirror.
+	// Force the repair path Search takes for a stale mirror: a publish with no
+	// fresh decode, so the rebuild must keep the text the mirror already holds.
 	idx.mu.Lock()
 	idx.fts = false
 	idx.mu.Unlock()
-	if _, err := idx.Rebuild(); err != nil {
-		t.Fatalf("repair Rebuild: %v", err)
+	if !containsEntryID(idx.Search("needle", 10, 0), id) {
+		t.Fatal("repair lost the beyond-title prompt")
 	}
 	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
 		t.Fatalf("repair rebuild rewrote the mirrored prompt to %q, want the full %d-byte prompt", got, len(prompt))
-	}
-	results, ok := idx.searchFTS("needle")
-	if !ok || !containsEntryID(results, id) {
-		t.Fatalf("repair lost the beyond-title prompt (ok=%v results=%d)", ok, len(results))
 	}
 }
 

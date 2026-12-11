@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,11 +59,11 @@ func (c *edgeConn) ExecContext(context.Context, string, []driver.NamedValue) (dr
 	}
 	return driver.RowsAffected(1), nil
 }
-func (c *edgeConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c *edgeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if c.stage == "query" {
 		return nil, errExternalEdge
 	}
-	return &edgeRows{stage: c.stage}, nil
+	return &edgeRows{stage: c.stage, query: query}, nil
 }
 
 type edgeTx struct{ stage string }
@@ -92,11 +93,12 @@ func (edgeStmt) Query([]driver.Value) (driver.Rows, error) { return &edgeRows{},
 
 type edgeRows struct {
 	stage string
+	query string
 	done  bool
 }
 
 func (r *edgeRows) Columns() []string {
-	if r.stage == "scan" {
+	if r.stage == "scan" || strings.Contains(r.query, "SELECT id, original_prompt") {
 		return []string{"id", "extra"}
 	}
 	return []string{"id"}
@@ -111,7 +113,7 @@ func (r *edgeRows) Next(dest []driver.Value) error {
 	}
 	r.done = true
 	dest[0] = "missing"
-	if r.stage == "scan" {
+	if len(dest) > 1 {
 		dest[1] = "extra"
 	}
 	return nil
