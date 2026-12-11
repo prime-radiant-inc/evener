@@ -42,6 +42,7 @@ type SkillDocDocument struct {
 	Doc     string `json:"doc"`
 	Source  string `json:"source"`
 	Content string `json:"content"`
+	Notice  string `json:"notice,omitempty"`
 }
 
 // Load reads and validates the exact source recorded by d.
@@ -106,8 +107,8 @@ func Render(s LoadedSkill) RenderedSkill {
 }
 
 // RenderDoc encodes one companion document inside its typed envelope.
-func RenderDoc(skillName, docPath, source, content string) string {
-	encoded, _ := json.Marshal(SkillDocDocument{Skill: skillName, Doc: docPath, Source: source, Content: content})
+func RenderDoc(doc SkillDocDocument) string {
+	encoded, _ := json.Marshal(doc)
 	return "<skill-doc>\n" + string(encoded) + "\n</skill-doc>"
 }
 

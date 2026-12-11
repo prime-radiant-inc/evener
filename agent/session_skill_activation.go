@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -951,7 +952,10 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 		if err != nil {
 			return docFailure(err)
 		}
-		return skill.RenderDoc(name, doc, source, content), nil
+		return tool.StateResult{
+			Output:                skill.RenderDoc(skill.SkillDocDocument{Skill: name, Doc: doc, Source: source, Content: content}),
+			RequireCompleteOutput: true,
+		}, nil
 	}
 	if s.reg == nil || s.reg.Get("read_file") == nil {
 		return docFailure(errors.New("use_skill: read_file is not authorized in this session"))
@@ -1031,7 +1035,140 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 	if len(res.ImageData) > 0 {
 		return docFailure(fmt.Errorf("use_skill: companion doc %q is binary/media; use read_file directly", doc))
 	}
-	return skill.RenderDoc(name, doc, sourcePath, res.Output), nil
+	content, notice := extractSkillDocContent(res)
+	return tool.StateResult{
+		Output:                skill.RenderDoc(skill.SkillDocDocument{Skill: name, Doc: doc, Source: sourcePath, Content: content, Notice: notice}),
+		RequireCompleteOutput: true,
+	}, nil
+}
+
+// extractSkillDocContent recovers a companion doc's own Markdown from one
+// read_file result. Row prefixes and the window or truncation notices read_file
+// attaches are presentation, not document text, so Notice carries them
+// separately and Content stays renderable Markdown.
+func extractSkillDocContent(res tool.ExecResult) (content, notice string) {
+	sv, _ := res.StructuredValue.(map[string]any)
+	numbered, hasNumbered := sv["numbered"].(bool)
+	if !hasNumbered {
+		numbered = res.ReadStartLine > 0 && res.ReadEndLine >= res.ReadStartLine
+	}
+	headerLines, _ := sv["header_lines"].(int)
+	shownLines, _ := sv["shown_lines"].(int)
+	lines := strings.Split(res.Output, "\n")
+	switch {
+	case !res.Truncated && numbered && res.ReadStartLine > 0 && res.ReadEndLine >= res.ReadStartLine:
+		body, rest := stripNumberedWindow(lines, res.ReadStartLine, res.ReadEndLine)
+		return strings.Join(body, "\n"), joinReadNotices(rest)
+	case !res.Truncated && res.ReadUnnumberedTail && shownLines > 0:
+		headerLines = max(0, min(headerLines, len(lines)))
+		end := min(headerLines+shownLines, len(lines))
+		var noticeLines []string
+		noticeLines = append(noticeLines, lines[:headerLines]...)
+		noticeLines = append(noticeLines, lines[end:]...)
+		return strings.Join(lines[headerLines:end], "\n"), joinReadNotices(noticeLines)
+	case !res.Truncated && !numbered && res.ReadStartLine == 0 && !res.ReadUnnumberedTail:
+		if res.ReadPastEOF || strings.HasPrefix(strings.TrimSpace(res.Output), "[") {
+			return "", strings.TrimSpace(res.Output)
+		}
+		return res.Output, ""
+	default:
+		return stripNumberedReadLines(lines, numbered)
+	}
+}
+
+// stripNumberedWindow removes read_file's compact row prefixes from a numbered
+// window. The first row fixes the separator, so numbered-looking content cannot
+// change it mid-window; rest is every line after the window, which carries the
+// window's notice.
+func stripNumberedWindow(lines []string, startLine, endLine int) (body, rest []string) {
+	expected := startLine
+	var sep byte
+	i := 0
+	for ; i < len(lines) && expected <= endLine; i++ {
+		line := lines[i]
+		prefix := strconv.Itoa(expected)
+		if !strings.HasPrefix(line, prefix) || len(line) <= len(prefix) {
+			continue
+		}
+		ch := line[len(prefix)]
+		if sep == 0 && (ch == '\t' || ch == ':') {
+			sep = ch
+		}
+		if sep != 0 && ch == sep {
+			body = append(body, line[len(prefix)+1:])
+			expected++
+		}
+	}
+	return body, lines[i:]
+}
+
+// stripNumberedReadLines rewrites an output the registry truncated: row
+// prefixes are presentation, and bracketed window or truncation notices belong
+// in Notice rather than inside the document Markdown.
+func stripNumberedReadLines(lines []string, numbered bool) (content, notice string) {
+	var sep byte
+	if numbered {
+		for _, line := range lines {
+			if _, ch := readRowPrefixLen(line); ch != 0 {
+				sep = ch
+				break
+			}
+		}
+	}
+	var body, notices []string
+	for _, line := range lines {
+		if n, ch := readRowPrefixLen(line); n > 0 && ch == sep {
+			body = append(body, line[n:])
+			continue
+		}
+		if isReadNoticeLine(line) {
+			notices = append(notices, strings.TrimSpace(line))
+			continue
+		}
+		body = append(body, line)
+	}
+	return strings.Join(body, "\n"), strings.Join(notices, "\n")
+}
+
+// readRowPrefixLen measures a "<digits><sep>" read_file row prefix and reports
+// its separator: a tab, or a colon when tab-indented content forced the window
+// onto colons.
+func readRowPrefixLen(line string) (int, byte) {
+	digits := 0
+	for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 || digits >= len(line) {
+		return 0, 0
+	}
+	if ch := line[digits]; ch == '\t' || ch == ':' {
+		return digits + 1, ch
+	}
+	return 0, 0
+}
+
+// isReadNoticeLine reports whether line is one of read_file's bracketed window
+// or truncation notices rather than document content.
+func isReadNoticeLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "[") {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "[lines ") ||
+		strings.HasPrefix(trimmed, "[Lines ") ||
+		strings.Contains(trimmed, "truncated") ||
+		strings.Contains(trimmed, "were cut")
+}
+
+// joinReadNotices joins the non-empty lines of a read_file trailer.
+func joinReadNotices(lines []string) string {
+	var notices []string
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			notices = append(notices, trimmed)
+		}
+	}
+	return strings.Join(notices, "\n")
 }
 
 // confinedCompanionCheck rejects a companion path that resolves outside the

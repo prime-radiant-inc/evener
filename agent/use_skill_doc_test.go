@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -378,6 +379,183 @@ func TestUseSkillDoc_PreToolUseUpdatedInputAddsLimit(t *testing.T) {
 	if !strings.Contains(doc.Content, "FIRST_d922") || strings.Contains(doc.Content, "SECOND_f013") {
 		t.Fatalf("updatedInput limit not honored: %q", doc.Content)
 	}
+}
+
+// TestUseSkillDoc_FilesystemMarkdownIsUnnumberedAndNoticeDistinct proves the
+// skill-doc content is the companion file's own Markdown: read_file's row
+// prefixes are stripped from the whole read, and a selected window's notice
+// travels in Notice instead of splitting the rendered body.
+func TestUseSkillDoc_FilesystemMarkdownIsUnnumberedAndNoticeDistinct(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
+	const markdown = "# Title\n\n```go\nfunc main() {}\n```\nline5\nline6\n"
+	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), markdown)
+
+	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
+	res := callUseSkillDoc(s, "alpha", "references/doc.md")
+	if res.IsError {
+		t.Fatalf("filesystem companion read: %s", res.Output)
+	}
+	doc := decodeSkillDocEnvelope(t, res.FullOutput)
+	if !strings.HasPrefix(doc.Content, "# Title") {
+		t.Fatalf("content does not start with the unnumbered heading: %q", doc.Content)
+	}
+	if strings.Contains(doc.Content, "1\t") || strings.Contains(doc.Content, "1:") {
+		t.Fatalf("content carries read_file row prefixes: %q", doc.Content)
+	}
+	if !strings.Contains(doc.Content, "```go\nfunc main() {}\n```") {
+		t.Fatalf("fenced code block was not preserved verbatim: %q", doc.Content)
+	}
+	if doc.Notice != "" {
+		t.Fatalf("whole read produced a notice: %q", doc.Notice)
+	}
+
+	t.Run("selected window keeps its notice distinct", func(t *testing.T) {
+		s := newSkillDocSession(t, SessionConfig{}, withDir(root))
+		runner := hooks.NewRunner(nil, "")
+		runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
+			Matcher: "Read", Type: "command", Timeout: 5,
+			Command: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"limit":2}}}'`,
+		})
+		s.hookRunner = runner
+
+		res := callUseSkillDoc(s, "alpha", "references/doc.md")
+		if res.IsError {
+			t.Fatalf("windowed companion read: %s", res.Output)
+		}
+		doc := decodeSkillDocEnvelope(t, res.FullOutput)
+		if doc.Content != "# Title\n" {
+			t.Fatalf("windowed content = %q, want only the unnumbered first two lines", doc.Content)
+		}
+		if doc.Notice == "" || !strings.HasPrefix(doc.Notice, "[") {
+			t.Fatalf("window notice was not carried separately: %q", doc.Notice)
+		}
+	})
+}
+
+// TestUseSkillDoc_OutputLimitEnforcesCompleteEnvelope proves a configured
+// use_skill output limit can never deliver a partial skill-doc JSON envelope:
+// past the limit the call is the typed complete-delivery failure, and within
+// the limit the envelope decodes with no activation state.
+func TestUseSkillDoc_OutputLimitEnforcesCompleteEnvelope(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
+	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), strings.Repeat("DOC_CONTENT_4f1d\n", 20))
+
+	configFor := func(t *testing.T, skillName string, maxChars int) SessionConfig {
+		t.Helper()
+		cfg := SessionConfig{}
+		if skillName == skill.UsingCodeModeSkillName {
+			cfg = codeModeDocConfig(t)
+		}
+		cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{
+			"use_skill": {MaxChars: maxChars, Strategy: schema.TruncHeadTail},
+		}
+		return cfg
+	}
+
+	for _, tc := range []struct{ name, skill, doc string }{
+		{"bundled", skill.UsingCodeModeSkillName, "references/api-reference.md"},
+		{"filesystem", "alpha", "references/doc.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("over limit fails complete delivery", func(t *testing.T) {
+				s := newSkillDocSession(t, configFor(t, tc.skill, 64), withDir(root))
+				call := useSkillDocCall("doc-call", tc.skill, tc.doc)
+				res := s.reg.ExecuteCall(context.Background(), s.currentEnv(), call)
+				if !res.IsError || !errors.Is(res.Err, tool.ErrCompleteOutputExceedsLimit) {
+					t.Fatalf("over-limit doc read = IsError=%v Err=%v Output=%q", res.IsError, res.Err, res.Output)
+				}
+				if strings.Contains(res.Output, "<skill-doc>") || strings.Contains(res.FullOutput, "<skill-doc>") {
+					t.Fatalf("complete-delivery failure leaked a partial envelope: output=%q full=%q", res.Output, res.FullOutput)
+				}
+				if state := s.skillTurnStateForToolRound([]llm.ToolCallData{call}, []tool.ExecResult{res}); state != nil {
+					t.Fatalf("over-limit companion doc projected Turn.SkillState: %+v", state)
+				}
+			})
+
+			t.Run("generous limit decodes with no activation state", func(t *testing.T) {
+				s := newSkillDocSession(t, configFor(t, tc.skill, 1_000_000), withDir(root))
+				call := useSkillDocCall("doc-call", tc.skill, tc.doc)
+				res := s.reg.ExecuteCall(context.Background(), s.currentEnv(), call)
+				if res.IsError {
+					t.Fatalf("generous-limit doc read: %s", res.Output)
+				}
+				doc := decodeSkillDocEnvelope(t, res.FullOutput)
+				if doc.Skill != tc.skill || doc.Doc != tc.doc || doc.Content == "" {
+					t.Fatalf("skill-doc envelope = %+v", doc)
+				}
+				if res.ToolState != nil {
+					t.Fatalf("companion doc result carried activation state: %s", res.ToolState)
+				}
+				if state := s.skillTurnStateForToolRound([]llm.ToolCallData{call}, []tool.ExecResult{res}); state != nil {
+					t.Fatalf("companion doc projected Turn.SkillState: %+v", state)
+				}
+			})
+		})
+	}
+}
+
+// TestExtractSkillDocContent_Shapes covers the read_file result shapes the
+// companion-doc extraction must rewrite beyond the ordinary numbered window:
+// an unnumbered huge-file tail, a past-EOF or notice-only read, and an output
+// the registry truncated.
+func TestExtractSkillDocContent_Shapes(t *testing.T) {
+	t.Parallel()
+	t.Run("unnumbered tail", func(t *testing.T) {
+		res := tool.ExecResult{
+			Output:             "[tail huge.jsonl: 2 lines from -2 (>2 MiB, unnumbered)]\n{\"id\":1}\n{\"id\":2}\n[10 more tail lines; offset=-10]\n",
+			ReadUnnumberedTail: true,
+			StructuredValue:    map[string]any{"numbered": false, "header_lines": 1, "shown_lines": 2},
+		}
+		content, notice := extractSkillDocContent(res)
+		if content != "{\"id\":1}\n{\"id\":2}" {
+			t.Fatalf("unnumbered tail content = %q", content)
+		}
+		if !strings.Contains(notice, "tail huge.jsonl") || !strings.Contains(notice, "10 more tail lines") {
+			t.Fatalf("unnumbered tail notice = %q", notice)
+		}
+	})
+
+	t.Run("past EOF notice only", func(t *testing.T) {
+		res := tool.ExecResult{
+			Output:          "[offset=5 past EOF (3 lines)]",
+			ReadPastEOF:     true,
+			StructuredValue: map[string]any{"numbered": false},
+		}
+		content, notice := extractSkillDocContent(res)
+		if content != "" || notice != "[offset=5 past EOF (3 lines)]" {
+			t.Fatalf("past EOF content=%q notice=%q", content, notice)
+		}
+	})
+
+	t.Run("plain unnumbered output passes through", func(t *testing.T) {
+		res := tool.ExecResult{Output: "hello\n", StructuredValue: map[string]any{"numbered": false}}
+		content, notice := extractSkillDocContent(res)
+		if content != "hello\n" || notice != "" {
+			t.Fatalf("plain content=%q notice=%q", content, notice)
+		}
+	})
+
+	t.Run("registry-truncated output", func(t *testing.T) {
+		res := tool.ExecResult{
+			Output:          "1\t# Title\n2\t\n\n[Output truncated: 4000 characters removed from the middle.]\n\n48\tlast\n[Tool output was truncated.]\n[Lines 3-47 were cut; read_file with offset=3 limit=45 returns them.]\n",
+			Truncated:       true,
+			StructuredValue: map[string]any{"numbered": true},
+		}
+		content, notice := extractSkillDocContent(res)
+		if !strings.Contains(content, "# Title") || !strings.Contains(content, "last") {
+			t.Fatalf("truncated content lost its body: %q", content)
+		}
+		if strings.Contains(content, "\t") || strings.Contains(content, "[") {
+			t.Fatalf("truncated content kept prefixes or notices: %q", content)
+		}
+		if strings.Count(notice, "\n") != 2 || !strings.Contains(notice, "were cut") {
+			t.Fatalf("truncated notice = %q", notice)
+		}
+	})
 }
 
 func TestUseSkillDoc_PostToolUseHooksMatchReadFile(t *testing.T) {

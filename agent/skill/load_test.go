@@ -122,7 +122,12 @@ func TestSkillLoadPreservesBundledFlag(t *testing.T) {
 
 func TestSkillRenderDocEnvelope(t *testing.T) {
 	const content = "COMPANION_9d14\nsecond line\n"
-	rendered := RenderDoc("pkg:probe", "references/doc.md", "bundled://probe/references/doc.md", content)
+	rendered := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+	})
 
 	const open, closeTag = "<skill-doc>\n", "\n</skill-doc>"
 	encoded, ok := strings.CutPrefix(rendered, open)
@@ -145,6 +150,32 @@ func TestSkillRenderDocEnvelope(t *testing.T) {
 	}
 	if doc != want {
 		t.Fatalf("SkillDocDocument = %+v, want %+v", doc, want)
+	}
+	if strings.Contains(rendered, `"notice"`) {
+		t.Fatalf("empty Notice was serialized: %s", rendered)
+	}
+
+	const windowNotice = "[lines 1-2/7; offset=3]"
+	withNotice := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+		Notice:  windowNotice,
+	})
+	encoded, ok = strings.CutPrefix(withNotice, open)
+	if !ok {
+		t.Fatal("missing skill-doc envelope with notice")
+	}
+	encoded, ok = strings.CutSuffix(encoded, closeTag)
+	if !ok {
+		t.Fatal("missing skill-doc envelope terminator with notice")
+	}
+	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Notice != windowNotice || doc.Content != content {
+		t.Fatalf("SkillDocDocument with notice = %+v", doc)
 	}
 }
 
