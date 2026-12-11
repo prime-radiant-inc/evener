@@ -1266,28 +1266,50 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
-  it("leaves optional bodies alone under the soft target", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      let now = NOW;
-      const cache = port({ maxBytes: 1_000_000, now: () => now });
-      const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
-      const coldRef = "ref-cold";
-      expect(
-        await cache.putOutline(otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [outlineItem(1)])),
-      ).toBe("applied");
-      expect(
-        await cache.putBodies(HUB, coldKey, [body("cold-1", 1, 60)], await cache.readFence(HUB, [coldRef]), [coldRef]),
-      ).toBe("applied");
-      now = 2 * 60 * 60 * 1000;
-      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-      await settleHousekeeping();
-      expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).has("cold-1")).toBe(true);
-      expect((await cache.getSession(HUB, coldKey)).session?.meta.bodyBytes).toBeGreaterThan(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([15 * 60_000, 60 * 60_000 - 1])(
+    "reclaims cold detail after growth during the cooldown at +%i ms",
+    async (elapsed) => {
+      vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const cache = port({ maxBytes: 1_000_000, now: Date.now });
+        const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
+        const coldRef = "ref-cold";
+        expect(
+          await cache.putOutline(otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [outlineItem(1)])),
+        ).toBe("applied");
+        expect(
+          await cache.putBodies(HUB, coldKey, [body("cold-1", 1, 60)], await cache.readFence(HUB, [coldRef]), [
+            coldRef,
+          ]),
+        ).toBe("applied");
+        expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+        await settleHousekeeping();
+        expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).has("cold-1")).toBe(true);
+        expect((await cache.getSession(HUB, coldKey)).session?.meta.bodyBytes).toBeGreaterThan(0);
+
+        const active = (await cache.getSessionByRef(HUB, REF, true)).session!;
+        await vi.advanceTimersByTimeAsync(elapsed);
+        expect(
+          await cache.putBodies(
+            HUB,
+            active.meta.cacheKey,
+            [body("opened", 1, 1_000_000)],
+            await cache.readFence(HUB, [REF]),
+            [REF],
+          ),
+        ).toBe("applied");
+        const remaining = Math.max(30_000, 60 * 60_000 - elapsed);
+        await vi.advanceTimersByTimeAsync(remaining - 1);
+        expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).size).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).size).toBe(0);
+        expect((await cache.getBodies(HUB, active.meta.cacheKey, ["opened"])).size).toBe(1);
+        expect((await cache.getSession(HUB, coldKey)).session?.items).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("clears archived optional bodies first and bounds one pass", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -443,11 +443,13 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
-The browser targets **512 MiB per origin**. After growth, an infrequent idle
-pass checks small per-session estimates. It drops cold sessions' optional
-detail by key range without loading the payloads. Reading a body never writes
-it back. Conversation has no time-based expiry. A quota denial can trigger
-early reclamation of whole cold sessions and a pause in optional writes.
+The browser targets **512 MiB per origin**. Growth schedules a check at least
+30 seconds later. Further writes share that pending check; normal checks run
+at most once an hour. Each check reads small per-session estimates and drops
+cold sessions' optional detail by key range without loading the payloads.
+Reading a body never writes it back. Conversation has no time-based expiry.
+A quota denial can trigger early reclamation of whole cold sessions and a
+pause in optional writes.
 If an outline write hits quota, its repair waits for that cleanup pass. The
 live transcript remains usable while storage recovers.
 

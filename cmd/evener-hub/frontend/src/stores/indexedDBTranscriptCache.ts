@@ -292,16 +292,16 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
 
   /** One pending pass at a time; a quota rejection may pull it forward. */
   #scheduleHousekeeping(quotaKey?: string): void {
-    if (quotaKey === undefined && (this.#housekeepingTimer !== undefined || this.#now() < this.#nextHousekeeping))
-      return;
+    if (quotaKey === undefined && this.#housekeepingTimer !== undefined) return;
     clearTimeout(this.#housekeepingTimer);
     const run = () => {
       this.#housekeepingTimer = undefined;
       this.#nextHousekeeping = this.#now() + HOUSEKEEPING_INTERVAL_MS;
       this.#quotaCleanup = this.#housekeep(quotaKey);
     };
-    if (quotaKey !== undefined) run();
-    else this.#housekeepingTimer = setTimeout(run, HOUSEKEEPING_IDLE_DELAY_MS);
+    const delay = Math.max(HOUSEKEEPING_IDLE_DELAY_MS, this.#nextHousekeeping - this.#now());
+    if (quotaKey === undefined) this.#housekeepingTimer = setTimeout(run, delay);
+    else run();
   }
 
   async #housekeep(quotaKey?: string): Promise<void> {
