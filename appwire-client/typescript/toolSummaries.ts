@@ -591,7 +591,14 @@ export const runCodeSummary = summaryOf(runCodeWords);
 function runCodeOutline(step: ToolStep): { counts?: string; phase?: string } {
   const evidence = codeCallEvidence(step);
   if (evidence !== undefined) return { counts: codeCallCounts(evidence), phase: codeCallPhase(evidence) };
-  return { counts: step.outlineMeta?.summaryDetail, phase: step.outlineMeta?.summaryTarget };
+  return { counts: step.outlineMeta?.summaryDetail, phase: runCodeOutlinePhase(step) };
+}
+
+// Outlines written before run_code indexed a phase carry the generic tool-name
+// target; reading it as a phase would say "Ran code: run_code".
+function runCodeOutlinePhase(step: ToolStep): string | undefined {
+  const target = step.outlineMeta?.summaryTarget;
+  return target === step.toolName ? undefined : target;
 }
 
 export const readFileSummary = summaryOf(readFileWords);

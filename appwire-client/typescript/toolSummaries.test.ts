@@ -1191,6 +1191,20 @@ test("a stripped run_code row reads the same from its outline summary", () => {
   expect(toolStepProgress(step)).toBe("Running code: verify");
 });
 
+test("an outlined run_code row's legacy tool-name target is not read as a phase", () => {
+  // Outlines written before run_code indexed a phase used the tool name as the
+  // generic target. That placeholder must not surface as "Ran code: run_code".
+  const step = {
+    toolName: "run_code",
+    outlineMeta: {
+      summaryTarget: "run_code",
+      summaryDetail: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+  expect(toolStepProgress(step)).toBe("Running code");
+});
+
 test("code-call evidence outranks the indexed outline summary", () => {
   const step = {
     toolName: "run_code",
