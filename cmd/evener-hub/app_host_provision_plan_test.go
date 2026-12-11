@@ -195,6 +195,7 @@ func newProvisionPlanFixtureWithRemote(
 		agentsDoc:  newAgentsDocStore(agentsDocPath(configRoot)),
 		creds:      creds,
 		configRoot: configRoot,
+		userRoot:   configRoot,
 	}
 	fixture.calls = calls
 	fixture.creds = creds
@@ -1311,6 +1312,90 @@ func TestProvisionPlan_CredentialFollowsConflictingProvider(t *testing.T) {
 		assertPlanSelectedAdd(t, items, "cred:lunaroute")
 		if deps := wantPlanItem(t, items, "cred:lunaroute").DependsOn; len(deps) != 0 {
 			t.Fatalf("cred:lunaroute dependsOn = %v, want none", deps)
+		}
+	})
+}
+
+// TestProvisionPlan_CollectLocalSeparatesLaunchAndUserRoots pins that the
+// planner reads launch.toml under the launch root and mcp.json, skills, and
+// commands under the host user config root: following the launch layer's env
+// overlay, keeping the user files when the launch layer is disabled, and
+// reporting no root rather than falling back to the launch root.
+func TestProvisionPlan_CollectLocalSeparatesLaunchAndUserRoots(t *testing.T) {
+	const decoyMCP = `{"mcpServers":{"decoy":{"command":"decoy-cmd"}}}`
+	seedLaunchRoot := func(t *testing.T) string {
+		t.Helper()
+		launchRoot := filepath.Join(t.TempDir(), "launch")
+		writeRelFile(t, launchRoot, "launch.toml", planLaunchTOML)
+		writeRelFile(t, launchRoot, "mcp.json", decoyMCP)
+		return launchRoot
+	}
+	wantUserFiles := func(t *testing.T, state planLocalState) {
+		t.Helper()
+		if len(state.mcpServers) != 1 {
+			t.Fatalf("mcp servers = %v, want only the user root's local server", state.mcpServers)
+		}
+		if _, ok := state.mcpServers["local"]; !ok {
+			t.Fatalf("mcp servers = %v, want local", state.mcpServers)
+		}
+		if len(state.skills) != 1 || state.skills[0].Name != "review" ||
+			len(state.commands) != 1 || state.commands[0].Name != "hello" {
+			t.Fatalf("user files = skills %v commands %v", state.skills, state.commands)
+		}
+	}
+
+	t.Run("separate launch and user roots", func(t *testing.T) {
+		launchRoot := seedLaunchRoot(t)
+		userRoot := filepath.Join(t.TempDir(), "xdg", "evener")
+		writeUserFileSet(t, userRoot)
+		p := &hubHostProvisioner{configRoot: launchRoot, userRoot: userRoot}
+		state, _ := p.collectLocal(context.Background())
+		if state.userRoot != userRoot {
+			t.Fatalf("user root = %q, want %q", state.userRoot, userRoot)
+		}
+		if state.launch.Model != "gpt-x" {
+			t.Fatalf("launch model = %q, want the launch root's gpt-x", state.launch.Model)
+		}
+		wantUserFiles(t, state)
+	})
+
+	t.Run("launch env override moves user files", func(t *testing.T) {
+		launchRoot := filepath.Join(t.TempDir(), "launch")
+		movedXDG := filepath.Join(t.TempDir(), "moved")
+		writeRelFile(t, launchRoot, "launch.toml", strings.Replace(planLaunchTOML,
+			`env = { EDITOR = "vim" }`, `env = { EDITOR = "vim", XDG_CONFIG_HOME = '`+movedXDG+`' }`, 1))
+		movedRoot := filepath.Join(movedXDG, "evener")
+		writeUserFileSet(t, movedRoot)
+		p := &hubHostProvisioner{configRoot: launchRoot, userRoot: filepath.Join(t.TempDir(), "unused")}
+		state, _ := p.collectLocal(context.Background())
+		if state.userRoot != movedRoot {
+			t.Fatalf("user root = %q, want the launch layer's %q", state.userRoot, movedRoot)
+		}
+		wantUserFiles(t, state)
+	})
+
+	t.Run("disabled launch layer keeps user files", func(t *testing.T) {
+		userRoot := filepath.Join(t.TempDir(), "xdg", "evener")
+		writeUserFileSet(t, userRoot)
+		p := &hubHostProvisioner{userRoot: userRoot}
+		state, _ := p.collectLocal(context.Background())
+		if state.userRoot != userRoot || state.launchErr != nil || state.launch.Model != "" {
+			t.Fatalf("user root = %q launchErr = %v launch = %+v", state.userRoot, state.launchErr, state.launch)
+		}
+		wantUserFiles(t, state)
+	})
+
+	t.Run("no resolvable user root never reads the launch root", func(t *testing.T) {
+		launchRoot := seedLaunchRoot(t)
+		// hubUserConfigRoot already reduced an unresolvable root to "".
+		p := &hubHostProvisioner{configRoot: launchRoot}
+		state, _ := p.collectLocal(context.Background())
+		if state.userRootErr != "config root unavailable" {
+			t.Fatalf("user root error = %q, want config root unavailable", state.userRootErr)
+		}
+		if state.userRoot != "" || state.mcpServers != nil || state.skills != nil || state.commands != nil {
+			t.Fatalf("user files read without a root: root=%q mcp=%v skills=%v commands=%v",
+				state.userRoot, state.mcpServers, state.skills, state.commands)
 		}
 	})
 }

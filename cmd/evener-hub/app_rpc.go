@@ -1522,6 +1522,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			instances:  instancesController,
 			plugins:    pluginsController,
 			agentsDoc:  agentsDocStore,
+			userRoot:   hubUserConfigRoot(cfg),
 		})
 	}
 	registerSkillDirsHandlers(server, hubLaunchConfigRoot(cfg))
@@ -1568,6 +1569,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 		creds:      credsStore,
 		credsErr:   credsErr,
 		configRoot: hubLaunchConfigRoot(cfg),
+		userRoot:   hubUserConfigRoot(cfg),
 	})
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }

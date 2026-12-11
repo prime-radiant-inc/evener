@@ -1481,7 +1481,7 @@ func (s *provisionRunState) runUserFiles() {
 			s.failUserFileSelections(s.local.userRootErr)
 			return
 		}
-		userRoot = s.provisioner.configRoot
+		userRoot = s.provisioner.userRoot
 	}
 	s.runMCPAndCommands(userRoot)
 	if s.stop() {

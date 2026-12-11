@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -749,4 +750,179 @@ func TestProvisionRemote_ApplyConfigProtectsKeylessImplicitInstance(t *testing.T
 			assertApplyActions(t, resp.Results, map[string]appwire.ProvisionResultAction{"provider:openai-compatible": tc.want})
 		})
 	}
+}
+
+// writeUserFileSet seeds mcp.json, skills, and commands under root.
+func writeUserFileSet(t *testing.T, root string) {
+	t.Helper()
+	writeRelFile(t, root, "mcp.json", `{"mcpServers":{"local":{"command":"run"}}}`)
+	writeRelFile(t, root, filepath.Join("skills", "review", "SKILL.md"), "skill body\n")
+	writeRelFile(t, root, filepath.Join("commands", "hello.md"), "command body\n")
+}
+
+func provisionDigestNames(rows []appwire.ProvisionDigestEntry) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.Name
+	}
+	slices.Sort(out)
+	return out
+}
+
+// provisionSplitRootsConfig is the shape an absolute EVENER_LAUNCH_CONFIG_ROOT
+// produces: launch settings under one root and the host user files under
+// another.
+func provisionSplitRootsConfig(t *testing.T, launchRoot, userRoot string) hubcore.WebConfig {
+	t.Helper()
+	cfg, _ := provisionTestConfig(t, nil)
+	cfg.LaunchConfigRoot = launchRoot
+	cfg.UserConfigRoot = userRoot
+	return cfg
+}
+
+// TestProvisionRemote_LaunchConfigRootDoesNotMoveUserFiles pins that
+// launch.toml stays under the launch root while mcp.json, skills, and commands
+// stay under the host user config root, including when the launch layer is
+// disabled entirely and when its env overlay moves the user root.
+func TestProvisionRemote_LaunchConfigRootDoesNotMoveUserFiles(t *testing.T) {
+	const decoyMCP = `{"mcpServers":{"decoy":{"command":"decoy-cmd"}}}`
+
+	t.Run("separate launch and user roots", func(t *testing.T) {
+		dir := t.TempDir()
+		launchRoot := filepath.Join(dir, "launch")
+		userRoot := filepath.Join(dir, "xdg", "evener")
+		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n")
+		writeRelFile(t, launchRoot, "mcp.json", decoyMCP)
+		writeUserFileSet(t, userRoot)
+
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, userRoot))
+		inspect := mustBridgeInspect(t, bridge)
+		if !inspect.ConfigRootAvailable || inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
+			t.Fatalf("inspect launch = %+v available=%v", inspect.LaunchGlobal, inspect.ConfigRootAvailable)
+		}
+		if !slices.Equal(provisionDigestNames(inspect.MCPServers), []string{"local"}) ||
+			!slices.Equal(provisionDigestNames(inspect.Skills), []string{"review"}) ||
+			!slices.Equal(provisionDigestNames(inspect.Commands), []string{"hello"}) {
+			t.Fatalf("inspect rows leaked the launch root: mcp=%v skills=%v cmds=%v",
+				provisionDigestNames(inspect.MCPServers), provisionDigestNames(inspect.Skills), provisionDigestNames(inspect.Commands))
+		}
+
+		resp := mustBridgeApplyConfig(t, bridge, appwire.HostProvisionApplyConfigParams{
+			MCPServers: []appwire.ProvisionMCPServerPayload{{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)}},
+			Skills:     []appwire.ProvisionSkillPayload{{Name: "added-skill", Files: []appwire.ProvisionSkillFile{{RelPath: "SKILL.md", ContentBase64: "c2tpbGwgYm9keQo="}}}},
+			Commands:   []appwire.ProvisionCommandPayload{{Name: "added-command", Content: "added command body\n"}},
+		})
+		assertApplyActions(t, resp.Results, map[string]appwire.ProvisionResultAction{
+			"mcp:added": appwire.ProvisionResultAdded, "skill:added-skill": appwire.ProvisionResultAdded, "command:added-command": appwire.ProvisionResultAdded,
+		})
+		for _, rel := range []string{"mcp.json", filepath.Join("skills", "added-skill", "SKILL.md"), filepath.Join("commands", "added-command.md")} {
+			if _, err := os.Stat(filepath.Join(userRoot, rel)); err != nil {
+				t.Errorf("%s missing under the user root: %v", rel, err)
+			}
+		}
+		if body, err := os.ReadFile(filepath.Join(launchRoot, "mcp.json")); err != nil || string(body) != decoyMCP {
+			t.Errorf("apply wrote through the launch root: body=%q err=%v", body, err)
+		}
+		if _, err := os.Lstat(filepath.Join(launchRoot, "skills")); !errors.Is(err, os.ErrNotExist) {
+			t.Error("apply created skills under the launch root")
+		}
+	})
+
+	t.Run("launch env override moves user files", func(t *testing.T) {
+		dir := t.TempDir()
+		launchRoot := filepath.Join(dir, "launch")
+		movedXDG := filepath.Join(dir, "moved")
+		movedRoot := filepath.Join(movedXDG, "evener")
+		userRoot := filepath.Join(dir, "xdg", "evener")
+		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = '"+movedXDG+"'\n")
+		writeUserFileSet(t, movedRoot)
+		writeRelFile(t, userRoot, "mcp.json", decoyMCP)
+
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, userRoot))
+		inspect := mustBridgeInspect(t, bridge)
+		if !inspect.ConfigRootAvailable || inspect.LaunchGlobal == nil || inspect.LaunchGlobal.Model != "gpt-x" {
+			t.Fatalf("inspect launch = %+v available=%v", inspect.LaunchGlobal, inspect.ConfigRootAvailable)
+		}
+		if !slices.Equal(provisionDigestNames(inspect.MCPServers), []string{"local"}) {
+			t.Fatalf("inspect read %v, want the moved root's local server", provisionDigestNames(inspect.MCPServers))
+		}
+		resp := mustBridgeApplyConfig(t, bridge, appwire.HostProvisionApplyConfigParams{
+			MCPServers: []appwire.ProvisionMCPServerPayload{{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)}},
+		})
+		assertApplyActions(t, resp.Results, map[string]appwire.ProvisionResultAction{"mcp:added": appwire.ProvisionResultAdded})
+		if _, err := os.Stat(filepath.Join(movedRoot, "mcp.json")); err != nil {
+			t.Errorf("mcp.json missing under the moved root: %v", err)
+		}
+		if body, err := os.ReadFile(filepath.Join(userRoot, "mcp.json")); err != nil || string(body) != decoyMCP {
+			t.Errorf("apply wrote through the static user root: body=%q err=%v", body, err)
+		}
+	})
+
+	t.Run("unresolvable user root still follows the launch env override", func(t *testing.T) {
+		dir := t.TempDir()
+		launchRoot := filepath.Join(dir, "launch")
+		movedXDG := filepath.Join(dir, "moved")
+		movedRoot := filepath.Join(movedXDG, "evener")
+		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = '"+movedXDG+"'\n")
+		writeUserFileSet(t, movedRoot)
+
+		// What cmdutil.DefaultConfigRoot() returns when neither HOME nor
+		// XDG_CONFIG_HOME resolves: a relative root the hub refuses.
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, filepath.Join(".", ".config", "evener")))
+		inspect := mustBridgeInspect(t, bridge)
+		if !inspect.ConfigRootAvailable || !slices.Equal(provisionDigestNames(inspect.MCPServers), []string{"local"}) {
+			t.Fatalf("inspect rows = %v available=%v, want the launch layer's XDG override", provisionDigestNames(inspect.MCPServers), inspect.ConfigRootAvailable)
+		}
+	})
+
+	t.Run("disabled launch layer keeps user files", func(t *testing.T) {
+		dir := t.TempDir()
+		userRoot := filepath.Join(dir, "xdg", "evener")
+		writeUserFileSet(t, userRoot)
+		cfg := provisionSplitRootsConfig(t, "", userRoot)
+		cfg.NoLaunchConfigUserLayer = true
+
+		bridge := startProvisionBridge(t, cfg)
+		inspect := mustBridgeInspect(t, bridge)
+		if !inspect.ConfigRootAvailable || inspect.LaunchGlobal != nil {
+			t.Fatalf("inspect = %+v, want user files available and no launch layer", inspect)
+		}
+		if !slices.Equal(provisionDigestNames(inspect.MCPServers), []string{"local"}) ||
+			!slices.Equal(provisionDigestNames(inspect.Skills), []string{"review"}) ||
+			!slices.Equal(provisionDigestNames(inspect.Commands), []string{"hello"}) {
+			t.Fatalf("inspect rows = mcp=%v skills=%v cmds=%v", provisionDigestNames(inspect.MCPServers), provisionDigestNames(inspect.Skills), provisionDigestNames(inspect.Commands))
+		}
+		resp := mustBridgeApplyConfig(t, bridge, appwire.HostProvisionApplyConfigParams{
+			Commands: []appwire.ProvisionCommandPayload{{Name: "added-command", Content: "added command body\n"}},
+		})
+		assertApplyActions(t, resp.Results, map[string]appwire.ProvisionResultAction{"command:added-command": appwire.ProvisionResultAdded})
+		if _, err := os.Stat(filepath.Join(userRoot, "commands", "added-command.md")); err != nil {
+			t.Errorf("command missing under the user root: %v", err)
+		}
+	})
+
+	t.Run("no resolvable user root writes nothing", func(t *testing.T) {
+		dir := t.TempDir()
+		launchRoot := filepath.Join(dir, "launch")
+		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n")
+		writeRelFile(t, launchRoot, "mcp.json", decoyMCP)
+
+		// The relative root cmdutil.DefaultConfigRoot() yields when neither
+		// HOME nor XDG_CONFIG_HOME resolves; the hub must never fall back to
+		// the launch root.
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, filepath.Join(".", ".config", "evener")))
+		inspect := mustBridgeInspect(t, bridge)
+		if inspect.ConfigRootAvailable || len(inspect.MCPServers) != 0 || len(inspect.Skills) != 0 || len(inspect.Commands) != 0 {
+			t.Fatalf("inspect with no user root = %+v", inspect)
+		}
+		resp := mustBridgeApplyConfig(t, bridge, appwire.HostProvisionApplyConfigParams{
+			MCPServers: []appwire.ProvisionMCPServerPayload{{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)}},
+		})
+		if got := provisionActionFor(resp.Results, "mcp:added"); got != appwire.ProvisionResultFailed {
+			t.Fatalf("mcp:added action = %q, want failed", got)
+		}
+		if body, err := os.ReadFile(filepath.Join(launchRoot, "mcp.json")); err != nil || string(body) != decoyMCP {
+			t.Errorf("apply wrote through the launch root: body=%q err=%v", body, err)
+		}
+	})
 }
