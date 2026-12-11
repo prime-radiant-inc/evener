@@ -424,6 +424,54 @@ func TestHubThreadListOrdersPastSearchByUpdatedCreatedTitleAndID(t *testing.T) {
 	}
 }
 
+// A saved session's prompt text lives beyond the retained title prefix, so the
+// past index is the only search authority that can find it. The resident
+// skeleton must not re-filter that index answer away, and the filled row keeps
+// the title the saved metadata still holds.
+func TestHubThreadListFindsPastPromptTextBeyondTheRetainedPrefix(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-x-0123456789")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "02wMz5Txv1C3Hut0M8GCeE"
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(
+		filepath.Join(root, "projects", "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: past}
+	sources := appsource.NewRegistry()
+
+	resp, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{SearchTerm: "needle-beyond-prefix"})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].ID != id {
+		t.Fatalf("search returned %d rows, want the saved session whose prompt text lives in the index", len(resp.Data))
+	}
+	if resp.Data[0].Name != prompt || resp.Data[0].Preview != prompt {
+		t.Fatalf("saved row title = (%q, %q), want the prompt the saved metadata still holds", resp.Data[0].Name, resp.Data[0].Preview)
+	}
+
+	filtered, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{
+		SearchTerm: "needle-beyond-prefix",
+		Statuses:   []string{"active"},
+	})
+	if err != nil {
+		t.Fatalf("hubThreadList with status filter: %v", err)
+	}
+	if len(filtered.Data) != 0 {
+		t.Fatalf("status filter kept %d saved rows, want none", len(filtered.Data))
+	}
+}
+
 func TestHubThreadListSearchMatchesProviderOnlyProfile(t *testing.T) {
 	sources := appsource.NewRegistry()
 	sources.Add(&listThreadSource{id: "codex-local", thread: appwire.Thread{

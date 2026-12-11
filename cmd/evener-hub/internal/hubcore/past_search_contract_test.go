@@ -121,8 +121,8 @@ func TestSearchFindsAPromptBeyondTheRetainedTitlePrefix(t *testing.T) {
 func TestShortSearchWordSearchesResidentFieldsOnly(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "short")
-	deepID := hubtest.SessionID(t)
-	namedID := hubtest.SessionID(t)
+	deepID := "02wMz5Txv1C3Hut0M8GCeB"
+	namedID := "02wMz5Txv1C3Hut0M8GCeC"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, project, schema.SessionMeta{
 		ID: deepID, OriginalPrompt: strings.Repeat("filler words ", 40) + "zz", UpdatedAt: base,
@@ -140,6 +140,39 @@ func TestShortSearchWordSearchesResidentFieldsOnly(t *testing.T) {
 	}
 	if !containsEntryID(got, namedID) {
 		t.Fatal("a two-rune search did not find the resident name that contains it")
+	}
+}
+
+// A query word shorter than a trigram leaves the whole search to the resident
+// fields, and that fallback still answers a multi-word query in any order: every
+// query word must appear somewhere in the retained fields. Search, SearchAdmitted
+// and MatchIDs share the fallback, so all three answer the same way.
+func TestShortSearchWordMatchesEveryTermAcrossResidentFields(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "short-multi")
+	id := "02wMz5Txv1C3Hut0M8GCeD"
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "Settings for UI", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	foundBy := map[string]bool{
+		"Search":         containsEntryID(idx.Search("ui settings", 10, 0), id),
+		"SearchAdmitted": containsEntryID(idx.SearchAdmitted("ui settings", 10, nil), id),
+		"MatchIDs":       idx.MatchIDs([]string{id}, "ui settings")[id],
+	}
+	for name, found := range foundBy {
+		if !found {
+			t.Errorf("%s did not match every word of a short-word query across the resident fields", name)
+		}
+	}
+	if containsEntryID(idx.Search("ui absent", 10, 0), id) {
+		t.Error("a short-word search matched a session missing one of its words")
+	}
+	if idx.MatchIDs([]string{id}, "ui absent")[id] {
+		t.Error("MatchIDs matched a session missing one of the query's words")
 	}
 }
 

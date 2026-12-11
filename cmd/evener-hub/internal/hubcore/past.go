@@ -1585,20 +1585,31 @@ func pastFTSQuery(q string) string {
 	return strings.Join(parts, " AND ")
 }
 
+// matches reports whether every space-separated word of lowerQ appears in one
+// of the row's retained fields, in any order, the same AND the trigram query
+// applies to the mirror. A query that is a single run — a path, an id, a
+// hyphenated identifier — stays one substring, so the punctuation that
+// distinguishes "/work/a" from "/work/b" keeps its meaning.
 func matches(row PastRow, lowerQ string) bool {
-	if strings.Contains(strings.ToLower(row.Name), lowerQ) {
-		return true
+	words := strings.Fields(lowerQ)
+	if len(words) <= 1 {
+		return residentTextContains(row, lowerQ)
 	}
-	if strings.Contains(strings.ToLower(row.PromptPrefix), lowerQ) {
-		return true
+	for _, word := range words {
+		if !residentTextContains(row, word) {
+			return false
+		}
 	}
-	if strings.Contains(strings.ToLower(row.ID), lowerQ) {
-		return true
-	}
-	if strings.Contains(strings.ToLower(row.WorkingDir), lowerQ) {
-		return true
-	}
-	return false
+	return true
+}
+
+// residentTextContains reports whether lowerText is a substring of any field
+// the resident row still carries.
+func residentTextContains(row PastRow, lowerText string) bool {
+	return strings.Contains(strings.ToLower(row.Name), lowerText) ||
+		strings.Contains(strings.ToLower(row.PromptPrefix), lowerText) ||
+		strings.Contains(strings.ToLower(row.ID), lowerText) ||
+		strings.Contains(strings.ToLower(row.WorkingDir), lowerText)
 }
 
 // MatchIDs returns the subset of ids whose indexed entry matches q by the same

@@ -292,7 +292,11 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 				// read-only row and keeps its place in the roster order.
 				thread.Evener.Capabilities = readablePastCapabilities()
 			}
-			if appThreadMatches(thread, params) {
+			// The index is the text authority for these candidates: it matched
+			// the query against the full prompt, which the resident skeleton
+			// cannot reproduce beyond the retained title prefix. Only the
+			// roster filters still apply here.
+			if appThreadFiltersMatch(thread, params) {
 				threads = append(threads, thread)
 				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
 			}
@@ -649,7 +653,9 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	return live, nil
 }
 
-func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bool {
+// appThreadFiltersMatch applies the roster filters a list request carries,
+// independent of its search text.
+func appThreadFiltersMatch(thread appwire.Thread, params appwire.ThreadListParams) bool {
 	if len(params.Statuses) > 0 {
 		status := strings.ToLower(thread.Status.Type)
 		found := false
@@ -664,6 +670,13 @@ func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bo
 		}
 	}
 	if len(params.SourceIDs) > 0 && !slices.Contains(params.SourceIDs, thread.Source) {
+		return false
+	}
+	return true
+}
+
+func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bool {
+	if !appThreadFiltersMatch(thread, params) {
 		return false
 	}
 	q := strings.ToLower(strings.TrimSpace(params.SearchTerm))

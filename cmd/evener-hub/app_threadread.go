@@ -2011,10 +2011,17 @@ func (e listOwnershipError) Unwrap() error { return e.err }
 // renders (kspb's nodeTitle), rather than SessionDisplayName's bare-ID last
 // resort, which is unreadable in a one-line title.
 func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
-	title = schema.SessionDisplayName(row.Meta())
+	return pastMetaThreadTitle(row.Meta())
+}
+
+// pastMetaThreadTitle is the saved row's title rule over full metadata, so a
+// caller holding the decoded meta serves the same title the row projection
+// would have carried had the prompt stayed resident.
+func pastMetaThreadTitle(meta schema.SessionMeta) (title, name string) {
+	title = schema.SessionDisplayName(meta)
 	name = title
-	if name == "" || name == strings.TrimSpace(row.ID) {
-		name = hubcore.ShortID(strings.TrimSpace(row.ID))
+	if name == "" || name == strings.TrimSpace(meta.ID) {
+		name = hubcore.ShortID(strings.TrimSpace(meta.ID))
 	}
 	return title, name
 }
@@ -2223,6 +2230,9 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := pastRowThreadBase(row)
+	// The summary holds the decoded meta, so it serves the prompt-titled name
+	// and preview the row kept before the prompt left the resident projection.
+	thread.Preview, thread.Name = pastMetaThreadTitle(meta)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A past session has no live daemon, so it has no instance id of its own;
 	// InstanceID falls back to the thread id, the same rule the daemon-backed
