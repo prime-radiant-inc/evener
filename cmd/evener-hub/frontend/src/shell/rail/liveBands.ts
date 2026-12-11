@@ -6,10 +6,10 @@
 //
 // The rail differs from the shared model in one place, so that no row the hub
 // lists in Live goes missing: a row the shared model bands nowhere (its host
-// is offline, or it has not loaded) rests at the end of Idle rather than
-// dropping out of Live. A resting row that owns a wake source stays in Idle
-// with the shared model's waiting class - the rail keeps no promotion rule of
-// its own.
+// is offline, it has ended, or it has not loaded) rests at the end of Idle
+// rather than dropping out of Live. A resting row that owns a wake source
+// stays in Idle with the shared model's waiting class - the rail keeps no
+// promotion rule of its own.
 //
 // The needs-you section's rows join as the hub sends them, archived ones
 // included: the hub's tier never decays with age, and Next needs you walks
