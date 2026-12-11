@@ -248,6 +248,25 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(Set(hits.map(\.after)) == [" seven", " eight"])
     }
 
+    @Test func findReadsANotificationRowAsItShows() async throws {
+        let frame = """
+            <job-notification job_id="job_9" event="completed" job_type="shell" description="Build the app" status="completed" reason="" intent="" output_bytes="40" exit_code="0">
+            Job job_9 completed. Complete output below.
+            excerpt:
+            compiling earlier
+            linked the app
+            </job-notification>
+            """
+        let steer = makeItem("steer", "steering", text: frame) { $0.steeringKind = "notification" }
+        let blocks = await arrange([makeTurn([user("u"), steer])])
+        let block = try #require(blocks.first { $0.rowKey == steer.id })
+        // Its name and its last line of output are on screen; the rest of
+        // the output is in the job's log.
+        #expect(block.searchText.contains("Build the app"))
+        #expect(block.searchText.contains("linked the app"))
+        #expect(!block.searchText.contains("compiling earlier"))
+    }
+
     @Test func aReplyIsOneBlockForEachRowOfItsMarkdown() async {
         let blocks = await arrange([makeTurn([user("u"), reply("r", "First paragraph.\n\nSecond paragraph.")])])
 

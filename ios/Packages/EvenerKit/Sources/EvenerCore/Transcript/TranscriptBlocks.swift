@@ -584,10 +584,9 @@ extension TranscriptRow {
                 case .text(let text):
                     return text
                 case .notification(let notification):
-                    return [
-                        notification.name, notification.intent, notification.description, notification.message,
-                        notification.prose, notification.excerpt, notification.error,
-                    ].compactMap { $0 }.joined(separator: "\n")
+                    // A row holds its name and its evidence; the rest is
+                    // where it goes.
+                    return NotificationRowFacts(notification).searchText
                 }
             }.joined(separator: "\n")
         case .failure(let failure):
@@ -643,7 +642,7 @@ extension ToolSummary {
 
 /// A thought's words as its opened fold shows them: set as Markdown, which
 /// Find then reads away, as it does a reply's.
-private func thoughtText(_ source: String) -> String {
+func thoughtText(_ source: String) -> String {
     MarkdownRow.plainText(of: MarkdownRow.rows(of: MarkdownDocument.parse(source).blocks))
 }
 
