@@ -30,7 +30,6 @@ const DETAIL_FIELDS = [
 	"sendWaitIgnored",
 	"action",
 	"agentNote",
-	"keepDetailWithIntent",
 ] as const satisfies readonly (keyof ActivityDetail)[];
 
 // Fails to compile when ActivityDetail gains a field DETAIL_FIELDS doesn't name.
@@ -42,7 +41,7 @@ void everyFieldKeyed;
 // as its JSON, since the projection builds those afresh on every publish.
 function keyPart(value: ActivityDetail[keyof ActivityDetail]): string | number | undefined {
 	if (typeof value === "object") return JSON.stringify(value);
-	return typeof value === "boolean" ? String(value) : value;
+	return value;
 }
 
 export function useStepEvidence(step: EvidenceSource): Evidence[] {

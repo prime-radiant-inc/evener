@@ -632,46 +632,28 @@ func (o *Overlay) appendCodeCallActivity(data events.CodeCallActivityData) []Cha
 	fullUpsert := false
 	if data.Kind == "phase" {
 		if phase := excerptActivityText(data.Phase); phase != "" {
-			s.item.Item.Raw = withLatestCodeCallPhase(s.item.Item.Raw, phase)
+			s.item.Item.Raw = latestCodeCallPhaseRaw(phase)
 			fullUpsert = true
 		}
 	}
 	return o.appendOutputSlot(s, line, fullUpsert)
 }
 
-// withLatestCodeCallPhase records the phase a running code cell entered in the
-// item's raw state, in the same code_call shape the settled evidence uses, so
-// both clients can read live progress from raw. Only the latest phase is kept:
-// the durable evidence carries the full phase history. A raw state that is not
-// a JSON object is left untouched rather than replaced.
-func withLatestCodeCallPhase(raw json.RawMessage, phase string) json.RawMessage {
-	envelope := map[string]json.RawMessage{}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &envelope); err != nil || envelope == nil {
-			return raw
-		}
-	}
-	codeCall := map[string]json.RawMessage{}
-	if existing, ok := envelope["code_call"]; ok {
-		if err := json.Unmarshal(existing, &codeCall); err != nil || codeCall == nil {
-			return raw
-		}
-	}
-	phases, err := json.Marshal([]map[string]string{{"phase": phase}})
+// latestCodeCallPhaseRaw is the live progress a running code cell carries: the
+// phase it entered, in the same code_call shape the settled evidence uses, so
+// both clients read live progress from raw. Only the latest phase is kept; the
+// durable evidence carries the full phase history, and a running slot starts
+// without raw state, so there is nothing else to preserve here.
+func latestCodeCallPhaseRaw(phase string) json.RawMessage {
+	raw, err := json.Marshal(map[string]any{
+		"code_call": map[string]any{
+			"phases": []map[string]string{{"phase": phase}},
+		},
+	})
 	if err != nil {
-		return raw
+		return nil
 	}
-	codeCall["phases"] = phases
-	encoded, err := json.Marshal(codeCall)
-	if err != nil {
-		return raw
-	}
-	envelope["code_call"] = encoded
-	merged, err := json.Marshal(envelope)
-	if err != nil {
-		return raw
-	}
-	return merged
+	return raw
 }
 
 func excerptActivityText(s string) string {

@@ -451,3 +451,29 @@ test("a write source word past the clipped preview is not counted", async () => 
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
 });
+
+// run_code keeps its whole retained source searchable even though the card
+// mounts only the head-clipped preview, so a hit past the clip keeps an
+// excerpt; a hit inside the preview needs none.
+test("a run_code source word past the preview is counted and excerpted", async () => {
+  const sourceTail = "runCodeTailNeedle";
+  const code = `const first = 1;\n${"// filler line\n".repeat(900)}const tail = "${sourceTail}";`;
+  const model = modelOf([
+    turn([call("c1", { toolName: "run_code", argumentsJSON: JSON.stringify({ code }), output: "" })]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: sourceTail }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector("[data-find-excerpt]")?.textContent).toContain(sourceTail);
+    expect(painted("evener-find-current")).toContain(sourceTail);
+  });
+
+  act(() => requestFindInSession(REF, { query: "const first" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain("const first");
+    expect(callRow("c1")?.querySelector("[data-find-excerpt]")).toBeNull();
+  });
+});

@@ -278,6 +278,37 @@ test("offers its source, output and nested activity to session Find", () => {
   expect(texts!.body).toContain("Checking the patch");
 });
 
+test("searches the whole retained source and output while mounting only their previews", () => {
+  const sourceHead = "sourceHeadVisible";
+  const sourceTail = "sourceTailBeyondPreview";
+  const outputHead = "outputHeadBeyondPreview";
+  const outputTail = "outputTailVisible";
+  const item: ItemModel = {
+    id: "item_long",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    status: "completed",
+    argumentsJSON: JSON.stringify({ code: `${sourceHead}\n${"s".repeat(TOOL_BODY_MAX_CHARS)}\n${sourceTail}` }),
+    output: `${outputHead}\n${"o".repeat(TOOL_BODY_MAX_CHARS)}\n${outputTail}`,
+  };
+  const texts = toolCallTexts(item);
+  expect(texts).not.toBeNull();
+  const searchable = texts!.body.join("\n");
+  expect(searchable).toContain(sourceHead);
+  expect(searchable).toContain(sourceTail);
+  expect(searchable).toContain(outputHead);
+  expect(searchable).toContain(outputTail);
+  // The mounted subset matches the rendered clips: the source head and the
+  // output tail. A hit beyond them keeps the excerpt path.
+  const mounted = (texts!.visibleBody ?? []).join("\n");
+  expect(mounted).toContain(sourceHead);
+  expect(mounted).toContain(outputTail);
+  expect(mounted).not.toContain(sourceTail);
+  expect(mounted).not.toContain(outputHead);
+});
+
 test("Find opens the closed source disclosure on the words it counts", () => {
   const Body = toolRendererFor("run_code").body!;
   const item: ItemModel = {

@@ -210,7 +210,6 @@ native:.:./server:FuzzDecodeSubscriptionAdmissionParams
 native:.:./internal/appprojector:FuzzProject
 native:.:./internal/apptranscript:FuzzProjectTurn
 native:.:./internal/apptranscript:FuzzDerivedTotalsMatchesIndividualScans
-native:.:./internal/appoverlay:FuzzWithLatestCodeCallPhase
 native:.:./cmd/evener-hub/internal/appsource:FuzzAppSourceProgram
 native:.:./cmd/evener-hub/internal/hubcore:FuzzBuildTree
 native:.:./cmd/evener-hub/internal/hubcore:FuzzHubcoreScenarios

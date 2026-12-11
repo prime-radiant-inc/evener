@@ -119,6 +119,12 @@ export interface ToolRendererDescriptor {
   // is painted whole: a body that folds or clips a text away must not declare
   // it, and an open body needs no Find excerpt for a declared text.
   bodyTexts?(item: ItemModel): readonly string[];
+  // bodyPreviewTexts names the subset of bodyTexts a body mounts while it is
+  // open, for a body that bounds a long text and reveals the rest on Find.
+  // bodyTexts still carries the whole retained text, so Find searches all of
+  // it; a hit outside this subset keeps the excerpt path. Absent means every
+  // bodyTexts entry mounts, so an open body needs no excerpt for any of them.
+  bodyPreviewTexts?(item: ItemModel): readonly string[];
   // outputImageSize sizes the generic output-images gallery ToolCallItem
   // renders after the body: undefined keeps the default 96px thumbnails,
   // "large" displays each image whole at up to 600px square. The one case

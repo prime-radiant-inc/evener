@@ -1109,47 +1109,6 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 	})))
 }
 
-func TestWithLatestCodeCallPhaseMergesIntoLiveRaw(t *testing.T) {
-	t.Parallel()
-	raw := json.RawMessage(`{"ok":true,"code_call":{"outer_call_id":"c1","tool_calls":[{"tool":"read_file","ok":true}]}}`)
-	merged := withLatestCodeCallPhase(raw, "scan")
-	if got := codeCallPhase(t, merged); got != "scan" {
-		t.Fatalf("phase = %q, want scan", got)
-	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(merged, &envelope); err != nil {
-		t.Fatalf("merged raw %s: %v", merged, err)
-	}
-	var ok bool
-	if err := json.Unmarshal(envelope["ok"], &ok); err != nil || !ok {
-		t.Fatalf("merged raw lost its sibling keys: %s", merged)
-	}
-	var code map[string]json.RawMessage
-	if err := json.Unmarshal(envelope["code_call"], &code); err != nil {
-		t.Fatalf("merged code_call %s: %v", merged, err)
-	}
-	if string(code["outer_call_id"]) != `"c1"` || len(code["tool_calls"]) == 0 {
-		t.Fatalf("merged raw lost the code_call's other fields: %s", merged)
-	}
-
-	// Latest phase only: a second phase replaces the first record.
-	replaced := withLatestCodeCallPhase(merged, "draft")
-	if got := codeCallPhase(t, replaced); got != "draft" {
-		t.Fatalf("replaced phase = %q, want draft", got)
-	}
-
-	// A raw state that is not a JSON object is preserved, not replaced.
-	malformed := json.RawMessage(`{not json`)
-	if got := withLatestCodeCallPhase(malformed, "scan"); string(got) != string(malformed) {
-		t.Fatalf("malformed raw rewritten: %s -> %s", malformed, got)
-	}
-
-	// A call that started without raw state still gets the evidence envelope.
-	if got := codeCallPhase(t, withLatestCodeCallPhase(nil, "scan")); got != "scan" {
-		t.Fatalf("fresh raw phase = %q, want scan", got)
-	}
-}
-
 // codeCallPhase reads the single live phase from an overlay item's raw state,
 // which carries the same code_call shape the settled evidence uses.
 func codeCallPhase(t *testing.T, raw json.RawMessage) string {

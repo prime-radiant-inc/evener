@@ -36,12 +36,12 @@ function StepLine({ step, hubId, sessionRef, evidenceOpenByDefault }: { step: Ru
 	// thing it acted on is its words' target, set in Menlo (spec § Activity
 	// run): on its own line under an intent, or inside the words' sentence.
 	const ownIntent = statedIntentOf(step.detail);
-	const { words, keepDetailWithIntent } = step.detail;
+	const { words } = step.detail;
 	const target = words?.target;
 	// A run_code step keeps its compact nested counts beside its intent: the
 	// counts name work the intent does not. Another family's intent already
 	// states what the step did, so its detail stays out of the line.
-	const intentDetail = ownIntent && keepDetailWithIntent ? words?.detail : undefined;
+	const intentDetail = ownIntent !== undefined && step.label === "run_code" ? words?.detail : undefined;
 	const machine = { ...scaledType(typeRoles.machine, scale), color: palette.inkMid };
 	const evidence = useStepEvidence(step);
 	const hasEvidence = evidence.length > 0 || (step.images?.length ?? 0) > 0;

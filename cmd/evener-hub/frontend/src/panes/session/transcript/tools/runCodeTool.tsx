@@ -216,20 +216,40 @@ function RunCodeBody({ item, live, disclosureScope }: ToolRenderProps) {
   );
 }
 
-// The texts the body paints, for session Find: the clipped source preview and
-// output, the counts and duration, and every nested row's name, intent and
-// meta, so a hit lands inside an open card.
-function runCodeBodyTexts(item: ItemModel): readonly string[] {
+// The counts and duration the body paints, and every nested row's name, intent
+// and meta: searchable text both the full and the mounted lists carry.
+function evidenceTexts(evidence: CodeCallEvidence | undefined): string[] {
   const texts: string[] = [];
-  const source = codeSource(item);
-  if (source !== "") texts.push(sourcePreview(source));
-  const evidence = codeCallEvidence(item);
   if (evidence !== undefined) {
     const counts = codeCallCounts(evidence);
     if (counts !== undefined) texts.push(counts);
     if (evidence.durationMs !== undefined) texts.push(formatToolDuration(evidence.durationMs));
     for (const row of callRows(evidence)) texts.push(...callRowTexts(row));
   }
+  return texts;
+}
+
+// The texts the body retains, for session Find: the whole source and output,
+// the counts and duration, and every nested row's name, intent and meta. The
+// source and output are bounded only in the render (and in bodyPreviewTexts),
+// so a hit beyond a clip still finds the text it would excerpt.
+function runCodeBodyTexts(item: ItemModel): readonly string[] {
+  const texts: string[] = [];
+  const source = codeSource(item);
+  if (source !== "") texts.push(source);
+  texts.push(...evidenceTexts(codeCallEvidence(item)));
+  const output = item.output ?? "";
+  if (output !== "") texts.push(output);
+  return texts;
+}
+
+// The part of those texts the body mounts while open, matching the rendered
+// clips exactly so a hit inside a preview never gets a duplicate excerpt.
+function runCodeBodyPreviewTexts(item: ItemModel): readonly string[] {
+  const texts: string[] = [];
+  const source = codeSource(item);
+  if (source !== "") texts.push(sourcePreview(source));
+  texts.push(...evidenceTexts(codeCallEvidence(item)));
   const output = item.output ?? "";
   // bodyTexts has no live prop; read the wire's own liveness signal, the same
   // one TurnBlock hands the body as `live`.
@@ -246,6 +266,7 @@ registerToolRenderer({
   summary: (item, ctx) => (item.status === "inProgress" ? toolStepProgress(item, ctx) : toolStepSummary(item, ctx)),
   body: RunCodeBody,
   bodyTexts: runCodeBodyTexts,
+  bodyPreviewTexts: runCodeBodyPreviewTexts,
   hasBody(item) {
     // An outlined row's body is still on the hub: the hydrator fetches it when
     // the reader opens the card, so it must stay expandable.

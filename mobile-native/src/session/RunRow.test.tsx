@@ -209,7 +209,6 @@ describe("a step line's Menlo target", () => {
 		};
 		const words = toolStepWords(item, {});
 		const detail = { ...activityDetail(item), summary: composeStepWords(words), words };
-		expect(detail.keepDetailWithIntent).toBe(true);
 		expect(words.detail).toBeDefined();
 		const tree = drawn(detail, "run_code");
 		expect(texts(tree.root).map(textOf)).toContain(`Inspect the settle path · ${words.detail}`);
@@ -227,10 +226,6 @@ describe("a step line's Menlo target", () => {
 			summary: "Ran go test ./... · 3 packages",
 			words: { verb: "Ran", target: "go test ./...", detail: "3 packages" },
 		};
-		expect(
-			activityDetail({ id: "s", turnId: "t1", type: "commandExecution", text: "", toolName: "shell" })
-				.keepDetailWithIntent,
-		).toBeUndefined();
 		const tree = drawn(detail, "shell");
 		const all = texts(tree.root).map(textOf);
 		expect(all).toContain("Run the tests");
@@ -550,7 +545,6 @@ describe("a step's evidence", () => {
 			sendWaitIgnored: "delegate is already running",
 			action: "updated its note",
 			agentNote: { known: true, note: "Drain first.", output: "Agent note recorded." },
-			keepDetailWithIntent: true,
 		};
 		const full: Run = { kind: "run", id: "run:full", turnId: "t1", steps: [{ ...step("f", "job_watch", {}), detail }] };
 		render(<RunRow run={full} live={false} expanded onToggle={() => {}} hubId="hub-1" sessionRef="ref-full" />);
