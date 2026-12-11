@@ -615,6 +615,35 @@ struct MutationRuntimeTests {
         #expect(connection.calls(to: .turnStart).isEmpty)
     }
 
+    @Test func aSavedHistoryFallbackLeavesAMessageRecordedBeforeTheReadForALiveRead() async throws {
+        let runtime = try makeRuntime()
+        var live = false
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = historyRead(capabilities: takesInput)
+            if !live {
+                // The live daemon could not be read; saved history speaks for
+                // no instance.
+                read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+                read.fallbackReason = "live-read-failed"
+                read.thread.evener.instanceId = ""
+            }
+            return read
+        }
+        answerStarts()
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref), provisional: true)
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.outbox(record.clientMutationId)?.provisional == true)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+
+        live = true
+        await scanPastBackoff(runtime)
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(try connection.params(of: .turnStart).first?.clientMutationId == record.clientMutationId)
+        #expect(try connection.params(of: .turnStart).first?.expectedInstanceId == "instance-1")
+    }
+
     @Test func aMessageRecordedBeforeTheReadResumesASessionThatNeedsIt() async throws {
         let runtime = try makeRuntime()
         var resumed = false

@@ -306,7 +306,7 @@ public final class MutationRuntime {
         // A copy accepted after this moment was not in what the read saw, so
         // its absence there proves nothing.
         let readStarted = clock.wallTime()
-        let read: (thread: WireThread, changes: HistoryChanges?)
+        let read: ThreadHistoryReadResponse
         do {
             read = try await authoritativeRead(targetRef)
         } catch {
@@ -367,10 +367,17 @@ public final class MutationRuntime {
         // became of it, so the target stays closed and the scan reads again.
         let parked = store.outbox(for: targetRef).contains { $0.state == .blockedUnknown }
         guard isCurrent() else { return }
+        // Saved history served because the live read failed speaks for no
+        // instance, so it can neither bind a provisional message nor refuse
+        // one as fenced; the scan reads again.
+        guard !(read.isHistoryFallback && store.awaitsBinding(targetRef)) else {
+            settleFailed(targetRef)
+            return
+        }
         // Bound after the read's last suspension, so a message recorded while
         // the read was out is bound by it too and none opens the target unbound.
         do {
-            try bindProvisional(targetRef, to: read.thread)
+            try bindProvisional(targetRef, to: read)
         } catch {
             settleFailed(targetRef)
             return
@@ -408,10 +415,8 @@ public final class MutationRuntime {
     /// it had been pressed with this read in hand. A message written against
     /// another instance than the one read now is refused, never delivered
     /// into it.
-    private func bindProvisional(_ targetRef: String, to wire: WireThread) throws {
+    private func bindProvisional(_ targetRef: String, to read: ThreadHistoryReadResponse) throws {
         guard store.awaitsBinding(targetRef) else { return }
-        var read = ThreadHistoryReadResponse()
-        read.thread = wire
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
         let target = MutationTarget(thread)
         var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
@@ -479,10 +484,11 @@ public final class MutationRuntime {
         }
     }
 
-    private func authoritativeRead(_ targetRef: String) async throws -> (thread: WireThread, changes: HistoryChanges?) {
+    /// The settle read with the serving facts it carried; a hub without the
+    /// history read answers `thread/read`, which carries none.
+    private func authoritativeRead(_ targetRef: String) async throws -> ThreadHistoryReadResponse {
         if let source = sources[targetRef]?.source {
-            let response = try await source.reread()
-            return (response.thread, response.changes)
+            return try await source.reread()
         }
         let params = ThreadReadParams(
             ref: targetRef,
@@ -491,11 +497,13 @@ public final class MutationRuntime {
             itemLimit: Self.settleReadItemLimit
         )
         do {
-            let response = try await connection.request(.evenerThreadHistoryRead, params)
-            return (response.thread, response.changes)
+            return try await connection.request(.evenerThreadHistoryRead, params)
         } catch where isMethodNotFound(error) {
             let response = try await connection.request(.threadRead, params)
-            return (response.thread, response.changes)
+            var read = ThreadHistoryReadResponse()
+            read.thread = response.thread
+            read.changes = response.changes
+            return read
         }
     }
 
