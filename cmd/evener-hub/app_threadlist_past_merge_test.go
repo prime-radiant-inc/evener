@@ -2,8 +2,10 @@ package hub
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,4 +93,61 @@ func threadListIDsOf(threads []appwire.Thread) []string {
 		ids = append(ids, thread.ID)
 	}
 	return ids
+}
+
+// The past search returns one ordered match sequence, and thread/list's literal
+// phrase filter can reject rows the per-term search admitted. Every rejected
+// candidate must come from that one sequence without another search: three
+// candidate pages feed a limit of two here, so a per-page fetch would run
+// Search three times. The admitted page keeps the single-call order.
+func TestThreadListPastSearchFetchesTheMatchSequenceOnce(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "projects", "project-search-0000000000")
+	if err := os.MkdirAll(filepath.Join(project, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{
+		"Preauthorization migration and cleanup", // newest; per-term match only
+		"Auth migration; cleanup notes",          // per-term match only
+		"Auth cleanup first",                     // the phrase filter admits
+		"Preauthenticated cleanup window",        // per-term match only
+		"Auth cleanup third",                     // the phrase filter admits
+	}
+	ids := make([]string, len(names))
+	base := time.Unix(1_700_000_000, 0).UTC()
+	for n, name := range names {
+		id, err := identifier.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[n] = id
+		stamp := base.Add(-time.Duration(n) * time.Second)
+		if err := schema.SaveSessionMeta(project, schema.SessionMeta{
+			ID: id, Name: name, CreatedAt: stamp, UpdatedAt: stamp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	var sequence []string
+	for _, entry := range idx.Search("auth cleanup", math.MaxInt, 0) {
+		sequence = append(sequence, entry.Row().ID)
+	}
+	if !slices.Equal(sequence, ids) {
+		t.Fatalf("search sequence = %v, want the newest-first rows %v", sequence, ids)
+	}
+	var offsets []int
+	idx.SetSearchProbeForTest(func(_, offset int) { offsets = append(offsets, offset) })
+	response, err := hubThreadList(context.Background(), hubcore.WebConfig{Past: idx}, appsource.NewRegistry(), appwire.ThreadListParams{
+		SearchTerm: "auth cleanup", Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(offsets) != 1 {
+		t.Fatalf("past searches = %d (offsets %v), want one fetch for the whole match sequence", len(offsets), offsets)
+	}
+	if got, want := threadListIDsOf(response.Data), []string{ids[2], ids[4]}; !slices.Equal(got, want) {
+		t.Fatalf("thread list ids = %v, want the phrase rows in sequence order %v", got, want)
+	}
 }

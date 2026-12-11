@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -272,49 +273,40 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if limit <= 0 {
 			limit = 100
 		}
-		// Search returns the newest matches first, but appThreadMatches may
-		// reject one that only matches the looser per-term past search. Keep
-		// paging until the literal filter has admitted the caller's limit, or
-		// the past search runs out, so a rejected candidate cannot shorten the
-		// page.
-		for pastAdded, offset := 0, 0; pastAdded < limit; {
-			want := limit - pastAdded
-			page := cfg.Past.Search(params.SearchTerm, want, offset)
-			if len(page) == 0 {
+		// Search returns one ordered match sequence, but appThreadMatches may
+		// reject a row that only matches the looser per-term past search. Take
+		// that whole sequence once, so a rejected candidate cannot shorten the
+		// page and no candidate is searched twice; admission stops at the
+		// caller's limit. Search already materializes the whole sequence before
+		// slicing a page from it, so this costs one search, not one per page.
+		pastAdded := 0
+		for _, entry := range cfg.Past.Search(params.SearchTerm, math.MaxInt, 0) {
+			if pastAdded == limit {
 				break
 			}
-			offset += len(page)
-			for _, entry := range page {
-				if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
-					continue
-				}
-				// The filters and both list orders read only resident row fields,
-				// so the whole roster is projected without a detail load here;
-				// the page that survives paging gets its detail filled below.
-				thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
-				if err != nil {
-					if ctxErr := ctx.Err(); ctxErr != nil {
-						return appwire.ThreadListResponse{}, nil, nil, ctxErr
-					}
-					if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
-						return appwire.ThreadListResponse{}, nil, nil, err
-					}
-					// One row whose daemon ancestry no longer resolves must not
-					// lose the page: a saved delegate whose parent was deleted
-					// reads as a read-only row and keeps its roster place.
-					thread.Evener.Capabilities = readablePastCapabilities()
-				}
-				if appThreadMatches(thread, params) {
-					threads = append(threads, thread)
-					pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
-					pastAdded++
-					if pastAdded == limit {
-						break
-					}
-				}
+			if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
+				continue
 			}
-			if len(page) < want {
-				break
+			// The filters and both list orders read only resident row fields,
+			// so the whole roster is projected without a detail load here;
+			// the page that survives admission gets its detail filled below.
+			thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return appwire.ThreadListResponse{}, nil, nil, ctxErr
+				}
+				if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
+					return appwire.ThreadListResponse{}, nil, nil, err
+				}
+				// One row whose daemon ancestry no longer resolves must not
+				// lose the page: a saved delegate whose parent was deleted
+				// reads as a read-only row and keeps its roster place.
+				thread.Evener.Capabilities = readablePastCapabilities()
+			}
+			if appThreadMatches(thread, params) {
+				threads = append(threads, thread)
+				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
+				pastAdded++
 			}
 		}
 	}

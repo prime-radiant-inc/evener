@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,19 +243,35 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	}
 }
 
-// A full rebuild writes the full prompt its row carries, not the title
-// projection, so the mirror keeps searching text beyond the visible prefix.
-func TestFTSRebuildWritesTheRowPrompt(t *testing.T) {
+// A startup rebuild publishes the full prompt its own scan decoded. MetaFor is
+// the repair path's reread, so the loader it uses reports a different prompt:
+// a startup that selected repair mode, or a writer that read metadata itself,
+// would publish text the scan never saw. The prompt runs past the row's title
+// projection, so the mirror keeps searching text the roster does not show.
+func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "startup")
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(t.TempDir(), "*"), dbPath))
-	entry := PastEntry{row: PastRow{ID: id, OriginalPrompt: prompt}, StateDir: t.TempDir()}
-	if err := idx.rebuildFTS([]PastEntry{entry}, false); err != nil {
-		t.Fatalf("rebuildFTS: %v", err)
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	var rereads atomic.Int32
+	restore := SetSessionMetaLoaderForTest(func(_, sessionID string) (schema.SessionMeta, error) {
+		rereads.Add(1)
+		return schema.SessionMeta{ID: sessionID, OriginalPrompt: "prompt-from-a-second-decode"}, nil
+	})
+	t.Cleanup(restore)
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := rereads.Load(); got != 0 {
+		t.Fatalf("startup rebuild read %d prompts through MetaFor, want 0 (the scan already decoded the prompt)", got)
 	}
 	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
-		t.Fatalf("mirror prompt = %q, want the row's full %d-byte prompt", got, len(prompt))
+		t.Fatalf("mirror prompt = %q, want the %d-byte prompt the startup scan decoded", got, len(prompt))
 	}
 }
 
