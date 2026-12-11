@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 )
@@ -363,7 +364,7 @@ func TestShortSearchWordMatchesEveryTermAcrossResidentFields(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, q := range []string{"ui settings", "UI, settings"} {
+	for _, q := range []string{"ui settings", "UI, settings", "UI,settings"} {
 		foundBy := map[string]bool{
 			"Search":         containsEntryID(idx.Search(q, 10, 0), id),
 			"SearchAdmitted": containsEntryID(idx.SearchAdmitted(q, 10, nil), id),
@@ -380,6 +381,34 @@ func TestShortSearchWordMatchesEveryTermAcrossResidentFields(t *testing.T) {
 	}
 	if idx.MatchIDs([]string{id}, "ui absent")[id] {
 		t.Error("MatchIDs matched a session missing one of the query's words")
+	}
+}
+
+// A successful mirror answer is authoritative on every path, not just Search:
+// SearchAdmitted and MatchIDs return exactly the mirror's rows instead of
+// re-matching the resident fields. A decomposed name and a composed query
+// separate the two matchers, because the trigram mirror indexes the raw text
+// while the resident matcher recomposes it.
+func TestSuccessfulFTSAnswerIsAuthoritativeOnEveryPath(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "authoritative")
+	id := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: norm.NFD.String("의사들 선생님"), UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	query := norm.NFC.String("의사들")
+	if got := idx.Search(query, 10, 0); len(got) != 0 {
+		t.Fatalf("Search returned %d rows, want the mirror's answer to be authoritative", len(got))
+	}
+	if got := idx.SearchAdmitted(query, 10, nil); len(got) != 0 {
+		t.Errorf("SearchAdmitted added %d resident-only rows after a successful mirror answer", len(got))
+	}
+	if idx.MatchIDs([]string{id}, query)[id] {
+		t.Error("MatchIDs added a resident-only match after a successful mirror answer")
 	}
 }
 

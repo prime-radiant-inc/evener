@@ -864,7 +864,6 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
 		if fts, ok := i.searchFTS(q); ok {
-			lower := strings.ToLower(strings.TrimSpace(q))
 			ftsIDs := make(map[string]struct{}, len(fts))
 			for _, e := range fts {
 				ftsIDs[e.row.ID] = struct{}{}
@@ -876,13 +875,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 				if len(out) == limit {
 					break
 				}
-				if _, ok := ftsIDs[e.row.ID]; ok {
-					if admit(e) {
-						out = append(out, e)
-					}
-					continue
-				}
-				if matches(e.row, lower) && admit(e) {
+				if _, ok := ftsIDs[e.row.ID]; ok && admit(e) {
 					out = append(out, e)
 				}
 			}
@@ -1623,9 +1616,11 @@ func pastFTSQuery(q string) string {
 // the index uses, so "UI, settings" is two words. A query that is a single run
 // — a path, an id, a hyphenated identifier — stays one substring, so the
 // punctuation that distinguishes "/work/a" from "/work/b" keeps its meaning.
+// A comma joins terms with or without a following space, so "UI,settings" asks
+// for both words.
 func matches(row PastRow, lowerQ string) bool {
 	q := searchFold(lowerQ)
-	if len(strings.Fields(q)) <= 1 {
+	if len(strings.Fields(q)) <= 1 && !strings.Contains(q, ",") {
 		return residentTextContains(row, q)
 	}
 	tokens := pastSearchTokens(q)
@@ -1701,20 +1696,25 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		return out
 	}
 	lower := strings.ToLower(strings.TrimSpace(q))
-	var ftsCandidates []string
+	var live []string
 	for _, id := range ids {
-		e, ok := i.Find(id)
-		if !ok {
+		if _, ok := i.Find(id); !ok {
 			continue
 		}
-		if lower == "" || matches(e.row, lower) {
+		if lower == "" {
 			out[id] = true
 			continue
 		}
-		ftsCandidates = append(ftsCandidates, id)
+		live = append(live, id)
 	}
-	if ftsIDs, ok := i.ftsMatchIDs(lower, ftsCandidates); ok {
+	if ftsIDs, ok := i.ftsMatchIDs(lower, live); ok {
 		for _, id := range ftsIDs {
+			out[id] = true
+		}
+		return out
+	}
+	for _, id := range live {
+		if e, ok := i.Find(id); ok && matches(e.row, lower) {
 			out[id] = true
 		}
 	}
