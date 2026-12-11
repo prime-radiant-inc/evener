@@ -1520,12 +1520,13 @@ func ftsQuery(q string) string {
 }
 
 // pastSearchTokens splits a past-session search into words the way the trigram
-// mirror indexes them: SearchTokens' letter/digit runs, with combining marks
-// kept attached to the letter they modify. Splitting at a mark would leave a
-// Thai word as fragments too short to reach the mirror.
+// mirror indexes them: SearchTokens' letter/digit runs, with every Unicode mark
+// — nonspacing and spacing alike — kept attached to the letter it modifies.
+// Splitting at a mark would leave a Thai or Devanagari word as fragments too
+// short to reach the mirror.
 func pastSearchTokens(q string) []string {
 	return strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
-		return !IsIndexWordRune(r) && !unicode.Is(unicode.Mn, r)
+		return !IsIndexWordRune(r) && !unicode.IsMark(r)
 	})
 }
 

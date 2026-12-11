@@ -169,6 +169,32 @@ func TestFTSFindsACombiningMarkWordBeyondTheTitlePrefix(t *testing.T) {
 	}
 }
 
+// Devanagari vowel signs are spacing marks, and they still belong to the word:
+// a Hindi word must reach the mirror as one token, not one-rune fragments.
+func TestFTSFindsASpacingMarkWordBeyondTheTitlePrefix(t *testing.T) {
+	prompt := strings.Repeat("prefix words ", 20) + "किताब"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "hindi")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if !containsEntryID(idx.Search("किताब", 10, 0), id) {
+		t.Error("Search did not reach a spacing-mark word beyond the title prefix")
+	}
+	admitted := idx.SearchAdmitted("किताब", 10, func(PastEntry) bool { return true })
+	if !containsEntryID(admitted, id) {
+		t.Error("SearchAdmitted did not reach a spacing-mark word beyond the title prefix")
+	}
+	if !idx.MatchIDs([]string{id}, "किताब")[id] {
+		t.Error("MatchIDs did not reach a spacing-mark word beyond the title prefix")
+	}
+}
+
 // Folding strips combining marks only after Latin letters: in kana they
 // distinguish letters, so stripping them would make パン match ハンバーガー.
 func TestShortResidentQueryKeepsNonLatinMarks(t *testing.T) {
