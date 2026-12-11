@@ -1022,18 +1022,20 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-sent-from-a-place")
     }
 
-    func testTheWayBackSitsJustAboveTheDock() {
+    func testTheWayBackSitsAtTheTrailingEdgeAboveTheTriageButton() {
         openLongConversation()
         let transcript = element("transcript")
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        // The dock's opaque content is the composer; the band above it is the
-        // floating triage button's, which the transcript flows under.
-        let composer = waitFor("dock.composer")
-        // In the transcript's own bar, directly on the composer's.
-        XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 1)
-        XCTAssertGreaterThan(pill.frame.maxY, composer.frame.minY - 20)
+        // The long conversation's dock holds the floating triage button
+        // over its transcript, at the same trailing edge.
+        let triage = waitFor("conversation.needsYou")
+        XCTAssertGreaterThan(pill.frame.midX, transcript.frame.midX, "the way back is on the trailing side")
+        XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
+        XCTAssertFalse(pill.frame.intersects(triage.frame))
+        XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
+        XCTAssertGreaterThan(pill.frame.maxY, triage.frame.minY - 20)
         shot("transcript-way-back")
     }
 
