@@ -232,11 +232,7 @@ func TestFlushLiveJobOutputFlushesALiveDescendantOwnersJob(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = parentStore.Close() })
 
-		childJournal, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl"))
-		if err != nil {
-			t.Fatalf("open child event store: %v", err)
-		}
-		t.Cleanup(func() { _ = childJournal.Close() })
+		childJournal := openTestJobJournal(t, stateDir, childID)
 
 		childJM := &jobManager{
 			store: childJournal,
@@ -273,4 +269,110 @@ func TestFlushLiveJobOutputFlushesALiveDescendantOwnersJob(t *testing.T) {
 			t.Fatalf("child sidecar total = %d, want live total %d", got, store.Len())
 		}
 	})
+}
+
+func TestFlushLiveJobOutputFlushesANestedDescendantOwnersJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		stateDir := t.TempDir()
+		rootID := identifier.MustNewSessionID()
+		coordinatorID := identifier.MustNewSessionID()
+		workerID := identifier.MustNewSessionID()
+		workerDelegateID := identifier.MustNewDelegateID()
+		jobID := identifier.MustNewJobID(workerID)
+
+		workerLogPath := filepath.Join(jobsDir(stateDir, workerID), "jobs", jobID+".log")
+		if err := os.MkdirAll(filepath.Dir(workerLogPath), 0o755); err != nil {
+			t.Fatalf("create worker job output dir: %v", err)
+		}
+		store, err := jobstore.CreateOutput(workerLogPath, maxJobOutputRetentionBytes)
+		if err != nil {
+			t.Fatalf("create worker output: %v", err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		seedRunningJobJournal(t, stateDir, workerID, jobID, workerLogPath, workerDelegateID)
+		if _, err := store.Append([]byte("worker line\n")); err != nil {
+			t.Fatalf("append worker output: %v", err)
+		}
+		published, _, err := jobstore.OutputFileStats(workerLogPath)
+		if err != nil {
+			t.Fatalf("read published worker output stats: %v", err)
+		}
+		if published == store.Len() {
+			t.Fatalf("fixture: worker append published at once (sidecar %d, live %d)", published, store.Len())
+		}
+
+		// The coordinator's store carries the forwarded running record whose owner
+		// is the worker; root must reach the worker through the live subtree.
+		coordinatorJournal := openTestJobJournal(t, stateDir, coordinatorID)
+		started := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+		if err := coordinatorJournal.Append(jobstore.Event{
+			Kind:             jobstore.EventJobStarted,
+			TS:               started,
+			JobID:            jobID,
+			Type:             jobstore.JobShell,
+			OwnerSessionID:   workerID,
+			VisibleToSession: coordinatorID,
+			ParentDelegateID: workerDelegateID,
+			StartedAt:        &started,
+			OutputPath:       workerLogPath,
+			Command:          "printf worker",
+		}); err != nil {
+			t.Fatalf("append forwarded worker job start: %v", err)
+		}
+
+		workerJournal := openTestJobJournal(t, stateDir, workerID)
+		workerJM := &jobManager{
+			store: workerJournal,
+			running: map[string]*runningJob{
+				jobID: {
+					rec: &jobstore.JobRecord{
+						JobID:          jobID,
+						OwnerSessionID: workerID,
+						Type:           jobstore.JobShell,
+						Status:         jobstore.StatusRunning,
+					},
+					output: store,
+				},
+			},
+		}
+		worker := &Session{id: workerID, jobManager: workerJM, owningDelegateID: workerDelegateID}
+		coordinator := &Session{
+			id:         coordinatorID,
+			jobManager: &jobManager{store: coordinatorJournal},
+			subagents:  newSubagentManager(0),
+		}
+		coordinator.subagents.track(&subagent{id: workerID, sess: worker})
+		root := &Session{
+			id:         rootID,
+			jobManager: &jobManager{store: openTestJobJournal(t, stateDir, rootID)},
+			subagents:  newSubagentManager(0),
+		}
+		root.subagents.track(&subagent{id: coordinatorID, sess: coordinator})
+
+		if err := root.flushLiveJobOutput(jobID); err != nil {
+			t.Fatalf("flush nested descendant job output: %v", err)
+		}
+		got, _, err := jobstore.OutputFileStats(workerLogPath)
+		if err != nil {
+			t.Fatalf("read worker output stats after flush: %v", err)
+		}
+		if got != store.Len() {
+			t.Fatalf("worker sidecar total = %d, want live total %d", got, store.Len())
+		}
+	})
+}
+
+func openTestJobJournal(t *testing.T, stateDir, sessionID string) *jobstore.Store {
+	t.Helper()
+	dir := jobsDir(stateDir, sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create job journal dir: %v", err)
+	}
+	store, err := jobstore.OpenNoSync(filepath.Join(dir, "jobs.jsonl"))
+	if err != nil {
+		t.Fatalf("open job journal: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
 }

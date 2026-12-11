@@ -665,8 +665,9 @@ func flushLiveJobOutput(deps *toolDeps, jobID string) error {
 // still running. Path readers clamp to the published window, so the publish is
 // what makes bytes appended since the last barrier visible to them. A job this
 // session does not run can still be live under a delegate descendant, so the
-// owner resolves the same way job_list and job_stop resolve it; a saved or
-// out-of-process job has no live owner and keeps the sidecar it has.
+// owner resolves through the direct-child lookup and then the live-subtree
+// lookup job_watch uses for nested jobs; a saved or out-of-process job has no
+// live owner and keeps the sidecar it has.
 func (s *Session) flushLiveJobOutput(jobID string) error {
 	owner := s.jobManager
 	run, _, err := owner.recordForRead(jobID)
@@ -675,7 +676,11 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 	}
 	if run == nil {
 		if owner, _ = s.ownerJobManagerFor(jobID); owner == nil {
-			return nil
+			resolved, _, _, _, ok := s.resolveDescendantJobOwner(jobID)
+			if !ok {
+				return nil
+			}
+			owner = resolved
 		}
 		if run, _, err = owner.recordForRead(jobID); err != nil {
 			return err
