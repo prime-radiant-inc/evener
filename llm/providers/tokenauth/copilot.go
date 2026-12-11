@@ -108,7 +108,7 @@ func (c *Copilot) PrepareRequest(_ context.Context, httpReq *http.Request, _ map
 	if initiator := copilotInitiator(req.Messages); initiator != "" {
 		httpReq.Header.Set("X-Initiator", initiator)
 	}
-	if copilotRequestHasImage(req.Messages) {
+	if copilotRequestHasImage(req, res) {
 		if !res.Caps.AcceptsModality("image") {
 			model := res.ModelID
 			if model == "" {
@@ -187,14 +187,21 @@ func copilotHasToolCall(message llm.Message) bool {
 	return false
 }
 
-// copilotRequestHasImage reports whether any message carries an image, either
-// as an image part or as a tool result's image payload.
-func copilotRequestHasImage(messages []llm.Message) bool {
-	for _, message := range messages {
+// copilotRequestHasImage reports whether any message carries an image the
+// wire will actually deliver: an image part, or a tool result's image
+// payload. A local-path part on a chat row is the exception — the chat wire
+// renders it as a text marker (llm.ChatRendersImageAsMarker) — while the
+// Messages and Responses routes embed the file, so there it stays an image
+// for the vision header and the capability refusal.
+func copilotRequestHasImage(req llm.Request, res registry.Resolved) bool {
+	for _, message := range req.Messages {
 		for _, part := range message.Content {
 			switch part.Kind {
 			case llm.ContentImage:
-				if part.Image != nil && !llm.ChatRendersImageAsMarker(part.Image) {
+				if part.Image != nil {
+					if res.Protocol == registry.ProtocolOpenAIChat && llm.ChatRendersImageAsMarker(part.Image) {
+						continue
+					}
 					return true
 				}
 			case llm.ContentToolResult:
