@@ -21,48 +21,8 @@ import (
 // contains ancestor directory names as leading segments.
 var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 
-// sandboxedEnv builds a LocalExecutionEnvironment rooted at a fresh worktree
-// beneath a fake home, carrying the resolved policy for mode. This is the
-// internal-construction path the M2 plan mandates for testing enforcement (the
-// user --sandbox flag is feature-gated off until M5, so a policy can only reach
-// the environment by direct construction). The worktree is NOT a git repo so the
-// whole tree is the read/write root without git-metadata carve-outs.
-func sandboxedEnv(t *testing.T, mode sandbox.Mode) (env *LocalExecutionEnvironment, home, worktree string) {
-	t.Helper()
-	home = realTempDir(t)
-	worktree = filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rp := resolvePolicy(t, mode, home, worktree)
-	env = NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = rp
-	t.Cleanup(env.Cleanup)
-	return env, home, worktree
-}
-
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
-
-// sandboxedEnvWithDenylist is sandboxedEnv with an extra (non-hidden) denylisted
-// directory folded into the policy, so tests can exercise masked-path skipping
-// independently of grepNative's separate hidden-dotfile skip.
-func sandboxedEnvWithDenylist(t *testing.T, mode sandbox.Mode, extraDeny ...string) (env *LocalExecutionEnvironment, home, worktree string) {
-	t.Helper()
-	home = realTempDir(t)
-	worktree = filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, DenylistAdd: extraDeny}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve(%v): %v", mode, err)
-	}
-	env = NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	return env, home, worktree
-}
 
 func mustDenied(t *testing.T, err error, whatf string, args ...any) {
 	t.Helper()

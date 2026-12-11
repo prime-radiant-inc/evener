@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -62,43 +61,35 @@ func threadTurnIDs(turns []appwire.Turn) []string {
 // the daemon persisted for it.
 func seedPastThreadWithReservedTurnID(t *testing.T) (hubcore.WebConfig, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-reserved-0000000000")
-	sessionID := "02wMz5Txv47YP64RR3B9YJ"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5", TurnCount: 8,
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	reserved := appwire.ClientMutationTurnID(2)
-	for i := range 4 {
-		user := schema.NewTurn(schema.TurnUserInput, llm.User("in"))
-		if i == 3 {
-			user.ClientMutationID = "reply-1"
-			user.StableTurnID = reserved
-		}
-		if _, err := w.Record(user, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+	idx, sessionID, _ := seedPastProjectState(t, "project-reserved", "02wMz5Txv47YP64RR3B9YJ", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 8,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+	}, func(stateDir, sessionID string) {
+		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("out")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		for i := range 4 {
+			user := schema.NewTurn(schema.TurnUserInput, llm.User("in"))
+			if i == 3 {
+				user.ClientMutationID = "reply-1"
+				user.StableTurnID = reserved
+			}
+			if _, err := w.Record(user, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("out")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+		indexPastTranscriptForTest(t, stateDir, sessionID)
+	})
 	return hubcore.WebConfig{Past: idx}, "local:" + sessionID, reserved
 }

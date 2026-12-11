@@ -21,6 +21,7 @@ import type {
 import {
   copyItemTextPresence,
   itemIsIdentityOnly,
+  liveCodeCallRaw,
   markItemIdentityOnly,
   wireItemToModel,
 } from "@evener/appwire-client";
@@ -366,7 +367,8 @@ const SCAFFOLD_EVENT_KINDS = new Set([
 
 /** Layers a full body over its outline item without mutating either. The
  * outline's identity and position stay authoritative; a running tool overlay
- * keeps its live output, status, and images instead of the recorded snapshot. */
+ * keeps its live output, status, images, and a running code cell's live phase
+ * raw instead of the recorded snapshot. */
 export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemModel {
   const layered: ItemModel = {
     ...body,
@@ -383,6 +385,8 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
   // fields instead of reverting them to the recorded snapshot.
   if (item.overlayKey !== undefined) {
     layered.overlayKey = item.overlayKey;
+    const liveRaw = liveCodeCallRaw({ toolName: item.toolName ?? body.toolName, raw: item.raw });
+    if (liveRaw !== undefined) layered.raw = liveRaw;
     if (item.output !== undefined) layered.output = item.output;
     if (item.status !== undefined) layered.status = item.status;
     if (item.outputImages !== undefined) layered.outputImages = item.outputImages;

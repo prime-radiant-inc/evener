@@ -635,6 +635,9 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
+				if rawDoc, ok := args["doc"].(string); ok && rawDoc != "" {
+					return deps.skillLoadDoc(ctx, fmt.Sprint(args["skill_name"]), rawDoc, callIDFromContext(ctx))
+				}
 				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
 			},
 		})

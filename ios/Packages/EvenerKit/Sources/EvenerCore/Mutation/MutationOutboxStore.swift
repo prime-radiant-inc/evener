@@ -13,6 +13,14 @@ import Observation
 // epoch bump and its interrupt; a settlement across three stores) one atomic
 // step, which is what SQLite savepoints gave the reference.
 
+/// What a settle read makes of one provisional message.
+enum ProvisionalDecision {
+    /// It goes to `target` with this verb.
+    case bind(ComposerVerb, to: MutationTarget)
+    /// It waits with the refused messages, for this reason.
+    case refuse(SettleRefusal)
+}
+
 /// The durable mutation records for one hub: the outbox waiting to be
 /// applied, accepted copies waiting to be seen in a read, and recovery rows
 /// the hub refused.
@@ -138,13 +146,21 @@ public final class MutationOutboxStore {
     }
 
     /// The FIFO head when it may go out: the lowest-sequence row still in
-    /// play, unless that row's outcome is unknown. A cancelled row never left
-    /// the phone and never holds the line; an unknown one may already be
-    /// applied, so everything behind it on the same target waits.
+    /// play, unless that row's outcome is unknown or its target and verb are
+    /// still provisional. A cancelled row never left the phone and never
+    /// holds the line; an unknown one may already be applied, so everything
+    /// behind it on the same target waits, as everything behind an unbound
+    /// one does.
     public func nextDispatchable(_ targetRef: String) -> MutationRecord? {
         let head = outbox(for: targetRef).first { $0.state == .submitting || $0.state == .blockedUnknown }
-        guard let head, head.state == .submitting else { return nil }
+        guard let head, head.state == .submitting, head.provisional != true else { return nil }
         return head
+    }
+
+    /// Whether `targetRef` holds a provisional message waiting for a settle
+    /// read to bind it. One a Stop holds waits for the person instead.
+    public func awaitsBinding(_ targetRef: String) -> Bool {
+        snapshot.outbox.contains { $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting }
     }
 
     // MARK: Enqueue
@@ -166,9 +182,7 @@ public final class MutationOutboxStore {
                         rows[index].state = .canceled
                     }
                     rows[index].resumeForSend = nil
-                    rows[index].threadId = target.threadId
-                    rows[index].instanceId = target.expectedInstanceId
-                    rows[index].payload.retarget(target)
+                    rows[index].bind(to: target)
                     if ref != target.ref {
                         counters.lastSequence += 1
                         rows[index].targetRef = target.ref
@@ -181,6 +195,61 @@ public final class MutationOutboxStore {
             move(&snapshot.accepted)
             move(&snapshot.recovery)
             snapshot.targets[target.ref] = counters
+        }
+    }
+
+    /// Binds the target's provisional messages, oldest first, in one write:
+    /// each takes the target and verb `decide` gives it, wire id unchanged,
+    /// or moves to recovery with the refusal `decide` gives. `decide` sees
+    /// them in order, so it can count the sends it has already bound.
+    func bindProvisional(_ targetRef: String, decide: (MutationRecord) -> ProvisionalDecision) throws {
+        try commit { snapshot in
+            let indices = snapshot.outbox.indices.filter {
+                let row = snapshot.outbox[$0]
+                return row.targetRef == targetRef && row.provisional == true && row.state == .submitting
+            }
+            .sorted { snapshot.outbox[$0].intentSequence < snapshot.outbox[$1].intentSequence }
+            var refused: Set<String> = []
+            for index in indices {
+                var row = snapshot.outbox[index]
+                row.provisional = nil
+                switch decide(row) {
+                case .bind(let verb, let target):
+                    if case .start(let placeholder) = row.payload {
+                        row.payload = MutationPayload(verb, to: target, input: placeholder.input)
+                        row.payload.clientMutationId = row.clientMutationId
+                    }
+                    row.resumeForSend = verb == .resumeAndSend ? true : nil
+                    row.bind(to: target)
+                    snapshot.outbox[index] = row
+                case .refuse(let refusal):
+                    row.recoveryKind = .rejected
+                    row.settleRefusal = refusal
+                    refused.insert(row.clientMutationId)
+                    snapshot.recovery.append(row)
+                }
+            }
+            snapshot.outbox.removeAll { refused.contains($0.clientMutationId) }
+        }
+    }
+
+    /// Moves the target's provisional messages, never sent, to recovery
+    /// with `kind` and the hub's `reason`: no read will ever bind them.
+    func refuseProvisional(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
+        try commit { snapshot in
+            let refused = snapshot.outbox.filter {
+                $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting
+            }
+            guard !refused.isEmpty else { return }
+            let ids = Set(refused.map(\.clientMutationId))
+            snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
+            snapshot.recovery += refused.map { row in
+                var row = row
+                row.provisional = nil
+                row.recoveryKind = kind
+                row.recoveryReason = reason
+                return row
+            }
         }
     }
 

@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -188,12 +189,12 @@ func coalescePriorReadSpans(spans []priorReadSpan) []priorReadSpan {
 			textIndexes = append(textIndexes, i)
 		}
 	}
-	sort.SliceStable(textIndexes, func(a, b int) bool {
-		x, y := spans[textIndexes[a]], spans[textIndexes[b]]
-		if x.startLine != y.startLine {
-			return x.startLine < y.startLine
+	slices.SortStableFunc(textIndexes, func(a, b int) int {
+		x, y := spans[a], spans[b]
+		if c := cmp.Compare(x.startLine, y.startLine); c != 0 {
+			return c
 		}
-		return x.endLine < y.endLine
+		return cmp.Compare(x.endLine, y.endLine)
 	})
 
 	var (

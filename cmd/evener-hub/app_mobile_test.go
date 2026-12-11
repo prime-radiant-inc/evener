@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -292,21 +291,5 @@ func TestSafeMobileOriginRejectsInvalidIDNAHostname(t *testing.T) {
 
 func dispatchMobilePairing(t *testing.T, web *WebServer, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal mobile pairing params: %v", err)
-	}
-	result, err := web.appRPC.Router().Dispatch(context.Background(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerMobilePairing,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.MobilePairingResponse{}, err
-	}
-	response, ok := result.(appwire.MobilePairingResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.MobilePairingResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.MobilePairingResponse](context.Background(), t, web.appRPC.Router(), appwire.MethodEvenerMobilePairing, params)
 }

@@ -7,6 +7,7 @@
 
 import type { ItemModel } from "./model";
 import { parseJSONObject, str } from "./toolCallText";
+import { isRecord } from "./transcriptValidators";
 
 /** Text pretty-printed when the whole of it is a JSON object or array;
  * undefined for anything else, a bare number or string included. */
@@ -220,21 +221,210 @@ export function webFetchResult(output: string): { text?: string; url?: string; b
 }
 
 const SKILL_CONTEXT_RE = /^\s*<skill-context>\s*([\s\S]*?)\s*<\/skill-context>\s*$/;
+const SKILL_DOC_RE = /^\s*<skill-doc>\s*([\s\S]*?)\s*<\/skill-doc>\s*$/;
 
-/** The skill a use_skill step loaded, from the <skill-context> block the tool
- * returns: its name, description and instructions (markdown). Undefined for
- * any other output. */
-export function skillContext(output: string): { name: string; description?: string; instructions: string } | undefined {
+/** The skill a use_skill step loaded, from the <skill-context> block an
+ * activation returns (its name, description and instructions) or the
+ * <skill-doc> block a companion doc read returns (its skill/doc name and
+ * content as instructions); markdown either way. Undefined for any other
+ * output. */
+export function skillContext(
+  output: string,
+): { name: string; description?: string; instructions: string; notice?: string } | undefined {
   // An intervention the registry appended after a blank line is not the skill.
-  const body = outputTails(output)
-    .map((search) => SKILL_CONTEXT_RE.exec(search)?.[1])
-    .find((found) => found !== undefined);
-  if (body === undefined) return undefined;
-  const record = parseJSONObject(body);
-  if (record === undefined) return undefined;
-  const name = str(record, "name");
-  const instructions = str(record, "instructions");
-  if (name === undefined || instructions === undefined) return undefined;
-  const description = str(record, "description");
-  return { name, ...(description ? { description } : {}), instructions };
+  for (const search of outputTails(output)) {
+    const context = SKILL_CONTEXT_RE.exec(search)?.[1];
+    if (context !== undefined) {
+      const record = parseJSONObject(context);
+      if (record === undefined) return undefined;
+      const name = str(record, "name");
+      const instructions = str(record, "instructions");
+      if (name === undefined || instructions === undefined) return undefined;
+      const description = str(record, "description");
+      return { name, ...(description ? { description } : {}), instructions };
+    }
+    const doc = SKILL_DOC_RE.exec(search)?.[1];
+    if (doc !== undefined) {
+      const record = parseJSONObject(doc);
+      if (record === undefined) return undefined;
+      const skill = str(record, "skill");
+      const docPath = str(record, "doc");
+      const content = str(record, "content");
+      if (skill === undefined || docPath === undefined || content === undefined) return undefined;
+      const name = skill && docPath ? `${skill}/${docPath}` : skill || docPath;
+      const notice = str(record, "notice")?.trim();
+      return { name, instructions: content, ...(notice ? { notice } : {}) };
+    }
+  }
+  return undefined;
+}
+
+// --- a run_code cell's decoded evidence ---------------------------------------
+
+/** One named phase a code cell entered. */
+export interface CodeCallPhase {
+  phase: string;
+}
+
+/** One host tool a code cell called. */
+export interface CodeCallToolCall {
+  tool: string;
+  intent?: string;
+  ok: boolean;
+  durationMs?: number;
+}
+
+/** One sub-LM query a code cell issued. */
+export interface CodeCallLLMCall {
+  model?: string;
+  intent?: string;
+  status: string;
+  tokens?: number;
+  durationMs?: number;
+}
+
+/** One delegate a code cell spawned or waited on. */
+export interface CodeCallAgentCall {
+  delegateId: string;
+  agentType?: string;
+  intent?: string;
+  status: string;
+  durationMs?: number;
+}
+
+/** A run_code tool item's structured execution provenance, decoded from the
+ * code_call key internal/apptranscript attaches to item.raw. */
+export interface CodeCallEvidence {
+  durationMs?: number;
+  phases: CodeCallPhase[];
+  toolCalls: CodeCallToolCall[];
+  llmCalls: CodeCallLLMCall[];
+  agentCalls: CodeCallAgentCall[];
+  /** How many nested calls (and phase records) the daemon left out of the
+   * retained evidence. Shown as omitted records, never as calls. */
+  omittedCalls?: number;
+}
+
+function finiteNumber(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+// The parsed raw object behind an item, or the object a raw JSON text holds.
+// An old item may carry no raw state at all; that is not evidence.
+function rawRecord(raw: unknown): Record<string, unknown> | undefined {
+  if (isRecord(raw)) return raw;
+  return typeof raw === "string" ? parseJSONObject(raw) : undefined;
+}
+
+function positive(record: Record<string, unknown>, key: string): number | undefined {
+  const value = finiteNumber(record, key);
+  return value !== undefined && value > 0 ? value : undefined;
+}
+
+function optionalFields(record: Record<string, unknown>) {
+  const intent = str(record, "intent");
+  const durationMs = positive(record, "duration_ms");
+  return { ...(intent ? { intent } : {}), ...(durationMs === undefined ? {} : { durationMs }) };
+}
+
+/** A run_code item's decoded code-call evidence from item.raw, or undefined
+ * for any item that carries none (an older daemon, a non-code tool, a
+ * malformed raw). Never throws. */
+export function codeCallEvidence(item: { raw?: unknown } | null | undefined): CodeCallEvidence | undefined {
+  const code = rawRecord(item?.raw)?.code_call;
+  if (!isRecord(code)) return undefined;
+  const phases = records(code.phases).flatMap((record) => {
+    const phase = str(record, "phase");
+    return phase ? [{ phase }] : [];
+  });
+  const toolCalls = records(code.tool_calls).flatMap((record) => {
+    const tool = str(record, "tool");
+    return tool ? [{ tool, ok: record.ok === true, ...optionalFields(record) }] : [];
+  });
+  const llmCalls = records(code.llm_calls).map((record) => {
+    const model = str(record, "actual_route") ?? str(record, "requested_route");
+    const tokens = positive(record, "total_tokens");
+    return {
+      ...(model ? { model } : {}),
+      ...optionalFields(record),
+      status: str(record, "status") ?? "",
+      ...(tokens === undefined ? {} : { tokens }),
+    };
+  });
+  const agentCalls = records(code.agent_calls).map((record) => {
+    const agentType = str(record, "agent_type");
+    return {
+      delegateId: str(record, "delegate_id") ?? "",
+      ...(agentType ? { agentType } : {}),
+      ...optionalFields(record),
+      status: str(record, "status") ?? "",
+    };
+  });
+  const durationMs = positive(code, "duration_ms");
+  const omittedCalls = positive(code, "omitted_calls");
+  return {
+    ...(durationMs === undefined ? {} : { durationMs }),
+    phases,
+    toolCalls,
+    llmCalls,
+    agentCalls,
+    ...(omittedCalls === undefined ? {} : { omittedCalls }),
+  };
+}
+
+/** The live raw state a running code cell carries: only a run_code item's own
+ * object raw that really holds the code-call envelope, so no other tool's
+ * recorded evidence is replaced by live state that means nothing to it. */
+export function liveCodeCallRaw(
+  item: { toolName?: string; raw?: unknown } | null | undefined,
+): Record<string, unknown> | undefined {
+  if (item?.toolName !== "run_code") return undefined;
+  const raw = item.raw;
+  return isRecord(raw) && isRecord(raw.code_call) ? raw : undefined;
+}
+
+/** Whether a nested code call reports success. An absent status is unknown,
+ * not failed. */
+export function codeCallSucceeded(status: string): boolean {
+  return status === "" || status === "ok" || status === "completed";
+}
+
+function countWords(count: number, singular: string, plural: string, failed: number): string | undefined {
+  if (count === 0) return undefined;
+  return `${count} ${count === 1 ? singular : plural}${failed > 0 ? ` (${failed} failed)` : ""}`;
+}
+
+/** The compact count line both clients and the step summary read: "3 tools
+ * (1 failed), 2 sub-LM calls, 1 agent". */
+export function codeCallCounts(evidence: CodeCallEvidence | undefined): string | undefined {
+  if (evidence === undefined) return undefined;
+  const parts = [
+    countWords(evidence.toolCalls.length, "tool", "tools", evidence.toolCalls.filter((call) => !call.ok).length),
+    countWords(
+      evidence.llmCalls.length,
+      "sub-LM call",
+      "sub-LM calls",
+      evidence.llmCalls.filter((call) => !codeCallSucceeded(call.status)).length,
+    ),
+    countWords(
+      evidence.agentCalls.length,
+      "agent",
+      "agents",
+      evidence.agentCalls.filter((call) => !codeCallSucceeded(call.status)).length,
+    ),
+  ].filter((part) => part !== undefined);
+  const omitted = evidence.omittedCalls ?? 0;
+  if (omitted > 0) parts.push(`${omitted} ${omitted === 1 ? "record" : "records"} omitted`);
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
+/** The phase a code cell entered last, its live progress line's fallback when
+ * the call states no intent. */
+export function codeCallPhase(evidence: CodeCallEvidence | undefined): string | undefined {
+  return evidence?.phases.at(-1)?.phase;
 }

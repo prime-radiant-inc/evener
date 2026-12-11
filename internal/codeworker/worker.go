@@ -757,6 +757,9 @@ func (w *worker) sendCellDoneBounded(cellGen uint64, reqID string, done codemode
 	if len(done.Error) > maxCellDoneErrorBytes {
 		done.Error = truncateUTF8Bytes(done.Error, maxCellDoneErrorBytes, "\n... [error truncated to fit wire frame limit]")
 	}
+	if len(done.CheckpointError) > maxCellDoneErrorBytes {
+		done.CheckpointError = truncateUTF8Bytes(done.CheckpointError, maxCellDoneErrorBytes, "\n... [checkpoint error truncated to fit wire frame limit]")
+	}
 	err := w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
 	if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
 		return err

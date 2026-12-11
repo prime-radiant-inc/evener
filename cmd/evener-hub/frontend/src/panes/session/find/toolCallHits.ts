@@ -8,7 +8,9 @@
 //   - the body - error and what a descriptor's body paints (its bodyTexts); a
 //     custom body without bodyTexts contributes its output text as before. A
 //     landing opens the body; whatever the body's own fold or clip keeps off
-//     screen is shown by ToolCallItem's excerpt.
+//     screen is shown by ToolCallItem's excerpt. A descriptor that bounds a
+//     long text can name the mounted subset with bodyPreviewTexts; the full
+//     text stays searchable, and a hit outside the preview keeps its excerpt.
 import { type ItemModel, parseAnsiLines, textMatchesFind } from "@evener/appwire-client";
 import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
 
@@ -20,6 +22,9 @@ export interface ToolCallTexts {
   /** What only the body holds. Each text is its own string, so a match never
    * spans two. */
   readonly body: readonly string[];
+  /** The part of `body` the body mounts once open, when its descriptor bounds
+   * a text and reveals the rest on Find. Absent where every body text mounts. */
+  readonly visibleBody?: readonly string[];
 }
 
 export interface ToolCallContext {
@@ -56,6 +61,7 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
   const descriptor = toolRendererFor(item.toolName ?? "");
   if (descriptor.suppress?.(item)) return null;
   const body: string[] = [];
+  const visibleBody: string[] = [];
   const error = item.error ?? "";
   if (error.trim() !== "") body.push(outputAsShown(error));
   const output = item.output ?? "";
@@ -68,11 +74,21 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
     for (const text of descriptor.bodyTexts(item)) {
       if (text !== "") body.push(text);
     }
+    if (descriptor.bodyPreviewTexts !== undefined) {
+      for (const text of descriptor.bodyPreviewTexts(item)) {
+        if (text !== "") visibleBody.push(text);
+      }
+    }
   } else if (output !== "") {
     body.push(outputAsShown(output));
   }
   const summary = displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
-  return { intent: context.intent ?? "", summary, body };
+  return {
+    intent: context.intent ?? "",
+    summary,
+    body,
+    ...(descriptor.bodyPreviewTexts === undefined ? {} : { visibleBody }),
+  };
 }
 
 // The needle is whitespace-collapsed and lowercased (findNeedle); in the text

@@ -8,6 +8,33 @@ final class BoardTests: EvenerUITestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
     }
 
+    /// The Board offers notifications once, at the top of Needs you, while
+    /// iOS has not asked; the offer asks, and a dismissal is kept.
+    func testTheNotificationOfferAsksOnceAndCanBeDismissed() {
+        launch("-demo", "-notifications", "undetermined")
+        let offer = waitFor("board.notificationOffer")
+        let needsYou = waitFor("board.section.needsYou")
+        XCTAssertTrue(offer.frame.minY < first("board.card.local:", in: needsYou).frame.minY)
+        shot("board-notification-offer")
+        tap("board.notificationOffer.allow")
+        waitUntilGone(offer)
+
+        launch("-demo", "-notifications", "undetermined")
+        tap("board.notificationOffer.dismiss")
+        waitUntilGone(element("board.notificationOffer"))
+        // Settings still offers to ask, once the person wants to.
+        tap("board.settings")
+        tap("settings.notifications")
+        waitFor("settings.notifications.allow")
+        tap("BackButton")
+        tap("sheet.settings.done")
+        XCTAssertFalse(element("board.notificationOffer").exists)
+
+        launch("-demo", "-notifications", "allowed")
+        waitFor(first("board.card.local:"))
+        XCTAssertFalse(element("board.notificationOffer").exists)
+    }
+
     func testQuestionCardOpensItsConversation() {
         launch("-demo", "busy")
         let card = waitFor(card(holding: "board.card.questionSummary"))
@@ -55,6 +82,19 @@ final class BoardTests: EvenerUITestCase {
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.tap()
         waitFor("dock.field")
+    }
+
+    /// The app saves every Recent session while the Board is up, so one never
+    /// opened shows its conversation without the loading state.
+    func testANeverOpenedSessionPaintsAtOnce() {
+        launch("-demo", "idle")
+        let recent = waitFor("board.section.recent")
+        let rows = recent.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.row."))
+        waitUntil("several recent sessions are listed") { rows.count >= 2 }
+        rows.element(boundBy: rows.count - 1).tap()
+        XCTAssertTrue(first("transcript.row.").waitForExistence(timeout: 1), "the saved conversation painted")
+        XCTAssertFalse(element("transcript.loading").exists)
+        XCTAssertFalse(element("transcript.uncached").exists)
     }
 
     func testCreatingAndRemovingAPinKeepsSessionInfoOpen() {

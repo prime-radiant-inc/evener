@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -83,7 +82,7 @@ func bulkHistory(turns, reps int) []schema.Turn {
 // growth.
 func TestUnknownWindowTripwireFoldsOnMeasuredInput(t *testing.T) {
 	t.Parallel()
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 	// No pressure estimate can reach these; only the tripwire can fold.
 	cm.CheckpointThreshold = 100
 	cm.SummarizeThreshold = 100
@@ -111,7 +110,7 @@ func TestUnknownWindowTripwireFoldsOnMeasuredInput(t *testing.T) {
 func TestKnownWindowTripwireStaysDead(t *testing.T) {
 	t.Parallel()
 	profile := withContextWindow(unknownGatewayProfile(), 1_000_000)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 	cm.CheckpointThreshold = 100 // unreachable by design, as above
 
 	history := bulkHistory(12, 100)
@@ -137,7 +136,7 @@ func TestCatalogWindowNeverAssumed(t *testing.T) {
 	if profile.ContextWindowSize() <= 0 {
 		t.Fatalf("fixture lost its catalog window: %d", profile.ContextWindowSize())
 	}
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	history := bulkHistory(12, 100)
 	if m := cm.EstimateUsage(history, 0); m.Window != profile.ContextWindowSize() {
@@ -157,7 +156,7 @@ func TestCatalogWindowNeverAssumed(t *testing.T) {
 func TestDeclaredWindowBeatsAssumption(t *testing.T) {
 	t.Parallel()
 	profile := withContextWindow(unknownGatewayProfile(), 27_500)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	history := bulkHistory(8, 2_100) // ~25K tokens: ~92% of the declared 27.5K
 	if p := cm.Pressure(history, 0); p < cm.CheckpointThreshold {
@@ -205,7 +204,7 @@ func TestUnknownWindowOptInStrategiesStayLive(t *testing.T) {
 			client.Register(&stubSummarizeAdapter{name: "gw", respFn: func(llm.Request) (llm.Response, error) {
 				return llm.Response{Message: llm.Assistant("condensed context summary")}, nil
 			}})
-			cm := NewManager(unknownGatewayProfile(), client, cheapmodel.New(client))
+			cm := NewManager(unknownGatewayProfile(), client, newAuxCaller(client))
 			strategy := tc.build(t, cm)
 
 			history := bulkHistory(10, 10_000) // ~150K tokens: past every layer's gate against the assumed 128K
@@ -246,7 +245,7 @@ func TestUnknownWindowStrategyTripwireForcesFold(t *testing.T) {
 	client.Register(&stubSummarizeAdapter{name: "gw", respFn: func(llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant("condensed context summary")}, nil
 	}})
-	cm := NewManager(unknownGatewayProfile(), client, cheapmodel.New(client))
+	cm := NewManager(unknownGatewayProfile(), client, newAuxCaller(client))
 	// No pressure estimate can reach these; only the tripwire can fold.
 	cm.CheckpointThreshold = 100
 	cm.SummarizeThreshold = 100
@@ -277,7 +276,7 @@ func TestUnknownWindowStrategyTripwireForcesFold(t *testing.T) {
 // re-discloses its assumption, while setting the same model again does not.
 func TestAssumedWindowDisclosureRefiresOnModelSwitch(t *testing.T) {
 	t.Parallel()
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 	history := bulkHistory(10, 10_000)
 	spy := &emitSpy{}
 	cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
@@ -312,7 +311,7 @@ func TestAssumedWindowDisclosureRefiresOnModelSwitch(t *testing.T) {
 // assumption exactly once.
 func TestDisclosureClaimRejectsStaleProfile(t *testing.T) {
 	t.Parallel()
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 
 	// The stale caller captured model A before the switch; the switch to a
 	// different unknown-window model resets the latch.
@@ -366,7 +365,7 @@ func knownWindowArrival() *provider.Profile {
 // arrived — a known window is never disclosed as assumed.
 func TestDisclosureClaimRejectsKnownWindowArrival(t *testing.T) {
 	t.Parallel()
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 
 	// The caller captured the model while its window was unknown; a live
 	// listing then enriched the same target with its real window.
@@ -394,12 +393,12 @@ func TestDisclosureClaimRejectsKnownWindowArrival(t *testing.T) {
 func TestEstimateUsageMarksAssumedWindow(t *testing.T) {
 	history := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("hello world"))}
 
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 	if got := cm.EstimateUsage(history, 0); got.Window != AssumedContextWindow || !got.Assumed {
 		t.Fatalf("EstimateUsage() = %+v, want window %d with Assumed true", got, AssumedContextWindow)
 	}
 
-	known := NewManager(testProfile("anthropic", "claude-opus-4-6", 1_000_000), nil, cheapmodel.New(nil))
+	known := NewManager(testProfile("anthropic", "claude-opus-4-6", 1_000_000), nil, newAuxCaller(nil))
 	if got := known.EstimateUsage(history, 0); got.Window != 1_000_000 || got.Assumed {
 		t.Fatalf("EstimateUsage() = %+v, want the known window with Assumed false", got)
 	}
@@ -421,7 +420,7 @@ func TestEstimateUsageMarksAssumedWindow(t *testing.T) {
 // read B's count and fold on it.
 func TestTripwireRejectsAnotherModelsMeasurement(t *testing.T) {
 	// The A-pass: an unknown-window profile and the snapshot it captured.
-	cm := NewManager(unknownGatewayProfile(), nil, cheapmodel.New(nil))
+	cm := NewManager(unknownGatewayProfile(), nil, newAuxCaller(nil))
 	captured, _, _, _, _ := cm.profileSnapshot()
 	if _, unknown := effectiveWindowOf(captured); !unknown {
 		t.Fatal("fixture: the gateway profile must resolve an unknown window")

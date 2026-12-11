@@ -222,7 +222,7 @@ func TestCompleteSingleShot_FastRouteRefusalFallbackAndUsage(t *testing.T) {
 		t.Fatalf("CumulativeUsage.TotalTokens = %d, want 20", got)
 	}
 
-	// A second fast call must reuse Session.cheap's refusal latch and skip cheapModel.
+	// A second fast call must reuse the shared session auxiliary caller's refusal latch and skip cheapModel.
 	res2 := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "fast query 2",
 		Model:  "fast",

@@ -40,7 +40,8 @@ void everyFieldKeyed;
 // One field's part of the memo key: a string or number as it is, an object
 // as its JSON, since the projection builds those afresh on every publish.
 function keyPart(value: ActivityDetail[keyof ActivityDetail]): string | number | undefined {
-	return typeof value === "object" ? JSON.stringify(value) : value;
+	if (typeof value === "object") return JSON.stringify(value);
+	return value;
 }
 
 export function useStepEvidence(step: EvidenceSource): Evidence[] {

@@ -33,6 +33,19 @@ public struct TextStyle: Sendable {
         lineHeight: .multiple(factor: 1.5)
     )
 
+    /// What an agent thought: New York a size under prose, so it reads
+    /// beside the conversation rather than as part of it.
+    static let aside = TextStyle(
+        font: .system(.subheadline, design: .serif, weight: .regular),
+        lineHeight: .multiple(factor: 1.4)
+    )
+
+    /// A heading in what an agent thought: no larger than the text it heads.
+    static let asideHeading = TextStyle(
+        font: .system(.subheadline, design: .serif, weight: .semibold),
+        lineHeight: .multiple(factor: 1.4)
+    )
+
     /// The first-level heading of what an agent wrote. New York.
     public static let heading1 = TextStyle(
         font: .system(.title2, design: .serif, weight: .bold),

@@ -12,6 +12,8 @@ export type AttentionLevel = "working" | "needs_you" | "error" | "idle";
 export function levelFromState(state: string, facts: AttentionFacts = {}): AttentionLevel {
   const attention = attentionState(state, facts);
   if (attentionNeedsYou(attention)) return "needs_you";
+  // A waiting rest wakes on its own: nothing for a person to act on.
+  if (attention === "waiting") return "idle";
   switch (attention) {
     case "working":
       return "working";

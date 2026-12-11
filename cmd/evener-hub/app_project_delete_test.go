@@ -28,13 +28,5 @@ func TestHubProjectDeleteAppWireRejectsMissingKey(t *testing.T) {
 
 func dispatchProjectDelete(t *testing.T, web *WebServer, params appwire.ProjectDeleteParams) (appwire.ProjectDeleteResponse, error) {
 	t.Helper()
-	result, err := exactDispatch(context.Background(), t, web.appRPC, appwire.MethodEvenerProjectDelete, params)
-	if err != nil {
-		return appwire.ProjectDeleteResponse{}, err
-	}
-	response, ok := result.(appwire.ProjectDeleteResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.ProjectDeleteResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.ProjectDeleteResponse](context.Background(), t, web.appRPC.Router(), appwire.MethodEvenerProjectDelete, params)
 }

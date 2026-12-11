@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -65,11 +64,11 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 	}
 	client := cmgpClient(active, cheap)
 	profile := WithCheapModel(testOpenAIProfileWithContextWindow(64), "anthropic/cheap")
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = CompactionMeta{SessionID: "cmgp-" + token}
 
-	if !cm.HasClient() || NewManager(profile, nil, cheapmodel.New(nil)).HasClient() {
+	if !cm.HasClient() || NewManager(profile, nil, newAuxCaller(nil)).HasClient() {
 		t.Fatal("HasClient did not reflect the configured client")
 	}
 	if cm.resultToolName() != "communicate" {
@@ -137,7 +136,7 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 		respond: func(llm.Request) (llm.Response, error) { return llm.Response{}, errors.New("scripted summary failure") },
 	}, nil)
 	failureHistory := cmgpHistory(token + "-failure")
-	failureCM := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), failureClient, cheapmodel.New(failureClient))
+	failureCM := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), failureClient, newAuxCaller(failureClient))
 	failureCM.PreserveRecentTurns = 2
 	failureCM.CheckpointThreshold = 0.0001
 	failureCM.SummarizeThreshold = 0.0001
@@ -149,7 +148,7 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 
 	// ForceCompact must apply the same two layers regardless of pressure.
 	forceHistory := cmgpHistory(token + "-force")
-	forceCM := NewManager(summaryProfile, client, cheapmodel.New(client))
+	forceCM := NewManager(summaryProfile, client, newAuxCaller(client))
 	forceCM.PreserveRecentTurns = 2
 	var forced cmgpEventLog
 	var forcedTurns []schema.Turn
@@ -165,7 +164,7 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 	}
 
 	nilHistory := cmgpHistory(token + "-nil")
-	nilCM := NewManager(profile, nil, cheapmodel.New(nil))
+	nilCM := NewManager(profile, nil, newAuxCaller(nil))
 	nilCM.PreserveRecentTurns = 2
 	if nilCM.ForceCompact(ctx, &nilHistory, "", cmgpNoopEmit) {
 		t.Fatal("ForceCompact reported a summary without an LLM client")
@@ -177,14 +176,14 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 		schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nprior\n[END SUMMARY]")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("recent "+token)),
 	}
-	shortSummaryCM := NewManager(profile, client, cheapmodel.New(client))
+	shortSummaryCM := NewManager(profile, client, newAuxCaller(client))
 	shortSummaryCM.PreserveRecentTurns = len(shortSummaryHistory)
 	if shortSummaryCM.ForceCompact(ctx, &shortSummaryHistory, "", cmgpNoopEmit) {
 		t.Fatal("ForceCompact reported a pre-existing short summary as newly generated")
 	}
 
 	forceFailureHistory := cmgpHistory(token + "-force-failure")
-	forceFailureCM := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), failureClient, cheapmodel.New(failureClient))
+	forceFailureCM := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), failureClient, newAuxCaller(failureClient))
 	forceFailureCM.PreserveRecentTurns = 2
 	var forceFailure cmgpEventLog
 	summarized := forceFailureCM.ForceCompact(ctx, &forceFailureHistory, "", forceFailure.emit)
@@ -194,7 +193,7 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 
 	cmgpCheckElicitNote(t, ctx, token, cm, cheap, active, profile, client)
 
-	zeroCM := NewManager(&provider.Profile{}, nil, cheapmodel.New(nil))
+	zeroCM := NewManager(&provider.Profile{}, nil, newAuxCaller(nil))
 	zeroHistory := cmgpHistory(token + "-zero")
 	zeroCM.MaybeCompact(ctx, &zeroHistory, 0, cmgpNoopEmit)
 	// Unknown means assumed (issue #4564): a profile with no window budgets
@@ -212,7 +211,7 @@ func cmgpRunManagerLifecycle(t *testing.T, program []byte) {
 func cmgpCheckThresholdScaling(t *testing.T, profile *provider.Profile) {
 	t.Helper()
 	for _, scale := range []float64{0, 1, 0.25, 0.5} {
-		cm := NewManager(profile, nil, cheapmodel.New(nil))
+		cm := NewManager(profile, nil, newAuxCaller(nil))
 		ApplyThresholdScale(cm, scale)
 		if scale == 0 || scale == 1 {
 			if cm.CheckpointThreshold != DefaultCompactAt || cm.SummarizeThreshold != 0.95 {
@@ -229,10 +228,10 @@ func cmgpCheckThresholdScaling(t *testing.T, profile *provider.Profile) {
 func cmgpCheckElicitNote(t *testing.T, ctx context.Context, token string, cm *Manager, cheap, active *cmgpAdapter, profile *provider.Profile, client *llm.Client) {
 	t.Helper()
 	history := cmgpHistory(token)
-	if _, err := NewManager(profile, nil, cheapmodel.New(nil)).ElicitNote(ctx, history, nil); err == nil {
+	if _, err := NewManager(profile, nil, newAuxCaller(nil)).ElicitNote(ctx, history, nil); err == nil {
 		t.Fatal("ElicitNote without a client unexpectedly succeeded")
 	}
-	if _, err := NewManager(&provider.Profile{}, client, cheapmodel.New(client)).ElicitNote(ctx, history, nil); err == nil {
+	if _, err := NewManager(&provider.Profile{}, client, newAuxCaller(client)).ElicitNote(ctx, history, nil); err == nil {
 		t.Fatal("ElicitNote without a model unexpectedly succeeded")
 	}
 	note, err := cm.ElicitNote(ctx, history, nil)
@@ -323,7 +322,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("tail assistant "+token)),
 		schema.NewTurn(schema.TurnUserInput, llm.User("tail user "+token)),
 	}
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	result, err := cm.summarizeFold(ctx, input, 2, "retain "+token, nil)
 	if err != nil || len(result) != 3 || result[0].Kind != schema.TurnSummary || result[1].Message.Text() != input[len(input)-2].Message.Text() || result[2].Message.Text() != input[len(input)-1].Message.Text() {
 		t.Fatalf("scripted summary result = %#v, err=%v", cmgpKinds(result), err)
@@ -343,7 +342,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 	if err != nil || len(unchanged) != len(unsafe) || unchanged[0].Kind != schema.TurnUserInput {
 		t.Fatalf("unsafe summary cutoff = %#v, err=%v", cmgpKinds(unchanged), err)
 	}
-	if _, err := NewManager(&provider.Profile{}, client, cheapmodel.New(client)).summarizeFold(ctx, input, 2, "", nil); err == nil {
+	if _, err := NewManager(&provider.Profile{}, client, newAuxCaller(client)).summarizeFold(ctx, input, 2, "", nil); err == nil {
 		t.Fatal("summary without a model unexpectedly succeeded")
 	}
 
@@ -353,7 +352,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 	fallbackActive := &cmgpAdapter{name: "openai", respond: func(llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant("## Progress\nfallback " + token)}, nil
 	}}
-	fallbackCM := NewManager(profile, cmgpClient(fallbackActive, fallbackCheap), cheapmodel.New(cmgpClient(fallbackActive, fallbackCheap)))
+	fallbackCM := NewManager(profile, cmgpClient(fallbackActive, fallbackCheap), newAuxCaller(cmgpClient(fallbackActive, fallbackCheap)))
 	if got, err := fallbackCM.summarizeFold(ctx, input, 2, "", nil); err != nil || len(got) == 0 || got[0].Kind != schema.TurnSummary || len(fallbackCheap.requests) != 1 || len(fallbackActive.requests) != 1 {
 		t.Fatalf("summary fallback = head:%v cheap:%d active:%d err:%v", cmgpHeadKind(got), len(fallbackCheap.requests), len(fallbackActive.requests), err)
 	}
@@ -363,7 +362,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 	stopActive := &cmgpAdapter{name: "openai", respond: func(llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant("should not run")}, nil
 	}}
-	if _, err := NewManager(profile, cmgpClient(stopActive, stopCheap), cheapmodel.New(cmgpClient(stopActive, stopCheap))).summarizeFold(ctx, input, 2, "", nil); err == nil || len(stopActive.requests) != 0 {
+	if _, err := NewManager(profile, cmgpClient(stopActive, stopCheap), newAuxCaller(cmgpClient(stopActive, stopCheap))).summarizeFold(ctx, input, 2, "", nil); err == nil || len(stopActive.requests) != 0 {
 		t.Fatalf("non-fallback summary error used active route: err=%v active=%d", err, len(stopActive.requests))
 	}
 }
@@ -401,7 +400,7 @@ func cmgpRunStrategyContracts(t *testing.T, program []byte) {
 
 func cmgpCheckCompactAndCheckpointStrategies(t *testing.T, ctx context.Context, token string, profile *provider.Profile, client *llm.Client, history []schema.Turn) {
 	t.Helper()
-	compactCM := NewManager(profile, client, cheapmodel.New(client))
+	compactCM := NewManager(profile, client, newAuxCaller(client))
 	compact := NewCompactStrategy(compactCM)
 	if compact.Name() != "compact" || len(compact.Tools()) != 0 || compact.AfterAction(ctx, history, client) != nil {
 		t.Fatal("compact strategy contract changed")
@@ -418,7 +417,7 @@ func cmgpCheckSessionLogAndOODAStrategies(t *testing.T, ctx context.Context, tok
 		t.Fatalf("nil session-log strategy: %v", err)
 	}
 	zeroHost := &fakeStrategyHost{stateDir: t.TempDir(), id: "zero", profile: &provider.Profile{}}
-	zeroLog, err := NewSessionLogStrategy(NewManager(&provider.Profile{}, nil, cheapmodel.New(nil)), zeroHost)
+	zeroLog, err := NewSessionLogStrategy(NewManager(&provider.Profile{}, nil, newAuxCaller(nil)), zeroHost)
 	if err != nil {
 		t.Fatalf("NewSessionLogStrategy zero profile: %v", err)
 	}
@@ -427,7 +426,7 @@ func cmgpCheckSessionLogAndOODAStrategies(t *testing.T, ctx context.Context, tok
 	}
 
 	host := &fakeStrategyHost{stateDir: t.TempDir(), id: "session-log", profile: profile}
-	sls, err := NewSessionLogStrategy(NewManager(profile, client, cheapmodel.New(client)), host)
+	sls, err := NewSessionLogStrategy(NewManager(profile, client, newAuxCaller(client)), host)
 	if err != nil {
 		t.Fatalf("NewSessionLogStrategy: %v", err)
 	}
@@ -469,7 +468,7 @@ func cmgpCheckSessionLogAndOODAStrategies(t *testing.T, ctx context.Context, tok
 	badForkClient := cmgpClient(&cmgpAdapter{name: "openai", respond: func(llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant("not JSON")}, nil
 	}}, nil)
-	badSLS, err := NewSessionLogStrategy(NewManager(profile, badForkClient, cheapmodel.New(badForkClient)), badHost)
+	badSLS, err := NewSessionLogStrategy(NewManager(profile, badForkClient, newAuxCaller(badForkClient)), badHost)
 	if err != nil {
 		t.Fatalf("NewSessionLogStrategy bad response: %v", err)
 	}
@@ -483,7 +482,7 @@ func cmgpCheckSessionLogAndOODAStrategies(t *testing.T, ctx context.Context, tok
 	}
 
 	oodaHost := &fakeStrategyHost{stateDir: t.TempDir(), id: "ooda", profile: profile}
-	ooda, err := NewOODAStrategy(NewManager(profile, client, cheapmodel.New(client)), oodaHost)
+	ooda, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), oodaHost)
 	if err != nil {
 		t.Fatalf("NewOODAStrategy: %v", err)
 	}
@@ -516,20 +515,20 @@ func cmgpCheckSessionLogAndOODAStrategies(t *testing.T, ctx context.Context, tok
 
 func cmgpCheckForkSummarize(t *testing.T, ctx context.Context, token string, profile *provider.Profile, client *llm.Client, history []schema.Turn) {
 	t.Helper()
-	entry, err := forkSummarize(ctx, cheapmodel.New(client), profile, history, 17)
+	entry, err := forkSummarize(ctx, newAuxCaller(client), profile, history, 17)
 	if err != nil || entry.Turn != 17 || entry.Action != "shell" {
 		t.Fatalf("fork summary = %+v, %v", entry, err)
 	}
 	badJSON := cmgpClient(&cmgpAdapter{name: "openai", respond: func(llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant("not JSON")}, nil
 	}}, nil)
-	if _, err := forkSummarize(ctx, cheapmodel.New(badJSON), profile, history, 1); err == nil {
+	if _, err := forkSummarize(ctx, newAuxCaller(badJSON), profile, history, 1); err == nil {
 		t.Fatal("invalid fork JSON unexpectedly succeeded")
 	}
 	failed := cmgpClient(&cmgpAdapter{name: "openai", respond: func(llm.Request) (llm.Response, error) {
 		return llm.Response{}, errors.New("fork failure")
 	}}, nil)
-	if _, err := forkSummarize(ctx, cheapmodel.New(failed), profile, history, 1); err == nil {
+	if _, err := forkSummarize(ctx, newAuxCaller(failed), profile, history, 1); err == nil {
 		t.Fatal("failed fork completion unexpectedly succeeded")
 	}
 	prompt := buildSummarizePrompt([]schema.Turn{

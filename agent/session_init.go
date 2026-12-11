@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -31,6 +30,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -1183,11 +1183,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// every other open or parse error fails the resume closed.
 	var resumeTranscript *transcript.Writer
 	var transcriptEntries []transcript.Entry
+	var resumeStored []schema.TurnStored
 	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, openErr = transcript.OpenWriterForSession(tpath, meta.ID)
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForSessionWithRanges(tpath, meta.ID)
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -1239,6 +1240,22 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	var superseded map[string]bool
 	if len(transcriptEntries) > 0 {
 		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		// The scan's ranges are indexed by entry position in the full
+		// transcript. Attach them to the retained suffix so the existing
+		// conversion copies each range onto the turn it builds; a compacted
+		// prefix's ranges stay out of resident history instead of pinning the
+		// scan's whole range table for the session.
+		start := retainedFrom(transcriptEntries)
+		retainedRanges := make([]schema.TurnStored, len(transcriptEntries)-start)
+		if len(resumeStored) == len(transcriptEntries) {
+			copy(retainedRanges, resumeStored[start:])
+			for i := range retainedRanges {
+				if retainedRanges[i].Length == 0 {
+					continue
+				}
+				transcriptEntries[start+i].Turn.Stored = &retainedRanges[i]
+			}
+		}
 		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
 	}
 	if resumeHistory == nil {
@@ -1910,8 +1927,15 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// keeps the render below the only way such a session gets a prompt, and keeps
 	// the --system-prompt read asked for below.
 	restoredPrompt = schema.ValidSavedSystemPrompt(restoredPrompt)
-	s.cheap = cheapmodel.New(s.client)
-	s.cheap.AdapterTimeout = s.providerAdapterTimeout()
+	s.auxLLM = singlecall.New(singlecall.Config{
+		Client:         s.client,
+		Profile:        s.currentProfile,
+		DefaultModel:   s.cfg.CodeLLMModel,
+		ResolveRoute:   s.resolveSingleCallRoute,
+		AdapterTimeout: s.providerAdapterTimeout,
+		ApplyMetadata:  s.applyModelRequestMetadata,
+		Now:            s.sclock().Now,
+	})
 	env := s.currentEnv()
 	ei := s.snapshotEnvironmentInfo(env)
 	ei.KnowledgeCutoff = s.profile.KnowledgeCutoff()
@@ -2045,7 +2069,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		return nil, err
 	}
 
-	s.contextMgr = contextmgr.NewManager(s.profile, s.client, s.cheap)
+	s.contextMgr = contextmgr.NewManager(s.profile, s.client, s.auxLLM)
 	s.contextMgr.AdapterTimeout = s.providerAdapterTimeout()
 	s.contextMgr.ResultToolName = s.resultToolName()
 
@@ -2997,9 +3021,6 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 	case "collision":
 		warning.Message += "; displaced: " + d.OtherSource
 		warning.Hint = fmt.Sprintf("Review %s and %s. This session resolves to the copy at %s; source changes are picked up on the next catalog discovery or session startup. Other skills remain usable.", d.Source, d.OtherSource, d.Source)
-	case "unverified_cache_root":
-		warning.Title = "Skill cache fallback"
-		warning.Hint = "Set TMPDIR to a directory this process can verify, or keep using the fallback named in the message. Other skills remain usable."
 	}
 	return warning
 }

@@ -12,15 +12,19 @@ import SwiftUI
 public struct EvenerRootView: View {
     @State private var app: AppModel?
     @Environment(\.scenePhase) private var scenePhase
+    private let notifications: (any SessionNotifications)?
 
-    /// A root that makes the production app model on first appearance.
-    public init() {
+    /// A root that makes the production app model on first appearance,
+    /// notifying through `notifications`.
+    public init(notifications: any SessionNotifications) {
         app = nil
+        self.notifications = notifications
     }
 
     /// A root for a model made elsewhere: a preview, or a test host.
     public init(app: AppModel) {
         self.app = app
+        notifications = nil
     }
 
     public var body: some View {
@@ -47,10 +51,14 @@ public struct EvenerRootView: View {
         if let app { return app }
         #if DEBUG
         let launch = DebugLaunch(arguments: ProcessInfo.processInfo.arguments)
-        let made = AppModel(dependencies: launch.dependencies ?? .production)
+        var dependencies = launch.dependencies ?? .production
+        dependencies.notifications = launch.notifications ?? notifications
+        let made = AppModel(dependencies: dependencies)
         launch.apply(to: made)
         #else
-        let made = AppModel(dependencies: .production)
+        var dependencies = AppDependencies.production
+        dependencies.notifications = notifications
+        let made = AppModel(dependencies: dependencies)
         #endif
         app = made
         // Launch is not tied to this view's task: a scene that changes

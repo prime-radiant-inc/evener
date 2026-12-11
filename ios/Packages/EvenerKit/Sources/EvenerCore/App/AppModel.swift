@@ -25,6 +25,9 @@ public struct AppDependencies {
     public var connect: @MainActor (SavedHub, ClientInfo) throws -> HubSession
     /// Makes the demo hub "explore without a hub" runs on.
     public var makeDemo: @MainActor (DemoScenario) -> DemoHub
+    /// The system's notifications; nil raises none, leaving the in-app
+    /// banner.
+    public var notifications: (any SessionNotifications)?
 
     public init(
         credentials: any HubCredentialStore,
@@ -110,6 +113,10 @@ public final class AppModel {
     /// How long an alert stays before it leaves by itself.
     public static let alertDuration: Duration = .seconds(5)
 
+    /// Whether the person lets Evener notify them; nil until the system
+    /// has said, and in an app without notifications.
+    public private(set) var notificationPermission: NotificationPermission?
+
     @ObservationIgnored private let dependencies: AppDependencies
     @ObservationIgnored private let conversationCache: ConversationCache
     @ObservationIgnored private var demo: DemoHub?
@@ -120,6 +127,9 @@ public final class AppModel {
     /// they load with is `hubBeforeDemo`, not a hub the person picked.
     @ObservationIgnored private var demoStartedBeforeHubsLoaded = false
     @ObservationIgnored private var activity = SceneActivity.active
+    /// The person cleared downloaded history since the app last came to the
+    /// screen from the background; no hub scope saves Board sessions until it does.
+    @ObservationIgnored private var downloadsHeld = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var alertTimer: Task<Void, Never>?
     @ObservationIgnored private var nextAlertID = 0
@@ -129,6 +139,10 @@ public final class AppModel {
     @ObservationIgnored private var updateRetry: Task<Void, Never>?
     /// How many times in a row the hub in use refused the handshake.
     @ObservationIgnored private var updateRetries = 0
+    /// A notification the person opened, until its hub is in use.
+    @ObservationIgnored private var pendingTarget: SessionEventTarget?
+    /// The count on the app's icon, as last set.
+    @ObservationIgnored private var badge: Int?
 
     public init(dependencies: AppDependencies) {
         self.dependencies = dependencies
@@ -141,10 +155,15 @@ public final class AppModel {
         hubs.purgeSavedHistory = { [weak self, persistence = dependencies.persistence] id in
             if self?.hub?.hub.id == id { self?.replaceHub(with: nil) }
             try? persistence.remove(forKey: BoardStore.snapshotKey(for: id))
+            try? persistence.remove(forKey: SessionEventTracker.key(for: id))
+            self?.withdrawNotifications { SessionEventID($0)?.hub == id }
             await cache.purge(hubID: id)
         }
         router.selectionChanged = { [weak self] ref in self?.hub?.show(ref) }
+        dependencies.notifications?.opened = { [weak self] target in self?.open(target) }
     }
+
+    private var notifications: (any SessionNotifications)? { dependencies.notifications }
 
     /// The app is running on the demo hub.
     public var isExploringDemo: Bool { hub?.isDemo == true }
@@ -167,6 +186,8 @@ public final class AppModel {
         followAlertContext()
         hubsChanged()
         retryKeychainWhileUnavailable()
+        await readNotificationPermission()
+        openPendingTarget()
     }
 
     /// A Keychain that cannot be read yet (a phone not unlocked since it
@@ -190,9 +211,11 @@ public final class AppModel {
 
     /// The scene moved between the foreground and the background.
     public func sceneChanged(to activity: SceneActivity) async {
+        let previous = self.activity
         self.activity = activity
         switch activity {
         case .active:
+            if previous == .background { downloadsHeld = false }
             if case .unavailable = hubs.phase { await hubs.load() }
             if let hub, hub.reach == .hubNeedsUpdate, !hub.isDemo {
                 // The hub may have been updated while the app was away.
@@ -201,8 +224,11 @@ public final class AppModel {
                 await hub?.resume()
             }
             deliverAlerts()
+            reconcileNotifications()
+            await readNotificationPermission()
         case .background:
             dismissAlert()
+            if let badge { notifications?.setBadge(badge) }
             await hub?.suspend()
         case .inactive:
             break
@@ -236,6 +262,8 @@ public final class AppModel {
         hubBeforeDemo = nil
         replaceHub(with: nil)
         hubsChanged()
+        // The demo's notifications lead nowhere once it has gone.
+        reconcileNotifications()
     }
 
     // MARK: Following the saved hubs
@@ -290,6 +318,8 @@ public final class AppModel {
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
         guard let session = try? dependencies.connect(saved, dependencies.client) else {
+            // A notification that led here has nowhere to open.
+            if pendingTarget?.hub == saved.id { pendingTarget = nil }
             replaceHub(with: nil)
             return
         }
@@ -315,15 +345,23 @@ public final class AppModel {
         }
         old?.shutDown()
         hub = next
-        guard let next else { return }
+        guard let next else {
+            setBadge(0)
+            return
+        }
         next.mutations.didResume = { [weak self, weak next] source, destination in
             guard let self, let next, self.hub === next else { return }
             router.followResume(from: source, to: destination)
             next.replaceRecentSession(source, with: destination)
         }
-        next.attentionChanged = { [weak self, weak next] rows in
+        // A clear covers every paired hub until the app next comes to the screen.
+        if !next.isDemo {
+            next.holdsDownloads = downloadsHeld
+            next.downloadsCleared = { [weak self] in self?.downloadsHeld = true }
+        }
+        next.eventsChanged = { [weak self, weak next] changes, catchingUp in
             guard let self, let next, self.hub === next else { return }
-            self.offerAlerts(rows)
+            self.sessionEventsChanged(changes, catchingUp: catchingUp, on: next)
         }
         followReach(of: next)
         // A scope that starts out as the next try of a refused handshake
@@ -337,6 +375,7 @@ public final class AppModel {
             if background { await next.suspend() }
             await next.start()
         }
+        openPendingTarget()
     }
 
     // MARK: A hub that needs an update
@@ -385,7 +424,7 @@ public final class AppModel {
     private func followAlertContext() {
         withObservationTracking {
             _ = settings.failureAlerts
-            _ = settings.questionAlerts
+            _ = settings.needsYouAlerts
             _ = settings.holdAlerts
             _ = router.visibleConversation
             _ = router.sheet
@@ -417,7 +456,7 @@ public final class AppModel {
         func relevant(_ row: BoardRow) -> Bool {
             guard row.ref != router.visibleConversation, settings.wantsAlert(for: row.state) else { return false }
             if current.contains(where: { $0.ref == row.ref && $0.state == row.state }) { return true }
-            return row.state == .awaitingAnswer && hub.alertBaseline.contains(row)
+            return row.state == .awaitingAnswer && hub.events.holdsAwaitedReply(row.ref)
                 && bands.working.contains { $0.ref == row.ref && $0.summary.awaitingAnswer }
         }
         pendingAlerts.removeAll { !relevant($0) }
@@ -457,5 +496,128 @@ public final class AppModel {
         alertTimer?.cancel()
         alertTimer = nil
         if alert != nil { alert = nil }
+    }
+
+    // MARK: Notifications
+
+    /// A settled Board's events: the banner while the app is in front, a
+    /// notification otherwise. What the first Board after a launch or a
+    /// return from the background raises happened while the app was away;
+    /// a person in front of the app finds it on the Board, so it raises no
+    /// banner.
+    private func sessionEventsChanged(_ changes: SessionEventChanges, catchingUp: Bool, on scope: HubScope) {
+        if !changes.ended.isEmpty { notifications?.withdraw(changes.ended) }
+        if activity == .active {
+            offerAlerts(catchingUp ? [] : changes.raised.compactMap { $0.kind == .stopped ? nil : $0.row })
+        } else {
+            for event in changes.raised where settings.notifies(event.kind) { notifications?.post(event) }
+        }
+        setBadge(scope.board.bands.needsYou.count)
+        if catchingUp { reconcileNotifications() }
+    }
+
+    private func setBadge(_ count: Int) {
+        guard count != badge else { return }
+        badge = count
+        notifications?.setBadge(count)
+    }
+
+    /// Withdraws every notification on show whose cause has ended, or
+    /// whose hub is no longer paired.
+    private func reconcileNotifications() {
+        withdrawNotifications { [weak self] id in self?.notificationEnded(id) ?? false }
+    }
+
+    private func notificationEnded(_ id: String) -> Bool {
+        guard let identity = SessionEventID(id) else { return true }
+        if let hub, identity.hub == hub.hub.id { return !hub.events.active.contains(id) }
+        // Until the saved hubs are read, another hub's are left alone.
+        guard hubs.phase == .ready else { return false }
+        guard hubs.hubs.contains(where: { $0.id == identity.hub }) else { return true }
+        return !SessionEventTracker(hub: identity.hub, persistence: dependencies.persistence).active.contains(id)
+    }
+
+    private func withdrawNotifications(where ended: @escaping @MainActor (String) -> Bool) {
+        guard let notifications else { return }
+        Task {
+            let stale = await notifications.delivered().filter(ended)
+            if !stale.isEmpty { notifications.withdraw(stale) }
+        }
+    }
+
+    private func readNotificationPermission() async {
+        guard let notifications else { return }
+        notificationPermission = await notifications.permission()
+    }
+
+    /// Turns a kind of notification, and its banner, on or off. Turning
+    /// one on is when the person is asked, if they have not been.
+    public func setNotifies(_ kind: SessionEventKind, _ on: Bool) {
+        switch kind {
+        case .needsYou: settings.needsYouAlerts = on
+        case .failed: settings.failureAlerts = on
+        case .stopped: settings.stopAlerts = on
+        }
+        if on, notificationPermission == .undetermined { requestNotificationPermission() }
+    }
+
+    /// Shows the system's prompt, if the person has not been asked.
+    public func requestNotificationPermission() {
+        guard let notifications else { return }
+        Task { notificationPermission = await notifications.requestPermission() }
+    }
+
+    /// The Board offers notifications, once, while the person has not been
+    /// asked and has not dismissed the offer.
+    public var offersNotifications: Bool {
+        notificationPermission == .undetermined && !settings.notificationOfferDismissed && settings.notifiesAny
+    }
+
+    public func acceptNotificationOffer() {
+        settings.notificationOfferDismissed = true
+        requestNotificationPermission()
+    }
+
+    public func dismissNotificationOffer() {
+        settings.notificationOfferDismissed = true
+    }
+
+    /// Opens the session a notification names, on its hub, over whatever
+    /// is presented. A notification of a hub that is no longer paired opens
+    /// nothing.
+    public func open(_ target: SessionEventTarget) {
+        pendingTarget = target
+        openPendingTarget()
+    }
+
+    private func openPendingTarget() {
+        guard let target = pendingTarget else { return }
+        if let hub, hub.hub.id == target.hub {
+            pendingTarget = nil
+            dismissAlert()
+            router.dismissSheet()
+            if target.approval {
+                router.openApproval(target.ref)
+            } else {
+                // The conversation shows, whatever was pushed over it.
+                router.open(target.ref)
+                router.path = []
+            }
+            return
+        }
+        // The saved hubs are read at launch; the target waits for them.
+        guard started, hubs.phase == .ready else { return }
+        guard hubs.hubs.contains(where: { $0.id == target.hub }) else {
+            pendingTarget = nil
+            return
+        }
+        if hubs.activeHub?.id != target.hub {
+            hubs.activate(target.hub)
+        } else if demo != nil {
+            leaveDemo()
+        } else {
+            // The hub is in use but could not be connected to.
+            pendingTarget = nil
+        }
     }
 }

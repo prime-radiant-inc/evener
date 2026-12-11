@@ -12,6 +12,9 @@ log is written to ios/build/logs/.
 
 Options:
   --simulator NAME|UDID  Build for this simulator (default: "Evener Native Pro").
+                         NAME must match a simulator's whole name. If several
+                         share it, the booted one is used; if that is not
+                         exactly one, the script lists them and stops.
   --device UDID          Build for a physical device instead (signed; needs
                          DEVELOPMENT_TEAM in ios/Config/Local.xcconfig).
   --install              Install the built app on the destination.
@@ -28,6 +31,8 @@ EOF
 }
 
 ios_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/simulator-udid.sh
+source "$ios_dir/scripts/lib/simulator-udid.sh"
 simulator="Evener Native Pro"
 device=""
 install=false
@@ -68,11 +73,7 @@ if [ -n "$device" ]; then
   products="build/DerivedData/Build/Products/$configuration-iphoneos"
   extra=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration)
 else
-  udid="$(xcrun simctl list devices | grep -F "$simulator" | grep -oE '[0-9A-F-]{36}' | head -1 || true)"
-  [ -n "$udid" ] || {
-    echo "build-app.sh: no simulator matches \"$simulator\". See: xcrun simctl list devices" >&2
-    exit 1
-  }
+  udid="$(resolve_simulator_udid build-app.sh "$simulator")" || exit 1
   destination="platform=iOS Simulator,id=$udid"
   products="build/DerivedData/Build/Products/$configuration-iphonesimulator"
   extra=()

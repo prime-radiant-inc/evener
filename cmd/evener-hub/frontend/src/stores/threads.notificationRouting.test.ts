@@ -1,4 +1,5 @@
 import { ALL_CAPABILITIES as CAPABILITIES, type TestThreadOverrides, testThread } from "../threadTestUtils";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import "fake-indexeddb/auto";
 import {
   type AnyNotification,
@@ -33,16 +34,6 @@ afterEach(() => {
 });
 const connectFakeClient = () => connectReadyFakeClient((fake) => fake.on("thread/unsubscribe", () => ({})));
 
-function readResponse(ref: string, overrides: TestThreadOverrides = {}, requestGeneration = 1): ThreadReadResponse {
-  return {
-    thread: testThread(ref, overrides),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
-  };
-}
-
 function versionedReadResponse(
   ref: string,
   overrides: TestThreadOverrides = {},
@@ -50,8 +41,6 @@ function versionedReadResponse(
 ): ThreadReadResponse {
   return {
     ...readResponse(ref, overrides),
-    bootGeneration: "1",
-    epoch: 1,
     snapshot: { incarnation: "inc-1", length: snapshotLength },
   };
 }

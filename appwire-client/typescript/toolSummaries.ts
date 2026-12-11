@@ -35,7 +35,15 @@ import {
 } from "./stepWords";
 import { taskMutationSummary } from "./taskListStep";
 import { clip, formatByteCount, lineCount, parseArgs, statedIntentOf, str } from "./toolCallText";
-import { lastLine, outputTails, shellOutput, webFetchResult } from "./toolEvidence";
+import {
+  codeCallCounts,
+  codeCallEvidence,
+  codeCallPhase,
+  lastLine,
+  outputTails,
+  shellOutput,
+  webFetchResult,
+} from "./toolEvidence";
 import {
   findSessionsProgress,
   findSessionsWords,
@@ -64,6 +72,7 @@ export type ToolFamily =
   | "fetch"
   | "webSearch"
   | "shell"
+  | "code"
   | "skill"
   | "tasks"
   | "transcript"
@@ -332,9 +341,18 @@ export function skillName(step: Pick<ToolStep, "argumentsJSON">): string {
   return str(args, "skill_name") ?? str(args, "name") ?? "";
 }
 
-/** "Activated skill: systematic-debugging", or "Activated a skill". */
+/** The companion doc a use_skill step read, when it names one. */
+function skillDocPath(step: Pick<ToolStep, "argumentsJSON">): string {
+  return (str(parseArgs(step.argumentsJSON), "doc") ?? "").trim();
+}
+
+/** "Read skill doc: using-code-mode/references/api-reference.md" for a doc
+ * read, "Activated skill: systematic-debugging" for an activation, or
+ * "Activated a skill" when it names none. */
 function useSkillWords(step: ToolStep): StepWords {
   const name = skillName(step);
+  const doc = skillDocPath(step);
+  if (doc) return { verb: "Read skill doc:", target: name ? `${name}/${doc}` : doc };
   return name ? { verb: "Activated skill:", target: name } : { verb: "Activated a skill" };
 }
 
@@ -418,7 +436,7 @@ function toolInWords(name: string): string {
 // live form, without the counts its output hasn't given yet.
 function progressFor(
   family: ToolFamily,
-  step: Pick<ToolStep, "toolName" | "argumentsJSON">,
+  step: Pick<ToolStep, "toolName" | "argumentsJSON" | "description" | "raw">,
   ctx?: ToolSummaryContext,
 ): string {
   const args = parseArgs(step.argumentsJSON);
@@ -453,6 +471,10 @@ function progressFor(
       const firstLine = commandOf(step, ctx).split("\n")[0]?.trim();
       return firstLine ? `Running ${firstLine}` : "Running a command";
     }
+    case "code": {
+      const intent = statedIntentOf(step) ?? runCodeOutline(step).phase;
+      return intent ? `Running code: ${intent}` : "Running code";
+    }
     case "fetch": {
       const url = str(args, "url");
       return url ? `Fetching ${url}` : "Fetching a page";
@@ -463,6 +485,8 @@ function progressFor(
     }
     case "skill": {
       const skill = skillName(step);
+      const doc = skillDocPath(step);
+      if (doc) return `Reading skill doc: ${skill ? `${skill}/${doc}` : doc}`;
       return skill ? `Activating skill: ${skill}` : "Activating a skill";
     }
     case "tasks":
@@ -515,6 +539,7 @@ const TOOLS: Record<string, ToolEntry> = {
   shell: { family: "shell", words: shellWords },
   exec_command: { family: "shell", words: shellWords },
   run_shell_command: { family: "shell", words: shellWords },
+  run_code: { family: "code", words: runCodeWords },
   use_skill: { family: "skill", words: useSkillWords },
   task_list: { family: "tasks", words: taskListWords },
   read_transcript: { family: "transcript", words: readTranscriptWords },
@@ -547,6 +572,32 @@ function delegateWords(step: ToolStep): StepWords {
 }
 
 export const delegateSummary = summaryOf(delegateWords);
+
+// A code cell's line is what the model said it was doing (or the phase the
+// cell last entered), followed by what its decoded evidence records it did.
+// The counts are the same line the phone's evidence and the web's drawer
+// show, so the surfaces cannot disagree about a call's shape.
+function runCodeWords(step: ToolStep): StepWords {
+  const outline = runCodeOutline(step);
+  const intent = statedIntentOf(step) ?? outline.phase;
+  return withDetail({ verb: intent ? `Ran code: ${intent}` : "Ran code" }, outline.counts);
+}
+
+// A run_code step's display facts: the full code-call evidence when the item
+// still carries it, otherwise the indexed outline summary a stripped row
+// keeps after its raw state is cleared.
+function runCodeOutline(step: ToolStep): { counts?: string; phase?: string } {
+  const evidence = codeCallEvidence(step);
+  if (evidence !== undefined) return { counts: codeCallCounts(evidence), phase: codeCallPhase(evidence) };
+  return { counts: step.outlineMeta?.summaryDetail, phase: runCodeOutlinePhase(step) };
+}
+
+// Outlines written before run_code indexed a phase carry the generic tool-name
+// target; reading it as a phase would say "Ran code: run_code".
+function runCodeOutlinePhase(step: ToolStep): string | undefined {
+  const target = step.outlineMeta?.summaryTarget;
+  return target === step.toolName ? undefined : target;
+}
 
 export const readFileSummary = summaryOf(readFileWords);
 export const grepSummary = summaryOf(grepWords);
@@ -616,7 +667,12 @@ export function toolStepSummary(step: ToolStep, ctx?: ToolSummaryContext): strin
 }
 
 /** What a running step is doing, for any tool: "Reading agent/tree.go",
- * "Running go test ./...", "Using github: create issue". */
-export function toolStepProgress(step: Pick<ToolStep, "toolName" | "argumentsJSON">, ctx?: ToolSummaryContext): string {
+ * "Running go test ./...", "Using github: create issue". Both clients read a
+ * live step through this one form: the phone's tray line and the web
+ * descriptor's summary while the item is still in progress. */
+export function toolStepProgress(
+  step: Pick<ToolStep, "toolName" | "argumentsJSON" | "description" | "raw">,
+  ctx?: ToolSummaryContext,
+): string {
   return progressFor(toolFamily(step.toolName ?? ""), step, ctx);
 }

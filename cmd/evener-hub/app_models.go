@@ -1,11 +1,12 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -571,13 +572,13 @@ func prettifyModelDisplayName(id string) string {
 }
 
 func sortModelDescriptors(models []appwire.ModelDescriptor) {
-	sort.SliceStable(models, func(i, j int) bool {
-		if models[i].Provider != models[j].Provider {
-			return models[i].Provider < models[j].Provider
+	slices.SortStableFunc(models, func(a, b appwire.ModelDescriptor) int {
+		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
+			return c
 		}
-		datedI := isDatedSnapshotModelID(models[i].Model)
-		datedJ := isDatedSnapshotModelID(models[j].Model)
-		return datedI != datedJ && !datedI
+		datedA := isDatedSnapshotModelID(a.Model)
+		datedB := isDatedSnapshotModelID(b.Model)
+		return compareBool(datedA, datedB)
 	})
 }
 

@@ -57,13 +57,14 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "busy", "-session", "working")
         let button = waitFor("conversation.needsYou")
         // Hold, and the queue shows itself: every session that needs the
-        // person, not only the one a tap would open. The busy world holds six
-        // of them beyond the working session, so a queue that stops anywhere
+        // person, not only the one a tap would open. The busy world starts
+        // with six of them beyond the working session, and two more join
+        // later as its sessions fail and ask, so a queue that stops anywhere
         // short of six fails here.
         button.press(forDuration: 1.2)
         let rows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
-        waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
+        waitUntil("the queue lists every session that needs the person") { rows.count >= 6 }
         shot("conversation-needs-you-menu")
         rows.firstMatch.tap()
         waitUntilGone(rows.firstMatch)

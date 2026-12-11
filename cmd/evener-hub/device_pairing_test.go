@@ -157,20 +157,7 @@ func TestDevicePairingIncompleteBodyTimesOut(t *testing.T) {
 
 func pairingRPC[T any](t *testing.T, web *WebServer, method string, params any) (T, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := web.appRPC.Router().Dispatch(context.Background(), appwire.Request{ID: appwire.NewIntID(1), Method: method, Params: raw})
-	var out T
-	if err == nil {
-		var ok bool
-		out, ok = result.(T)
-		if !ok {
-			t.Fatalf("response type %T", result)
-		}
-	}
-	return out, err
+	return dispatchAppwire[T](context.Background(), t, web.appRPC.Router(), method, params)
 }
 func pairingClaimHTTP(t *testing.T, web *WebServer, invitation, publicKey string) (appwire.DevicePairingClaimResponse, int) {
 	t.Helper()

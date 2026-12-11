@@ -143,14 +143,17 @@ final class SettingsTests: EvenerUITestCase {
     }
 
     func testTheSwitchesFlipAndStayFlipped() {
-        launch("-demo", "-sheet", "settings")
+        launch("-demo", "-sheet", "settings", "-notifications", "allowed")
         let openAtUnread = waitFor("settings.openAtUnread")
         shot("settings-demo")
         let unreadBefore = openAtUnread.value as? String
         flip(openAtUnread)
         XCTAssertNotEqual(openAtUnread.value as? String, unreadBefore)
-        tap("settings.alerts")
-        let toggles = ["settings.failureAlerts", "settings.questionAlerts", "settings.holdAlerts", "settings.alertHaptics"]
+        tap("settings.notifications")
+        let toggles = [
+            "settings.needsYouAlerts", "settings.failureAlerts", "settings.stopAlerts", "settings.holdAlerts",
+            "settings.alertHaptics",
+        ]
         let before = toggles.map { waitFor($0).value as? String }
         for id in toggles { flip(waitFor(id)) }
         shot("settings-switches-flipped")
@@ -161,8 +164,41 @@ final class SettingsTests: EvenerUITestCase {
         waitUntilGone(element("settings.openAtUnread"))
         tap("board.settings")
         XCTAssertNotEqual(waitFor("settings.openAtUnread").value as? String, unreadBefore)
-        tap("settings.alerts")
+        tap("settings.notifications")
         for (id, old) in zip(toggles, before) { XCTAssertNotEqual(waitFor(id).value as? String, old) }
+    }
+
+    /// The notification settings say where iOS stands: a way to ask while
+    /// the person has not been asked, nothing once they allowed, and the way
+    /// to iOS Settings once they said no.
+    func testNotificationSettingsFollowThePermission() {
+        launch("-demo", "-sheet", "settings", "-notifications", "undetermined")
+        tap("settings.notifications")
+        tap("settings.notifications.allow")
+        waitUntilGone(element("settings.notifications.allow"))
+        XCTAssertFalse(element("settings.notifications.denied").exists)
+
+        launch("-demo", "-sheet", "settings", "-notifications", "undetermined")
+        tap("settings.notifications")
+        let stops = waitFor("settings.stopAlerts")
+        shot("settings-notifications-undetermined")
+        // Turning a notification on is what asks.
+        flip(stops)
+        waitUntilGone(element("settings.notifications.allow"))
+
+        launch("-demo", "-sheet", "settings", "-notifications", "allowed")
+        tap("settings.notifications")
+        waitFor("settings.stopAlerts")
+        XCTAssertFalse(element("settings.notifications.allow").exists)
+        XCTAssertFalse(element("settings.notifications.denied").exists)
+        shot("settings-notifications-allowed")
+
+        launch("-demo", "-sheet", "settings", "-notifications", "denied")
+        tap("settings.notifications")
+        waitFor("settings.notifications.denied")
+        XCTAssertTrue(waitFor("settings.notifications.openSystemSettings").isHittable)
+        XCTAssertFalse(element("settings.notifications.allow").exists)
+        shot("settings-notifications-denied")
     }
 
     func testTheHubInUseIsDescribed() {

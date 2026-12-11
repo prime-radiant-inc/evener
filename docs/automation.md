@@ -141,10 +141,15 @@ workspace ref even after Clear changes its session ID. Later notifications
 carry source-qualified refs and meaningful `new`, `needs_you`, `error`, or
 `disappeared` events. Read each entry's `level`, `askPending`,
 `approvalPending`, and `needsResponse` fields to decide what needs action;
-the roster is not a synthesized summary. A per-target watch can also fire for
-the same change, so holding both can produce two wakes. A roster watch create
-takes the ordinary `note` payload beside the hub object, and that note rides
-every roster frame.
+the roster is not a synthesized summary. A resting entry can read
+`level: waiting`: that lane's turn ended with a wake source armed (a job it
+owns, a live child, or an armed watch will wake it), so it needs no action.
+The snapshot carries a waiting entry under the `idle` kind, and gaining or
+spending a wake source raises no roster event, so a lane's current level is
+observed on a fresh snapshot or in `job_list` discovery. A per-target watch
+can also fire for the same change, so holding both can produce two wakes. A
+roster watch create takes the ordinary `note` payload beside the hub object,
+and that note rides every roster frame.
 
 The broker confirms disappearance across two consecutive attention
 publications. A genuine end is reported one attention tick later; a Clear

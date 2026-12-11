@@ -145,7 +145,7 @@ private struct ConversationFacts: Equatable {
         case .warning: .warning
         case .restartNeeded: .restartNeeded
         case .working: .working
-        case .idle, .shutDown, nil: nil
+        case .waiting, .idle, .shutDown, nil: nil
         }
     }
 

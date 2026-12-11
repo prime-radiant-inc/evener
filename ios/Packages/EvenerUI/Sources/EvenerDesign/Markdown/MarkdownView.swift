@@ -14,11 +14,17 @@ public struct MarkdownView: View {
     private let content: MarkdownContent
     private let compactHeadings: Bool
     private let maximumRows: Int?
+    private let quiet: Bool
 
-    public init(_ content: MarkdownContent, compactHeadings: Bool = false, maximumRows: Int? = nil) {
+    /// - Parameter quiet: Sets the Markdown as an agent's thought, quieter
+    ///   than its reply: its text and list markers a size under prose and
+    ///   every heading at that size, in secondary ink. Code, tables and
+    ///   diffs keep the faces and surfaces they have in a reply.
+    public init(_ content: MarkdownContent, compactHeadings: Bool = false, maximumRows: Int? = nil, quiet: Bool = false) {
         self.content = content
         self.compactHeadings = compactHeadings
         self.maximumRows = maximumRows
+        self.quiet = quiet
     }
 
     public var body: some View {
@@ -26,11 +32,18 @@ public struct MarkdownView: View {
             MarkdownRows(content, maximumRows: maximumRows)
         }
         .environment(\.compactMarkdownHeadings, compactHeadings)
+        .environment(\.quietMarkdown, quiet)
+        .transformEnvironment(\.markdownInk) { if quiet { $0 = Theme.inkSecondary } }
     }
 }
 
 private extension EnvironmentValues {
     @Entry var compactMarkdownHeadings = false
+}
+
+extension EnvironmentValues {
+    /// Whether Markdown is set as a thought. See `MarkdownView.init`.
+    @Entry var quietMarkdown = false
 }
 
 /// The rows of one reply with no stack around them, each a child of
@@ -85,6 +98,7 @@ public struct MarkdownRowView: View, Equatable {
 
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
+    @Environment(\.quietMarkdown) private var quiet
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
 
     /// - Parameter trailsCaret: Whether this is the last row of a reply
@@ -104,7 +118,7 @@ public struct MarkdownRowView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             switch row.content {
             case .paragraph(let text):
-                InlineText(text: text, style: .prose, trailsCaret: trailsCaret)
+                InlineText(text: text, style: quiet ? .aside : .prose, trailsCaret: trailsCaret)
             case .heading(let level, let text):
                 HeadingView(level: level, text: text, trailsCaret: trailsCaret)
             case .codeBlock(let code):
@@ -166,16 +180,18 @@ private struct HeadingView: View {
     let text: AttributedString
     let trailsCaret: Bool
     @Environment(\.compactMarkdownHeadings) private var compactHeadings
+    @Environment(\.quietMarkdown) private var quiet
 
     var body: some View {
         InlineText(text: text, style: style, trailsCaret: trailsCaret)
-            .environment(\.markdownInk, level > 3 ? Theme.inkSecondary : Theme.ink)
+            .environment(\.markdownInk, quiet || level > 3 ? Theme.inkSecondary : Theme.ink)
             .accessibilityAddTraits(.isHeader)
             .accessibilityHeading(accessibilityLevel)
     }
 
     private var style: TextStyle {
-        switch compactHeadings ? max(level, 3) : level {
+        if quiet { return .asideHeading }
+        return switch compactHeadings ? max(level, 3) : level {
         case ...1: .heading1
         case 2: .heading2
         case 3: .heading3

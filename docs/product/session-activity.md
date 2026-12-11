@@ -156,7 +156,10 @@ read cannot confer the parent's writable identity. Partial and unknown counts
 keep their existing meanings; they are not inferred from navigation.
 
 Manager discovery joins `attentionLevel` and `attentionAsOf` through the same
-workspace-ref map as the roster broker. These fields describe the roster's
+workspace-ref map as the roster broker. The level is `needs_you`, `error`,
+`working`, `waiting` or `idle`; a `waiting` lane ended its turn with a wake
+source armed (a job it owns, a live child, or an armed watch will wake it),
+so it needs no action. These fields describe the roster's
 published observation, which can lag the row's newer status; they are absent
 for subagents and disk-only rows outside that population. Archived and remote
 roster lanes retain their facts. `askPending` reports the session's own pending
@@ -249,18 +252,20 @@ Retained failed subagents remain in the web title context, phone activity histor
 and Agents/Subagents detail views without making a healthy parent look broken.
 
 The existing live compact navigation summary supplies running-subagent work.
-The web rail shows the StatusDot's spinning `--alive` green ring, while the
-phone Board classifies the parent as Working with its existing pulse meter in
-Live and static mark elsewhere. A rail row works while its turn is active,
-while `running_job_count` is above zero between turns, or while a top-level
-row's live tally has a running subagent. This applies to quiet parents and
-nonblocking warnings, including mixed running and failed children.
+The web rail shows the StatusDot's spinning `--alive` green ring, and the
+phone Board marks a working parent with its existing pulse meter in Live and
+static mark elsewhere. A row works while its turn is active, and a
+nonblocking warning with live work behind it keeps its working presentation.
+A quiet parent rests: the background jobs, running children and armed watches
+it owns are wake facts (the row's `wake_pending`, or against an older hub the
+job, watch and subagent counts it already sends), so between turns the row
+reads waiting, whatever failed children it also carries.
 A pending `ask_user` question or a `communicate` stop with
 `next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
 `awaitingAnswer` names the latter, and a pending approval is a separate reason
 to show Needs you. Both the web rail and the phone Board treat legacy or remote
-`awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as
-Idle, while running children still make the parent Working.
+`awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as a
+rest, which a wake fact reads waiting rather than idle.
 Warnings carrying a question or approval remain attention states. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
@@ -292,21 +297,23 @@ that restarts its numbering; dropping that rule needs a continuity signal on
 the wire. The restart still interrupts the active wait; the summary clears with
 its turn.
 
-Question resolution returns to working presentation while children run. Once
-the last running child settles, each client resumes its normal parent-state and
-quiet/completion presentation, even with retained failures. Refresh and reconnect
-apply the same rule to newly delivered summaries without clearing failure history
-or changing session lifecycle state.
+Question resolution returns the parent to work while its turn resumes; a turn
+that then ends with children still running leaves the parent waiting on them.
+Once the last running child settles, each client resumes its normal
+parent-state and quiet/completion presentation, even with retained failures.
+Refresh and reconnect apply the same rule to newly delivered summaries
+without clearing failure history or changing session lifecycle state.
 
 A failed session shows the red failed marker. A pending question, an awaited
 answer, a pending approval, and a restart requirement outrank work and show the
-amber Needs-you dot. A warning keeps that dot while no work runs and yields to
-work unless it also blocks on a question or awaited answer. A Live row's
-second line (`RailWhy`) names a usage-limit wait first, then a working row's
-running subagents, then the shared quiet/stuck rule, then the session's
-latest tool intent (its own pulse read), then the running job's intent or
-command, else the row's state word. A Needs-you row keeps its attention
-reason.
+amber Needs-you dot. A warning keeps that dot while nothing the row owns runs
+or will wake it, and yields to work unless it also blocks on a question or
+awaited answer. A Live row's second line (`RailWhy`) names a usage-limit wait
+first, then a working row's running subagents, then the shared quiet/stuck
+rule, then the session's latest tool intent (its own pulse read), then the
+running job's intent or command, then a waiting row's running subagents,
+running job intent or command, or armed watches. A row with none of those
+details keeps its state word; a Needs-you row keeps its attention reason.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
@@ -332,8 +339,12 @@ The attention class itself comes from one precedence order, `attentionState` in
 the [shared client](../../appwire-client/typescript/sessionAttention.ts): offline
 or ended, failed, restart needed, a blocking warning, a question (an awaiting
 turn with a pending question), an approval, an awaited answer (an awaiting turn
-whose `communicate` call used `next="send_and_await_answer"`), working, a
-nonblocking warning, then idle. The phone Board marks and
+whose `communicate` call used `next="send_and_await_answer"`), working, then
+the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
+running-job, armed-watch and running-child counts an older hub already sends)
+is waiting: it will wake on its own and never enters the needs-you family.
+A nonblocking warning with a wake fact keeps working, and without one keeps
+the warning; every other rest is idle. The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
@@ -1035,6 +1046,21 @@ session's own selected conversation, including a fork continuation. Delegate
 identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub
 defaults.
+
+The Swift client keeps its saved conversations current without views. A live
+Board session it follows in the background holds a share of the thread
+subscription lease keyed by the session's requested ref, the same membership
+its conversation, a Needs-you card or a sheet joins; opening the session adds a
+holder and closing it removes one, so neither starts nor drops a second
+subscription. The background holder keeps only the thread model: no transcript
+projection, activity store or composer runs until a view holds the session. It
+lets go when the session leaves Needs-you and Working, after saving the final
+state, and every holder's subscription ends with the connection as before. A
+Recent session is read once through a share of the same lease, given up as soon
+as the read lands, so the subscription a hub registers for a read of a session
+with a live relay ends unless a view holds it. Saved snapshots and Board
+marks belong to the session's ref and instance; an answer from another instance
+replaces the saved copy instead of merging into it.
 
 ## Native activity histories
 

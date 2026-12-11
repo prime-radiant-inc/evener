@@ -15,9 +15,9 @@ import (
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"golang.org/x/net/html"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
@@ -383,13 +383,13 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		readableContent = string(body)
 	}
 
-	// Truncate content for the cheap model, retaining the complete converted
+	// Truncate content for the fast model, retaining the complete converted
 	// content for the bounded raw fallback below.
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
 
-	// Call cheap model to answer the question.
+	// Call the fast model to answer the question.
 	p := s.currentProfile()
-	cheapReq := llm.Request{
+	auxReq := llm.Request{
 		Messages: []llm.Message{
 			llm.System("You are a web content analyst. Read the provided content and answer the user's question concisely."),
 			llm.User(fmt.Sprintf("URL: %s\n\nQuestion: %s\n\nContent:\n%s", rawURL, question, modelContent)),
@@ -411,12 +411,13 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 			}), nil
 		}
 	}
-	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
+	completion, err := s.auxLLM.Complete(ctx, p, singlecall.CompleteRequest{Request: auxReq})
+	cheapResp := completion.Response
 	if budget != nil {
 		budget.RecordUsage(cheapResp.Usage)
 	}
 	if err != nil {
-		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
+		if errors.Is(err, singlecall.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
 			fallbackReason := "both_models_refused"
 			if errors.Is(err, llm.ErrToolsForbidden) {
 				fallbackReason = "tools_forbidden"
@@ -450,7 +451,7 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 }
 
 // webFetchFallback describes the bounded raw-content result returned when the
-// cheap summarizer cannot produce an answer.
+// fast summarizer cannot produce an answer.
 type webFetchFallback struct {
 	reason      string
 	content     string

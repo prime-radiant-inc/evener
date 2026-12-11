@@ -20,11 +20,11 @@ package hostops
 // quarantine's completeness accounting reads (custody.go).
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -952,12 +952,12 @@ func boundedTombstones(tombstones []Tombstone, removedHosts map[string]RemovedHo
 			// lost-response retry contract: nothing drops before it expires.
 			continue
 		}
-		sort.SliceStable(indices, func(a, b int) bool {
-			left, right := tombstones[indices[a]], tombstones[indices[b]]
-			if !left.CompactedAt.Equal(right.CompactedAt) {
-				return left.CompactedAt.Before(right.CompactedAt)
+		slices.SortStableFunc(indices, func(a, b int) int {
+			left, right := tombstones[a], tombstones[b]
+			if c := left.CompactedAt.Compare(right.CompactedAt); c != 0 {
+				return c
 			}
-			return left.ID < right.ID
+			return cmp.Compare(left.ID, right.ID)
 		})
 		for _, index := range indices[:len(indices)-policy.TombstonesPerHost] {
 			drop[index] = true

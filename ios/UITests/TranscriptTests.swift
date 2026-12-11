@@ -219,9 +219,20 @@ final class TranscriptTests: EvenerUITestCase {
                      withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
-    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() throws {
         readBackFromLiveWatch()
         let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
+        // A watch with no name of its own is named by the job it watches,
+        // the job its trailing button opens, on its match and on its
+        // progress update alike; the progress update then needs no second
+        // line to say it.
+        let progress = waitFor("transcript.watch.progress")
+        let source = waitFor("transcript.watch.sourceJob")
+        let watched = try XCTUnwrap(notice.label.components(separatedBy: ", ").first)
+        XCTAssertTrue(source.label.contains(watched), "the match is not named by the job it watches")
+        XCTAssertEqual(progress.label.components(separatedBy: ", ").first, watched)
+        XCTAssertEqual(progress.label.components(separatedBy: watched).count, 2,
+                       "the progress update repeats its job under its title")
         let match = waitFor("transcript.watch.matchedOutput")
         XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
         waitFor("transcript.watch.note")
@@ -230,6 +241,137 @@ final class TranscriptTests: EvenerUITestCase {
         let rule = waitFor("overview.watch.outputRule")
         XCTAssertTrue(rule.label.contains("WARNING: DATA RACE"))
         shot("watch-match-rule")
+    }
+
+    // MARK: Notifications
+
+    /// What a delegate, a job and a watch delivered sit as rows at the
+    /// transcript's reading edge, each opening from a full-size target. The
+    /// long session's audit turn holds a routine delegate update, a finished
+    /// job, a failed job and a delegate report with a concern; the working
+    /// session holds a watch's progress and its output match.
+    func testNotificationsAreRowsAtTheReadingEdge() {
+        launch("-demo", "-session", "long")
+        let routine = scrollBack(to: "transcript.reportDetail")
+        // The audit's own calls are just above its reports.
+        let transcript = waitFor("transcript")
+        for _ in 0..<4 where onScreen("transcript.step") == nil {
+            drag(transcript, by: 160)
+            waitUntilStill(transcript, "the transcript is at rest")
+        }
+        let edge = readingEdge()
+        var rows = readNotifications("notifications-delegates-and-jobs", from: routine)
+        readBackFromLiveWatch()
+        rows += readNotifications(
+            "notifications-watch", from: visibleTranscriptAction("transcript.watch.progress", searchEarlier: true))
+
+        XCTAssertGreaterThanOrEqual(rows.count, 6, "not every kind of notification was seen")
+        for row in rows {
+            XCTAssertEqual(row.leading, edge, accuracy: 3, "\(row.name) does not start at the reading edge")
+            XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
+            for button in row.trailing {
+                XCTAssertGreaterThanOrEqual(min(button.width, button.height), 43.5, "\(row.name)'s button is under 44 points")
+            }
+        }
+    }
+
+    /// The reminder about quiet shell jobs opens nothing, so its row is the
+    /// only place its job listing can be read: it shows every line.
+    func testANotificationThatOpensNothingShowsAllItSays() throws {
+        launch("-demo", "-session", "long")
+        let transcript = waitFor("transcript")
+        scrollBack(to: "transcript.reportDetail")
+        var reminder: XCUIElement?
+        for _ in 0..<8 where reminder == nil {
+            waitUntilStill(transcript, "the transcript is at rest")
+            reminder = onScreen(NSPredicate(format: "identifier == %@", "transcript.notification"))
+                .first { $0.buttons.count == 0 && $0.frame.maxY <= readableArea().maxY }
+            if reminder == nil { drag(transcript, by: -160) }
+        }
+        let row = try XCTUnwrap(reminder, "no notification without a destination is on screen")
+        let words = try XCTUnwrap(row.staticTexts.allElementsBoundByIndex.max { $0.label.count < $1.label.count })
+        let lines = words.label.components(separatedBy: "\n").count
+        XCTAssertGreaterThan(lines, 2)
+        // A line of the supporting style is more than 15 points tall.
+        XCTAssertGreaterThanOrEqual(words.frame.height, CGFloat(lines) * 15, "the reminder's words are cut short")
+        shot("notification-without-destination")
+    }
+
+    func testNotificationsKeepTheirTargetsAtTheLargestTextSize() {
+        launch("-demo", "-session", "long",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        // At this size the transcript is many screens long, and a fling can
+        // carry the notifications past between two looks; held drags cannot.
+        let transcript = waitFor("transcript")
+        var routine = onScreen("transcript.reportDetail")
+        for _ in 0..<160 where routine == nil {
+            drag(transcript, by: 480)
+            routine = onScreen("transcript.reportDetail")
+        }
+        let rows = readNotifications("notifications-largest-text", from: routine ?? element("transcript.reportDetail"))
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
+            XCTAssertGreaterThan(row.title.height, 0, "\(row.name)'s title is not shown")
+        }
+    }
+
+    private struct NotificationRow {
+        let name: String
+        let leading: CGFloat
+        let height: CGFloat
+        let target: CGRect
+        let title: CGRect
+        let trailing: [CGRect]
+    }
+
+    /// Reads the notification rows a few steps down from `first`, keeping
+    /// each once its title line is on screen, and saves each step as
+    /// `<name>-<step>.png`. Prints every row's height.
+    private func readNotifications(_ name: String, from first: XCUIElement) -> [NotificationRow] {
+        let transcript = waitFor("transcript")
+        // The first row to read starts near the top, so the steps down pass
+        // every row after it.
+        for _ in 0..<3 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let rise = first.frame.minY - (readableArea().minY + 24)
+            if abs(rise) < 30 { break }
+            drag(transcript, by: -max(-260, min(260, rise)))
+        }
+        var seen: [String: NotificationRow] = [:]
+        var order: [String] = []
+        for step in 0..<5 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let area = readableArea()
+            for row in onScreen(NSPredicate(format: "identifier == %@", "transcript.notification")) {
+                // The title line is the row's widest button; a trailing one
+                // is a square at its end.
+                let buttons = row.buttons.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
+                    .sorted { $0.frame.width > $1.frame.width }
+                // A row taller than the screen is read once its title line is.
+                guard let target = buttons.first, target.frame.maxY <= area.maxY else { continue }
+                let key = target.label
+                guard seen[key] == nil else { continue }
+                let title = row.staticTexts.firstMatch
+                seen[key] = NotificationRow(
+                    name: key, leading: target.frame.minX, height: row.frame.height, target: target.frame,
+                    title: title.exists ? title.frame : target.frame, trailing: buttons.dropFirst().map(\.frame))
+                order.append(key)
+                let whole = row.frame.maxY <= area.maxY ? "" : " (taller than the screen)"
+                print("NOTIFICATION HEIGHT \(name): \(Int(row.frame.height.rounded())) pt\(whole) · \(key)")
+            }
+            shot("\(name)-\(step)")
+            drag(transcript, by: -min(200, area.height * 0.5))
+        }
+        return order.compactMap { seen[$0] }
+    }
+
+    /// Where the tool call rows on screen start, which is the edge every
+    /// row of the transcript shares.
+    private func readingEdge() -> CGFloat {
+        let calls = onScreen(NSPredicate(format: "identifier == %@", "transcript.step"))
+        XCTAssertFalse(calls.isEmpty, "no tool call is on screen")
+        return calls.first?.frame.minX ?? 0
     }
 
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
@@ -297,8 +439,9 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
-        let group = waitFor("transcript.actionGroup")
         let action = waitFor("transcript.step")
+        // A lone call at Intent is its own line, under no action count.
+        XCTAssertFalse(element("transcript.actionGroup").exists)
         XCTAssertFalse(element("transcript.step.input").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
@@ -307,7 +450,6 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         let evidence = waitFor("transcript.step.evidence")
-        XCTAssertTrue(group.exists)
         XCTAssertFalse(element("evidence").exists)
         shot("intent-action-open")
         evidence.tap()
@@ -316,6 +458,78 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(action).tap()
         waitUntilGone(evidence)
         XCTAssertFalse(element("transcript.step.input").exists)
+    }
+
+    /// Opens the idle working session at `preset` with its first turn's
+    /// action group, which holds thoughts among its calls, at the top of
+    /// the reading area, and returns the group's header.
+    private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        readOnFromTheFirstMessage(until: "transcript.actionGroup")
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        // Scrolling toward later messages brings the conversation's heading
+        // back over the top of the transcript, so the group stops below it.
+        let area = readableArea()
+        let heading = element("conversation.heading")
+        let top = max(area.minY + area.height * 0.3, heading.exists ? heading.frame.maxY + 12 : area.minY)
+        let start = header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top - header.frame.minY)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        waitUntilStill(header, "the group came to rest")
+        return header
+    }
+
+    /// Scrolls back to the first message of the idle working session, then
+    /// reads on a little at a time until an element with `identifier` shows:
+    /// on a small screen the message fills it.
+    private func readOnFromTheFirstMessage(until identifier: String) {
+        scrollBack(to: "transcript.row.user")
+        for _ in 0..<10 where onScreen(identifier) == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -150)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+    }
+
+    /// The thought lines and calls on screen below `header`, top first.
+    private func machinery(below header: XCUIElement) -> [XCUIElement] {
+        onScreen(NSPredicate(format: "identifier == 'transcript.row.thought' OR identifier BEGINSWITH 'transcript.call.'"))
+            .filter { $0.frame.minY >= header.frame.maxY - 1 }
+    }
+
+    func testAnActionGroupListsTheThoughtsAmongItsCalls() throws {
+        let chat = try openThoughtfulActionGroup("chat")
+        shot("thoughts-chat-folded")
+        // Chat shows no thoughts, folded or open.
+        XCTAssertNil(onScreen("transcript.row.thought"))
+        chat.tap()
+        waitFor(first("transcript.call.grep."))
+        shot("thoughts-chat-open")
+        XCTAssertNil(onScreen("transcript.row.thought"))
+
+        let group = try openThoughtfulActionGroup("intent")
+        let opened = try XCTUnwrap(group.value as? String)
+        shot("thoughts-intent-open")
+        let lines = machinery(below: group).map(\.identifier)
+
+        group.tap()
+        waitUntil("the group folds") { group.value as? String != opened }
+        shot("thoughts-intent-folded")
+        // Folded, the group hides its thoughts with its calls.
+        XCTAssertFalse(first("transcript.call.grep.").exists)
+        XCTAssertFalse(machinery(below: group).contains { $0.identifier == "transcript.row.thought" })
+
+        // Open, a thought is the group's first line and another stands
+        // between its calls.
+        XCTAssertEqual(lines.first, "transcript.row.thought")
+        let calls = lines.indices.filter { lines[$0].hasPrefix("transcript.call.") }
+        let between = try XCTUnwrap(calls.first).advanced(by: 1)..<(try XCTUnwrap(calls.last))
+        XCTAssertTrue(between.contains { lines[$0] == "transcript.row.thought" })
+
+        group.tap()
+        waitFor(first("transcript.call.grep."))
+        XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
     }
 
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
@@ -412,17 +626,32 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened-at-end")
     }
 
-    func testAThoughtOpensInPlaceAndFoldsAgain() {
+    func testAThoughtOpensInPlaceAndFoldsAgain() throws {
+        // The working session's first thought is Markdown: a lead paragraph
+        // and a list of three items. Full opens thoughts.
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity("full")
-        let thought = scrollBack(to: "transcript.row.thought")
-        waitFor(first("transcript.opened", in: thought))
+        readOnFromTheFirstMessage(until: "transcript.row.thought")
+        let thought = try XCTUnwrap(onScreen("transcript.row.thought"))
+        let opened = waitFor(first("transcript.opened", in: thought))
         shot("transcript-thought-open")
 
-        thought.buttons.firstMatch.tap()
-        waitUntilGone(first("transcript.opened", in: thought))
-        thought.buttons.firstMatch.tap()
-        waitFor(first("transcript.opened", in: thought))
+        // It is set as Markdown: each paragraph and list item is a row of
+        // its own, from the line's own margin.
+        waitUntil("the opened thought holds the Markdown view's rows") { opened.staticTexts.count >= 4 }
+        let line = thought.buttons.firstMatch.frame
+        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX, line.minX, accuracy: 2)
+
+        // Every thought line shares one identifier and Full opens them all,
+        // so this one is found again by where it stands: its line stays put
+        // and its text opens just under it.
+        let openedTop = opened.frame.minY
+        let openUnderLine = { self.onScreen("transcript.opened").map { abs($0.frame.minY - openedTop) < 2 } ?? false }
+        let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: line.midX, dy: line.midY))
+        fold.tap()
+        waitUntil("the thought folds") { !openUnderLine() }
+        fold.tap()
+        waitUntil("the thought opens again") { openUnderLine() }
     }
 
     func testAMessageOffersCopyAndShare() throws {
@@ -1092,7 +1321,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     private func setTranscriptVerbosity(_ preset: String) {
         tap("settings.verbosity")
-        let option = waitFor("settings.verbosity.\(preset)")
+        let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
         tap("BackButton")
@@ -1345,5 +1574,40 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.done")
         waitUntilGone(element("find.field"))
         waitUntilGone(jumpToLatest)
+    }
+
+    // MARK: A saved copy
+
+    /// Opens the first conversation under Recent and returns its Board row's
+    /// identifier, so the same one can be opened again.
+    private func openFirstRecentConversation() -> String {
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        row.tap()
+        waitFor("transcript")
+        return identifier
+    }
+
+    func testAReopenedConversationWithTheHubConnectedHasNoSavedCopyNotice() {
+        launch("-demo")
+        let row = openFirstRecentConversation()
+        backToTheBoard()
+        tap(row)
+        waitFor("transcript")
+        shot("saved-copy-hub-connected")
+        XCTAssertFalse(element("transcript.saved").exists)
+    }
+
+    func testAReopenedConversationWithTheHubGoneSaysItIsSaved() {
+        launch("-reach", "lost")
+        let row = openFirstRecentConversation()
+        // The hub drops the connection as the conversation is left, and
+        // nothing answers after that.
+        backToTheBoard()
+        waitFor("connection.line")
+        tap(row)
+        waitFor("transcript")
+        waitFor("transcript.saved")
+        shot("saved-copy-hub-gone")
     }
 }

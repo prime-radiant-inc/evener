@@ -23,6 +23,11 @@ struct BoardDeck: View {
         LazyVStack(alignment: .leading, spacing: 12) {
             if !cards.isEmpty {
                 SectionHeader("Needs you", count: cards.count)
+                if app.offersNotifications {
+                    NotificationOffer(app: app)
+                        .padding(.horizontal, Metrics.pageMargin)
+                        .transition(.opacity)
+                }
                 ForEach(cards) { card in
                     BoardDeckCard(
                         card: card,
@@ -54,6 +59,54 @@ struct BoardDeck: View {
     }
 }
 
+/// The Board's one offer to turn notifications on, made the first time a
+/// session needs the person: what they would get, a button that shows the
+/// system's prompt, and a way to say no that is remembered.
+private struct NotificationOffer: View {
+    let app: AppModel
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "bell.badge")
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Get a notification when a session needs you or fails.",
+                     comment: "The Board's offer to turn notifications on.")
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    app.acceptNotificationOffer()
+                } label: {
+                    Text("Turn on notifications", comment: "Button that asks iOS to allow Evener's notifications.")
+                }
+                // A one-time offer stays quieter than the cards it sits above.
+                .buttonStyle(.quiet)
+                .accessibilityIdentifier("board.notificationOffer.allow")
+            }
+            Spacer(minLength: 0)
+            Button {
+                app.dismissNotificationOffer()
+            } label: {
+                Label {
+                    Text("Not now", comment: "Dismisses the Board's offer to turn notifications on, for good.")
+                } icon: {
+                    Image(systemName: "xmark")
+                }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.inkSecondary)
+            .accessibilityIdentifier("board.notificationOffer.dismiss")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("board.notificationOffer")
+    }
+}
+
 /// One card of the deck, drawn for what its session waits on.
 private struct BoardDeckCard: View {
     let card: DeckCard
@@ -72,7 +125,7 @@ private struct BoardDeckCard: View {
                 .accessibilityIdentifier(card.row.state == .approval ? "board.card.approvalSummary" : "board.card.questionSummary")
             case .failed:
                 FailedCard(card: card, open: open, resolved: resolved)
-            case .warning, .restartNeeded, .working, .idle, .shutDown:
+            case .warning, .restartNeeded, .working, .waiting, .idle, .shutDown:
                 // Nothing to press: the card says why, and opens.
                 CardSurface(row: card.row, open: open) {
                     CardReason(row: card.row)

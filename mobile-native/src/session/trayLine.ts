@@ -6,6 +6,7 @@
 // hub's, taken as the Board's row takes it (spec 13.1), with the session's own
 // delegates as the last resort.
 import {
+	codeCallEvidence,
 	compactDuration,
 	formatTokenCount,
 	isActiveItem,
@@ -48,6 +49,10 @@ interface Step {
 	text: string;
 	startedAt?: number;
 	waitsOnSubagents: boolean;
+	/** The step names its own live progress (a running code cell's phase or
+	 * stated intent), which describes work happening now rather than an
+	 * earlier completed tool's intent. */
+	preferProgress?: boolean;
 }
 
 // An intent-less delegating or job step falls back to what it waits on.
@@ -63,6 +68,11 @@ export function trayLine(
 	row?: NavigationSessionSummary,
 ): TrayLine | null {
 	if (session.status.type !== "active") return null;
+	const step = currentStep(session);
+	// A running code cell's phase, or the model's intent for it, is what the
+	// agent is doing now; the newest completed tool's intent describes work
+	// already done, so it does not win over live code progress.
+	if (step?.preferProgress) return stepLine(step, now);
 	const intent = latestToolIntent(session);
 	if (intent) return { text: intent, attention: false };
 	const silence = now - session.lastFrameAt;
@@ -92,19 +102,21 @@ export function trayLine(
 	// below is unreachable while one runs, since every path with a running
 	// subagent returns first.
 	if (stuck) return { text: `May be stuck · no updates for ${compactDuration(silence)}`, attention: true, timed: true };
-	const step = currentStep(session);
 	if (running > 0 && (!step || step.waitsOnSubagents)) return { text: waitingOnSubagents(running), attention: false };
-	if (step)
-		return {
-			// The hub's startedAt against this phone's clock: a small skew is
-			// tolerable in a running clock, and a negative one reads 0s.
-			text: step.startedAt === undefined ? step.text : `${step.text} · ${compactDuration(now - step.startedAt)}`,
-			attention: false,
-			timed: step.startedAt !== undefined,
-		};
+	if (step) return stepLine(step, now);
 	// quietOrWorking reads "Quiet 40s" once past the quiet threshold (its own
 	// compact duration) and "Working" before it, so only the former is timed.
 	return { text: quietOrWorking(silence), attention: false, timed: silence >= AGENT_QUIET_AFTER_MS };
+}
+
+function stepLine(step: Step, now: number): TrayLine {
+	return {
+		// The hub's startedAt against this phone's clock: a small skew is
+		// tolerable in a running clock, and a negative one reads 0s.
+		text: step.startedAt === undefined ? step.text : `${step.text} · ${compactDuration(now - step.startedAt)}`,
+		attention: false,
+		timed: step.startedAt !== undefined,
+	};
 }
 
 function retryText(retry: ModelRetryState): string {
@@ -160,12 +172,25 @@ function stepFor(item: ItemModel, cwd: string | undefined): Step | null {
 	if (item.type !== "commandExecution") return null;
 	const progress = toolStepProgress(item, { cwd });
 	const intent = statedIntentOf(item);
-	const namesCommand = toolFamily(item.toolName ?? "") === "shell" && progress !== RUNNING_A_COMMAND;
+	const family = toolFamily(item.toolName ?? "");
+	const namesCommand = family === "shell" && progress !== RUNNING_A_COMMAND;
+	// A code cell with no phase and no stated intent only has the generic
+	// progress form, so it keeps every other precedence rule (including a
+	// newer completed tool's intent) exactly as before.
+	const preferProgress = family === "code" && runCodeHasProgressSignal(item, intent);
 	return {
 		text: namesCommand ? progress : (intent ?? progress),
 		startedAt: parseTimestampMs(item.startedAt),
 		waitsOnSubagents: WAITING_TOOLS.has(item.toolName ?? ""),
+		preferProgress,
 	};
+}
+
+// The phase a live code cell entered rides its raw code_call evidence; the
+// shared progress form already reads it, but a bare "Running code" says
+// nothing a completed step's intent does not say better.
+function runCodeHasProgressSignal(item: ItemModel, intent: string | undefined): boolean {
+	return intent !== undefined || codeCallEvidence(item)?.phases.at(-1)?.phase !== undefined;
 }
 
 // Characters over four, as the web's thinking estimate does (ThinkBlock.tsx):

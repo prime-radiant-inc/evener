@@ -48,7 +48,7 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	// then resume in the wrong place.
 	listParams := params
 	listParams.Limit = discoveryRosterLimit
-	threads, sourceStates, pastPending, err := hubThreadListForDiscovery(ctx, o.cfg, o.sources, listParams)
+	threads, sourceStates, pastPending, facts, err := hubThreadListForDiscovery(ctx, o.cfg, o.sources, listParams)
 	if err != nil {
 		return appwire.SessionDiscovery{}, err
 	}
@@ -78,11 +78,15 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	// The list pipeline deliberately leaves local roots unresolved: discovery
 	// owns its page boundary, so only the rows this read returns read their
 	// saved metadata for the artifact and scratch directories.
-	stampLocalThreadRoots(o.cfg, threads.Data, pastPending)
+	// The page answers from the publication the list core captured after
+	// collecting the sources, so a delegate the local source saw listing this
+	// request is stamped from the same roster the core saw it in.
+	pageCtx := withHubThreadFacts(ctx, facts)
+	stampLocalThreadRoots(pageCtx, o.cfg, threads.Data, pastPending)
 	// Detail is owed only to the page that survives paging: the roster was
 	// ordered on resident rows, so one meta.json per returned row is the whole
 	// disk cost of a discovery read.
-	if err := fillPastThreadDetails(ctx, o.cfg, threads.Data, pastPending); err != nil {
+	if err := fillPastThreadDetails(pageCtx, o.cfg, threads.Data, pastPending); err != nil {
 		return appwire.SessionDiscovery{}, err
 	}
 	// The page fill replaces a skeleton with the summary read from meta.json,

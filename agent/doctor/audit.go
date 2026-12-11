@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1159,7 +1158,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		res.Findings = append(res.Findings, *f)
 		res.Summary = append(res.Summary, AuditSummaryRow{Title: f.Title, Severity: f.Severity, Sessions: trueCount})
 	}
-	sort.Slice(res.Unreadable, func(i, j int) bool { return res.Unreadable[i].SessionID < res.Unreadable[j].SessionID })
+	slices.SortFunc(res.Unreadable, compareUnreadableSessions)
 	if err := ctx.Err(); err != nil {
 		return AuditResult{}, err
 	}

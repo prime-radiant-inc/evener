@@ -263,11 +263,9 @@ func docSessionScope(ctx context.Context, cfg hubcore.WebConfig, ref string) (st
 		return "", "", false
 	}
 	session := ref
-	if cfg.Roster != nil {
-		if live, liveOK := liveDaemonForThread(cfg.Roster, ref); liveOK && !live.Crashed {
-			if live.SessionID != "" {
-				session = live.SessionID
-			}
+	if live, liveOK := hubThreadFactsFor(ctx, cfg).liveForThread(ref); liveOK && !live.Crashed {
+		if live.SessionID != "" {
+			session = live.SessionID
 		}
 	}
 	stateDir = sessionStateDir(ctx, cfg, session)
@@ -286,15 +284,14 @@ func sessionStateDir(ctx context.Context, cfg hubcore.WebConfig, session string)
 	if ctx.Err() != nil {
 		return ""
 	}
-	if cfg.Roster != nil {
-		if live, ok := cfg.Roster.Find(session); ok && !live.Crashed {
-			if stateDir := strings.TrimSpace(live.StateDir); stateDir != "" {
-				return stateDir
-			}
+	facts := hubThreadFactsFor(ctx, cfg)
+	if live, ok := facts.find(session); ok && !live.Crashed {
+		if stateDir := strings.TrimSpace(live.StateDir); stateDir != "" {
+			return stateDir
 		}
-		if owner, ok := cfg.Roster.SubagentOwner(session); ok {
-			return strings.TrimSpace(owner.StateDir)
-		}
+	}
+	if owner, ok := facts.subagentOwner(session); ok {
+		return strings.TrimSpace(owner.StateDir)
 	}
 	if cfg.Past == nil {
 		return ""

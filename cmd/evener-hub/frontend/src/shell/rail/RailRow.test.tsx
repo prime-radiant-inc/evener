@@ -481,7 +481,7 @@ describe("compact session status", () => {
     expect(within(panel).getByText("Idle")).toBeTruthy();
   });
 
-  test("failed descendants do not hide running work", () => {
+  test("failed descendants never read as the row's own failure, and running work reads as a waiting rest", () => {
     const session = apiNode({
       state: "idle",
       running_job_count: 2,
@@ -489,7 +489,9 @@ describe("compact session status", () => {
     });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    // A resting row with live work behind it is waiting: it draws no signal of
+    // its own, and a failed child never becomes the row's own failure.
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
   });
@@ -529,14 +531,15 @@ describe("compact session status", () => {
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
   });
 
-  test("a running descendant gives an otherwise quiet session the spinner", () => {
+  test("a running descendant leaves a quiet session waiting, without a spinner", () => {
     const session = apiNode({ state: "idle", subagents: { running: 1, failed: 0, done: 0 } });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
   });
 
-  test("a running job gives an otherwise quiet session the spinner", () => {
+  test("a running job leaves a quiet session waiting, without a spinner", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "idle", running_job_count: 1 }))}
@@ -545,7 +548,8 @@ describe("compact session status", () => {
       />,
     );
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
   });
 
   test.each([
@@ -584,7 +588,7 @@ describe("compact session status", () => {
     expect(within(panel).getByText("Question waiting")).toBeTruthy();
   });
 
-  test("a needs_response rest yields to running work", () => {
+  test("a needs_response rest with running work waits, not working and not needing you", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: false, running_job_count: 1 }))}
@@ -593,8 +597,9 @@ describe("compact session status", () => {
       />,
     );
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
   });
 
   // A turn stopped on send_and_await_answer waits on a person, so running
@@ -3483,19 +3488,32 @@ test("an incompatible daemon has an attention signal and restart instruction", (
   expect(within(panel).getByText("Restart required")).toBeTruthy();
 });
 
-test.each([
-  ["own activity", { state: "active" }, { state: "idle" }],
-  ["job activity", { state: "idle", running_job_count: 1 }, { state: "idle" }],
-] as const)("normalized navigation preserves %s in the rendered sidebar", (_name, parentState, childState) => {
+test("normalized navigation preserves own activity in the rendered sidebar", () => {
   const resource = normalizedRailResource(
     { kind: "project_page", projectKey: "project", tier: "current", offset: 0, limit: 50 },
-    { ...parentState, running_job_count: "running_job_count" in parentState ? parentState.running_job_count : 0 },
-    childState,
+    { state: "active", running_job_count: 0 },
+    { state: "idle" },
   );
   const parent = [...selectRailModel(resource).sessions.values()].find((session) => session.ref === "parent");
   if (!parent) throw new Error("missing parent");
   render(<RailRow node={sessionRailNode(parent)} info={info()} actions={actions()} />);
   expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+});
+
+test("normalized navigation preserves a resting parent's running job", () => {
+  const resource = normalizedRailResource(
+    { kind: "project_page", projectKey: "project", tier: "current", offset: 0, limit: 50 },
+    { state: "idle", running_job_count: 1 },
+    { state: "idle" },
+  );
+  const parent = [...selectRailModel(resource).sessions.values()].find((session) => session.ref === "parent");
+  if (!parent) throw new Error("missing parent");
+  render(<RailRow node={sessionRailNode(parent)} info={info()} actions={actions()} />);
+  // The count survives the normalized graph, and the row reads it as a waiting
+  // rest: no signal of its own, the hover card still carrying the job.
+  expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  const panel = hoverForTooltip(screen.getByText("Parent"));
+  expect(within(panel).getByTestId("rail-context-jobs").textContent).toContain("1");
 });
 
 test("restart-required navigation disables daemon actions in the sidebar menu", async () => {

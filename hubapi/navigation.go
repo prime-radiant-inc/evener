@@ -256,6 +256,14 @@ type NavigationSessionSummary struct {
 	// bound and the target to the label bound.
 	ApprovalTool   string `json:"approval_tool,omitempty"`
 	ApprovalTarget string `json:"approval_target,omitempty"`
+	// WakePending is true while the session's live entry owns anything that
+	// can wake it: a running non-agent job, a live child, or an armed watch
+	// on the row (the hub's one wake-source predicate). It is the raw fact
+	// beside State — a working session carries it too — so a client derives
+	// its resting presentation from the flag without re-deriving the
+	// sources. Absent when the session owns nothing that can wake it, and
+	// from an older hub.
+	WakePending bool `json:"wake_pending,omitempty"`
 	// Question is the first question of the session's pending ask (S1b). It
 	// is present only on a row that carries AskPending and whose daemon named
 	// the question.

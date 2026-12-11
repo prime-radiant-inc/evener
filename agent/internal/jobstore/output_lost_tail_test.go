@@ -114,34 +114,38 @@ func TestOutputReadersSurviveALostTailCutMidRecord(t *testing.T) {
 }
 
 // Recovery records a terminal byte count durably, so the count must never name
-// bytes the log cannot back. A process-only crash leaves batched appends in the
-// page cache with an anchor that does not cover them; committing before the
+// bytes the log cannot back. A process-only crash can leave a sidecar that
+// enumerates bytes its durable anchor does not cover; committing before the
 // count turns those bytes into vouched output instead of a durable claim a
 // later power loss would invalidate.
 func TestOutputCommitCoversTheCountItReports(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job.log")
-	store, err := OpenOutput(path, 0)
-	if err != nil {
-		t.Fatalf("open: %v", err)
+	body := []byte("unflushed\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
 	}
-	store.metaSyncInterval = time.Hour // leave the append's barrier owed, as a crash does
-	if _, err := store.Append([]byte("unflushed\n")); err != nil {
-		t.Fatalf("append: %v", err)
+	// The sidecar a process-only crash leaves when the log bytes reached the
+	// file but no anchor covers them yet.
+	if err := writeOutputMetaFile(outputMetaPath(path), outputMeta{
+		TotalBytes:     int64(len(body)),
+		RetainedSHA256: outputBytesSHA256(body),
+	}); err != nil {
+		t.Fatalf("write metadata: %v", err)
 	}
 	before, _, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
 	if err != nil {
 		t.Fatalf("read metadata: %v", err)
 	}
-	if before.DurableFileSize == nil || *before.DurableFileSize != 0 {
-		t.Fatalf("anchor before commit = %v, want 0: the append's barrier is still owed", before.DurableFileSize)
+	if hasDurableAnchorMeta(before) {
+		t.Fatal("fixture carries a durable anchor, want the process-crash shape")
 	}
 
 	total, err := CommitOutput(path)
 	if err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if total != int64(len("unflushed\n")) {
-		t.Fatalf("committed total = %d, want %d", total, len("unflushed\n"))
+	if total != int64(len(body)) {
+		t.Fatalf("committed total = %d, want %d", total, len(body))
 	}
 	after, _, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
 	if err != nil {
@@ -149,6 +153,45 @@ func TestOutputCommitCoversTheCountItReports(t *testing.T) {
 	}
 	if after.DurableFileSize == nil || *after.DurableFileSize != total {
 		t.Fatalf("anchor after commit = %v, want %d: the recorded count must be durable", after.DurableFileSize, total)
+	}
+}
+
+// A process-only crash also leaves appends the last barrier never published.
+// Design (a) keeps those bytes out of the sidecar, so recovery drops them at
+// the writable reopen instead of adopting an unvouched suffix: the recorded
+// count names only bytes the last barrier enumerated ("lose the tail, never
+// corrupt").
+func TestOutputCommitDropsBytesTheLastBarrierDidNotPublish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.log")
+	store, err := OpenOutput(path, 0)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	store.metaSyncInterval = time.Hour // hold the tick off, as a crash does
+	if _, err := store.Append([]byte("unpublished\n")); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	before, _, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
+	if err != nil {
+		t.Fatalf("read metadata: %v", err)
+	}
+	if before.TotalBytes != 0 {
+		t.Fatalf("sidecar before commit describes %d bytes, want none: the barrier has not published", before.TotalBytes)
+	}
+
+	total, err := CommitOutput(path)
+	if err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if total != 0 {
+		t.Fatalf("committed total = %d, want 0: the count may only name published bytes", total)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("log holds %q after recovery, want the unvouched suffix dropped", raw)
 	}
 }
 
@@ -176,9 +219,10 @@ func TestOutputStillRejectsALogThatContradictsItsAnchor(t *testing.T) {
 	}
 }
 
-// A store with barriers disabled publishes metadata that matches the log after
-// every append, because it pays nothing to do so.
-func TestOutputNoSyncStoreKeepsMetadataExactPerAppend(t *testing.T) {
+// A store with barriers disabled does not publish on append either: the
+// sidecar is written at the barrier, where a no-sync store pays nothing and
+// carries no durable anchor.
+func TestOutputNoSyncStorePublishesOnlyAtTheBarrier(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job.log")
 	store, err := CreateOutputNoSync(path, 0)
 	if err != nil {
@@ -193,17 +237,30 @@ func TestOutputNoSyncStoreKeepsMetadataExactPerAppend(t *testing.T) {
 		if _, err := store.Append([]byte(chunk)); err != nil {
 			t.Fatalf("append: %v", err)
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read log: %v", err)
-		}
 		meta, ok, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
 		if err != nil || !ok {
 			t.Fatalf("read metadata: ok=%v err=%v", ok, err)
 		}
-		if meta.TotalBytes != int64(len(raw)) || meta.RetainedSHA256 != outputBytesSHA256(raw) {
-			t.Fatalf("metadata after %q describes %d bytes, want the log's %d", chunk, meta.TotalBytes, len(raw))
+		if meta.TotalBytes != 0 {
+			t.Fatalf("append of %q published %d bytes, want the barrier to be the only publisher", chunk, meta.TotalBytes)
 		}
+	}
+	if err := store.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	meta, ok, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
+	if err != nil || !ok {
+		t.Fatalf("read metadata after flush: ok=%v err=%v", ok, err)
+	}
+	if meta.TotalBytes != int64(len(raw)) || meta.RetainedSHA256 != outputBytesSHA256(raw) {
+		t.Fatalf("metadata after flush describes %d bytes, want the log's %d", meta.TotalBytes, len(raw))
+	}
+	if hasDurableAnchorMeta(meta) {
+		t.Fatal("a no-sync store published a durable anchor")
 	}
 }
 
@@ -232,9 +289,6 @@ func TestOutputFlushAndCloseAdvanceTheDurableAnchor(t *testing.T) {
 	}
 	if meta.DurableSHA256 != outputBytesSHA256(body) {
 		t.Fatal("anchor checksum after Flush does not describe the log")
-	}
-	if got := store.durableFileSize; got != int64(len(body)) {
-		t.Fatalf("store anchor = %d, want %d", got, len(body))
 	}
 	// Close pays the barrier too, so an append after the Flush must be durable
 	// once Close returns.

@@ -14,6 +14,9 @@ Options:
   --out PATH             Where to write the PNG (required). Parent
                          directories are created.
   --simulator NAME|UDID  Simulator to use (default: "Evener Native Pro").
+                         NAME must match a simulator's whole name. If several
+                         share it, the booted one is used; if that is not
+                         exactly one, the script lists them and stops.
   --appearance MODE      light (default) or dark.
   --text-size SIZE       A simctl content size (default: large), for example
                          extra-extra-extra-large or
@@ -39,6 +42,8 @@ EOF
 }
 
 ios_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/simulator-udid.sh
+source "$ios_dir/scripts/lib/simulator-udid.sh"
 simulator="Evener Native Pro"
 appearance="light"
 text_size="large"
@@ -69,11 +74,7 @@ case "$appearance" in
   *) echo "capture-screen.sh: --appearance must be light or dark, not \"$appearance\"" >&2; exit 2 ;;
 esac
 
-udid="$(xcrun simctl list devices | grep -F "$simulator" | grep -oE '[0-9A-F-]{36}' | head -1 || true)"
-[ -n "$udid" ] || {
-  echo "capture-screen.sh: no simulator matches \"$simulator\". See: xcrun simctl list devices" >&2
-  exit 1
-}
+udid="$(resolve_simulator_udid capture-screen.sh "$simulator")" || exit 1
 
 app="$ios_dir/build/DerivedData/Build/Products/Debug-iphonesimulator/Evener.app"
 [ -d "$app" ] || {

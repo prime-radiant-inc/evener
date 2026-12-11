@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -672,7 +671,7 @@ func TestCrossInstanceResponsesStripsOpaqueBlobKeepsNativePlaintext(t *testing.T
 		{"openai-a", (len("rs_foreign") + len("enc_A") + len("enc_only") + len("answer")) / 4},
 	} {
 		res := registry.Resolved{Instance: tc.instance, ModelID: "gpt-5.4", WireID: "gpt-5.4", Protocol: registry.ProtocolOpenAIResponses}
-		cm := contextmgr.NewManager(provider.FromResolved(res, nil), nil, cheapmodel.New(nil))
+		cm := contextmgr.NewManager(provider.FromResolved(res, nil), nil, newAuxCaller(nil))
 		if got := cm.EstimateUsage(turns, 0).Used; got != tc.tokens {
 			t.Fatalf("pressure for %s = %d tokens, want %d: price what the wire sends", tc.instance, got, tc.tokens)
 		}

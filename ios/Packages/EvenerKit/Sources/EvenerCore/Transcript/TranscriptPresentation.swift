@@ -170,9 +170,9 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Collapsing a group hides its calls; reopening starts them folded. Only
-    /// the calls the group's count names are its members, so a standalone step
-    /// that follows a closed group keeps its own disclosure.
+    /// Collapsing a group hides its calls and thoughts; reopening starts them
+    /// folded. Only the blocks the group lists are its members, so a
+    /// standalone step that follows a closed group keeps its own disclosure.
     private func clearMembers(of blockID: String) {
         opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
     }
@@ -181,24 +181,9 @@ public final class TranscriptPresentation {
         of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
     ) -> Set<String> {
         guard let index = blocks.firstIndex(where: { $0.id == blockID }),
-              case .actionGroup(let count, true) = blocks[index].content
+              case .actionGroup(_, true) = blocks[index].content
         else { return opened }
-        var opened = opened
-        var cleared = 0
-        var next = index + 1
-        while next < blocks.count, cleared < count {
-            switch blocks[next].content {
-            case .step:
-                opened.remove(blocks[next].id)
-                cleared += 1
-            case .warning:
-                break
-            default:
-                return opened
-            }
-            next += 1
-        }
-        return opened
+        return opened.subtracting(blocks[(index + 1)...].lazy.filter { $0.memberOf == blockID }.map(\.id))
     }
 
     // MARK: Where the person is reading
@@ -977,19 +962,20 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for row in rows {
-            switch row.content {
-            case .run(let run):
-                if transcript.verbosity.arrangesActionGroups {
-                    for span in actionSpans(in: run) {
-                        for step in span.steps { reveal(step, group: span.id) }
-                    }
-                } else {
+        for arranged in arrangedRows(rows, verbosity: transcript.verbosity) {
+            switch arranged {
+            case .row(let row):
+                switch row.content {
+                case .run(let run):
                     for step in run.steps { reveal(step) }
+                case .activity, .failure, .notice:
+                    reveal(row)
+                default: break
                 }
-            case .activity, .failure, .notice:
-                reveal(row)
-            default: break
+            case .step(let step):
+                reveal(step)
+            case .group(let id, let members, _):
+                for member in members { reveal(member, group: id) }
             }
         }
         return result

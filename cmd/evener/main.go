@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/codemodewire"
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/buildinfo"
 	doctorcmd "primeradiant.com/evener/cmd/evener-doctor"
 	hubcmd "primeradiant.com/evener/cmd/evener-hub"
@@ -159,7 +160,17 @@ func mainWithDeps(deps mainDeps) {
 	// An inherited TMPDIR can name a session temp container that has already
 	// been deleted. Nothing below may inherit it. Placed after the version
 	// query, which needs no temp dir.
-	if !cmdutil.TempDirExists(envvars.TmpDir.Getenv()) {
+	tmpdir := envvars.TmpDir.Getenv()
+	if !cmdutil.TempDirExists(tmpdir) {
+		_ = envvars.TmpDir.Unsetenv()
+	}
+
+	// A hub or serve daemon outlives the session that launched it. Its TMPDIR
+	// can name a live session temp container or scratch tree that the
+	// session's teardown reclaims, so the daemon must not keep one even
+	// though it exists right now.
+	if len(deps.args) > 0 && (deps.args[0] == "hub" || deps.args[0] == "serve") &&
+		agentsandbox.IsSessionScopedPath(tmpdir) {
 		_ = envvars.TmpDir.Unsetenv()
 	}
 
