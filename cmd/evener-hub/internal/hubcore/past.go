@@ -1565,18 +1565,22 @@ func pastFTSQuery(q string) string {
 	return strings.Join(parts, " AND ")
 }
 
-// matches reports whether every space-separated word of lowerQ appears in one
-// of the row's retained fields, in any order, the same AND the trigram query
-// applies to the mirror. A query that is a single run — a path, an id, a
+// matches reports whether every word of a multi-word lowerQ appears in one of
+// the row's retained fields, in any order, the same AND the trigram query
+// applies to the mirror. Words split on the same punctuation the index uses, so
+// "UI, settings" is two words. A query that is a single run — a path, an id, a
 // hyphenated identifier — stays one substring, so the punctuation that
 // distinguishes "/work/a" from "/work/b" keeps its meaning.
 func matches(row PastRow, lowerQ string) bool {
-	words := strings.Fields(lowerQ)
-	if len(words) <= 1 {
+	if len(strings.Fields(lowerQ)) <= 1 {
 		return residentTextContains(row, lowerQ)
 	}
-	for _, word := range words {
-		if !residentTextContains(row, word) {
+	tokens := SearchTokens(lowerQ)
+	if len(tokens) == 0 {
+		return residentTextContains(row, lowerQ)
+	}
+	for _, token := range tokens {
+		if !residentTextContains(row, token) {
 			return false
 		}
 	}

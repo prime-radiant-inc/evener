@@ -183,14 +183,16 @@ func TestShortSearchWordMatchesEveryTermAcrossResidentFields(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	foundBy := map[string]bool{
-		"Search":         containsEntryID(idx.Search("ui settings", 10, 0), id),
-		"SearchAdmitted": containsEntryID(idx.SearchAdmitted("ui settings", 10, nil), id),
-		"MatchIDs":       idx.MatchIDs([]string{id}, "ui settings")[id],
-	}
-	for name, found := range foundBy {
-		if !found {
-			t.Errorf("%s did not match every word of a short-word query across the resident fields", name)
+	for _, q := range []string{"ui settings", "UI, settings"} {
+		foundBy := map[string]bool{
+			"Search":         containsEntryID(idx.Search(q, 10, 0), id),
+			"SearchAdmitted": containsEntryID(idx.SearchAdmitted(q, 10, nil), id),
+			"MatchIDs":       idx.MatchIDs([]string{id}, q)[id],
+		}
+		for name, found := range foundBy {
+			if !found {
+				t.Errorf("%s did not match every word of short-word query %q across the resident fields", name, q)
+			}
 		}
 	}
 	if containsEntryID(idx.Search("ui absent", 10, 0), id) {
