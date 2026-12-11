@@ -563,6 +563,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             .first, .follows, .continues, .continues, .continues, .continues, .continues, .followsMachinery,
         ])
         let group = try #require(actionGroup(open))
+        // The header stands for its first call, whether or not a thought is shown before it.
+        #expect(group.block.rowKey == stepBlocks(open).first?.row.key)
         let thoughts = open.filter { shape([$0]).first?.hasPrefix("thought") == true }
         #expect(thoughts.allSatisfy { if case .row(_, false) = $0.content { true } else { false } })
 
@@ -682,13 +684,17 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aWarningAfterAThoughtFollowsItOrTheGroupThatHidesIt() async throws {
-        let turn = makeTurn([user("u"), thought("t1"), tool("a"), thought("t2"), tool("b"), reply("r", "Done.")])
+        var b = tool("b")
+        b.position = ThreadItemPosition(entry: 5)
+        let turn = makeTurn([user("u"), thought("t1"), tool("a"), thought("t2"), b, reply("r", "Done.")])
         let warning = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "t2")
 
         let open = await arrange([turn], verbosity: .intent, warnings: [warning])
         #expect(shape(open) == [
             "user", "actions:2:open", "thought:t1", "step:a:closed", "thought:t2", "warning", "step:b:closed", "prose0",
         ])
+        // The call under the warning keeps where it came from.
+        #expect(open.first { shape([$0]) == ["step:b:closed"] }?.position == b.position)
 
         let group = try #require(actionGroup(open))
         let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent, warnings: [warning])

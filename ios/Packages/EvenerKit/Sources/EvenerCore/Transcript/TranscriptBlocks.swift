@@ -225,7 +225,10 @@ extension TranscriptBlock {
                 appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
             case .group(let id, let members, let calls):
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
-                append(id, .actionGroup(count: calls, isOpen: open), row: head, joins: .machinery(head.turnId))
+                // The header stands for its first call, as it does at levels
+                // and in Find states that show no thought before that call.
+                let call = members.first { !$0.isThought } ?? head
+                append(id, .actionGroup(count: calls, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
                 for member in members {
                     guard open else {
@@ -284,7 +287,8 @@ extension TranscriptBlock {
     }
 
     private func leading(_ lead: Lead) -> TranscriptBlock {
-        TranscriptBlock(id: id, rowKey: rowKey, turnId: turnId, content: content, lead: lead, memberOf: memberOf)
+        TranscriptBlock(
+            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, lead: lead, memberOf: memberOf)
     }
 
     /// What a block belongs to, for deciding whether the next one continues

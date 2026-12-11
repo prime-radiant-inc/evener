@@ -114,17 +114,9 @@ struct TranscriptPresentationTests {
         func groupBlock() -> TranscriptBlock? {
             presentation.blocks.first { $0.id == group.id }
         }
+        /// The calls the group lists; its thoughts are listed among them.
         func members() -> [TranscriptBlock] {
-            guard let index = presentation.blocks.firstIndex(where: { $0.id == group.id }),
-                  case .actionGroup(let count, _) = presentation.blocks[index].content
-            else { return [] }
-            var members: [TranscriptBlock] = []
-            for offset in 1...count {
-                let position = index + offset
-                guard position < presentation.blocks.count, stepIsOpen(presentation.blocks[position]) != nil else { break }
-                members.append(presentation.blocks[position])
-            }
-            return members
+            presentation.blocks.filter { $0.memberOf == group.id && stepIsOpen($0) != nil }
         }
         let member = try #require(members().first)
         #expect(stepIsOpen(member) == false)
@@ -780,8 +772,10 @@ struct TranscriptPresentationTests {
             return activity.family == .reasoning && activity.thought?.isEmpty == false
         })
         let group = try #require(member.memberOf)
-        guard case .row(let row, _) = member.content, case .activity(let activity) = row.content,
-              let needle = activity.thought else { return }
+        let needle = try #require({ () -> String? in
+            guard case .row(let row, _) = member.content, case .activity(let activity) = row.content else { return nil }
+            return activity.thought
+        }())
         presentation.toggle(group)
         #expect(isOpen(group) == false)
         #expect(block(member.id) == nil)
