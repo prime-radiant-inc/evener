@@ -1511,38 +1511,50 @@ describe("outline live history", () => {
     expect(cachedRow?.item.text).toBe(fullText);
   });
 
-  it("persists a closed tool's detail on reader demand, including a resident live item, and serves it after reopen", async () => {
-    const fake = connectSingleTurnOutlineClient();
-    await threadsStore.getState().ensureThread(REF);
-    await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
-    const fullOutput = "tool output line\n".repeat(200);
-    const bigArgs = JSON.stringify({ command: `echo ${"x".repeat(3000)}` });
+  it.each(["large live", "short live", "short read"])("caches %s tool detail only on disclosure", async (source) => {
+    const indexedDB = new IDBFactory();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+    setTranscriptCachePortForTests(disk);
+    const fullOutput = "tool output line\n".repeat(source === "large live" ? 200 : 1);
+    const args = JSON.stringify({ command: `echo ${"x".repeat(source === "large live" ? 3000 : 1)}` });
     const toolItem = itemFixture({
       id: "cmd_live",
       turnId: "turn_1",
       type: "commandExecution",
       toolName: "run_shell_command",
       callId: "call_live",
-      argumentsJson: bigArgs,
+      argumentsJson: args,
       output: fullOutput,
+      raw: { detail: "timing data" },
+      description: "Read build metadata",
+      exitCode: 3,
+      outlineMeta: { summaryTarget: "build.json" },
       status: "completed",
       position: { entry: 2, item: 0 },
       transcriptKey: "key_tool",
       version: 1,
     });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [toolItem],
-      },
-    });
+    const fake = connectSingleTurnOutlineClient();
+    if (source === "short read") {
+      fake.on("thread/read", () => responseFixture({ turns: [turnFixture("turn_1", [toolItem])] }));
+    }
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+    if (source !== "short read") {
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          threadId: THREAD_ID,
+          ref: REF,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          items: [toolItem],
+        },
+      });
+    }
     await flushUntil(
       () =>
         threadsStore
@@ -1553,21 +1565,26 @@ describe("outline live history", () => {
     );
     await flushLiveWrite(session);
     await settleOutlineWritesForTests();
-    expect(port.bodies).toHaveLength(0);
-    const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
-      (row) => row.transcriptKey === "key_tool",
-    );
+    const stored = (await disk.getSessionByRef(HUB, REF)).session;
+    expect(stored?.meta.bodyBytes).toBe(0);
+    const readDetail = async () => (await disk.getBodies(HUB, session.cacheKey, ["key_tool"])).get("key_tool")?.item;
+    expect(await readDetail()).toBeUndefined();
+    const cachedRow = stored?.items.find((row) => row.transcriptKey === "key_tool");
     expect(cachedRow?.item.argumentsJSON).toBe("");
     expect(cachedRow?.item.output).toBe("");
+    expect(cachedRow?.item.raw).toBeUndefined();
     expect(cachedRow?.item.bodyOmitted).toBe(true);
+    expect(cachedRow?.item.bodyBytes).toBeGreaterThanOrEqual(Math.max(args.length, fullOutput.length));
+    expect(cachedRow?.item.description).toBe(toolItem.description);
+    expect(cachedRow?.item.exitCode).toBe(toolItem.exitCode);
+    expect(cachedRow?.item.outlineMeta).toEqual(toolItem.outlineMeta);
     const demand = { position: { entry: 2, item: 0 }, transcriptKey: "key_tool", version: 1 };
     expect(session.hydrator.bodyFor(demand)?.output).toBe(fullOutput);
     session.hydrator.requestItems([demand], "disclosure", true);
-    await flushUntil(() => port.bodies.length > 0, "tool body demand write");
-    const cachedBody = await port.getBodies(HUB, session.cacheKey, ["key_tool"]);
-    expect(cachedBody.get("key_tool")?.item.output).toBe(fullOutput);
+    await expect.poll(readDetail).toMatchObject({ output: fullOutput, argumentsJSON: args, raw: toolItem.raw });
 
     closeOutlineSession(REF);
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
     const reopened = await openCachedOutline(undefined, REF);
     const reopenedRow = reopened?.model?.history?.turns
       .flatMap((turn) => turn.items)

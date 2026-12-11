@@ -407,7 +407,8 @@ messages the outline keeps a preview of up to 512 bytes. The browser keeps
 one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
-the intent and outcome. Opening the tool can cache its full detail.
+the intent and outcome. Even short arguments and output stay out of that
+row. Opening the tool can cache its full detail separately.
 
 A background-held outline session keeps its slim outline in memory while the
 body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized

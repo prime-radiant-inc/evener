@@ -553,7 +553,7 @@ function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
     position: item.position,
     version: item.version ?? 0,
     ...(textOmitted ? { textOmitted: true } : {}),
-    item: isTranscriptChat(item) ? item : normalizeItemToOutline(item),
+    item: isTranscriptChat(item) ? item : normalizeItemToOutline(item, "on-demand"),
   };
 }
 
