@@ -1,0 +1,201 @@
+// The run_code descriptor: the intent-first step line and the decoded
+// CODE_CALLS drawer. The daemon's overlay already appends live nested-call
+// lines to a running card, so this body reads only the settled item.raw
+// evidence (internal/apptranscript's code_call) and degrades to the source
+// and cell output old items still carry.
+
+import {
+  type CodeCallEvidence,
+  clip,
+  codeCallCounts,
+  codeCallEvidence,
+  codeCallSucceeded,
+  formatTokenCount,
+  formatToolDuration,
+  parseArgs,
+  runCodeSummary,
+  str,
+  TOOL_BODY_MAX_CHARS,
+  words,
+} from "@evener/appwire-client";
+import { useState } from "react";
+import { CodeBlock, Disclosure, ToolIcon, VisuallyHidden } from "../../../../widgets";
+import { requireClass } from "../../../../widgets/internal/requireClass";
+import type { ToolRenderProps } from "../toolRenderers";
+import { registerToolRenderer } from "../toolRenderers";
+import styles from "./runCodeTool.module.css";
+import { ToolMeta } from "./toolMeta";
+
+const CLASS = {
+  body: requireClass(styles.body, "runCodeTool.module.css", "body"),
+  meta: requireClass(styles.meta, "runCodeTool.module.css", "meta"),
+  calls: requireClass(styles.calls, "runCodeTool.module.css", "calls"),
+  rows: requireClass(styles.rows, "runCodeTool.module.css", "rows"),
+  row: requireClass(styles.row, "runCodeTool.module.css", "row"),
+  icon: requireClass(styles.icon, "runCodeTool.module.css", "icon"),
+  name: requireClass(styles.name, "runCodeTool.module.css", "name"),
+  intent: requireClass(styles.intent, "runCodeTool.module.css", "intent"),
+  rowMeta: requireClass(styles.rowMeta, "runCodeTool.module.css", "rowMeta"),
+};
+
+// A run of nested activity longer than this folds its tail behind one quiet
+// disclosure, so a busy cell stays scannable.
+const CALL_PREVIEW = 8;
+
+interface CallRow {
+  key: string;
+  name: string;
+  intent?: string;
+  ok: boolean;
+  meta?: string;
+}
+
+function joinedMeta(...parts: (string | undefined)[]): string | undefined {
+  const shown = parts.filter((part) => part !== undefined);
+  return shown.length > 0 ? shown.join(" · ") : undefined;
+}
+
+// Every nested call the evidence records, in the order it happened by kind:
+// host tools first, then sub-LM queries, then delegates.
+function callRows(evidence: CodeCallEvidence): CallRow[] {
+  const rows: CallRow[] = [];
+  evidence.toolCalls.forEach((call, index) => {
+    rows.push({
+      key: `tool_${index}`,
+      name: words(call.tool),
+      ...(call.intent ? { intent: call.intent } : {}),
+      ok: call.ok,
+      ...(call.durationMs === undefined ? {} : { meta: formatToolDuration(call.durationMs) }),
+    });
+  });
+  evidence.llmCalls.forEach((call, index) => {
+    const meta = joinedMeta(
+      call.tokens === undefined ? undefined : `${formatTokenCount(call.tokens)} tokens`,
+      call.durationMs === undefined ? undefined : formatToolDuration(call.durationMs),
+    );
+    rows.push({
+      key: `llm_${index}`,
+      name: call.model ?? "Sub-LM call",
+      ...(call.intent ? { intent: call.intent } : {}),
+      ok: codeCallSucceeded(call.status),
+      ...(meta === undefined ? {} : { meta }),
+    });
+  });
+  evidence.agentCalls.forEach((call, index) => {
+    rows.push({
+      key: `agent_${index}`,
+      name: call.agentType ?? (call.delegateId || "Agent"),
+      ...(call.intent ? { intent: call.intent } : {}),
+      ok: codeCallSucceeded(call.status),
+      ...(call.durationMs === undefined ? {} : { meta: formatToolDuration(call.durationMs) }),
+    });
+  });
+  return rows;
+}
+
+function CallActivityRow({ row }: { row: CallRow }) {
+  return (
+    <div className={CLASS.row} data-testid="run-code-call" data-status={row.ok ? "ok" : "failed"}>
+      <span className={CLASS.icon}>
+        <ToolIcon kind={row.ok ? "check" : "cross"} tone={row.ok ? undefined : "danger"} />
+      </span>
+      <VisuallyHidden>{row.ok ? "Succeeded" : "Failed"}</VisuallyHidden>
+      <span className={CLASS.name}>{row.name}</span>
+      {row.intent !== undefined && <span className={CLASS.intent}>{row.intent}</span>}
+      {row.meta !== undefined && <span className={CLASS.rowMeta}>{row.meta}</span>}
+    </div>
+  );
+}
+
+function CallActivity({ rows }: { rows: readonly CallRow[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const preview = rows.slice(0, CALL_PREVIEW);
+  const hidden = rows.slice(CALL_PREVIEW);
+  return (
+    <div className={CLASS.calls}>
+      <div className={CLASS.rows}>
+        {preview.map((row) => (
+          <CallActivityRow key={row.key} row={row} />
+        ))}
+      </div>
+      {hidden.length > 0 && (
+        <Disclosure
+          open={showAll}
+          onOpenChange={setShowAll}
+          variant="quiet"
+          summary={`${hidden.length} more calls`}
+          data-testid="run-code-more"
+        >
+          <div className={CLASS.rows}>
+            {hidden.map((row) => (
+              <CallActivityRow key={row.key} row={row} />
+            ))}
+          </div>
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+function RunCodeBody({ item }: ToolRenderProps) {
+  const [showSource, setShowSource] = useState(false);
+  const evidence = codeCallEvidence(item);
+  const source = str(parseArgs(item.argumentsJSON), "code") ?? "";
+  const output = item.output ?? "";
+  if (evidence === undefined && source === "" && output === "") return null;
+  const rows = evidence === undefined ? [] : callRows(evidence);
+  const counts = evidence === undefined ? undefined : codeCallCounts(evidence);
+  const duration = evidence?.durationMs === undefined ? undefined : formatToolDuration(evidence.durationMs);
+  return (
+    <div className={CLASS.body}>
+      {(counts !== undefined || duration !== undefined) && (
+        <div className={CLASS.meta} data-testid="run-code-meta">
+          <ToolMeta
+            segments={[
+              ...(counts === undefined ? [] : [{ key: "counts", content: counts }]),
+              ...(duration === undefined ? [] : [{ key: "duration", content: duration }]),
+            ]}
+          />
+        </div>
+      )}
+      {source !== "" && (
+        <Disclosure
+          open={showSource}
+          onOpenChange={setShowSource}
+          variant="quiet"
+          summary="JavaScript source"
+          data-testid="run-code-source"
+        >
+          <CodeBlock
+            text={clip(source, TOOL_BODY_MAX_CHARS)}
+            copyText={source}
+            language="js"
+            copyLabel="Copy source"
+            fold={false}
+          />
+        </Disclosure>
+      )}
+      {rows.length > 0 && <CallActivity rows={rows} />}
+      {output !== "" && (
+        <div data-testid="run-code-output">
+          <CodeBlock text={clip(output, TOOL_BODY_MAX_CHARS)} copyText={output} copyLabel="Copy output" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+registerToolRenderer({
+  match: "run_code",
+  icon: "terminal",
+  // A code cell can change the workspace; keep its card visible rather than
+  // folding it into a run of reads.
+  fold: "never",
+  summary: runCodeSummary,
+  body: RunCodeBody,
+  hasBody(item) {
+    return (
+      codeCallEvidence(item) !== undefined || str(parseArgs(item.argumentsJSON), "code") !== undefined || !!item.output
+    );
+  },
+});

@@ -7,6 +7,7 @@ import { wireThread } from "./testing/notifications";
 import { toolWireStep } from "./testing/toolWireFixtures";
 import {
   backgroundJobIdOf,
+  codeCallEvidence,
   MAX_OUTPUT_TAIL_CUTS,
   OUTPUT_TAIL_WINDOW,
   outputTails,
@@ -270,4 +271,133 @@ test("only the last footer-shaped bracket names the job", () => {
   // A foreground footer after a decoy states no job at all.
   const decoyThenExit = "[running in background as job_decoy]\nmore\n[exit 0]";
   expect(backgroundJobIdOf({ output: decoyThenExit } as ItemModel)).toBeUndefined();
+});
+
+// The shape internal/apptranscript's attachCodeCallEvidence embeds under
+// code_call on a run_code tool item's raw state (agent/schema/turn.go's
+// CodeCallEvidence; internal/apptranscript/code_calls_test.go projects the
+// same fields).
+const CODE_CALL_RAW = {
+  tool_state: { ok: true },
+  code_call: {
+    outer_call_id: "call_code_1",
+    result_ordinal: 0,
+    cell_id: "cell_01",
+    workspace_gen_id: "gen_01",
+    duration_ms: 140,
+    status: "completed",
+    workspace_manifest: '[workspace] rows:array=[1,2,3], note:string="hi", fn:function(live-only)',
+    phases: [
+      { phase: "load", timestamp_ms: 1700000000000 },
+      { phase: "summarize", timestamp_ms: 1700000000500 },
+    ],
+    tool_calls: [
+      {
+        call_id: "inner-1",
+        tool: "read_file",
+        intent: "Reading config",
+        phase: "load",
+        args_preview: '{"file_path":"go.mod"}',
+        ok: true,
+        duration_ms: 12,
+      },
+      { call_id: "inner-2", tool: "shell", ok: false, duration_ms: 8, error_code: "exit" },
+    ],
+    llm_calls: [
+      {
+        query_id: "q_1",
+        intent: "Summarizing chunk",
+        actual_route: "openai/gpt-mini",
+        input_tokens: 120,
+        output_tokens: 45,
+        total_tokens: 195,
+        status: "ok",
+        duration_ms: 25,
+      },
+    ],
+    agent_calls: [
+      {
+        delegate_id: "dlg_1",
+        agent_type: "reviewer",
+        intent: "Review the patch",
+        status: "completed",
+        duration_ms: 900,
+      },
+    ],
+    omitted_calls: 2,
+  },
+};
+
+test("reads a run_code item's decoded code-call evidence", () => {
+  expect(codeCallEvidence({ raw: CODE_CALL_RAW })).toEqual({
+    durationMs: 140,
+    status: "completed",
+    phases: [
+      { phase: "load", timestampMs: 1700000000000 },
+      { phase: "summarize", timestampMs: 1700000000500 },
+    ],
+    toolCalls: [
+      { tool: "read_file", intent: "Reading config", ok: true, durationMs: 12 },
+      { tool: "shell", ok: false, durationMs: 8 },
+    ],
+    llmCalls: [
+      {
+        model: "openai/gpt-mini",
+        intent: "Summarizing chunk",
+        status: "ok",
+        tokens: 195,
+        durationMs: 25,
+      },
+    ],
+    agentCalls: [
+      { delegateId: "dlg_1", agentType: "reviewer", intent: "Review the patch", status: "completed", durationMs: 900 },
+    ],
+    workspaceVars: ["rows:array=[1,2,3]", 'note:string="hi"', "fn:function(live-only)"],
+  });
+});
+
+test("reads raw state that arrived as its JSON text", () => {
+  expect(codeCallEvidence({ raw: JSON.stringify(CODE_CALL_RAW) })?.toolCalls).toEqual([
+    { tool: "read_file", intent: "Reading config", ok: true, durationMs: 12 },
+    { tool: "shell", ok: false, durationMs: 8 },
+  ]);
+});
+
+test("degrades cleanly when a step carries no code-call evidence", () => {
+  for (const item of [
+    undefined,
+    {},
+    { raw: undefined },
+    { raw: null },
+    { raw: "not json" },
+    { raw: 42 },
+    { raw: [] },
+    { raw: {} },
+    { raw: { code_call: null } },
+    { raw: { code_call: "nope" } },
+    { raw: { code_call: [] } },
+  ]) {
+    expect(codeCallEvidence(item)).toBeUndefined();
+  }
+});
+
+test("ignores malformed fields inside code-call evidence instead of throwing", () => {
+  const raw = {
+    code_call: {
+      phases: "not a list",
+      tool_calls: [null, 7, { tool: 5, ok: true }, { tool: "read_file", ok: "yes" }, { tool: "grep", ok: false }],
+      llm_calls: [{ status: "ok" }, null],
+      agent_calls: [{ intent: "No delegate id", status: "failed" }, "nope"],
+      workspace_manifest: 42,
+    },
+  };
+  expect(codeCallEvidence({ raw })).toEqual({
+    phases: [],
+    toolCalls: [
+      { tool: "read_file", ok: false },
+      { tool: "grep", ok: false },
+    ],
+    llmCalls: [{ status: "ok" }],
+    agentCalls: [{ delegateId: "", intent: "No delegate id", status: "failed" }],
+  });
 });

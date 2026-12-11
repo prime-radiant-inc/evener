@@ -828,3 +828,58 @@ describe("notes_agent_set step evidence", () => {
 		).toEqual([]);
 	});
 });
+
+describe("run_code step evidence", () => {
+	const codeCall = {
+		code_call: {
+			outer_call_id: "call_code_1",
+			result_ordinal: 0,
+			status: "completed",
+			duration_ms: 1400,
+			phases: [{ phase: "verify", timestamp_ms: 1700000000500 }],
+			tool_calls: [
+				{ tool: "read_file", intent: "Reading config", ok: true, duration_ms: 12 },
+				{ tool: "grep", ok: true, duration_ms: 9 },
+				{ tool: "shell", ok: false, duration_ms: 8 },
+			],
+			llm_calls: [
+				{ actual_route: "openai/gpt-mini", status: "ok", total_tokens: 195 },
+				{ intent: "Checking the patch", status: "error" },
+			],
+			agent_calls: [{ delegate_id: "dlg_1", agent_type: "reviewer", status: "completed" }],
+		},
+	};
+
+	const runCode = (over: Partial<ItemModel> = {}) =>
+		stepEvidence({
+			label: "run_code",
+			detail: activityDetail({
+				id: "code",
+				turnId: "turn_1",
+				type: "commandExecution",
+				text: "",
+				toolName: "run_code",
+				...over,
+			}),
+		});
+
+	it("shows the cell's source, what its nested work did, and its output", () => {
+		const source = "const rows = await tools.grep('settle');\nreturn rows.length;";
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: source }), output: "42", raw: codeCall })).toEqual([
+			{ kind: "code", title: "Source", text: source, lines: 2 },
+			{ kind: "note", text: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent" },
+			{ kind: "code", title: "Output", text: "42", lines: 1 },
+		]);
+	});
+
+	it("shows the source and output of an item from before code-call evidence existed", () => {
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: "return 1;" }), output: "1" })).toEqual([
+			{ kind: "code", title: "Source", text: "return 1;", lines: 1 },
+			{ kind: "code", title: "Output", text: "1", lines: 1 },
+		]);
+	});
+
+	it("says nothing extra for a run_code item that carries no source, evidence or output", () => {
+		expect(runCode()).toEqual([]);
+	});
+});

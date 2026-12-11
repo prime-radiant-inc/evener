@@ -30,6 +30,7 @@ const DETAIL_FIELDS = [
 	"sendWaitIgnored",
 	"action",
 	"agentNote",
+	"codeCall",
 ] as const satisfies readonly (keyof ActivityDetail)[];
 
 // Fails to compile when ActivityDetail gains a field DETAIL_FIELDS doesn't name.

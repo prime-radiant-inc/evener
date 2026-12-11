@@ -35,7 +35,15 @@ import {
 } from "./stepWords";
 import { taskMutationSummary } from "./taskListStep";
 import { clip, formatByteCount, lineCount, parseArgs, statedIntentOf, str } from "./toolCallText";
-import { lastLine, outputTails, shellOutput, webFetchResult } from "./toolEvidence";
+import {
+  codeCallCounts,
+  codeCallEvidence,
+  codeCallPhase,
+  lastLine,
+  outputTails,
+  shellOutput,
+  webFetchResult,
+} from "./toolEvidence";
 import {
   findSessionsProgress,
   findSessionsWords,
@@ -64,6 +72,7 @@ export type ToolFamily =
   | "fetch"
   | "webSearch"
   | "shell"
+  | "code"
   | "skill"
   | "tasks"
   | "transcript"
@@ -427,7 +436,7 @@ function toolInWords(name: string): string {
 // live form, without the counts its output hasn't given yet.
 function progressFor(
   family: ToolFamily,
-  step: Pick<ToolStep, "toolName" | "argumentsJSON">,
+  step: Pick<ToolStep, "toolName" | "argumentsJSON" | "description" | "raw">,
   ctx?: ToolSummaryContext,
 ): string {
   const args = parseArgs(step.argumentsJSON);
@@ -461,6 +470,10 @@ function progressFor(
     case "shell": {
       const firstLine = commandOf(step, ctx).split("\n")[0]?.trim();
       return firstLine ? `Running ${firstLine}` : "Running a command";
+    }
+    case "code": {
+      const intent = statedIntentOf(step) ?? codeCallPhase(codeCallEvidence(step));
+      return intent ? `Running code: ${intent}` : "Running code";
     }
     case "fetch": {
       const url = str(args, "url");
@@ -526,6 +539,7 @@ const TOOLS: Record<string, ToolEntry> = {
   shell: { family: "shell", words: shellWords },
   exec_command: { family: "shell", words: shellWords },
   run_shell_command: { family: "shell", words: shellWords },
+  run_code: { family: "code", words: runCodeWords },
   use_skill: { family: "skill", words: useSkillWords },
   task_list: { family: "tasks", words: taskListWords },
   read_transcript: { family: "transcript", words: readTranscriptWords },
@@ -558,6 +572,18 @@ function delegateWords(step: ToolStep): StepWords {
 }
 
 export const delegateSummary = summaryOf(delegateWords);
+
+// A code cell's line is what the model said it was doing (or the phase the
+// cell last entered), followed by what its decoded evidence records it did.
+// The counts are the same line the phone's evidence and the web's drawer
+// show, so the surfaces cannot disagree about a call's shape.
+function runCodeWords(step: ToolStep): StepWords {
+  const evidence = codeCallEvidence(step);
+  const intent = statedIntentOf(step) ?? codeCallPhase(evidence);
+  return withDetail({ verb: intent ? `Ran code: ${intent}` : "Ran code" }, codeCallCounts(evidence));
+}
+
+export const runCodeSummary = summaryOf(runCodeWords);
 
 export const readFileSummary = summaryOf(readFileWords);
 export const grepSummary = summaryOf(grepWords);
@@ -628,6 +654,9 @@ export function toolStepSummary(step: ToolStep, ctx?: ToolSummaryContext): strin
 
 /** What a running step is doing, for any tool: "Reading agent/tree.go",
  * "Running go test ./...", "Using github: create issue". */
-export function toolStepProgress(step: Pick<ToolStep, "toolName" | "argumentsJSON">, ctx?: ToolSummaryContext): string {
+export function toolStepProgress(
+  step: Pick<ToolStep, "toolName" | "argumentsJSON" | "description" | "raw">,
+  ctx?: ToolSummaryContext,
+): string {
   return progressFor(toolFamily(step.toolName ?? ""), step, ctx);
 }

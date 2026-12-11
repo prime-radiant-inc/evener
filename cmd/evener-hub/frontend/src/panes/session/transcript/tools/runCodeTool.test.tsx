@@ -1,0 +1,150 @@
+import { TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { expect, test } from "vitest";
+import { toolRendererFor } from "../toolRenderers";
+import "./runCodeTool";
+
+const SOURCE_SENTINEL = "const sourceSentinel = await tools.grep('settle');";
+const OUTPUT_SENTINEL = "output-sentinel-42";
+
+const CODE_CALL = {
+  code_call: {
+    outer_call_id: "call_code_1",
+    result_ordinal: 0,
+    cell_id: "cell_01",
+    status: "completed",
+    duration_ms: 1400,
+    phases: [{ phase: "verify", timestamp_ms: 1700000000500 }],
+    tool_calls: [
+      { tool: "read_file", intent: "Reading config", ok: true, duration_ms: 12 },
+      { tool: "grep", intent: "Finding the settle call", ok: true, duration_ms: 9 },
+      { tool: "shell", ok: false, duration_ms: 8 },
+      { tool: "read_file", ok: true, duration_ms: 4 },
+      { tool: "grep", ok: true, duration_ms: 3 },
+      { tool: "read_file", ok: true, duration_ms: 2 },
+      { tool: "grep", ok: true, duration_ms: 1 },
+      { tool: "shell", ok: true, duration_ms: 6 },
+      { tool: "read_file", ok: true, duration_ms: 5 },
+      { tool: "grep", ok: true, duration_ms: 7 },
+    ],
+    llm_calls: [
+      { actual_route: "openai/gpt-mini", status: "ok", total_tokens: 195, duration_ms: 25 },
+      { intent: "Checking the patch", status: "error", duration_ms: 30 },
+    ],
+    agent_calls: [{ delegate_id: "dlg_1", agent_type: "reviewer", status: "completed", duration_ms: 900 }],
+  },
+};
+
+test("summarizes a run_code step with its stated intent and decoded counts", () => {
+  const d = toolRendererFor("run_code");
+  expect(
+    d.summary({
+      id: "item_1",
+      turnId: "turn_1",
+      type: "commandExecution",
+      text: "",
+      toolName: "run_code",
+      description: "Inspect the settle path",
+      raw: CODE_CALL,
+    }),
+  ).toBe("Ran code: Inspect the settle path · 10 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+});
+
+test("draws the source behind its own disclosure and the counts above it", () => {
+  const Body = toolRendererFor("run_code").body!;
+  render(
+    <Body
+      item={{
+        id: "item_1",
+        turnId: "turn_1",
+        type: "commandExecution",
+        text: "",
+        toolName: "run_code",
+        argumentsJSON: JSON.stringify({ code: SOURCE_SENTINEL }),
+        output: OUTPUT_SENTINEL,
+        raw: CODE_CALL,
+      }}
+      live={false}
+    />,
+  );
+
+  const meta = screen.getByTestId("run-code-meta");
+  // Counts and duration are two segments, separated by the shared meta rule.
+  expect(meta.querySelectorAll("[data-separator]")).toHaveLength(1);
+
+  // The source waits behind its disclosure; opening it paints the source.
+  expect(screen.queryByText(SOURCE_SENTINEL)).toBeNull();
+  const source = screen.getByTestId("run-code-source");
+  fireEvent.click(source.querySelector("summary")!);
+  expect(screen.getByText(SOURCE_SENTINEL)).toBeTruthy();
+});
+
+test("collapses nested activity past eight calls and reveals the rest on request", () => {
+  const Body = toolRendererFor("run_code").body!;
+  render(
+    <Body
+      item={{
+        id: "item_1",
+        turnId: "turn_1",
+        type: "commandExecution",
+        text: "",
+        toolName: "run_code",
+        output: OUTPUT_SENTINEL,
+        raw: CODE_CALL,
+      }}
+      live={false}
+    />,
+  );
+
+  expect(screen.getAllByTestId("run-code-call")).toHaveLength(8);
+  expect(screen.getAllByTestId("run-code-call")[2]!.getAttribute("data-status")).toBe("failed");
+  const more = screen.getByTestId("run-code-more");
+  fireEvent.click(more.querySelector("summary")!);
+  expect(screen.getAllByTestId("run-code-call")).toHaveLength(13);
+});
+
+test("clips the final cell output at the shared body budget", () => {
+  const Body = toolRendererFor("run_code").body!;
+  const output = `HEAD-${"x".repeat(TOOL_BODY_MAX_CHARS)}-TAIL-SENTINEL`;
+  render(
+    <Body
+      item={{
+        id: "item_1",
+        turnId: "turn_1",
+        type: "commandExecution",
+        text: "",
+        toolName: "run_code",
+        output,
+        raw: CODE_CALL,
+      }}
+      live={false}
+    />,
+  );
+  const clipped = screen.getByTestId("run-code-output").textContent ?? "";
+  expect(clipped).toContain("HEAD-");
+  expect(clipped).not.toContain("TAIL-SENTINEL");
+});
+
+test("renders source and output for a run_code item from before code-call evidence", () => {
+  const Body = toolRendererFor("run_code").body!;
+  render(
+    <Body
+      item={{
+        id: "item_1",
+        turnId: "turn_1",
+        type: "commandExecution",
+        text: "",
+        toolName: "run_code",
+        argumentsJSON: JSON.stringify({ code: SOURCE_SENTINEL }),
+        output: OUTPUT_SENTINEL,
+      }}
+      live={false}
+    />,
+  );
+  // No evidence means no counts row at all, not a row of empty counts.
+  expect(screen.queryByTestId("run-code-meta")).toBeNull();
+  const source = screen.getByTestId("run-code-source");
+  fireEvent.click(source.querySelector("summary")!);
+  expect(screen.getByText(SOURCE_SENTINEL)).toBeTruthy();
+  expect(screen.getByText(OUTPUT_SENTINEL)).toBeTruthy();
+});

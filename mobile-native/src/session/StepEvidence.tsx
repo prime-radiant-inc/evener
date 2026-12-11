@@ -231,6 +231,8 @@ export function EvidenceView({ evidence, title }: { evidence: Evidence; title: s
 					{evidence.text}
 				</Text>
 			);
+		case "code":
+			return <Output text={evidence.text} lines={evidence.lines} title={`${title}: ${evidence.title}`} />;
 		case "page":
 			return (
 				<View style={{ gap: 4 }}>

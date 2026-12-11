@@ -7,6 +7,7 @@
 
 import type { ItemModel } from "./model";
 import { parseJSONObject, str } from "./toolCallText";
+import { isRecord } from "./transcriptValidators";
 
 /** Text pretty-printed when the whole of it is a JSON object or array;
  * undefined for anything else, a bare number or string included. */
@@ -256,4 +257,181 @@ export function skillContext(
     }
   }
   return undefined;
+}
+
+// --- a run_code cell's decoded evidence ---------------------------------------
+
+/** One named phase a code cell entered. */
+export interface CodeCallPhase {
+  phase: string;
+  timestampMs?: number;
+}
+
+/** One host tool a code cell called. */
+export interface CodeCallToolCall {
+  tool: string;
+  intent?: string;
+  ok: boolean;
+  durationMs?: number;
+}
+
+/** One sub-LM query a code cell issued. */
+export interface CodeCallLLMCall {
+  model?: string;
+  intent?: string;
+  status: string;
+  tokens?: number;
+  durationMs?: number;
+}
+
+/** One delegate a code cell spawned or waited on. */
+export interface CodeCallAgentCall {
+  delegateId: string;
+  agentType?: string;
+  intent?: string;
+  status: string;
+  durationMs?: number;
+}
+
+/** A run_code tool item's structured execution provenance, decoded from the
+ * code_call key internal/apptranscript attaches to item.raw. */
+export interface CodeCallEvidence {
+  durationMs?: number;
+  status?: string;
+  phases: CodeCallPhase[];
+  toolCalls: CodeCallToolCall[];
+  llmCalls: CodeCallLLMCall[];
+  agentCalls: CodeCallAgentCall[];
+  /** The daemon's compact workspace manifest entries ("name:type=preview"),
+   * best-effort split for display. */
+  workspaceVars?: string[];
+}
+
+function finiteNumber(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+// The parsed raw object behind an item, or the object a raw JSON text holds.
+// An old item may carry no raw state at all; that is not evidence.
+function rawRecord(raw: unknown): Record<string, unknown> | undefined {
+  if (isRecord(raw)) return raw;
+  return typeof raw === "string" ? parseJSONObject(raw) : undefined;
+}
+
+function positive(record: Record<string, unknown>, key: string): number | undefined {
+  const value = finiteNumber(record, key);
+  return value !== undefined && value > 0 ? value : undefined;
+}
+
+function optionalFields(record: Record<string, unknown>) {
+  const intent = str(record, "intent");
+  const durationMs = positive(record, "duration_ms");
+  return { ...(intent ? { intent } : {}), ...(durationMs === undefined ? {} : { durationMs }) };
+}
+
+// FormatWorkspaceManifest renders "[workspace] name:type=preview, …"; a
+// preview may itself hold ", ", so this split is display-only and never read
+// as structure.
+function workspaceVars(manifest: string | undefined): string[] | undefined {
+  if (manifest === undefined || manifest === "") return undefined;
+  const prefix = "[workspace] ";
+  const body = manifest.startsWith(prefix) ? manifest.slice(prefix.length) : manifest;
+  const vars = body
+    .split(", ")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+  return vars.length > 0 ? vars : undefined;
+}
+
+/** A run_code item's decoded code-call evidence from item.raw, or undefined
+ * for any item that carries none (an older daemon, a non-code tool, a
+ * malformed raw). Never throws. */
+export function codeCallEvidence(item: { raw?: unknown } | null | undefined): CodeCallEvidence | undefined {
+  const code = rawRecord(item?.raw)?.code_call;
+  if (!isRecord(code)) return undefined;
+  const phases = records(code.phases).flatMap((record) => {
+    const phase = str(record, "phase");
+    if (!phase) return [];
+    const timestampMs = finiteNumber(record, "timestamp_ms");
+    return [{ phase, ...(timestampMs === undefined ? {} : { timestampMs }) }];
+  });
+  const toolCalls = records(code.tool_calls).flatMap((record) => {
+    const tool = str(record, "tool");
+    return tool ? [{ tool, ok: record.ok === true, ...optionalFields(record) }] : [];
+  });
+  const llmCalls = records(code.llm_calls).map((record) => {
+    const model = str(record, "actual_route") ?? str(record, "requested_route");
+    const tokens = positive(record, "total_tokens");
+    return {
+      ...(model ? { model } : {}),
+      ...optionalFields(record),
+      status: str(record, "status") ?? "",
+      ...(tokens === undefined ? {} : { tokens }),
+    };
+  });
+  const agentCalls = records(code.agent_calls).map((record) => {
+    const agentType = str(record, "agent_type");
+    return {
+      delegateId: str(record, "delegate_id") ?? "",
+      ...(agentType ? { agentType } : {}),
+      ...optionalFields(record),
+      status: str(record, "status") ?? "",
+    };
+  });
+  const vars = workspaceVars(str(code, "workspace_manifest"));
+  const durationMs = positive(code, "duration_ms");
+  const status = str(code, "status");
+  return {
+    ...(durationMs === undefined ? {} : { durationMs }),
+    ...(status ? { status } : {}),
+    phases,
+    toolCalls,
+    llmCalls,
+    agentCalls,
+    ...(vars === undefined ? {} : { workspaceVars: vars }),
+  };
+}
+
+/** Whether a nested code call reports success. An absent status is unknown,
+ * not failed. */
+export function codeCallSucceeded(status: string): boolean {
+  return status === "" || status === "ok" || status === "completed";
+}
+
+function countWords(count: number, singular: string, plural: string, failed: number): string | undefined {
+  if (count === 0) return undefined;
+  return `${count} ${count === 1 ? singular : plural}${failed > 0 ? ` (${failed} failed)` : ""}`;
+}
+
+/** The compact count line both clients and the step summary read: "3 tools
+ * (1 failed), 2 sub-LM calls, 1 agent". */
+export function codeCallCounts(evidence: CodeCallEvidence | undefined): string | undefined {
+  if (evidence === undefined) return undefined;
+  const parts = [
+    countWords(evidence.toolCalls.length, "tool", "tools", evidence.toolCalls.filter((call) => !call.ok).length),
+    countWords(
+      evidence.llmCalls.length,
+      "sub-LM call",
+      "sub-LM calls",
+      evidence.llmCalls.filter((call) => !codeCallSucceeded(call.status)).length,
+    ),
+    countWords(
+      evidence.agentCalls.length,
+      "agent",
+      "agents",
+      evidence.agentCalls.filter((call) => !codeCallSucceeded(call.status)).length,
+    ),
+  ].filter((part) => part !== undefined);
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
+/** The phase a code cell entered last, its live progress line's fallback when
+ * the call states no intent. */
+export function codeCallPhase(evidence: CodeCallEvidence | undefined): string | undefined {
+  return evidence?.phases.at(-1)?.phase;
 }
