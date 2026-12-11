@@ -208,16 +208,16 @@ struct TranscriptBlockView: View, Equatable {
 
     /// The space above the block at the default text size.
     ///
-    /// Small things in a row sit `smallGap` apart; a different kind of thing
+    /// Small things in a row sit a small gap apart; a different kind of thing
     /// stands a full gap from its neighbours. A machinery line is a tap
-    /// target tall and brings most of its own space, so the small gap under
-    /// or over one reads as a full one.
+    /// target tall and brings the small gap itself, so beside one an aside
+    /// needs no more, and `smallGap` more reads as a full gap.
     private var gap: CGFloat {
         switch block.lead {
-        case .first:
+        case .first, .besideMachinery:
             return 0
         case .continues:
-            if isMachinery { return 0 }
+            if block.content.isMachinery { return 0 }
             switch block.content {
             // A reply's rows bring the gaps their Markdown calls for.
             case .prose: return 0
@@ -227,7 +227,7 @@ struct TranscriptBlockView: View, Equatable {
         case .followsAside, .followsMachinery:
             return Self.smallGap
         case .follows:
-            if isMachinery { return Self.smallGap }
+            if block.content.isMachinery { return Self.smallGap }
             switch block.content {
             case .seenDivider:
                 return 28
@@ -241,23 +241,6 @@ struct TranscriptBlockView: View, Equatable {
     }
 
     private static let smallGap: CGFloat = 10
-
-    private var isMachinery: Bool {
-        switch block.content {
-        case .actionGroup, .step:
-            return true
-        case .row(let row, _):
-            switch row.content {
-            case .activity: return true
-            case .failure(let failure):
-                if case .thought = failure.kind { return true }
-                return false
-            default: return false
-            }
-        default:
-            return false
-        }
-    }
 }
 
 /// One row of a reply's Markdown. It reads the row from the reply, so text

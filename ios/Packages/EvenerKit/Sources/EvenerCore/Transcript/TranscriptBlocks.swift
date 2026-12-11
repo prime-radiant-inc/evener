@@ -15,9 +15,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Small things in a row sit close: an aside under an aside
     /// `followsAside`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
-    /// message, which starts a new stretch of the conversation. Under a
-    /// machinery line that is `followsMachinery`, since the line's own tap
-    /// target brings most of the gap; elsewhere it `follows`.
+    /// message, which starts a new stretch of the conversation. A machinery
+    /// line's tap target brings space of its own, so beside one an aside is
+    /// `besideMachinery` and anything else `followsMachinery`.
     public enum Lead: Hashable, Sendable {
         /// The first block.
         case first
@@ -32,6 +32,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         case followsMachinery
         /// An aside under another aside.
         case followsAside
+        /// An aside under another aside where one of the two is a machinery
+        /// line, whose tap target already brings the small gap.
+        case besideMachinery
     }
 
     public enum Content: Equatable, Sendable {
@@ -84,25 +87,36 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
 }
 
 extension TranscriptBlock.Content {
-    /// Whether the block is a small thing beside the conversation: a
-    /// thought, a call or an action group, a notice or notification, the
-    /// person's note, a turn's metrics, a time marker. A notice that needs
-    /// attention is an amber chip, which stands apart as a warning does.
-    var isAside: Bool {
+    /// Whether the block is a machinery line: a thought, a call, or an
+    /// action group's header.
+    public var isMachinery: Bool {
         switch self {
         case .actionGroup, .step:
             return true
         case .row(let row, _):
             switch row.content {
-            case .notice(let notice): return notice.tone != .attention && notice.tone != .warning
-            case .activity, .note, .metrics, .time: return true
+            case .activity: return true
             case .failure(let failure):
                 if case .thought = failure.kind { return true }
                 return false
-            case .user, .assistant, .attachments, .run, .question: return false
+            default: return false
             }
-        case .prose, .seenDivider, .pending, .moreQueued, .warning:
+        default:
             return false
+        }
+    }
+
+    /// Whether the block is a small thing beside the conversation: a
+    /// thought, a call or an action group, a notice or notification, the
+    /// person's note, a turn's metrics, a time marker. A notice that needs
+    /// attention is an amber chip, which stands apart as a warning does.
+    var isAside: Bool {
+        if isMachinery { return true }
+        guard case .row(let row, _) = self else { return false }
+        switch row.content {
+        case .notice(let notice): return notice.tone != .attention && notice.tone != .warning
+        case .note, .metrics, .time: return true
+        case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }
     }
 }
@@ -178,7 +192,9 @@ extension TranscriptBlock {
             if blocks.isEmpty { return .first }
             if let joins, joins.continues(group) { return .continues }
             if startsStretch { return .follows }
-            if content.isAside, blocks.last?.content.isAside == true { return .followsAside }
+            if content.isAside, let above = blocks.last?.content, above.isAside {
+                return content.isMachinery || above.isMachinery ? .besideMachinery : .followsAside
+            }
             if case .machinery = group { return .followsMachinery }
             return .follows
         }

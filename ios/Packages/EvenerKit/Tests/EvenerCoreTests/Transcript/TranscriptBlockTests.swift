@@ -335,8 +335,10 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.map(\.lead) == [
             .first, .follows, .follows, .continues, .continues, .continues,
             // A notice, a note, a turn's metrics, a time marker over the
-            // agent's own next turn, and a group sit close under each other.
-            .followsAside, .followsAside, .followsAside, .followsAside, .followsAside, .followsAside,
+            // agent's own next turn, and a group sit close under each other;
+            // beside a machinery line, whose tap target brings the small gap
+            // itself, closer still.
+            .besideMachinery, .followsAside, .followsAside, .followsAside, .followsAside, .besideMachinery,
             .continues, .continues,
             // A time marker over the person's next message starts a new
             // stretch, though an aside stands above it.
