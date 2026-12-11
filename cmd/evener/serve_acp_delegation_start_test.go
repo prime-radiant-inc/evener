@@ -361,6 +361,14 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 				}
 				chunk(brief)
 				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
+			case "report-then-hold":
+				// Stream a report, then hold the completion until the test
+				// releases it, so a settlement-path failure can be injected
+				// after the transcript write succeeded.
+				chunk(delegationChildTrailingText)
+				writeDelegationChildRaw(recordDir, "report-streamed.json", json.RawMessage(`{"streamed":true}`))
+				awaitDelegationFile(recordDir, "finish-release")
+				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
 			case "permission":
 				// A delegated child has no human to answer it: it asks and then
 				// reports what the worker answered.

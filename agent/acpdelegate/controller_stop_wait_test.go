@@ -19,14 +19,18 @@ type slowCancelDriver struct {
 	release    sync.Once
 	mu         sync.Mutex
 	sends      int
+	// spawnEnding is the ending a stopping first generation answers with, so a
+	// stop's settlement can be proved against the report its prompt captured.
+	spawnEnding Ending
 }
 
 func newSlowCancelDriver() *slowCancelDriver {
 	return &slowCancelDriver{
-		spawned:    make(chan Child, 4),
-		cancelSeen: make(chan struct{}, 4),
-		sent:       make(chan Child, 4),
-		runRelease: make(chan struct{}),
+		spawned:     make(chan Child, 4),
+		cancelSeen:  make(chan struct{}, 4),
+		sent:        make(chan Child, 4),
+		runRelease:  make(chan struct{}),
+		spawnEnding: Ending{Status: OutcomeCancelled, Reason: "parent_interrupt"},
 	}
 }
 
@@ -34,7 +38,7 @@ func (d *slowCancelDriver) Spawn(ctx context.Context, child Child) (Ending, erro
 	d.spawned <- child
 	select {
 	case <-d.runRelease:
-		return Ending{Status: OutcomeCancelled, Reason: "parent_interrupt"}, nil
+		return d.spawnEnding, nil
 	case <-ctx.Done():
 		return Ending{Status: OutcomeFailed, Reason: "unavailable"}, ctx.Err()
 	}
@@ -237,6 +241,47 @@ func TestInterruptParentTurnWaitsForCancelledPromptBeforeSettling(t *testing.T) 
 		RequestID: "req-interrupt-wait-send-2", ParentTurnID: "t_followup",
 	}); err != nil {
 		t.Fatalf("follow-up after the interrupt settled: %v", err)
+	}
+}
+
+// TestInterruptParentTurnSettlesWithCapturedReport pins the report a stopped
+// generation keeps: when its prompt answers the cancel with partial work, the
+// settlement reports that work instead of the synthetic stop packet.
+func TestInterruptParentTurnSettlesWithCapturedReport(t *testing.T) {
+	d := newSlowCancelDriver()
+	d.spawnEnding = Ending{
+		Status:    OutcomeCancelled,
+		Reason:    "parent_interrupt",
+		Text:      "partial captured work",
+		Truncated: true,
+	}
+	c := newStopTestController(t, d)
+	child := startSlowCancelChild(t, c, d, "req-interrupt-report", "t_interrupt_report")
+
+	interrupted := make(chan struct{})
+	go func() {
+		defer close(interrupted)
+		c.InterruptParentTurn("t_interrupt_report")
+	}()
+	select {
+	case <-d.cancelSeen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupt never reached the driver's cancel")
+	}
+	d.releaseRun()
+	select {
+	case <-interrupted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupt never returned after the prompt answered its cancel")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok || report.Outcome != string(OutcomeCancelled) || report.Reason != "parent_interrupt" {
+		t.Fatalf("interrupted run = %+v, want cancelled/parent_interrupt", report)
+	}
+	if report.Text != "partial captured work" || !report.Truncated {
+		t.Fatalf("interrupted run = %+v, want the captured partial report marked truncated", report)
 	}
 }
 

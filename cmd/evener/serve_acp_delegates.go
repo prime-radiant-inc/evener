@@ -509,7 +509,10 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 			status, reason = acpbridge.StatusUncertain, flushErr.Error()
 		}
 		if finishErr := live.store.Finish(receipt.TurnID, status, reason); finishErr != nil {
-			status = acpbridge.StatusUncertain
+			status, reason = acpbridge.StatusUncertain, finishErr.Error()
+		}
+		if status == acpbridge.StatusUncertain && ending.Status == acpdelegate.OutcomeCompleted {
+			ending.Status, ending.Reason, ending.Error = acpdelegate.OutcomeFailed, "unavailable", reason
 		}
 		d.publishChild(child.ChildSessionID, events.New(events.ExecutionEndedData{TurnID: receipt.TurnID, Status: acpWireTurnStatus(status)}))
 	}()

@@ -644,12 +644,18 @@ func (c *Controller) closeResumabilityLocked(childID, reason string) error {
 }
 
 // InterruptParentTurn records that a peer interrupted one parent turn and ends
-// every run that turn admitted. The latch is turn-scoped: only admissions
-// carrying that turn id are refused, and children of an earlier turn keep
-// running.
+// every run that turn admitted.
 func (c *Controller) InterruptParentTurn(turnID string) {
+	c.LatchParentTurnInterrupt(turnID)()
+}
+
+// LatchParentTurnInterrupt records the interrupt and captures the runs the turn
+// admitted, returning the drain that ends them. The latch is turn-scoped, and
+// the caller drains after releasing its own lock so a peer signals its parent
+// before any child's stop budget is spent.
+func (c *Controller) LatchParentTurnInterrupt(turnID string) func() {
 	if turnID == "" {
-		return
+		return func() {}
 	}
 	var targets []*runRecord
 	c.mu.Lock()
@@ -667,8 +673,10 @@ func (c *Controller) InterruptParentTurn(turnID string) {
 		targets = append(targets, rec)
 	}
 	c.mu.Unlock()
-	for _, rec := range targets {
-		c.stopOpenRun(rec, delegatestore.OutcomeCancelled, interruptedReason)
+	return func() {
+		for _, rec := range targets {
+			c.stopOpenRun(rec, delegatestore.OutcomeCancelled, interruptedReason)
+		}
 	}
 }
 
@@ -806,7 +814,7 @@ func (c *Controller) settle(child Child, ending Ending, closeReason string) erro
 	}
 	if rec.stopping && ending.Status != OutcomeCompleted {
 		// A parent-requested stop owns this run's settlement and its resumability.
-		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason, "followup_limit")
+		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason, "followup_limit", ending.Text, ending.Truncated)
 	}
 	packet, outcome, disposition := terminalFor(ending, c.now())
 	deliveryID := runDeliveryID(child.ChildID, child.Generation)

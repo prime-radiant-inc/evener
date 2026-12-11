@@ -262,7 +262,6 @@ func (w *acpWorker) retireLocked(failedTurn, failedMutation string) {
 func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 	var out appwire.TurnInterruptResponse
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	id := ""
 	if w.active != nil {
 		id = w.active.id
@@ -272,19 +271,25 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 		if !w.unavailableLocked() && w.store.Fault() != nil {
 			w.retireLocked(id, p.ClientMutationID)
 		}
+		w.mu.Unlock()
 		return out, acpAdmissionError(err)
 	}
 	out.Receipt = r.MutationReceipt(w.id, p.ClientMutationID, !fresh)
+	var drain func()
 	if controller := w.delegates.Load(); controller != nil {
-		// The children a turn admitted end with that turn. A redelivered
-		// interrupt keeps the target it recorded, so it never reaches the
-		// turn now running. The controller never calls back into the worker,
-		// so this stays inside w.mu.
-		controller.InterruptParentTurn(r.TurnID)
+		// Latch the turn and its children under w.mu: a redelivered interrupt
+		// keeps its recorded target, never the turn now running.
+		drain = controller.LatchParentTurnInterrupt(r.TurnID)
 	}
 	if fresh && !w.unavailableLocked() && w.active.stop != nil {
+		// The parent's cancel goes out before any child's stop budget is spent,
+		// and the drain below runs outside w.mu so its turn can settle.
 		close(w.active.stop)
 		w.active.stop = nil
+	}
+	w.mu.Unlock()
+	if drain != nil {
+		drain()
 	}
 	return out, nil
 }

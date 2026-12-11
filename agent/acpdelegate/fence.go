@@ -199,7 +199,7 @@ func (c *Controller) fenceStoppedRun(childID string) (uint64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent); err != nil {
+	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent, "", false); err != nil {
 		return 0, false, err
 	}
 	return stamped[0].Seq, true, nil
@@ -335,7 +335,7 @@ func (c *Controller) stopOpenRun(rec *runRecord, status delegatestore.OutcomeSta
 	}
 	c.mu.Lock()
 	if !rec.settled {
-		if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason, "followup_limit"); err != nil {
+		if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason, "followup_limit", "", false); err != nil {
 			c.reportError(err)
 		}
 	}
@@ -398,7 +398,7 @@ func (c *Controller) stopForShutdown(childID string) {
 		return
 	}
 	if rec := child.runs[child.generation]; rec != nil && !rec.settled {
-		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent); err != nil {
+		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent, "", false); err != nil {
 			c.reportError(err)
 			c.mu.Unlock()
 			return
@@ -426,8 +426,13 @@ func (c *Controller) stopForShutdown(childID string) {
 // settleStoppedRunLocked commits one open run's settlement and its delivery
 // acknowledgement. A stopped last generation closes the child's resumability in
 // the same batch. The caller holds the mutex.
-func (c *Controller) settleStoppedRunLocked(childID string, generation uint64, status delegatestore.OutcomeStatus, reason, closeReason string) error {
+func (c *Controller) settleStoppedRunLocked(childID string, generation uint64, status delegatestore.OutcomeStatus, reason, closeReason, text string, truncated bool) error {
 	finished, ack := stoppedRunEvents(childID, generation, status, reason, c.now())
+	if text != "" {
+		// The captured report replaces the synthetic stop packet.
+		packet, _, _ := terminalFor(Ending{Status: OutcomeCancelled, Reason: reason, Text: text, Truncated: truncated}, c.now())
+		finished.RunFinished.Packet = &packet
+	}
 	events := []delegatestore.Event{finished}
 	if generation >= delegateFollowupLimit {
 		if aggregate := c.state[childID]; aggregate != nil && aggregate.Resumable {

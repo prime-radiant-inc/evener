@@ -113,3 +113,86 @@ func TestServeACPDelegationInterruptCancelsTurnChildren(t *testing.T) {
 		t.Fatalf("post-interrupt child reused a cancelled identity %q", gamma.ChildID)
 	}
 }
+
+// TestServeACPDelegationInterruptSignalsParentBeforeChildDrain pins the
+// interrupt's ordering: the parent turn's cancel reaches its harness while the
+// child that will not answer its own cancel is still inside its stop budget.
+func TestServeACPDelegationInterruptSignalsParentBeforeChildDrain(t *testing.T) {
+	const childHarness = "child-interrupt-slow-cancel"
+	childDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(childHarness, childDir, "slow-cancel") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", childHarness))
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	held := f.startHeldTurn(client, entry)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": childHarness, "name": "slow-cancel",
+		"brief": "hold the cancel until released", "request_id": "req-interrupt-parent-first",
+	})
+	waitDelegationChildRecord(t, childDir, "prompt-seen.json")
+
+	interrupted := make(chan error, 1)
+	go func() {
+		var response appwire.TurnInterruptResponse
+		interrupted <- client.Request(f.ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
+			Ref:                entry.WorkspaceRef,
+			ExpectedInstanceID: entry.SessionID,
+			ClientMutationID:   "interrupt-parent-first",
+		}, &response)
+	}()
+	released := false
+	defer func() {
+		if !released {
+			_ = os.WriteFile(filepath.Join(childDir, "cancel-release"), nil, 0o600)
+		}
+	}()
+	// The child answers its cancel only once the test releases it, so the
+	// parent turn can settle here only by the interrupt signalling it first.
+	settled := func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref:          entry.WorkspaceRef,
+			IncludeTurns: true,
+			ItemsView:    string(appwire.TurnItemsViewFull),
+		})
+		if err != nil {
+			return false
+		}
+		for _, row := range page.Thread.Turns {
+			if row.ID == held.Turn.ID {
+				return row.Status != appwire.TurnStatusInProgress
+			}
+		}
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !settled() {
+		if time.Now().After(deadline) {
+			t.Fatal("the parent turn stayed in progress while the interrupt drained its child")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(childDir, "cancel-release"), nil, 0o600); err != nil {
+		t.Fatalf("release the child cancel: %v", err)
+	}
+	released = true
+	select {
+	case err := <-interrupted:
+		if err != nil {
+			t.Fatalf("interrupt the held turn: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupt never returned after the child answered its cancel")
+	}
+	stopped := waitDelegationSettled(t, session, 20, child.Run)
+	if stopped.Outcome != "cancelled" || stopped.Reason != "parent_interrupt" {
+		t.Fatalf("interrupted run = %q/%q, want cancelled/parent_interrupt", stopped.Outcome, stopped.Reason)
+	}
+}
