@@ -120,6 +120,16 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(words.split(separator: "\n").count == 2)
     }
 
+    @Test func aReportsConcernsShowBesideItsWords() throws {
+        let envelope = #"{"data":{"concerns":["Bulk replays were not run."],"status":"completed"},"message":"Replays bypass the limit."}"#
+        let frame = #"<delegate-notification delegate_id="dlg_1" name="audit" status="completed">"# + envelope
+            + "</delegate-notification>"
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.evidence == .report("Replays bypass the limit."))
+        #expect(facts.concerns == ["Bulk replays were not run."])
+        #expect(facts.searchText.contains("Bulk replays were not run."))
+    }
+
     @Test func findReadsTheNameAndTheEvidence() throws {
         let frame = #"<delegate-notification delegate_id="dlg_1" name="retry-survey" kind="update" authority="x">Found three endpoints.</delegate-notification>"#
         let facts = NotificationRowFacts(try notification(frame))

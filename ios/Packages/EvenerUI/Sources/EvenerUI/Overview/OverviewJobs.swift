@@ -254,7 +254,8 @@ struct WatchDetail: View {
                 }
             }
             if let watch {
-                WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows))
+                WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows),
+                                jobs: scope.activity.jobs.rows)
             } else if let recorded {
                 Section("Recorded watch") {
                     WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
@@ -272,11 +273,20 @@ struct WatchDetail: View {
 
 private struct WatchDetailRows: View {
     let row: WatchRow
+    /// The session's jobs, which say who owns the log of the one it watches.
+    let jobs: [JobActivityJob]
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         Section {
             WatchRowView(row: row, showsOutputRule: false)
                 .accessibilityIdentifier("overview.watch.summary")
+            if case .job(let title) = row.subject, let owner = watchedJobOwner {
+                let id = row.watch.watch.source
+                DestinationRow(kind: .job, name: title, identifier: DestinationKind.job.identifier("overview.watch")) {
+                    app.router.push(.jobLog(ownerRef: owner, jobId: id))
+                }
+            }
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)
             }
@@ -325,6 +335,14 @@ private struct WatchDetailRows: View {
                 }
             }
         }
+    }
+
+    /// Whose log holds the job the watch watches: the job's owner when the
+    /// session lists it, else the session the watch reads from.
+    private var watchedJobOwner: String? {
+        let id = row.watch.watch.source
+        if let owner = jobs.first(where: { $0.jobId == id })?.ownerRef, !owner.isEmpty { return owner }
+        return id.hasPrefix("job_") && !row.watch.sourceRef.isEmpty ? row.watch.sourceRef : nil
     }
 
     private func condition(_ cadence: EvenerWatchCadence) -> Text {

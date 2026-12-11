@@ -19,6 +19,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// name. Nil when nothing names it.
     public var name: String?
     public var evidence: Evidence?
+    /// What a report says may be wrong, which shows under its words in the
+    /// attention ink.
+    public var concerns: [String]
 
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
@@ -28,6 +31,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
         let excerpt = plainOutput(notification.excerpt)
         evidence = nil
+        concerns = notification.concerns
         switch notification.source {
         case .delegate:
             name = notification.name ?? notification.description
@@ -69,14 +73,15 @@ public struct NotificationRowFacts: Equatable, Sendable {
         }
     }
 
-    /// The words Find reads in the row: its name and its evidence.
+    /// The words Find reads in the row: its name, its evidence and its
+    /// concerns.
     public var searchText: String {
         var fields = [name]
         switch evidence {
         case .output(let text), .report(let text), .words(let text): fields.append(text)
         case nil: break
         }
-        return fields.compactMap { $0 }.joined(separator: "\n")
+        return (fields.compactMap { $0 } + concerns).joined(separator: "\n")
     }
 }
 

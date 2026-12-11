@@ -176,8 +176,8 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened")
 
         // Every kind of row is somewhere up the page.
-        scrollBack(to: "transcript.agentReport")
-        shot("transcript-card")
+        scrollBack(to: "transcript.go.agent")
+        shot("transcript-notification")
         // A fast page fling can pass the single short thought between two viewports.
         let transcript = waitFor("transcript")
         for _ in 0..<48 {
@@ -192,18 +192,14 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
     }
 
-    func testWatchNoticeOpensItsDetailsAndSourceJob() {
+    func testWatchNoticeOpensItsDetailsAndThroughThemItsJob() {
         readBackFromLiveWatch()
         visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
         shot("watch-notice-detail")
-        tap("BackButton")
-        waitFor("overview.watch")
-        tap("BackButton")
-        tap("sheet.overview.done")
-        visibleTranscriptAction("transcript.watch.sourceJob").tap()
+        tap("overview.watch.go.job")
         waitFor("jobLog.output")
         XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
     }
@@ -219,23 +215,22 @@ final class TranscriptTests: EvenerUITestCase {
                      withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
-    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() throws {
+    func testWatchRowsAreNamedByTheirNoteAndAMatchShowsItsLine() {
         readBackFromLiveWatch()
         let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
-        // A watch with no name of its own is named by the job it watches,
-        // the job its trailing button opens, on its match and on its
-        // progress update alike; the progress update then needs no second
-        // line to say it.
+        // The demo's watch has a note saying why the agent watches, and it
+        // watches the race run. Its match and its progress update are both
+        // named by the note; the job is one step further, in its details.
+        let note = "Tell me if the race run fails"
+        let job = "Run the dispatcher tests under the race detector"
         let progress = waitFor("transcript.watch.progress")
-        let source = waitFor("transcript.watch.sourceJob")
-        let watched = try XCTUnwrap(notice.label.components(separatedBy: ", ").first)
-        XCTAssertTrue(source.label.contains(watched), "the match is not named by the job it watches")
-        XCTAssertEqual(progress.label.components(separatedBy: ", ").first, watched)
-        XCTAssertEqual(progress.label.components(separatedBy: watched).count, 2,
-                       "the progress update repeats its job under its title")
-        let match = waitFor("transcript.watch.matchedOutput")
-        XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
-        waitFor("transcript.watch.note")
+        for row in [notice, progress] {
+            XCTAssertTrue(row.label.contains(note), "a watch's row is not named by its note")
+            XCTAssertFalse(row.label.contains(job), "a watch's row is named by its job")
+        }
+        // The match shows the line that matched; the update shows nothing more.
+        XCTAssertTrue(notice.label.contains("--- FAIL: TestRetryBudget/endpoint_07"))
+        XCTAssertLessThan(progress.frame.height, notice.frame.height)
         shot("watch-match-notice")
         notice.tap()
         let rule = waitFor("overview.watch.outputRule")
@@ -246,13 +241,13 @@ final class TranscriptTests: EvenerUITestCase {
     // MARK: Notifications
 
     /// What a delegate, a job and a watch delivered sit as rows at the
-    /// transcript's reading edge, each opening from a full-size target. The
-    /// long session's audit turn holds a routine delegate update, a finished
-    /// job, a failed job and a delegate report with a concern; the working
-    /// session holds a watch's progress and its output match.
+    /// transcript's reading edge, each one full-width target. The long
+    /// session's audit turn holds a routine delegate update, a finished job,
+    /// a failed job and a delegate report with a concern; the working session
+    /// holds a watch's progress and its output match.
     func testNotificationsAreRowsAtTheReadingEdge() {
         launch("-demo", "-session", "long")
-        let routine = scrollBack(to: "transcript.reportDetail")
+        let report = scrollBack(to: "transcript.go.agent")
         // The audit's own calls are just above its reports.
         let transcript = waitFor("transcript")
         for _ in 0..<4 where onScreen("transcript.step") == nil {
@@ -260,7 +255,8 @@ final class TranscriptTests: EvenerUITestCase {
             waitUntilStill(transcript, "the transcript is at rest")
         }
         let edge = readingEdge()
-        var rows = readNotifications("notifications-delegates-and-jobs", from: routine)
+        let first = onScreen("transcript.go.agent") ?? report
+        var rows = readNotifications("notifications-delegates-and-jobs", from: first)
         readBackFromLiveWatch()
         rows += readNotifications(
             "notifications-watch", from: visibleTranscriptAction("transcript.watch.progress", searchEarlier: true))
@@ -269,9 +265,7 @@ final class TranscriptTests: EvenerUITestCase {
         for row in rows {
             XCTAssertEqual(row.leading, edge, accuracy: 3, "\(row.name) does not start at the reading edge")
             XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
-            for button in row.trailing {
-                XCTAssertGreaterThanOrEqual(min(button.width, button.height), 43.5, "\(row.name)'s button is under 44 points")
-            }
+            XCTAssertEqual(row.buttons, 1, "\(row.name) goes to more than one place")
         }
     }
 
@@ -280,7 +274,8 @@ final class TranscriptTests: EvenerUITestCase {
     func testANotificationThatOpensNothingShowsAllItSays() throws {
         launch("-demo", "-session", "long")
         let transcript = waitFor("transcript")
-        scrollBack(to: "transcript.reportDetail")
+        // The failed job is just above the reminder.
+        scrollBack(to: "transcript.go.job")
         var reminder: XCUIElement?
         for _ in 0..<8 where reminder == nil {
             waitUntilStill(transcript, "the transcript is at rest")
@@ -303,12 +298,12 @@ final class TranscriptTests: EvenerUITestCase {
         // At this size the transcript is many screens long, and a fling can
         // carry the notifications past between two looks; held drags cannot.
         let transcript = waitFor("transcript")
-        var routine = onScreen("transcript.reportDetail")
-        for _ in 0..<160 where routine == nil {
+        var report = onScreen("transcript.go.agent")
+        for _ in 0..<160 where report == nil {
             drag(transcript, by: 480)
-            routine = onScreen("transcript.reportDetail")
+            report = onScreen("transcript.go.agent")
         }
-        let rows = readNotifications("notifications-largest-text", from: routine ?? element("transcript.reportDetail"))
+        let rows = readNotifications("notifications-largest-text", from: report ?? element("transcript.go.agent"))
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
             XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
@@ -322,11 +317,11 @@ final class TranscriptTests: EvenerUITestCase {
         let height: CGFloat
         let target: CGRect
         let title: CGRect
-        let trailing: [CGRect]
+        let buttons: Int
     }
 
     /// Reads the notification rows a few steps down from `first`, keeping
-    /// each once its title line is on screen, and saves each step as
+    /// each once the whole row is on screen, and saves each step as
     /// `<name>-<step>.png`. Prints every row's height.
     private func readNotifications(_ name: String, from first: XCUIElement) -> [NotificationRow] {
         let transcript = waitFor("transcript")
@@ -344,18 +339,16 @@ final class TranscriptTests: EvenerUITestCase {
             waitUntilStill(transcript, "the transcript is at rest")
             let area = readableArea()
             for row in onScreen(NSPredicate(format: "identifier == %@", "transcript.notification")) {
-                // The title line is the row's widest button; a trailing one
-                // is a square at its end.
+                // A row that goes somewhere is one button; one that goes
+                // nowhere has none and is not read here.
                 let buttons = row.buttons.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
-                    .sorted { $0.frame.width > $1.frame.width }
-                // A row taller than the screen is read once its title line is.
                 guard let target = buttons.first, target.frame.maxY <= area.maxY else { continue }
                 let key = target.label
                 guard seen[key] == nil else { continue }
                 let title = row.staticTexts.firstMatch
                 seen[key] = NotificationRow(
                     name: key, leading: target.frame.minX, height: row.frame.height, target: target.frame,
-                    title: title.exists ? title.frame : target.frame, trailing: buttons.dropFirst().map(\.frame))
+                    title: title.exists ? title.frame : target.frame, buttons: buttons.count)
                 order.append(key)
                 let whole = row.frame.maxY <= area.maxY ? "" : " (taller than the screen)"
                 print("NOTIFICATION HEIGHT \(name): \(Int(row.frame.height.rounded())) pt\(whole) · \(key)")
@@ -687,8 +680,14 @@ final class TranscriptTests: EvenerUITestCase {
         let openedTop = opened.frame.minY
         let openUnderLine = { self.onScreen("transcript.opened").map { abs($0.frame.minY - openedTop) < 2 } ?? false }
         let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: line.midX, dy: line.midY))
+        // VoiceOver hears whether it is folded, since the words no longer say.
+        let openValue = thought.buttons.firstMatch.value as? String
+        XCTAssertNotNil(openValue)
         fold.tap()
         waitUntil("the thought folds") { !openUnderLine() }
+        let foldedLine = onScreen(NSPredicate(format: "identifier == %@", "transcript.row.thought"))
+            .compactMap { $0.buttons.firstMatch }.first { abs($0.frame.midY - line.midY) < 2 }
+        XCTAssertNotEqual(foldedLine?.value as? String, openValue, "the line does not say it is folded")
         fold.tap()
         waitUntil("the thought opens again") { openUnderLine() }
     }
@@ -1416,7 +1415,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         let draft = "Return to the retry survey"
         type(draft, into: "dock.field")
-        let agent = waitFor(first("transcript.agent.", in: revealRecordedCall("delegate")))
+        let agent = waitFor(first("transcript.go.agent.", in: revealRecordedCall("delegate")))
         let identifier = agent.identifier
         agent.tap()
         waitUntil("the child transcript has replaced the parent") {
@@ -1431,7 +1430,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the same delegate is visible in the parent") { self.onScreen(identifier) != nil }
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
 
-        let ref = String(identifier.dropFirst("transcript.agent.".count))
+        let ref = String(identifier.dropFirst("transcript.go.agent.".count))
         launch("-demo", "-session", ref)
         let samePassage = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == %@ AND label == %@", "transcript.row.assistant", childPassage)).firstMatch

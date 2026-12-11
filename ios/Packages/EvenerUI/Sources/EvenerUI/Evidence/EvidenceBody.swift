@@ -24,7 +24,7 @@ struct EvidenceBody: View {
     @ViewBuilder var agentRows: some View {
         if jobs == nil, !agents.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                AgentTranscriptRows(agents: agents, identifier: "evidence.agent") { agent in
+                AgentTranscriptRows(agents: agents, area: "evidence") { agent in
                     Task { await app.router.open(agent, from: scope) }
                 }
             }
@@ -93,7 +93,7 @@ struct EvidenceBody: View {
         case .watch(let operation, let state):
             EvidenceSection(Text("Watches")) {
                 if let watches = WatchToolResult(operation: operation, state: state) {
-                    WatchToolRows(result: watches, scope: scope)
+                    WatchToolRows(result: watches, scope: scope, area: "evidence")
                     recordedResult(state)
                 } else {
                     ToolValueContent(value: state)

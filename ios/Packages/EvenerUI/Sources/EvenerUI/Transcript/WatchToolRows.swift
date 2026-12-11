@@ -7,6 +7,8 @@ struct WatchToolRows: View {
     let scope: SessionScope
     var compact = false
     var showsDestinations = true
+    /// The screen the rows are on, which starts their identifiers.
+    var area = "transcript"
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -28,29 +30,28 @@ struct WatchToolRows: View {
 
     @ViewBuilder private func watchRow(_ row: WatchToolResult.Row) -> some View {
         if showsDestinations, let id = row.id {
-            Button {
-                app.router.openWatch(id, receiverRef: scope.ref,
-                                     recorded: WatchToolResult(operation: result.operation, row: row))
-            } label: {
-                watchFacts(row)
-                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+            // The row is named by what the watch watches, else by its id.
+            DestinationRow(kind: .watch, name: row.source.map(subject) ?? id,
+                           identifier: DestinationKind.watch.identifier(area, id),
+                           go: {
+                               app.router.openWatch(id, receiverRef: scope.ref,
+                                                    recorded: WatchToolResult(operation: result.operation, row: row))
+                           }) {
+                watchFacts(row, named: true).foregroundStyle(Theme.inkSecondary)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accentInk)
-            .accessibilityHint(Text("Opens watch details"))
-            .accessibilityIdentifier("transcript.watch.open.\(id)")
         } else {
-            watchFacts(row).accessibilityIdentifier("transcript.watch.result")
+            watchFacts(row, named: false).accessibilityIdentifier("transcript.watch.result")
         }
     }
 
-    private func watchFacts(_ row: WatchToolResult.Row) -> some View {
+    /// What a watch is and does. A `named` row's name already says what it
+    /// watches.
+    private func watchFacts(_ row: WatchToolResult.Row, named: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let source = row.source {
+            if !named, let source = row.source {
                 Label(subject(source), systemImage: "eye")
             }
-            if let id = row.id, row.source == nil || (result.operation == "list" && !compact) {
+            if let id = row.id, (row.source == nil && !named) || (result.operation == "list" && !compact) {
                 Text(verbatim: id).textStyle(.code)
             }
             status(row).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
