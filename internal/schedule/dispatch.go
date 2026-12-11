@@ -169,6 +169,7 @@ func (l *Loop) recordOutcome(def Definition, slot time.Time, status, reason, err
 	_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
 		cur.Runs = append([]Run{run}, cur.Runs...)
 		cur.LastSlot = slot
+		applyRunOutcomeStreak(cur, status, def.Enabled)
 		return true
 	})
 	return err
@@ -183,17 +184,21 @@ func (l *Loop) finishRun(def Definition, runID, status, reason, errText string, 
 		done.Status, done.Reason, done.Error, done.EndedAt = status, reason, errText, now
 		cur.Runs = append([]Run{done}, cur.Runs...)
 		cur.ActiveRun = nil
-		switch status {
-		case StatusSucceeded:
-			cur.FailStreak = 0
-		case StatusFailed, StatusInterrupted:
-			cur.FailStreak++
-			if def.Enabled && cur.FailStreak >= failStreakLimit && cur.PausedBy == "" {
-				cur.PausedBy = PausedByFailStreak
-			}
-		}
+		applyRunOutcomeStreak(cur, status, def.Enabled)
 		return true
 	})
+}
+
+func applyRunOutcomeStreak(cur *JobState, status string, enabled bool) {
+	switch status {
+	case StatusSucceeded:
+		cur.FailStreak = 0
+	case StatusFailed, StatusInterrupted:
+		cur.FailStreak++
+		if enabled && cur.FailStreak >= failStreakLimit && cur.PausedBy == "" {
+			cur.PausedBy = PausedByFailStreak
+		}
+	}
 }
 
 func mapTurnStatus(status string) (string, bool) {

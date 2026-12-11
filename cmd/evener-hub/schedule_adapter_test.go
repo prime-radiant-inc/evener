@@ -1098,7 +1098,21 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 		tgt, err := f.adapter.ReadTarget(ctx, "peer-offline:sess-1")
 		var wire appwire.WireError
 		if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || tgt.Exists {
-			t.Fatalf("ReadTarget(unattached configured host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt, err)
+			t.Fatalf("ReadTarget(unregistered configured host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt, err)
+		}
+
+		// Also cover a registered-but-unattached RemoteHubSource returning
+		// remoteHubUnavailable("peer-offline", "").
+		f.web.sources.Add(&scriptedSource{id: "peer-offline", onRead: func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("remote hub unavailable: peer-offline")
+		}})
+		tgt2, err2 := f.adapter.ReadTarget(ctx, "peer-offline:sess-1")
+		var wire2 appwire.WireError
+		if !errors.As(err2, &wire2) || wire2.Code != appwire.CodeUnavailable || tgt2.Exists {
+			t.Fatalf("ReadTarget(registered unattached host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt2, err2)
+		}
+		if data, ok := typedWireErrorData(err2); !ok || data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
+			t.Fatalf("registered unattached host ErrorData = %+v (ok=%v), want ErrorActionUnavailable (reclassified from SessionUnavailable)", data, ok)
 		}
 	})
 }

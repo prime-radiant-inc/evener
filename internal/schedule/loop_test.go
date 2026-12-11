@@ -475,3 +475,18 @@ func (h *harness) stateFor(t *testing.T, id string) *JobState {
 	}
 	return st.Jobs[id]
 }
+
+func TestPreDispatchTargetMissingCountsTowardFailStreakAndAutoPauses(t *testing.T) {
+	def := testDef("missing-explicit")
+	def.Session = "local:01J00000000000000000000000"
+	def.Cron = "* * * * *"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Minute), FailStreak: failStreakLimit - 1})
+
+	if err := h.loop.Tick(h.ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	js := h.stateFor(t, "missing-explicit")
+	if js.FailStreak != failStreakLimit || js.PausedBy != PausedByFailStreak {
+		t.Fatalf("state after 5th pre-dispatch target_missing = %+v, want FailStreak=%d PausedBy=%q", js, failStreakLimit, PausedByFailStreak)
+	}
+}
