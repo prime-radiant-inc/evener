@@ -43,7 +43,9 @@ const (
 	// A failed watch delivery's tone in a stored outline would otherwise stay
 	// neutral, so an older outline would keep presenting the missed delivery
 	// as routine.
-	projectionID = "transcript-read-model-v20"
+	// A run_code row's stored outline now carries its nested counts and latest
+	// phase, so a v20 outline would lose them and read as an unphased cell.
+	projectionID = "transcript-read-model-v21"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
