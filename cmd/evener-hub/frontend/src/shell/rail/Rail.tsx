@@ -991,7 +991,7 @@ function NavigationRail({
       onDeleteSession: async (session) => {
         const optimistic: PendingOp = { kind: "hideSession", ref: session.ref };
         await runAction(
-          () => deleteSession(client, session.ref),
+          () => deleteSession(client, session.ref, { includeChildren: Boolean(session.deletes_children) }),
           `Couldn't delete "${session.title}"`,
           optimistic,
           true,

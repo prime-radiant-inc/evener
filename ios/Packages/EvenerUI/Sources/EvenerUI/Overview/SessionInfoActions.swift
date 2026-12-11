@@ -138,7 +138,8 @@ struct SessionInfoActions: View {
                 case .shutdown: try await hub.shutdown(scope.ref)
                 case .force: try await hub.forceShutdown(scope.ref)
                 case .delete:
-                    let ids = try await hub.organization.deleteSession(scope.ref)
+                    let ids = try await hub.organization.deleteSession(
+                        scope.ref, includeChildren: row?.deletesChildren == true)
                     await hub.forgetDeletedSessions(ids)
                     if let ref = app.router.selectedSession, ids.contains(where: { $0 == ref || "local:\($0)" == ref }) {
                         app.router.closeConversation()

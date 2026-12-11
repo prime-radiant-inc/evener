@@ -2162,15 +2162,23 @@ public struct SessionDelegatesResponse: Codable, Hashable, Sendable {
 
 public struct SessionDeleteParams: Codable, Hashable, Sendable {
     public var ref: String
+    /// IncludeChildren expands the delete to an ended ACP root's delegated child
+    /// transcripts after its tree-delete confirmation. Omitted, the delete
+    /// removes only the named session, so a ref-only caller such as Manager's
+    /// session_control delete never removes saved children.
+    public var includeChildren: Bool
 
     public init(
-        ref: String = ""
+        ref: String = "",
+        includeChildren: Bool = false
     ) {
         self.ref = ref
+        self.includeChildren = includeChildren
     }
 
     private enum CodingKeys: String, CodingKey {
         case ref
+        case includeChildren
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2180,11 +2188,15 @@ public struct SessionDeleteParams: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.includeChildren = try container.decodeIfPresent(Bool.self, forKey: .includeChildren) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.ref, forKey: .ref)
+        if self.includeChildren {
+            try container.encode(self.includeChildren, forKey: .includeChildren)
+        }
     }
 }
 

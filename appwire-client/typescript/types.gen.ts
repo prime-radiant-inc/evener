@@ -4655,6 +4655,13 @@ export interface SessionDelegatesResponse {
 
 export interface SessionDeleteParams {
   ref: string;
+  /**
+   * IncludeChildren expands the delete to an ended ACP root's delegated child
+   * transcripts after its tree-delete confirmation. Omitted, the delete
+   * removes only the named session, so a ref-only caller such as Manager's
+   * session_control delete never removes saved children.
+   */
+  includeChildren?: boolean;
 }
 
 export interface SessionDeleteResponse {

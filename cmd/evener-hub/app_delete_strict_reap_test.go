@@ -157,7 +157,7 @@ func TestSessionDeleteReapsACPSubtreeVendorGroups(t *testing.T) {
 	vendors := fixture.startVendors(t)
 	web := NewWebServer(fixture.cfg(t, fixture.past(t)))
 
-	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID)})
+	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID), IncludeChildren: true})
 	if err != nil {
 		t.Fatalf("delete ACP root: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestSessionDeleteUnreadableVendorClaimRemovesNothing(t *testing.T) {
 	sealVendorClaim(t, fixture.stateDir, childID)
 	web := NewWebServer(fixture.cfg(t, fixture.past(t)))
 
-	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID)})
+	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID), IncludeChildren: true})
 	if err != nil {
 		t.Fatalf("delete with an unreadable vendor claim: %v", err)
 	}

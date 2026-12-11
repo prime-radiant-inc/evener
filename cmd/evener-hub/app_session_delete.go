@@ -19,9 +19,10 @@ func registerSessionDeleteHandler(server *appserver.Server, handler sessionDelet
 }
 
 // sessionDelete removes one ended or confirmed-crashed local session without
-// touching project siblings. It reuses the project-deletion ownership and
-// cleanup machinery so both destructive paths share the same liveness,
-// reservation, artifact, and decision contracts.
+// touching project siblings; IncludeChildren additionally removes that
+// session's delegated ACP child transcripts. It reuses the project-deletion
+// ownership and cleanup machinery so both destructive paths share the same
+// liveness, reservation, artifact, and decision contracts.
 func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDeleteParams) (appwire.SessionDeleteResponse, error) {
 	ref, err := appwire.ParseRef(params.Ref)
 	if err != nil {
@@ -56,7 +57,7 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 		indexed = true
 	}
 	targets := []hubcore.DeletionTarget{{Ref: localAppRef(threadID), ThreadID: threadID}}
-	if indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
+	if params.IncludeChildren && indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
 		children, err := s.acpRootChildIDs(ctx, pe)
 		if err != nil {
 			return s.sessionDeleteResponse(ctx, nil, []projectDeleteSkip{{ID: threadID, Reason: err.Error()}}, "")
@@ -175,9 +176,9 @@ func (s *WebServer) resumeSessionDelete(ctx context.Context, record hubcore.Dele
 	return s.sessionDeleteResponse(ctx, result.Deleted, result.Skipped, record.ProjectID)
 }
 
-// acpRootChildIDs is the set an ACP root's single-session delete removes with
-// it: every session reachable through index lineage links and every child the
-// root's committed delegate journal owns.
+// acpRootChildIDs is the set an ACP root's tree delete removes with it: every
+// session reachable through index lineage links and every child the root's
+// committed delegate journal owns.
 func (s *WebServer) acpRootChildIDs(ctx context.Context, root hubcore.PastEntry) ([]string, error) {
 	if s.cfg.Past == nil {
 		return nil, nil

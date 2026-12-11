@@ -430,7 +430,7 @@ extension WireMethod where Params == ProjectDeleteParams, Result == ProjectDelet
 }
 
 extension WireMethod where Params == SessionDeleteParams, Result == SessionDeleteResponse {
-    /// Deletes one ended or confirmed-crashed local session; live or concurrently reserved targets are returned in skipped, and successful cleanup includes its committed navigation receipt.
+    /// Deletes one ended or confirmed-crashed local session; by default only the named session is removed, and includeChildren also removes an ended ACP root's delegated child transcripts after its tree-delete confirmation. Live or concurrently reserved targets are returned in skipped, and successful cleanup includes its committed navigation receipt.
     public static var evenerSessionDelete: WireMethod<SessionDeleteParams, SessionDeleteResponse> { WireMethod<SessionDeleteParams, SessionDeleteResponse>("evener/session/delete") }
 }
 

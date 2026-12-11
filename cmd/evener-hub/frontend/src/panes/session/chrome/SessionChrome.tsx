@@ -259,7 +259,9 @@ export function SessionChrome({
   };
   const deleteAction = async () => {
     try {
-      const result = await deleteSession(client, sessionRef);
+      const result = await deleteSession(client, sessionRef, {
+        includeChildren: Boolean(menuSession?.deletes_children),
+      });
       if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
       closePanesForDeletedSessions(result.deleted);
       if (result.skipped.length > 0) {

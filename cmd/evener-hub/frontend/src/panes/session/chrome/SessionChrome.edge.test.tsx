@@ -475,6 +475,31 @@ test("delete with skipped sessions shows a warning toast", async () => {
   expect(await screen.findByText('Couldn\'t delete "Skip Session": still in use')).toBeTruthy();
 });
 
+test("a delete that showed the tree confirmation sends includeChildren", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_tree", { name: "Tree", status: { type: "ended" } }));
+  const params = vi.fn();
+  fake.on("evener/session/delete", (sent) => {
+    params(sent);
+    return {
+      deleted: ["ref_tree"],
+      skipped: [],
+      navigation: { generation_id: "generation_test", targets: [] },
+    };
+  });
+  await threadsStore.getState().ensureThread("ref_tree");
+  setLocation("ref_tree", { deletes_children: true });
+  navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+
+  renderWithToast(<SessionChrome ref="ref_tree" />);
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  await user.click(screen.getByRole("menuitem", { name: /Delete/ }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+  await waitFor(() => expect(params).toHaveBeenCalledWith({ ref: "ref_tree", includeChildren: true }));
+});
+
 test.each(["success", "failure"])("force stop requires confirmation and waits for exit: %s", async (outcome) => {
   const user = userEvent.setup();
   const ref = "local:force-stop";
