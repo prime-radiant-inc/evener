@@ -297,8 +297,26 @@ func captureWithRemoteRows(tb testing.TB, pastCount, remoteCount int) (*WebServe
 func BenchmarkNavigationCaptureRemoteRows(b *testing.B) {
 	const pastCount, remoteCount = 5000, 5000
 	web, _ := captureWithRemoteRows(b, pastCount, remoteCount)
+	// One warm capture fills the shared metas projection, so the measurement
+	// is the unchanged-generation merge a federated hub pays per tick.
+	web.navigationSnapshotInputs(b.Context())
 	b.ResetTimer()
 	for range b.N {
+		web.navigationSnapshotInputs(b.Context())
+	}
+}
+
+// BenchmarkNavigationCaptureLiveHistory measures a capture against a past
+// index at the size the live hub carries, with a federated source's rows
+// merged in: the shape whose per-capture projection is tens of megabytes. One
+// warm capture fills the shared projection first, so the measurement is the
+// steady state a hub at an unchanged revision runs at.
+func BenchmarkNavigationCaptureLiveHistory(b *testing.B) {
+	const pastCount, remoteCount = 20648, 200
+	web, _ := captureWithRemoteRows(b, pastCount, remoteCount)
+	web.navigationSnapshotInputs(b.Context())
+	b.ResetTimer()
+	for b.Loop() {
 		web.navigationSnapshotInputs(b.Context())
 	}
 }

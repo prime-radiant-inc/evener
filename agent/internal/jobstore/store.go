@@ -202,10 +202,12 @@ type fileCursor struct {
 // The cache is process memory only, like the cursor: a crash loses it, and a
 // fresh process folds from byte zero.
 //
-// Cached values are the same private snapshots a fresh fold builds: every
-// load hands back deep copies (see the cloneFold* helpers), so a caller that
-// mutates a loaded record cannot corrupt what the next load reports. A
-// cached fold must be identical to folding the journal bytes it keys on.
+// A cached job fold may share the reference fields of the cursor's decoded
+// events (see readEventsLocked). That is safe because nothing mutates a
+// decoded event after decode, and every load hands back deep copies (see the
+// cloneFold* helpers), so a caller that mutates a loaded record cannot corrupt
+// what the next load reports. A cached fold must be identical to folding the
+// journal bytes it keys on.
 //
 // A hit additionally requires the file to still be the one the cursor was
 // built from (same length, same modification time — the cursorTrustedLocked
@@ -412,9 +414,11 @@ func (s *Store) Load() (map[string]*JobRecord, error) {
 	} else if ok {
 		return folded, nil
 	}
-	// Fold copies and stable-sorts this view itself and retains none of it, and
-	// the records it builds are deep-copied below before they leave this lock,
-	// so the whole-history event copy readAllLocked makes buys nothing here.
+	// Fold copies and stable-sorts this view itself, and the fold it builds may
+	// share this view's reference payloads: the cursor's decoded events are
+	// immutable after decode, so the cache keeps that fold directly and the note
+	// deep-copies it once for the caller. The whole-history event copy
+	// readAllLocked makes buys nothing here.
 	events, err := s.readEventsLocked()
 	if err != nil {
 		return nil, err
@@ -1930,13 +1934,15 @@ func (s *Store) foldSendsHitLocked() (WatchSendRecord, bool, error) {
 }
 
 // The noteFolded*Locked helpers cache a freshly computed fold at the current
-// generation and hand the caller its own deep copy. The cache keeps one copy
-// and the caller gets another, so later caller mutations reach neither the
-// cache nor each other — the same independence guarantee loads have always
-// carried (see TestStoreIncrementalReloadIndependentSnapshots).
+// generation and hand the caller its own deep copy. The cached job fold may
+// share the reference fields of the cursor's decoded events (see
+// readEventsLocked); that memory is immutable after decode, so the cache can
+// keep the fold itself. Every caller receives a copy, so caller mutations
+// reach neither the cache nor another caller — the same independence guarantee
+// loads have always carried (see TestStoreIncrementalReloadIndependentSnapshots).
 func (s *Store) noteFoldedJobsLocked(folded map[string]*JobRecord) map[string]*JobRecord {
 	s.folds.gen = s.foldGen
-	s.folds.jobs = cloneFoldJobs(folded)
+	s.folds.jobs = folded
 	s.folds.jobsOK = true
 	return cloneFoldJobs(folded)
 }

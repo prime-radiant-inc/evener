@@ -1543,12 +1543,12 @@ func attachPastThreadSkills(meta schema.SessionMeta, thread appwire.Thread, incl
 // delegate. Its counterpart for the session that alias resolves to is
 // hubForkResolvedSessionFenced: a fence added here is owed there too, or a
 // stable-ref client is advertised a fork the RPC refuses.
-func hubCanForkThread(cfg hubcore.WebConfig, thread appwire.Thread) bool {
+func hubCanForkThread(f *hubThreadFacts, thread appwire.Thread) bool {
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return false
 	}
-	return !hubForkLiveDelegateFenced(cfg, ref.ThreadID)
+	return !hubForkLiveDelegateFencedFrom(f, ref.ThreadID)
 }
 
 // hubForkLiveDelegateFenced reports whether a live parent daemon is currently
@@ -1561,7 +1561,11 @@ func hubCanForkThread(cfg hubcore.WebConfig, thread appwire.Thread) bool {
 // part of the live alias population, so either alone lets the advertised
 // capability and the RPC's answer diverge.
 func hubForkLiveDelegateFenced(cfg hubcore.WebConfig, threadID string) bool {
-	return cfg.Roster != nil && cfg.Roster.IsSubagentActive(threadID)
+	return hubForkLiveDelegateFencedFrom(liveThreadFacts(cfg), threadID)
+}
+
+func hubForkLiveDelegateFencedFrom(f *hubThreadFacts, threadID string) bool {
+	return f.subagentActive(threadID)
 }
 
 // hubForkRecoveryFenced reads the recovery signals that have a producer: the
@@ -1624,11 +1628,18 @@ func hubForkIdentityFenced(cfg hubcore.WebConfig, threadID string, owner forkThr
 // applyHubThreadFacts stamps the capability verdicts and kind a thread carries
 // whatever its source, without resolving the artifact and scratch roots, which
 // a saved row answers only once its detail is loaded.
-func applyHubThreadFacts(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
-	thread = applyHubForkCapability(cfg, thread)
-	thread = stampHubThreadKind(cfg, thread)
-	thread.Evener.Capabilities.PageBefore = hubPagesBefore(cfg, thread.Evener.Ref)
-	thread.Evener.Capabilities.VoiceArm = hubVoiceArm(cfg, thread)
+func applyHubThreadFacts(ctx context.Context, cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	return applyHubThreadFactsFrom(hubThreadFactsFor(ctx, cfg), thread)
+}
+
+// applyHubThreadFactsFrom is applyHubThreadFacts over facts the caller already
+// holds: a list request stamps every row from one publication, a single-thread
+// read from the live roster.
+func applyHubThreadFactsFrom(f *hubThreadFacts, thread appwire.Thread) appwire.Thread {
+	thread = applyHubForkCapabilityFrom(f, thread)
+	thread = stampHubThreadKind(f.cfg, thread)
+	thread.Evener.Capabilities.PageBefore = hubPagesBeforeFrom(f, thread.Evener.Ref)
+	thread.Evener.Capabilities.VoiceArm = hubVoiceArmFrom(f, thread)
 	return thread
 }
 
@@ -1639,7 +1650,7 @@ func applyHubThreadFacts(cfg hubcore.WebConfig, thread appwire.Thread) appwire.T
 // reads the same from thread/list and thread/read (#1840). A saved row's roots
 // come from its own state directory and meta instead (pastEntryThreadSummary).
 func applyHubCapabilities(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
-	thread = applyHubThreadFacts(cfg, thread)
+	thread = applyHubThreadFactsFrom(liveThreadFacts(cfg), thread)
 	// The roots of a remote thread live on the host that serves it, so this
 	// hub cannot resolve them. Keep the owning source's answer when the thread's
 	// own source is the ref's host; any other value names no path this hub can
@@ -1684,7 +1695,11 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 // with a separate preflight. The provider list is only consulted once a session
 // passes admission, so the saved rows of a list pay one predicate walk.
 func hubVoiceArm(cfg hubcore.WebConfig, thread appwire.Thread) bool {
-	return voiceSessionRefusal(thread.Evener, thread.Evener.InstanceID) == "" && hubHasOpenAIVoice(cfg)
+	return hubVoiceArmFrom(liveThreadFacts(cfg), thread)
+}
+
+func hubVoiceArmFrom(f *hubThreadFacts, thread appwire.Thread) bool {
+	return voiceSessionRefusal(thread.Evener, thread.Evener.InstanceID) == "" && f.voiceAvailable()
 }
 
 // hubHasOpenAIVoice reports whether this hub has an OpenAI voice instance that
@@ -1716,8 +1731,8 @@ func hubArtifactsDir(cfg hubcore.WebConfig, ref string) string {
 // route serves. It resolves from the indexed session and its state directory,
 // never from the metadata file, so a row whose metadata cannot be read still
 // advertises the directory its retained artifacts live in.
-func stampSavedArtifactsDir(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
+func stampSavedArtifactsDir(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	thread.Evener.ArtifactsDir = sessionArtifactsRoot(ctx, cfg, thread.Evener.Ref)
 	if thread.Evener.ArtifactsDir == "" {
 		// An incompatible daemon is not in the roster's live set, so resolving
 		// the stable ref finds nothing. The saved entry's own state directory
@@ -1746,8 +1761,8 @@ func hubScratchDir(cfg hubcore.WebConfig, ref string) string {
 // keeps the fresh read only because a resume may have rewritten its recorded
 // scratch base — so it answers directly. A ref that followed a Clear to
 // another session keeps the resolver.
-func hubScratchDirForSavedEntry(cfg hubcore.WebConfig, ref, session, stateDir, saved string) string {
-	resolvedStateDir, resolvedSession, ok := docSessionScope(context.Background(), cfg, ref)
+func hubScratchDirForSavedEntry(ctx context.Context, cfg hubcore.WebConfig, ref, session, stateDir, saved string) string {
+	resolvedStateDir, resolvedSession, ok := docSessionScope(ctx, cfg, ref)
 	if ok && resolvedSession == session && resolvedStateDir == stateDir {
 		return saved
 	}
@@ -1757,8 +1772,8 @@ func hubScratchDirForSavedEntry(cfg hubcore.WebConfig, ref, session, stateDir, s
 // stampSavedScratchDir stamps the scratch directory a saved session's document
 // route serves: the caller's resolution from the session's own recorded facts
 // when it names one, else the resolver's answer.
-func stampSavedScratchDir(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, saved string) appwire.Thread {
-	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, entry.Row().ID, entry.StateDir, saved)
+func stampSavedScratchDir(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, saved string) appwire.Thread {
+	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(ctx, cfg, thread.Evener.Ref, entry.Row().ID, entry.StateDir, saved)
 	if thread.Evener.ScratchDir == "" {
 		thread.Evener.ScratchDir = saved
 	}
@@ -1774,8 +1789,12 @@ func stampSavedScratchDir(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread
 // advertise one. A live delegate is a read-only alias its parent daemon owns
 // (the same signal fork is fenced on).
 func hubPagesBefore(cfg hubcore.WebConfig, ref string) bool {
+	return hubPagesBeforeFrom(liveThreadFacts(cfg), ref)
+}
+
+func hubPagesBeforeFrom(f *hubThreadFacts, ref string) bool {
 	parsed, err := appwire.ParseRef(ref)
-	return err == nil && parsed.SourceID == appwire.LocalSourceID && !hubForkLiveDelegateFenced(cfg, parsed.ThreadID)
+	return err == nil && parsed.SourceID == appwire.LocalSourceID && !f.subagentActive(parsed.ThreadID)
 }
 
 // applyHubForkCapability projects the hub's fork authority after the common
@@ -1818,6 +1837,11 @@ func hubPagesBefore(cfg hubcore.WebConfig, ref string) bool {
 // refusal is retryable and carries the reason, and the hub logs the claim it
 // could not verify.
 func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	return applyHubForkCapabilityFrom(liveThreadFacts(cfg), thread)
+}
+
+func applyHubForkCapabilityFrom(f *hubThreadFacts, thread appwire.Thread) appwire.Thread {
+	cfg := f.cfg
 	if thread.Evener.Harness != "" {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
@@ -1831,7 +1855,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 		}
 		return thread
 	}
-	if cfg.Roster != nil && (cfg.Roster.OwnershipError() != nil || unconfirmedDaemonForThread(cfg.Roster, ref.ThreadID)) {
+	if cfg.Roster != nil && (f.ownershipError() != nil || f.unconfirmed(ref.ThreadID)) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
 	}
@@ -1845,7 +1869,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	// check (a scan of the roster's byPID map, no snapshot) and the recovery
 	// signals the thread already carries. They are cheap next to what follows
 	// and they settle most threads on their own.
-	if !storageAvailable || !hubCanForkThread(cfg, thread) || hubForkRecoveryFenced(thread) {
+	if !storageAvailable || !hubCanForkThread(f, thread) || hubForkRecoveryFenced(thread) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
 	}
@@ -1854,7 +1878,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	// means two full roster snapshot clone-and-sorts for every saved session in
 	// a list response. Nothing above it pays that, so a thread already fenced
 	// never reaches it.
-	owner := forkThreadOwnerFor(cfg, ref.ThreadID)
+	owner := f.owner(ref.ThreadID)
 	if hubForkRecoveryFencedNow(cfg, thread, owner) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
@@ -1872,7 +1896,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	sessionID := forkTargetSessionIDFor(cfg, ref.ThreadID, owner)
 	thread.Evener.Capabilities.ForkFromTurn =
 		!hubForkDeletionFenced(cfg, thread.Evener.Ref, ref.ThreadID, sessionID) &&
-			!hubForkResolvedSessionFenced(cfg, ref.ThreadID, sessionID)
+			!hubForkResolvedSessionFenced(f, ref.ThreadID, sessionID)
 	return thread
 }
 
@@ -1885,14 +1909,14 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 // hubCanForkThread's and hubForkRecoveryFencedNow's; this covers the session
 // neither of them sees. Deletion is the same question for the same pair and is
 // hubForkDeletionFenced's, which takes the same resolution.
-func hubForkResolvedSessionFenced(cfg hubcore.WebConfig, threadID, sessionID string) bool {
+func hubForkResolvedSessionFenced(f *hubThreadFacts, threadID, sessionID string) bool {
 	if sessionID == "" || sessionID == threadID {
 		return false
 	}
-	if hubForkLiveDelegateFenced(cfg, sessionID) {
+	if hubForkLiveDelegateFencedFrom(f, sessionID) {
 		return true
 	}
-	return hubForkIdentityFenced(cfg, sessionID, forkThreadOwnerFor(cfg, sessionID))
+	return hubForkIdentityFenced(f.cfg, sessionID, f.owner(sessionID))
 }
 
 // hubForkDeletionFenced reports whether the thread a client is holding, or the
@@ -2073,17 +2097,15 @@ func applyArchiveHarnessIdentity(harness string, markerErr error, thread *appwir
 // failure must reach the caller.
 func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore.PastRow) (status string, discoveryFailure bool, err error) {
 	status = appwire.ThreadStatusNotLoaded
-	if cfg.Roster != nil {
-		if subState, live := cfg.Roster.SubagentState(row.ID); live {
-			// subState is already AppWire vocabulary (the daemon's projected
-			// thread status); "" means an old daemon carried no per-descendant
-			// states, so keep the historical listed-means-working fallback.
-			subState = strings.TrimSpace(subState)
-			if subState == "" {
-				subState = appwire.ThreadStatusActive
-			}
-			status = subState
+	if subState, live := hubThreadFactsFor(ctx, cfg).subagentState(row.ID); live {
+		// subState is already AppWire vocabulary (the daemon's projected
+		// thread status); "" means an old daemon carried no per-descendant
+		// states, so keep the historical listed-means-working fallback.
+		subState = strings.TrimSpace(subState)
+		if subState == "" {
+			subState = appwire.ThreadStatusActive
 		}
+		status = subState
 	}
 	_, required, err := restartRequiredDaemon(ctx, cfg, localAppRef(row.ID), row.ID)
 	if err != nil {
@@ -2116,7 +2138,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	thread.Evener.Capabilities = pastThreadCapabilities()
 	harness, markerErr := listedACPHarnessForRow(row, entry)
 	applyArchiveHarnessIdentity(harness, markerErr, &thread)
-	thread = applyHubThreadFacts(cfg, thread)
+	thread = applyHubThreadFacts(ctx, cfg, thread)
 	if harness != "" || markerErr != nil {
 		requireArchiveResume(&thread, row.IsSubagent)
 	}
@@ -2139,12 +2161,12 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 		return appwire.Thread{}, err
 	}
 	thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Row().ID)
-	thread = stampSavedArtifactsDir(cfg, entry, thread)
+	thread = stampSavedArtifactsDir(ctx, cfg, entry, thread)
 	// The scratch identity is resident (ScratchTempDir, tree, owner), so the
 	// degraded read answers the same directory the unreadable metadata would
 	// have. A ref that followed a Clear keeps the resolver, as on a healthy
 	// read.
-	thread = stampSavedScratchDir(cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
+	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
 	thread = stampPastHumanNote(entry, thread)
 	return annotateThreadProject(thread), nil
 }
@@ -2246,7 +2268,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		// The roots are stamped below from the meta this caller already
 		// decoded; applyHubCapabilities would resolve them through
 		// sessionScratchRoot and decode the same meta.json again.
-		thread = applyHubThreadFacts(cfg, thread)
+		thread = applyHubThreadFacts(ctx, cfg, thread)
 	}
 	if harness != "" || markerErr != nil {
 		// A child a live root still runs is that root's live alias, not an
@@ -2263,10 +2285,10 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build
 	// still names the root the document routes serve from, so its links work.
-	thread = stampSavedArtifactsDir(cfg, entry, thread)
+	thread = stampSavedArtifactsDir(ctx, cfg, entry, thread)
 	// The scratch directory is the same kind of place, and its recorded facts —
 	// from the metadata on a healthy read — resolve it without a second decode.
-	thread = stampSavedScratchDir(cfg, entry, thread, scratchDirFromMeta(meta))
+	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(meta))
 	thread.Evener.VisionModel = meta.VisionModel
 	thread.Evener.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
 	return thread, nil

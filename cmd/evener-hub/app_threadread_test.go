@@ -1815,44 +1815,36 @@ func sha256Sum(data []byte) []byte {
 
 func seedPastItemPagingThread(t *testing.T) (hubcore.WebConfig, hubcore.PastEntry) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-item-paging-0000000000")
-	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
+	index, sessionID, _ := seedPastProjectState(t, "project-item-paging", "02wMz5Txv5aIxgf9yVdd0N", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, func(stateDir, sessionID string) {
+		writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer.SyncInterval = time.Hour
+		for turnIndex, count := range []int{40, 5} {
+			parts := make([]llm.ContentPart, 0, count)
+			for i := range count {
+				parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: fmt.Sprintf("item-%02d", turnIndex*40+i)})
+			}
+			// One logical turn per assistant burst: a user input opens each one.
+			if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("in")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.SyncInterval = time.Hour
-	for turnIndex, count := range []int{40, 5} {
-		parts := make([]llm.ContentPart, 0, count)
-		for i := range count {
-			parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: fmt.Sprintf("item-%02d", turnIndex*40+i)})
-		}
-		// One logical turn per assistant burst: a user input opens each one.
-		if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("in")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-	index := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	entry, ok := index.Find(sessionID)
 	if !ok {
 		t.Fatal("past item-paging entry not found")

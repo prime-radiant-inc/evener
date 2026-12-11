@@ -138,6 +138,12 @@ type PastIndex struct {
 	// rootFingerprint is the rootFingerprint hash from the most recent publish,
 	// gating onRootChange against no-op rebuilds and non-root writes.
 	rootFingerprint uint64
+	// metaIdentities memoizes each indexed session meta's decode under the
+	// file identity read after it (see scanAll). A rebuild reuses an entry only
+	// while the listing's FileInfo matches that identity under sameStat, so an
+	// unchanged tree derives every row from disk without decoding anything.
+	// Rebuilt by every scan and swapped in with the index; guarded by mu.
+	metaIdentities map[pastMetaKey]pastMetaIdentity
 	// afterFindProbe, when non-nil, runs in Find after a miss's probe and before
 	// foldOne folds the row. Instance-scoped test seam for interleaving a
 	// concurrent writer that indexes a newer row first; nil in production.
@@ -169,13 +175,14 @@ type PastIndex struct {
 // subdirectory of meta files.
 func NewPastIndex(projectGlob string) *PastIndex {
 	return &PastIndex{
-		stateGlob: projectGlob,
-		fs:        afero.NewOsFs(),
-		openDB:    sql.Open,
-		byID:      make(map[string]PastEntry),
-		idGen:     make(map[string]uint64),
-		probePins: make(map[string]int),
-		ftsOwner:  pastIndexOwner(),
+		stateGlob:      projectGlob,
+		fs:             afero.NewOsFs(),
+		openDB:         sql.Open,
+		byID:           make(map[string]PastEntry),
+		metaIdentities: make(map[pastMetaKey]pastMetaIdentity),
+		idGen:          make(map[string]uint64),
+		probePins:      make(map[string]int),
+		ftsOwner:       pastIndexOwner(),
 	}
 }
 
@@ -267,7 +274,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		startGen := i.gen
 		i.mu.RUnlock()
 
-		all, byID, skipped, complete, err := i.scanAll()
+		all, byID, identities, skipped, complete, err := i.scanAll()
 		if err != nil {
 			// A scan that could not run left the index where it was; nothing
 			// about the tree was verified, so nothing may read as covered.
@@ -287,6 +294,10 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		}
 		i.all = all
 		i.byID = byID
+		// Swap the identities with the index they describe. The map was built
+		// by this scan, so no listing that failed this round is represented;
+		// pruning keeps only the duplicate id's winning project.
+		i.metaIdentities = pruneMetaIdentities(identities, byID)
 		// Drop generation fences for ids this scan no longer indexes so idGen stays
 		// bounded by the live index rather than by every id ever seen. An in-flight
 		// probe for a pruned id is already invalidated by the rebuildGen bump below.
@@ -326,8 +337,8 @@ const pastRebuildAttempts = 3
 // only where the digest and the index can disagree. Those cases are an abort
 // and a session-level drop. An abort is a rebuild superseded on every attempt,
 // which swaps nothing and leaves the index exactly as it was. A session-level
-// drop is a ListSessionMetas failure, or a meta the lister returned but this
-// index refused, or a meta file the lister did not return while the directory
+// drop is a session-meta listing failure, or a meta the lister returned but
+// this index refused, or a meta file the lister did not return while the directory
 // read that enumerated it succeeded; the digest folds a sessions dir's entries
 // and their stats, so it never sees a per-file read failure underneath a
 // successful readdir. Reporting those lets the hub's sweep leave its gate open
@@ -356,16 +367,40 @@ func (i *PastIndex) setCovered(covered bool) {
 	i.mu.Unlock()
 }
 
-// scanAll performs Rebuild's unlocked disk scan: it globs stateGlob, reads each
-// project's session metas, and returns the entries sorted per the Hub ordering
-// contract, the by-id map, the skip reasons for reportSkips, and whether the
-// scan reached every project (see RebuildCoveredTree).
-func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[string]string, bool, error) {
+// pastMetaKey names one project's copy of a session meta. The project is part
+// of the key because one id can be persisted under several projects and the
+// index serves the last project's row, so the cache keeps that winner's
+// identity rather than the first project scanned.
+type pastMetaKey struct {
+	project string
+	id      string
+}
+
+// pastMetaIdentity is one memoized decode: the entry the meta produced and the
+// file identity it had after the read. A later listing must match info under
+// sameStat for entry to be reused.
+type pastMetaIdentity struct {
+	entry PastEntry
+	info  os.FileInfo
+}
+
+// loadSessionMetaForRebuild is the decode one listed meta runs during Rebuild.
+// It is a variable so a test can count or interleave decodes; production
+// always runs schema.LoadSessionMeta.
+var loadSessionMetaForRebuild = schema.LoadSessionMeta
+
+// scanAll performs Rebuild's unlocked disk scan: it globs stateGlob, lists each
+// project's session metas, decodes the ones whose identity moved, and returns
+// the entries sorted per the Hub ordering contract, the by-id map, the
+// identities behind the decoded entries, the skip reasons for reportSkips, and
+// whether the scan reached every project (see RebuildCoveredTree).
+func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKey]pastMetaIdentity, map[string]string, bool, error) {
 	matches, err := filepath.Glob(i.stateGlob)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return nil, nil, nil, nil, false, err
 	}
 	byID := make(map[string]PastEntry)
+	identities := make(map[pastMetaKey]pastMetaIdentity)
 	skipped := make(map[string]string)
 	covered := true
 	for _, project := range matches {
@@ -380,27 +415,41 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[string]str
 			skipped[project] = badProjectID(err)
 			continue
 		}
-		metas, err := schema.ListSessionMetas(project)
+		files, err := schema.ListSessionMetaFiles(project)
 		if err != nil {
 			skipped[project] = "list session metas: " + err.Error()
 			covered = false
 			continue
 		}
-		indexed := make(map[string]bool, len(metas))
-		for _, m := range metas {
-			if err := identifier.ValidateSessionID(m.ID); err != nil {
-				skipped[sessionMetaPath(project, m.ID)] = badSessionID(err)
-				covered = false
+		indexed := make(map[string]bool, len(files))
+		for _, file := range files {
+			// Ineligible entries are reported to reportUnlistedMetas through
+			// the same listing, so the scan never decodes one. Eligibility
+			// carries the id validation: an eligible entry's id is valid.
+			if !file.Eligible {
 				continue
 			}
-			indexed[m.ID] = true
-			// Project this project's batch to rows here: ListSessionMetas
-			// returned the whole batch decoded, so dropping the batch before the
-			// next project keeps a rebuild's peak at one project, never the whole
-			// history (risk 6 of the plan).
-			byID[m.ID] = PastEntry{row: rowFromMeta(m), StateDir: project}
+			key := pastMetaKey{project: project, id: file.ID}
+			if cached, ok := i.cachedMetaIdentity(key, file.Info); ok {
+				byID[file.ID] = cached
+				identities[key] = pastMetaIdentity{entry: cached, info: file.Info}
+				indexed[file.ID] = true
+				continue
+			}
+			// Decode one listed meta at a time: the scan holds rows, never a
+			// project's decoded batch, so peak memory stays bounded by the
+			// resident index.
+			entry, identity, decoded := i.decodeListedMeta(project, file.ID, file.Info)
+			if !decoded {
+				continue
+			}
+			byID[file.ID] = entry
+			indexed[file.ID] = true
+			if identity != nil {
+				identities[key] = pastMetaIdentity{entry: entry, info: identity}
+			}
 		}
-		if reportUnlistedMetas(i.fs, project, indexed, skipped) {
+		if reportUnlistedMetas(project, files, indexed, skipped) {
 			covered = false
 		}
 	}
@@ -418,7 +467,63 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[string]str
 		all = append(all, pe)
 	}
 	sortPastEntries(all)
-	return all, byID, skipped, covered, nil
+	return all, byID, identities, skipped, covered, nil
+}
+
+// cachedMetaIdentity returns the entry memoized for key when the listed file
+// is still the one that decode read.
+func (i *PastIndex) cachedMetaIdentity(key pastMetaKey, listed os.FileInfo) (PastEntry, bool) {
+	i.mu.RLock()
+	cached, ok := i.metaIdentities[key]
+	i.mu.RUnlock()
+	if !ok || !sameStat(cached.info, listed) {
+		return PastEntry{}, false
+	}
+	return cached.entry, true
+}
+
+// decodeListedMeta reads one listed meta through the normal decode path and
+// returns the identity to record for it. decoded is false when the read or
+// decode failed. identity is nil when the file moved across the read (the
+// post-read stat no longer matches the listing): the entry still serves this
+// rebuild, but it is not memoized, so the next rebuild re-reads it instead of
+// pinning bytes that did not hold still.
+func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, decoded bool) {
+	meta, err := loadSessionMetaForRebuild(project, id)
+	if err != nil {
+		return PastEntry{}, nil, false
+	}
+	entry = NewPastEntryFromMeta(meta, project)
+	after, err := statSessionMeta(i.fs, project, id)
+	if err != nil || !sameStat(listed, after) {
+		return entry, nil, true
+	}
+	return entry, after, true
+}
+
+// statSessionMeta stats a meta path with the listing's Lstat semantics, so a
+// leaf swapped for a symlink compares against the entry the listing saw rather
+// than the link's target.
+func statSessionMeta(fs afero.Fs, project, id string) (os.FileInfo, error) {
+	path := schema.SessionMetaPath(project, id)
+	if lstater, ok := fs.(afero.Lstater); ok {
+		info, _, err := lstater.LstatIfPossible(path)
+		return info, err
+	}
+	return fs.Stat(path)
+}
+
+// pruneMetaIdentities keeps only identities whose row is the one byID serves.
+// The map is rebuilt by each scan, so a project whose listing failed
+// contributes nothing; this drops a duplicate id's losing project so the cache
+// keys to the same winner the index does.
+func pruneMetaIdentities(identities map[pastMetaKey]pastMetaIdentity, byID map[string]PastEntry) map[pastMetaKey]pastMetaIdentity {
+	for key := range identities {
+		if winner, ok := byID[key.id]; !ok || winner.StateDir != key.project {
+			delete(identities, key)
+		}
+	}
+	return identities
 }
 
 // maxReportedSkips bounds how many individual unindexable paths one Rebuild
@@ -450,40 +555,35 @@ func sessionMetaPath(project, id string) string {
 	return schema.SessionMetaPath(project, id)
 }
 
-// reportUnlistedMetas records every <id>.meta.json under a project that
-// ListSessionMetas did not return — an id that fails validation, an id that
-// disagrees with its filename, or a file it could not decode.
+// reportUnlistedMetas records every entry in a project's meta listing that
+// this Rebuild did not index — an id that fails validation, a meta that is not
+// a regular file, or a file it could not decode.
 //
-// Those drops happen a layer below this index, inside schema.ListSessionMetas,
-// and they are the actual reason a hand-seeded session with a plausible-looking
-// id never appears: the index's own session-id guard can only reject a meta the
-// lister already refused to hand it. Re-deriving the difference here is what
-// puts the seeded path and its rejection in front of whoever seeded it.
+// Those drops happen a layer below this index, inside the schema session-meta
+// listing and decode (ListSessionMetaFiles, LoadSessionMeta), and they are the
+// actual reason a hand-seeded session with a plausible-looking id never
+// appears: the index's own session-id guard can only reject a meta the lister
+// already refused to hand it. Re-deriving the difference here is what puts the
+// seeded path and its rejection in front of whoever seeded it.
 //
 // It reports whether it refused anything. A refusal is a session the index now
 // lacks, so RebuildCoveredTree must count it against coverage: the lister read
 // the directory the stamp also read and still could not produce the meta, which
 // is precisely a failure the digest does not record.
-func reportUnlistedMetas(fs afero.Fs, project string, indexed map[string]bool, skipped map[string]string) bool {
+func reportUnlistedMetas(project string, files []schema.SessionMetaFile, indexed map[string]bool, skipped map[string]string) bool {
 	sessionsDir := schema.SessionsDir(project)
-	entries, err := afero.ReadDir(fs, sessionsDir)
-	if err != nil {
-		return false // no sessions dir (or unreadable): nothing to compare against
-	}
 	dropped := false
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), schema.SessionMetaSuffix) {
-			continue
-		}
-		id := strings.TrimSuffix(e.Name(), schema.SessionMetaSuffix)
-		if indexed[id] {
+	for _, file := range files {
+		if file.Eligible && indexed[file.ID] {
 			continue
 		}
 		reason := "unreadable session meta, or its id disagrees with its filename"
-		if err := identifier.ValidateSessionID(id); err != nil {
-			reason = badSessionID(err)
+		if !file.Eligible {
+			if err := identifier.ValidateSessionID(file.ID); err != nil {
+				reason = badSessionID(err)
+			}
 		}
-		skipped[filepath.Join(sessionsDir, e.Name())] = reason
+		skipped[filepath.Join(sessionsDir, file.Info.Name())] = reason
 		dropped = true
 	}
 	return dropped
@@ -620,7 +720,7 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
 	if i.dbPath != "" {
 		i.publishFTS(all, gen)
 	}
-	rootFP := rootFingerprint(pastRows(all))
+	rootFP := rootFingerprint(all)
 	i.mu.Lock()
 	if i.gen != gen {
 		i.mu.Unlock()
@@ -664,6 +764,16 @@ func (i *PastIndex) RefreshOne(id string) {
 func (i *PastIndex) All() []PastEntry {
 	all, _ := i.snapshot()
 	return all
+}
+
+// Installed returns the row slice the index serves and the generation it was
+// installed at, without copying. Every mutation installs a fresh slice, so the
+// result is immutable and a reader that only reads may share it; the capacity
+// is clipped to the length so an append by a reader allocates instead of
+// writing into the index's backing array.
+func (i *PastIndex) Installed() ([]PastEntry, uint64) {
+	all, gen := i.installedSnapshot()
+	return slices.Clip(all), gen
 }
 
 // snapshot returns a copy of i.all together with the generation it was taken
@@ -1362,7 +1472,10 @@ func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
 func (i *PastIndex) SeedForTest(metas []schema.SessionMeta) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.all = i.all[:0]
+	// A fresh backing array, like every other install: a reader may still hold
+	// the slice the index published before this seed, and that slice must not
+	// change under it.
+	i.all = nil
 	i.byID = map[string]PastEntry{}
 	i.gen++
 	for _, m := range metas {

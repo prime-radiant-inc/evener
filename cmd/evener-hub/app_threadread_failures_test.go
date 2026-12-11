@@ -34,15 +34,9 @@ type shellRound struct {
 // session whose id fails identifier.ValidateSessionID.
 func seedPastSessionWithShellExits(t testing.TB, divergenceTurn int, rounds []shellRound) (hubcore.WebConfig, hubcore.PastEntry) {
 	t.Helper()
-	sessionID := identifier.MustNewSessionID()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-failures-0000000000")
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
 	meta := schema.SessionMeta{
-		ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		ProfileID: "anthropic", Model: "claude-opus-4-5",
 		CreatedAt: now, UpdatedAt: now, TurnCount: len(rounds) * 2,
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
 		DivergenceTurn: divergenceTurn,
@@ -50,47 +44,45 @@ func seedPastSessionWithShellExits(t testing.TB, divergenceTurn int, rounds []sh
 	if divergenceTurn > 0 {
 		meta.ParentSessionID = identifier.MustNewSessionID()
 	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Fixture, not a durability test: batch the writes so seeding does not pay
-	// one fsync per Append.
-	w.SyncInterval = time.Hour
-	for i, round := range rounds {
-		id := "call_" + string(rune('a'+i%26))
-		state, err := json.Marshal(map[string]any{"exit_code": round.exitCode})
+	idx, sessionID, _ := seedPastProjectState(t, "project-failures", "", meta, func(stateDir, sessionID string) {
+		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		announce := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
-			Kind:     llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: json.RawMessage(`{"command":"go test ./..."}`)},
-		}}}
-		results := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
-			Kind:       llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "shell", Content: "output", ToolState: state, IsError: round.isError},
-		}}}
-		if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("run it")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		// Fixture, not a durability test: batch the writes so seeding does not pay
+		// one fsync per Append.
+		w.SyncInterval = time.Hour
+		for i, round := range rounds {
+			id := "call_" + string(rune('a'+i%26))
+			state, err := json.Marshal(map[string]any{"exit_code": round.exitCode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			announce := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: json.RawMessage(`{"command":"go test ./..."}`)},
+			}}}
+			results := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+				Kind:       llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "shell", Content: "output", ToolState: state, IsError: round.isError},
+			}}}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("run it")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: announce}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnToolResults, Message: results}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: announce}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(schema.Turn{Kind: schema.TurnToolResults, Message: results}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+		indexPastTranscriptForTest(t, stateDir, sessionID)
+	})
 	entry, ok := idx.Find(sessionID)
 	if !ok {
 		t.Fatalf("past index did not find seeded session %s", sessionID)
