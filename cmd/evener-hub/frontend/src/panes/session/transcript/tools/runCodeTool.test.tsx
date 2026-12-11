@@ -1,6 +1,6 @@
 import { findNeedle, type ItemModel, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import { resetFindRevealForTests, revealForFind } from "../../find/findReveal";
 import { toolCallTexts } from "../../find/toolCallHits";
 import { toolRendererFor } from "../toolRenderers";
@@ -110,9 +110,9 @@ test("collapses nested activity past eight calls and reveals the rest on request
   expect(screen.getAllByTestId("run-code-call")).toHaveLength(13);
 });
 
-test("clips the final cell output at the shared body budget", () => {
+test("bounds the settled output preview to its last TOOL_BODY_MAX_CHARS", () => {
   const Body = toolRendererFor("run_code").body!;
-  const output = `HEAD-${"x".repeat(TOOL_BODY_MAX_CHARS)}-TAIL-SENTINEL`;
+  const output = `HEAD-${"x".repeat(TOOL_BODY_MAX_CHARS)}-MIDDLE-SENTINEL-${"y".repeat(TOOL_BODY_MAX_CHARS)}-TAIL-SENTINEL`;
   render(
     <Body
       item={{
@@ -128,14 +128,17 @@ test("clips the final cell output at the shared body budget", () => {
     />,
   );
   const clipped = screen.getByTestId("run-code-output").textContent ?? "";
-  expect(clipped).toContain("HEAD-");
-  expect(clipped).not.toContain("TAIL-SENTINEL");
+  expect(clipped).toContain("TAIL-SENTINEL");
+  expect(clipped).not.toContain("HEAD-");
+  expect(clipped).not.toContain("MIDDLE-SENTINEL");
 });
 
-test("shows the newest output while live and the output head once settled", () => {
+test("shows the newest output while live and the settled tail, with the full text copyable", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const Body = toolRendererFor("run_code").body!;
   const output = `HEAD-${"x".repeat(TOOL_BODY_MAX_CHARS)}-TAIL-SENTINEL`;
-  const item = {
+  const item: ItemModel = {
     id: "item_1",
     turnId: "turn_1",
     type: "commandExecution",
@@ -151,8 +154,36 @@ test("shows the newest output while live and the output head once settled", () =
 
   rerender(<Body item={item} live={false} />);
   const settledText = screen.getByTestId("run-code-output").textContent ?? "";
-  expect(settledText).toContain("HEAD-");
-  expect(settledText).not.toContain("TAIL-SENTINEL");
+  // The runner appends the cell's return value after streamed logs, so the
+  // settled preview keeps the tail too.
+  expect(settledText).toContain("TAIL-SENTINEL");
+  expect(settledText).not.toContain("HEAD-");
+
+  fireEvent.click(screen.getByLabelText("Copy output"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(output));
+});
+
+test("mounts every line of a bounded settled output instead of folding the first hundred", () => {
+  const Body = toolRendererFor("run_code").body!;
+  const lines = Array.from({ length: 150 }, (_, index) => `LINE-${String(index).padStart(3, "0")}`);
+  const output = lines.join("\n");
+  expect(output.length).toBeLessThan(TOOL_BODY_MAX_CHARS);
+  render(
+    <Body
+      item={{
+        id: "item_1",
+        turnId: "turn_1",
+        type: "commandExecution",
+        text: "",
+        toolName: "run_code",
+        output,
+      }}
+      live={false}
+    />,
+  );
+  const text = screen.getByTestId("run-code-output").textContent ?? "";
+  expect(text).toContain("LINE-000");
+  expect(text).toContain("LINE-149");
 });
 
 test("renders source and output for a run_code item from before code-call evidence", () => {

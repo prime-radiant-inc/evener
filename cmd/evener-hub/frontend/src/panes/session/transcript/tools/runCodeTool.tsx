@@ -17,6 +17,7 @@ import {
   runCodeSummary,
   str,
   TOOL_BODY_MAX_CHARS,
+  tailFold,
   tailSlice,
   words,
 } from "@evener/appwire-client";
@@ -105,10 +106,11 @@ function sourcePreview(source: string): string {
   return clip(source, TOOL_BODY_MAX_CHARS);
 }
 
-// A running cell's freshest output is its tail; once settled, the reader
-// reads it from the top.
+// A cell's result is appended after its streamed logs, so the freshest text
+// is the tail whether the cell is running or settled; a settled preview folds
+// to that tail with the shared earlier-output note.
 function outputPreview(output: string, live: boolean): string {
-  return live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : clip(output, TOOL_BODY_MAX_CHARS);
+  return live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : tailFold(output, TOOL_BODY_MAX_CHARS);
 }
 
 // The searchable texts one nested row paints. bodyTexts and the folded tail's
@@ -206,7 +208,7 @@ function RunCodeBody({ item, live, disclosureScope }: ToolRenderProps) {
       {rows.length > 0 && <CallActivity rows={rows} needle={needle} />}
       {output !== "" && (
         <div data-testid="run-code-output">
-          <CodeBlock text={shownOutput} copyText={output} copyLabel="Copy output" />
+          <CodeBlock text={shownOutput} copyText={output} copyLabel="Copy output" fold={false} />
         </div>
       )}
     </div>
