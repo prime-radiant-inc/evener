@@ -139,56 +139,60 @@ func (c *Controller) waitStop(ctx context.Context, plan *stopPlan, maxWait time.
 	return stop, err
 }
 
-// executeStop runs one queued close outside the controller lock. The journal
-// order is the fence: request, settlement, teardown, completion.
+// executeStop runs one queued close outside the controller lock.
 func (c *Controller) executeStop(plan *stopPlan) {
 	stop := ChildStop{ChildID: plan.childID, Status: string(delegatestore.PhaseClosed), Outcome: StopOutcomeClosed}
-	requestSeq, fenced, err := c.fenceStoppedRun(plan.childID)
+	rec, requestSeq, fenced, err := c.fenceStoppedRun(plan.childID)
 	if err != nil {
 		c.reportError(err)
 		c.finishStop(plan, stop, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
-	defer cancel()
-	if err := c.driver.Cancel(ctx, plan.childID); err != nil {
-		c.reportError(err)
+	if fenced {
+		c.cancelAndSettleRun(rec, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent, false, false)
 	}
-	if err := c.driver.Close(ctx, plan.childID); err != nil {
-		c.reportError(err)
-	}
-	c.mu.Lock()
-	delete(c.live, plan.childID)
-	closeErr := c.closeResumabilityLocked(plan.childID, delegatestore.ReasonStoppedByParent)
-	if closeErr == nil && fenced {
-		_, closeErr = c.appendStampedLocked(delegatestore.Event{
-			Kind:                 delegatestore.EventDelegateSubtreeStopCompleted,
-			DelegateID:           plan.childID,
-			TS:                   c.now(),
-			SubtreeStopCompleted: &delegatestore.SubtreeStopCompleted{RequestSeq: requestSeq},
-		})
-	}
-	c.mu.Unlock()
+	closeErr := c.closeStoppedChild(plan.childID, requestSeq)
 	if closeErr != nil {
 		c.reportError(closeErr)
 	}
 	c.finishStop(plan, stop, closeErr)
 }
 
-// fenceStoppedRun commits one child's subtree stop request and the settlement
-// of its open run, in that journal order, and answers the stamped request
-// sequence the completion must name. An idle resumable child has no run to
-// fence, so it answers false.
-func (c *Controller) fenceStoppedRun(childID string) (uint64, bool, error) {
+// closeStoppedChild retires one child and closes its resumability, completing
+// the subtree fence requestSeq names.
+func (c *Controller) closeStoppedChild(childID string, requestSeq uint64) error {
+	c.closeLiveChild(childID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.closeResumabilityLocked(childID, delegatestore.ReasonStoppedByParent); err != nil {
+		return err
+	}
+	if requestSeq == 0 {
+		return nil
+	}
+	_, err := c.appendStampedLocked(delegatestore.Event{
+		Kind:                 delegatestore.EventDelegateSubtreeStopCompleted,
+		DelegateID:           childID,
+		TS:                   c.now(),
+		SubtreeStopCompleted: &delegatestore.SubtreeStopCompleted{RequestSeq: requestSeq},
+	})
+	return err
+}
+
+// fenceStoppedRun commits one child's subtree stop request and marks its open
+// run as stopping, answering the run and the stamped request sequence the
+// completion must name. The run settles from the prompt's own cancel answer, so
+// its captured report survives; an idle child has no run to fence.
+func (c *Controller) fenceStoppedRun(childID string) (*runRecord, uint64, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	child := c.children[childID]
 	if child == nil {
-		return 0, false, unknownChild(childID)
+		return nil, 0, false, unknownChild(childID)
 	}
 	rec := child.runs[child.generation]
 	if rec == nil || rec.settled {
-		return 0, false, nil
+		return nil, 0, false, nil
 	}
 	stamped, err := c.appendStampedLocked(delegatestore.Event{
 		Kind:                 delegatestore.EventDelegateSubtreeStopRequested,
@@ -197,12 +201,10 @@ func (c *Controller) fenceStoppedRun(childID string) (uint64, bool, error) {
 		SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: childID},
 	})
 	if err != nil {
-		return 0, false, err
+		return nil, 0, false, err
 	}
-	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent, "", false); err != nil {
-		return 0, false, err
-	}
-	return stamped[0].Seq, true, nil
+	rec.stopping = true
+	return rec, stamped[0].Seq, true, nil
 }
 
 // finishStop publishes one plan's answer and retires it from the queue.
@@ -314,57 +316,66 @@ func (c *Controller) StopLatestRun(_ context.Context, childID string) (bool, err
 // stopOpenRun drives one open run's cancel to completion, then settles it. A
 // stopped last generation also retires the spent child.
 func (c *Controller) stopOpenRun(rec *runRecord, status delegatestore.OutcomeStatus, reason string) {
+	c.cancelAndSettleRun(rec, status, reason, "followup_limit", false, true)
+	c.retireSpentChild(rec.childID, rec.generation)
+}
+
+// cancelAndSettleRun cancels the driver and waits, within one stop budget, for
+// the prompt to answer so its captured report is the settlement; closeWithCancel
+// retires the process at once, and closeOnTimeout after the budget lapses.
+func (c *Controller) cancelAndSettleRun(rec *runRecord, status delegatestore.OutcomeStatus, reason, closeReason string, closeWithCancel, closeOnTimeout bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 	defer cancel()
 	if err := c.driver.Cancel(ctx, rec.childID); err != nil {
 		c.reportError(err)
 	}
+	if closeWithCancel {
+		c.closeLiveChild(rec.childID)
+	}
 	select {
 	case <-rec.done:
 	case <-ctx.Done():
-		// A driver that never answers its cancel is closed, and retired here so
-		// no later settlement closes it a second time.
-		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
-		defer closeCancel()
-		c.mu.Lock()
-		delete(c.live, rec.childID)
-		c.mu.Unlock()
-		if err := c.driver.Close(closeCtx, rec.childID); err != nil {
-			c.reportError(err)
+		// A driver that never answers its cancel is retired here when this path
+		// owns the teardown, so no later settlement closes it a second time.
+		if closeOnTimeout {
+			c.closeLiveChild(rec.childID)
 		}
 	}
 	c.mu.Lock()
 	if !rec.settled {
-		if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason, "followup_limit", "", false); err != nil {
+		if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason, closeReason, "", false); err != nil {
 			c.reportError(err)
 		}
 	}
 	c.mu.Unlock()
-	c.retireSpentChild(rec.childID, rec.generation)
+}
+
+// closeLiveChild retires one child's runtime when the live index holds it.
+func (c *Controller) closeLiveChild(childID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
+	defer cancel()
+	c.mu.Lock()
+	live := c.live[childID]
+	delete(c.live, childID)
+	c.mu.Unlock()
+	if live {
+		if err := c.driver.Close(ctx, childID); err != nil {
+			c.reportError(err)
+		}
+	}
 }
 
 // retireSpentChild closes a spent follow-up child once across the stop paths.
-// The caller that retires it from the live index closes its runtime.
 func (c *Controller) retireSpentChild(childID string, generation uint64) {
-	if generation < delegateFollowupLimit {
-		return
-	}
-	c.mu.Lock()
-	retired := c.live[childID]
-	delete(c.live, childID)
-	c.mu.Unlock()
-	if !retired {
-		return
-	}
-	if err := c.driver.Close(context.Background(), childID); err != nil {
-		c.reportError(err)
+	if generation >= delegateFollowupLimit {
+		c.closeLiveChild(childID)
 	}
 }
 
 // ShutdownChildren closes every child this controller still lists. Each open
-// run settles as interrupted and its resumability closes before the process is
-// retired, so a shutdown leaves nothing to resume and no run without an
-// outcome. A repeat shutdown finds nothing resumable and does nothing.
+// run settles as interrupted and its resumability closes, so a shutdown leaves
+// nothing to resume and no run without an outcome. A repeat shutdown finds
+// nothing resumable and does nothing.
 func (c *Controller) ShutdownChildren(_ context.Context) {
 	c.mu.Lock()
 	c.shuttingDown = true
@@ -397,30 +408,18 @@ func (c *Controller) stopForShutdown(childID string) {
 		c.mu.Unlock()
 		return
 	}
-	if rec := child.runs[child.generation]; rec != nil && !rec.settled {
-		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent, "", false); err != nil {
-			c.reportError(err)
-			c.mu.Unlock()
-			return
-		}
-	}
-	if err := c.closeResumabilityLocked(childID, delegatestore.ReasonStoppedByParent); err != nil {
-		c.reportError(err)
-		c.mu.Unlock()
-		return
+	var rec *runRecord
+	if r := child.runs[child.generation]; r != nil && !r.settled {
+		r.stopping = true
+		rec = r
 	}
 	c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
-	defer cancel()
-	if err := c.driver.Cancel(ctx, childID); err != nil {
+	if rec != nil {
+		c.cancelAndSettleRun(rec, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent, true, false)
+	}
+	if err := c.closeStoppedChild(childID, 0); err != nil {
 		c.reportError(err)
 	}
-	if err := c.driver.Close(ctx, childID); err != nil {
-		c.reportError(err)
-	}
-	c.mu.Lock()
-	delete(c.live, childID)
-	c.mu.Unlock()
 }
 
 // settleStoppedRunLocked commits one open run's settlement and its delivery

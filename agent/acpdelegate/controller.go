@@ -812,6 +812,10 @@ func (c *Controller) settle(child Child, ending Ending, closeReason string) erro
 	if c.closed {
 		return ErrClosed
 	}
+	if agg := c.state[child.ChildID]; agg != nil && agg.Phase == delegatestore.PhaseStopping {
+		// The stopping phase forbids a prepared terminal, so the stop settles here.
+		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent, ending.Text, ending.Truncated)
+	}
 	if rec.stopping && ending.Status != OutcomeCompleted {
 		// A parent-requested stop owns this run's settlement and its resumability.
 		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason, "followup_limit", ending.Text, ending.Truncated)
