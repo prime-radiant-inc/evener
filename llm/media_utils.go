@@ -83,6 +83,14 @@ func ReadLocalImageSource(url, claimedMediaType string) (data []byte, mediaType 
 	return data, mediaType, nil
 }
 
+// LocalImagePathMarker is the text a provider that cannot inline local files
+// names a local-path image with, so the model knows the image is there. The
+// chat wire renders the marker in place of the part, and the token budget
+// bills it as text.
+func LocalImagePathMarker(path string) string {
+	return "[image: " + strings.TrimSpace(path) + "]"
+}
+
 // IsImageFile returns true if the file path has a raster image extension.
 func IsImageFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))

@@ -416,7 +416,7 @@ func buildMultimodalParts(parts []llm.ContentPart, caps registry.Caps) ([]map[st
 				// model cannot see stays answerable. The "[image: " prefix is
 				// the same naming family the file-read tool renders image
 				// results under.
-				out = append(out, map[string]any{"type": "text", "text": "[image: " + strings.TrimSpace(imgURL) + "]"})
+				out = append(out, map[string]any{"type": "text", "text": llm.LocalImagePathMarker(imgURL)})
 				continue
 			}
 			if imgURL == "" {
