@@ -41,6 +41,7 @@ import {
   acquireThreadSubscription,
   applyHistoryReadFailure,
   applyNotification,
+  applyReadModel,
   applyReadResponse,
   buildDehydratedComposerInput,
   buildDehydratedInput,
@@ -69,6 +70,7 @@ import {
   mutationErrorData,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
+  readDisposition,
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
@@ -4388,22 +4390,19 @@ async function readThreadHydration(
   // A saved fallback window cannot erase the intact older rows a poisoned
   // cached open still holds; only an authoritative window replaces them.
   const preserveFallback = (poisonedOutline || refreshDiscardsBase) && historyFallback(response);
-  const mergeBase = pending.baseModel ?? paintedPreview;
-  const wire = paintedPreview && !response.deltaOnly ? hydrateThread(response, ref, now, frontier) : undefined;
-  let model =
-    (!discardHeldHistory || preserveFallback) && mergeBase?.history !== undefined
+  const model =
+    (!discardHeldHistory || preserveFallback) && pending.baseModel?.history !== undefined
       ? tracked && !preserveFallback
         ? applyCacheGapRule(
             ref,
-            mergeBase,
+            pending.baseModel,
             response,
             now,
             threadsStore.getState().cacheLifetimes.get(ref),
             threadsStore.getState().threads.get(ref),
           )
-        : applyReadResponse(mergeBase, response, now, frontier)
+        : applyReadResponse(pending.baseModel, response, now, frontier)
       : hydrateThread(response, ref, now, frontier);
-  if (model === paintedPreview) model = wire ?? hydrateThread(response, ref, now, frontier);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
   // receives this input, but only comparable versions may supersede the read:
@@ -4421,7 +4420,7 @@ async function readThreadHydration(
     void commitOutlineRead({
       client,
       ref,
-      model: wire ?? cutModel,
+      model: cutModel,
       response,
       ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
       ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
@@ -4440,7 +4439,13 @@ async function readThreadHydration(
   // and retire the replacement's holds.
   const sourceBootGeneration = liveBootGeneration(response.bootGeneration);
   return {
-    model: cutModel,
+    model:
+      !discardHeldHistory &&
+      paintedPreview?.history &&
+      readDisposition(paintedPreview.history, response) === "merge" &&
+      (historyFallback(response) || response.snapshot?.length === paintedPreview.history.length)
+        ? applyReadModel(paintedPreview, cutModel, response.changes)
+        : cutModel,
     response,
     fixtureNotifications,
     sourceBootGeneration,

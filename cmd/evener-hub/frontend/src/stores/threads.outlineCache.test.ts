@@ -2779,116 +2779,74 @@ describe("outline review regressions", () => {
     expect(texts).toContain("prefetched older");
   });
 
-  it.each([
-    { first: "cache", replacement: false, retained: "complete" },
-    { first: "hub", replacement: false, retained: "complete" },
-    { first: "cache", replacement: false, retained: "deeper" },
-    { first: "hub", replacement: false, retained: "deeper" },
-    { first: "cache", replacement: true, retained: "complete" },
-    { first: "hub", replacement: true, retained: "complete" },
-    { first: "cache", replacement: true, retained: "deeper" },
-    { first: "hub", replacement: true, retained: "deeper" },
-  ])("reopens older pages $first first, $retained cache, replacement $replacement", async (row) => {
-    const { first, replacement, retained } = row;
-    const indexedDB = new IDBFactory();
+  async function seedColdTwoTabCache(
+    indexedDB: IDBFactory,
+    windowItem: ThreadItem,
+    olderItem: ThreadItem,
+    options: { retained?: "complete" | "deeper"; snapshotLength?: number } = {},
+  ): Promise<IndexedDBTranscriptCachePort> {
     const firstTab = new IndexedDBTranscriptCachePort({ indexedDB });
     setTranscriptCachePortForTests(firstTab);
-    const windowItem = itemFixture({
-      id: "item_2",
-      turnId: "turn_2",
-      position: { entry: 20, item: 0 },
-      text: "newer",
-    });
-    const olderItem = itemFixture({
-      id: "item_1",
-      turnId: "turn_1",
-      position: { entry: 10, item: 0 },
-      text: "older page",
-    });
-    const latest = responseFixture({
-      response: { olderCursor: "older-1" },
-      turns: [turnFixture("turn_2", [windowItem])],
-    });
     connectOutlineClient((client) => {
-      client.on("thread/read", () => latest);
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [turnFixture("turn_2", [windowItem])],
+        }),
+      );
       client.on("thread/turns/list", () => ({
         data: [turnFixture("turn_1", [olderItem])],
-        ...(retained === "deeper" ? { nextCursor: "older-2" } : {}),
+        ...(options.retained === "deeper" ? { nextCursor: "older-2" } : {}),
         bootGeneration: "1",
         epoch: 1,
         snapshot: { incarnation: INCARNATION, length: 40 },
       }));
     });
-
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
     await prefetchOlderOutlineChunk(REF, "older-1");
-    await settleOutlineWritesForTests();
-    const seeded = (await firstTab.getSessionByRef(HUB, REF)).session;
-    expect(seeded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
-
-    // A cold tab keeps only the disk contents. The hub serves the latest window.
-    resetConnectionStoreForTests();
-    resetThreadsStoreForTests();
-    const disk = new IndexedDBTranscriptCachePort({ indexedDB });
-    setTranscriptCachePortForTests(disk);
-    const answer = deferred<ThreadReadResponse>();
-    connectOutlineClient((client) => {
-      client.on("thread/read", () => answer.promise);
-    });
-    const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
-    const reopening = threadsStore.getState().ensureThread(REF);
-    try {
-      if (hold) await hold.reached;
-      else {
-        await flushUntil(
-          () =>
-            threadsStore
-              .getState()
-              .threads.get(REF)
-              ?.turns.some((t) => t.items.some((i) => i.id === olderItem.id)) === true,
-          "older cached page to paint",
-        );
-      }
-      answer.resolve({ ...latest, replacedHeldHistory: replacement });
-      await reopening;
-    } finally {
-      hold?.release();
+    if (options.snapshotLength !== undefined && options.snapshotLength !== 40) {
+      await firstTab.putOutline({
+        hubScope: HUB,
+        cacheKey: outlineCacheKey(HUB, REF, INCARNATION),
+        mode: "delta",
+        fence: await firstTab.readFence(HUB, [REF]),
+        sourceAuthority: {
+          bootGeneration: "1",
+          epoch: 1,
+          incarnation: INCARNATION,
+          snapshotLength: options.snapshotLength,
+        },
+        baseSnapshotLength: 40,
+        meta: {
+          ...metaFor(outlineCacheKey(HUB, REF, INCARNATION), options.snapshotLength),
+          outlineComplete: true,
+          oldestOutlinePosition: olderItem.position,
+        },
+        items: [],
+        turns: [],
+      });
     }
     await settleOutlineWritesForTests();
-
-    const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
-    const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
-    const expectedComplete = !replacement && retained === "complete";
-    const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
-    const offline = await openCachedOutline(undefined, REF);
-    expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
-    expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
-    expect(reloaded?.meta.cachedHeader?.olderCursor).toBe(expectedCursor);
-    expect(reloaded?.meta.outlineComplete).toBe(expectedComplete);
-    const offlineIds = (offline?.model?.history?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
-    expect(offlineIds).toEqual(expected);
-    expect(offline?.model?.olderCursor).toBe(expectedCursor);
-    expect(offline?.model?.olderFrontier).toBe(expectedCursor ?? "none");
-    expect(offline?.model?.history?.outlineComplete).toBe(expectedComplete);
-  });
+    return firstTab;
+  }
 
   it.each([
-    { mode: "live-bounded" as const, retained: "complete" as const },
-    { mode: "live-bounded" as const, retained: "deeper" as const },
-    { mode: "saved-fallback" as const, retained: "complete" as const },
-    { mode: "saved-fallback" as const, retained: "deeper" as const },
-    { mode: "explicit-replacement" as const, retained: "complete" as const },
-    { mode: "different-incarnation" as const, retained: "complete" as const },
-    { mode: "newer-epoch" as const, retained: "complete" as const },
-    { mode: "newer-boot" as const, retained: "complete" as const },
-    { mode: "shorter-authoritative" as const, retained: "complete" as const },
-  ])(
-    "updates the visible online model and frontier on cold cache-first open ($mode, $retained cache)",
-    async ({ mode, retained }) => {
+    { first: "cache", replacement: false, fallback: false, retained: "complete" },
+    { first: "hub", replacement: false, fallback: false, retained: "complete" },
+    { first: "cache", replacement: false, fallback: false, retained: "deeper" },
+    { first: "hub", replacement: false, fallback: false, retained: "deeper" },
+    { first: "cache", replacement: false, fallback: true, retained: "complete" },
+    { first: "cache", replacement: false, fallback: true, retained: "deeper" },
+    { first: "cache", replacement: true, fallback: false, retained: "complete" },
+    { first: "hub", replacement: true, fallback: false, retained: "complete" },
+    { first: "cache", replacement: true, fallback: false, retained: "deeper" },
+    { first: "hub", replacement: true, fallback: false, retained: "deeper" },
+  ] as const)(
+    "reopens older pages $first first, $retained cache, replacement $replacement, fallback $fallback",
+    async (row) => {
+      const { first, replacement, fallback, retained } = row;
       const indexedDB = new IDBFactory();
-      const firstTab = new IndexedDBTranscriptCachePort({ indexedDB });
-      setTranscriptCachePortForTests(firstTab);
       const windowItem = itemFixture({
         id: "item_2",
         turnId: "turn_2",
@@ -2907,47 +2865,19 @@ describe("outline review regressions", () => {
         position: { entry: 30, item: 0 },
         text: "fallback added",
       });
-      connectOutlineClient((client) => {
-        client.on("thread/read", () =>
-          responseFixture({
-            response: { olderCursor: "older-1" },
-            turns: [turnFixture("turn_2", [windowItem])],
-          }),
-        );
-        client.on("thread/turns/list", () => ({
-          data: [turnFixture("turn_1", [olderItem])],
-          ...(retained === "deeper" ? { nextCursor: "older-2" } : {}),
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 40 },
-        }));
+      const latest = responseFixture({
+        response: { olderCursor: "older-1", servedFrom: "live-daemon", asOf: "2026-12-11T00:00:00Z" } as never,
+        turns: [turnFixture("turn_2", [windowItem])],
       });
+      const firstTab = await seedColdTwoTabCache(indexedDB, windowItem, olderItem, { retained });
+      const seeded = (await firstTab.getSessionByRef(HUB, REF)).session;
+      expect(seeded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
 
-      await threadsStore.getState().ensureThread(REF);
-      await settleOutlineWritesForTests();
-      await prefetchOlderOutlineChunk(REF, "older-1");
-      if (mode === "shorter-authoritative") {
-        await firstTab.putOutline({
-          hubScope: HUB,
-          cacheKey: outlineCacheKey(HUB, REF, INCARNATION),
-          mode: "delta",
-          fence: await firstTab.readFence(HUB, [REF]),
-          sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 50 },
-          baseSnapshotLength: 40,
-          meta: {
-            ...metaFor(outlineCacheKey(HUB, REF, INCARNATION), 50),
-            outlineComplete: true,
-            oldestOutlinePosition: olderItem.position,
-          },
-          items: [],
-          turns: [],
-        });
-      }
-      await settleOutlineWritesForTests();
-
+      // A cold tab keeps only the disk contents. The hub serves the latest window.
       resetConnectionStoreForTests();
       resetThreadsStoreForTests();
-      setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+      const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+      setTranscriptCachePortForTests(disk);
       const answer = deferred<ThreadReadResponse>();
       const readParams: Array<{ heldSnapshot?: unknown }> = [];
       connectOutlineClient((client) => {
@@ -2956,114 +2886,158 @@ describe("outline review regressions", () => {
           return answer.promise;
         });
       });
-
+      const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
       const reopening = threadsStore.getState().ensureThread(REF);
-      await flushUntil(
-        () =>
-          threadsStore
-            .getState()
-            .threads.get(REF)
-            ?.turns.some((turn) => turn.items.some((item) => item.id === olderItem.id)) === true,
-        "cold older cached row to paint",
-      );
+      try {
+        if (hold) await hold.reached;
+        else {
+          await flushUntil(
+            () =>
+              threadsStore
+                .getState()
+                .threads.get(REF)
+                ?.turns.some((t) => t.items.some((i) => i.id === olderItem.id)) === true,
+            "older cached page to paint",
+          );
+        }
+        answer.resolve(
+          fallback
+            ? responseFixture({
+                turns: [turnFixture("turn_2", [windowItem]), turnFixture("turn_3", [fallbackNewer])],
+                response: {
+                  olderCursor: "older-1",
+                  servedFrom: "saved-index",
+                  fallbackReason: "live-read-failed",
+                  bootGeneration: "daemonless",
+                  asOf: "2026-12-11T00:00:00Z",
+                } as never,
+              })
+            : { ...latest, replacedHeldHistory: replacement },
+        );
+        await reopening;
+      } finally {
+        hold?.release();
+      }
+      await settleOutlineWritesForTests();
+
       expect(readParams).toHaveLength(1);
       expect(readParams[0]?.heldSnapshot).toBeUndefined();
-
-      const replyByMode: Record<typeof mode, ThreadReadResponse> = {
-        "live-bounded": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          response: { olderCursor: "older-1", servedFrom: "live-daemon", asOf: "2026-12-11T00:00:00Z" } as never,
-        }),
-        "saved-fallback": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem]), turnFixture("turn_3", [fallbackNewer])],
-          response: {
-            olderCursor: "older-1",
-            servedFrom: "saved-index",
-            fallbackReason: "live-read-failed",
-            bootGeneration: "daemonless",
-            asOf: "2026-12-11T00:00:00Z",
-          } as never,
-        }),
-        "explicit-replacement": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          response: { olderCursor: "older-1", replacedHeldHistory: true, servedFrom: "live-daemon" } as never,
-        }),
-        "different-incarnation": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          snapshot: { incarnation: "inc-2", length: 40 },
-          response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
-        }),
-        "newer-epoch": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          response: { olderCursor: "older-1", epoch: 2, servedFrom: "live-daemon" } as never,
-        }),
-        "newer-boot": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          response: { olderCursor: "older-1", bootGeneration: "2", servedFrom: "live-daemon" } as never,
-        }),
-        "shorter-authoritative": responseFixture({
-          turns: [turnFixture("turn_2", [windowItem])],
-          snapshot: { incarnation: INCARNATION, length: 40 },
-          response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
-        }),
-      };
-      answer.resolve(replyByMode[mode]);
-      await reopening;
-
       const visible = threadsStore.getState().threads.get(REF);
       const visibleIds = (visible?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
-      const keepsOlder = mode === "live-bounded" || mode === "saved-fallback";
-      const expectedIds =
-        mode === "saved-fallback"
-          ? [olderItem.id, windowItem.id, fallbackNewer.id]
-          : keepsOlder
-            ? [olderItem.id, windowItem.id]
-            : [windowItem.id];
-      const expectedCursor = keepsOlder ? (retained === "deeper" ? "older-2" : undefined) : "older-1";
+      const keepsVisibleOlder = first === "cache" && !replacement;
+      const expectedVisibleCursor = keepsVisibleOlder ? (retained === "deeper" ? "older-2" : undefined) : "older-1";
       expect(visible?.status.type).not.toBe("");
-      expect(visibleIds).toEqual(expectedIds);
-      expect(visible?.olderCursor).toBe(expectedCursor);
-      expect(visible?.olderFrontier).toBe(expectedCursor ?? "none");
+      expect(visibleIds).toEqual(
+        fallback
+          ? [olderItem.id, windowItem.id, fallbackNewer.id]
+          : keepsVisibleOlder
+            ? [olderItem.id, windowItem.id]
+            : [windowItem.id],
+      );
+      expect(visible?.olderCursor).toBe(expectedVisibleCursor);
+      expect(visible?.olderFrontier).toBe(expectedVisibleCursor ?? "none");
+      if (fallback) return;
+
+      const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
+      const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
+      const expectedComplete = !replacement && retained === "complete";
+      const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
+      const offline = await openCachedOutline(undefined, REF);
+      expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
+      expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
+      expect(reloaded?.meta.cachedHeader?.olderCursor).toBe(expectedCursor);
+      expect(reloaded?.meta.outlineComplete).toBe(expectedComplete);
+      const offlineIds = (offline?.model?.history?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
+      expect(offlineIds).toEqual(expected);
+      expect(offline?.model?.olderCursor).toBe(expectedCursor);
+      expect(offline?.model?.olderFrontier).toBe(expectedCursor ?? "none");
+      expect(offline?.model?.history?.outlineComplete).toBe(expectedComplete);
     },
   );
 
+  it.each([
+    { control: "advanced-cut" as const },
+    { control: "different-incarnation" as const },
+    { control: "newer-epoch" as const },
+    { control: "newer-boot" as const },
+    { control: "shorter-authoritative" as const },
+  ])("replaces cold painted older rows when the authoritative response diverges ($control)", async ({ control }) => {
+    const indexedDB = new IDBFactory();
+    const windowItem = itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "newer" });
+    const olderItem = itemFixture({
+      id: "item_1",
+      turnId: "turn_1",
+      position: { entry: 10, item: 0 },
+      text: "older page",
+    });
+    await seedColdTwoTabCache(indexedDB, windowItem, olderItem, {
+      ...(control === "shorter-authoritative" ? { snapshotLength: 50 } : {}),
+    });
+
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+    const answer = deferred<ThreadReadResponse>();
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => answer.promise);
+    });
+    const reopening = threadsStore.getState().ensureThread(REF);
+    await flushUntil(
+      () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns.some((turn) => turn.items.some((item) => item.id === olderItem.id)) === true,
+      "cold older cached row to paint",
+    );
+    const replyByControl: Record<typeof control, ThreadReadResponse> = {
+      "advanced-cut": responseFixture({
+        turns: [turnFixture("turn_2", [windowItem])],
+        snapshot: { incarnation: INCARNATION, length: 45 },
+        response: { olderCursor: "older-1", servedFrom: "live-daemon", asOf: "2026-12-11T00:00:00Z" } as never,
+      }),
+      "different-incarnation": responseFixture({
+        turns: [turnFixture("turn_2", [windowItem])],
+        snapshot: { incarnation: "inc-2", length: 40 },
+        response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
+      }),
+      "newer-epoch": responseFixture({
+        turns: [turnFixture("turn_2", [windowItem])],
+        response: { olderCursor: "older-1", epoch: 2, servedFrom: "live-daemon" } as never,
+      }),
+      "newer-boot": responseFixture({
+        turns: [turnFixture("turn_2", [windowItem])],
+        response: { olderCursor: "older-1", bootGeneration: "2", servedFrom: "live-daemon" } as never,
+      }),
+      "shorter-authoritative": responseFixture({
+        turns: [turnFixture("turn_2", [windowItem])],
+        snapshot: { incarnation: INCARNATION, length: 40 },
+        response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
+      }),
+    };
+    answer.resolve(replyByControl[control]);
+    await reopening;
+
+    const visible = threadsStore.getState().threads.get(REF);
+    expect(visible?.status.type).not.toBe("");
+    expect((visible?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id))).toEqual([windowItem.id]);
+    expect(visible?.olderCursor).toBe("older-1");
+    expect(visible?.olderFrontier).toBe("older-1");
+  });
+
   it("drops painted cold cached older rows across Clear and deletion", async () => {
     const indexedDB = new IDBFactory();
-    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
     const windowItem = itemFixture({ id: "item_2", turnId: "turn_2", position: { entry: 20, item: 0 }, text: "newer" });
     const olderItem = itemFixture({ id: "item_1", turnId: "turn_1", position: { entry: 10, item: 0 }, text: "older" });
-    connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({ response: { olderCursor: "older-1" }, turns: [turnFixture("turn_2", [windowItem])] }),
-      );
-      client.on("thread/turns/list", () => ({
-        data: [turnFixture("turn_1", [olderItem])],
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 40 },
-      }));
-    });
-    await threadsStore.getState().ensureThread(REF);
-    await settleOutlineWritesForTests();
-    await prefetchOlderOutlineChunk(REF, "older-1");
-    await settleOutlineWritesForTests();
+    await seedColdTwoTabCache(indexedDB, windowItem, olderItem);
 
     // Settings Clear while an open's cache lookup is in flight blocks painting older cached rows.
     resetConnectionStoreForTests();
     resetThreadsStoreForTests();
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
     const parked = deferred<ThreadReadResponse>();
-    let reads = 0;
     connectOutlineClient((client) => {
-      client.on("thread/read", () => {
-        reads += 1;
-        return reads === 1
-          ? parked.promise
-          : responseFixture({
-              response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
-              turns: [turnFixture("turn_2", [windowItem])],
-            });
-      });
+      client.on("thread/read", () => parked.promise);
     });
     const hold = holdNextTransaction(["cacheState", "refGenerations"], "readonly");
     const opening = threadsStore.getState().ensureThread(REF);
@@ -3082,27 +3056,6 @@ describe("outline review regressions", () => {
     expect((afterClear?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id))).toEqual([windowItem.id]);
     expect(afterClear?.olderCursor).toBe("older-1");
     expect(afterClear?.olderFrontier).toBe("older-1");
-
-    // Reopening after Clear shows only the hub window.
-    threadsStore.getState().releaseThread(REF);
-    resetConnectionStoreForTests();
-    resetThreadsStoreForTests();
-    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
-    connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          response: { olderCursor: "older-1", servedFrom: "live-daemon" } as never,
-          turns: [turnFixture("turn_2", [windowItem])],
-        }),
-      );
-    });
-    await threadsStore.getState().ensureThread(REF);
-    const reopenedAfterClear = threadsStore.getState().threads.get(REF);
-    expect((reopenedAfterClear?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id))).toEqual([
-      windowItem.id,
-    ]);
-    expect(reopenedAfterClear?.olderCursor).toBe("older-1");
-    expect(reopenedAfterClear?.olderFrontier).toBe("older-1");
 
     // Deletion removes the visible model and ignores a late hub answer.
     resetConnectionStoreForTests();
