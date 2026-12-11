@@ -184,11 +184,16 @@ async function reopenLargeTask(shape: LargeTaskShape) {
   const model = applyNotification(previous, { method: "history/updated", params }, 1);
   const display = captureOutlineHistory(ref, model, previous, true);
   const live = render(<TranscriptBody {...displayProps} model={display} hydrator={seed.session.hydrator} />);
-  const liveSummaries = screen.queryAllByTestId("tool-row-summary");
+  const summaries = () => screen.queryAllByTestId("tool-row-summary").map((row) => row.textContent);
+  const liveSummaries = summaries();
   expect(liveSummaries).toHaveLength(1);
-  expect(liveSummaries[0]?.textContent).toContain(description);
+  expect(liveSummaries[0]).toContain(description);
   live.unmount();
   expect(await flushLiveWrite(seed.session)).toBe("applied");
+  seed.session.hydrator.evictUnpinned();
+  const evicted = render(<TranscriptBody {...displayProps} model={display} hydrator={seed.session.hydrator} />);
+  expect(summaries()).toEqual(liveSummaries);
+  evicted.unmount();
 
   const keys = items.map((item) => item.transcriptKey);
   expect(keys).toHaveLength(2);
@@ -197,9 +202,7 @@ async function reopenLargeTask(shape: LargeTaskShape) {
   expect(coldItems.map((item) => item.transcriptKey)).toEqual(expect.arrayContaining(keys));
   expect(coldItems.every((item) => item.bodyOmitted === true && item.raw === undefined)).toBe(true);
   render(<TranscriptBody {...displayProps} model={coldModel} hydrator={session.hydrator} />);
-  const coldSummaries = screen.queryAllByTestId("tool-row-summary");
-  expect(coldSummaries).toHaveLength(1);
-  expect(coldSummaries[0]?.textContent).toBe(liveSummaries[0]?.textContent);
+  expect(summaries()).toEqual(liveSummaries);
 }
 
 test.each(largeTaskShapes)(

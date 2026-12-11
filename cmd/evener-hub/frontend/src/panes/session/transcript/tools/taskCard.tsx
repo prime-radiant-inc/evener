@@ -108,12 +108,13 @@ export function parseProgress(output: string | undefined): Progress | undefined 
   return { done: Number(legacy[1]), total: Number(legacy[2]) };
 }
 
-// A disk outline keeps the folded label that its arguments and state earned.
-const taskCardSummary = weakMemo((item: ItemModel) =>
-  item.bodyOmitted && !item.argumentsJSON
-    ? (item.outlineMeta?.summaryDetail ?? "")
-    : taskMutationSummary(item, "statusless"),
-);
+// A partial row keeps the label earned before it lost its request or task state.
+const taskCardSummary = weakMemo((item: ItemModel) => {
+  const earned = item.outlineMeta?.summaryDetail;
+  return earned !== undefined && item.bodyOmitted && (!item.argumentsJSON || item.raw === undefined)
+    ? earned
+    : taskMutationSummary(item, "statusless");
+});
 
 // A note THIS call added to a task without giving that task any status word.
 // A note riding a status word is already carried by that row (updateRows
