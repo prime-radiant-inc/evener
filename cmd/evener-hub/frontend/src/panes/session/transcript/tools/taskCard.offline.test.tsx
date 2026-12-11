@@ -193,6 +193,9 @@ async function reopenLargeTask(shape: LargeTaskShape) {
   seed.session.hydrator.evictUnpinned();
   const evicted = render(<TranscriptBody {...displayProps} model={display} hydrator={seed.session.hydrator} />);
   expect(summaries()).toEqual(liveSummaries);
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(liveSummaries[0]);
+  expect(screen.queryByTestId("task-card")).toBeNull();
   evicted.unmount();
 
   const keys = items.map((item) => item.transcriptKey);

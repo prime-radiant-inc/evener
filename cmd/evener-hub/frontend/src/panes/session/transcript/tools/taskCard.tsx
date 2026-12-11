@@ -109,12 +109,20 @@ export function parseProgress(output: string | undefined): Progress | undefined 
 }
 
 // A partial row keeps the label earned before it lost its request or task state.
+function taskCardIsPartial(item: ItemModel): boolean {
+  return item.bodyOmitted === true && (!item.argumentsJSON || item.raw === undefined);
+}
+
 const taskCardSummary = weakMemo((item: ItemModel) => {
   const earned = item.outlineMeta?.summaryDetail;
-  return earned !== undefined && item.bodyOmitted && (!item.argumentsJSON || item.raw === undefined)
-    ? earned
-    : taskMutationSummary(item, "statusless");
+  return earned !== undefined && taskCardIsPartial(item) ? earned : taskMutationSummary(item, "statusless");
 });
+
+// The expanded recap needs both the request and the task state; until the body
+// supplies whichever is missing, the open row keeps the folded label.
+const taskCardExpandedSummary = weakMemo((item: ItemModel) =>
+  taskCardIsPartial(item) ? taskCardSummary(item) : taskMutationRecap(item) || taskCardSummary(item),
+);
 
 // A note THIS call added to a task without giving that task any status word.
 // A note riding a status word is already carried by that row (updateRows
@@ -395,7 +403,7 @@ registerToolRenderer({
   icon: "tasks",
   // Only the expanded line substitutes a recap when the body can provide one.
   summary: taskCardSummary,
-  summaryWhenExpanded: (item) => taskMutationRecap(item) || taskCardSummary(item),
+  summaryWhenExpanded: taskCardExpandedSummary,
   body: TaskCardBody,
   // Settle folded at EVERY verbosity level (activity/full force-expand every
   // other body through the level default): the folded line already carries
