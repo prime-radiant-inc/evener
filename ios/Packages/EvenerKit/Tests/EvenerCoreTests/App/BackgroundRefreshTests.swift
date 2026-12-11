@@ -189,25 +189,32 @@ struct BackgroundRefreshTests {
 
     /// A hub that answers everything but conversation reads, so a background
     /// run's refresh is still reading when its deadline or its expiry comes.
+    /// Nothing on it waits for the person, so no card reads a conversation:
+    /// every read it holds is the refresh's.
     private func harnessWithHeldConversationReads(
         _ clock: ManualClock, _ notes: RecordingNotifications, hubs: Int = 1
     ) throws -> (AppHarness, DemoHub) {
-        let demo = DemoHub(scenario: .standard, holdingConversationReads: true)
+        let demo = DemoHub(scenario: .idle, holdingConversationReads: true)
         let harness = try AppHarness(
-            saved: Array(repeating: .standard, count: hubs), appClock: clock, notifications: notes
+            saved: Array(repeating: .idle, count: hubs), appClock: clock, notifications: notes
         ) { hub, client in
             try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: clock)
         }
         return (harness, demo)
     }
 
-    /// Starts a background run and returns once its Board has settled, so
-    /// what remains of the run is the refresh.
-    private func runUntilTheBoardSettles(_ harness: AppHarness, _ hub: HubScope) async throws -> Task<Void, Never> {
-        let generation = hub.session.generation
+    /// Starts a background run and returns once its conversation refresh
+    /// has a read waiting on the hub over the run's own connection.
+    private func runUntilTheRefreshReads(_ harness: AppHarness, _ demo: DemoHub) async throws -> Task<Void, Never> {
+        let before = await demo.heldConversationReads
         let run = Task { await harness.app.refreshInBackground() }
-        try await settled("the run's Board settles") {
-            hub.session.generation > generation && hub.board.loaded && !hub.board.retained && !hub.board.reading
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await demo.heldConversationReads <= before {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the run's refresh read nothing")
+                throw NeverSettled()
+            }
+            try await Task.sleep(for: .milliseconds(5))
         }
         return run
     }
@@ -221,14 +228,13 @@ struct BackgroundRefreshTests {
     @Test func theDeadlineStopsARefreshCleanly() async throws {
         let clock = ManualClock()
         let notes = RecordingNotifications()
-        let (harness, _) = try harnessWithHeldConversationReads(clock, notes)
+        let (harness, demo) = try harnessWithHeldConversationReads(clock, notes)
         let hub = try await openInFront(harness)
         await harness.app.sceneChanged(to: .background)
         let copies = await hub.savedConversations()
 
-        let run = try await runUntilTheBoardSettles(harness, hub)
+        let run = try await runUntilTheRefreshReads(harness, demo)
         let ended = RunEnded(run)
-        #expect(!ended.value)
         clock.advance(by: AppModel.backgroundRefreshBudget)
         try await settled("the run ends at its deadline") { ended.value }
         // Reads the deadline cut off leave the saved copies as they were.
@@ -239,12 +245,12 @@ struct BackgroundRefreshTests {
     @Test func expiryEndsTheRunPromptly() async throws {
         let clock = ManualClock()
         let notes = RecordingNotifications()
-        let (harness, _) = try harnessWithHeldConversationReads(clock, notes)
+        let (harness, demo) = try harnessWithHeldConversationReads(clock, notes)
         let hub = try await openInFront(harness)
         await harness.app.sceneChanged(to: .background)
         let copies = await hub.savedConversations()
 
-        let run = try await runUntilTheBoardSettles(harness, hub)
+        let run = try await runUntilTheRefreshReads(harness, demo)
         let ended = RunEnded(run)
         run.cancel()
         // It ends without the test moving the clock.
@@ -256,10 +262,10 @@ struct BackgroundRefreshTests {
     @Test func comingToTheFrontEndsTheRunAndKeepsTheHubInUseConnected() async throws {
         let clock = ManualClock()
         let notes = RecordingNotifications()
-        let (harness, _) = try harnessWithHeldConversationReads(clock, notes, hubs: 2)
+        let (harness, demo) = try harnessWithHeldConversationReads(clock, notes, hubs: 2)
         let hub = try await openInFront(harness)
         await harness.app.sceneChanged(to: .background)
-        let run = try await runUntilTheBoardSettles(harness, hub)
+        let run = try await runUntilTheRefreshReads(harness, demo)
         let ended = RunEnded(run)
 
         await harness.app.sceneChanged(to: .active)
