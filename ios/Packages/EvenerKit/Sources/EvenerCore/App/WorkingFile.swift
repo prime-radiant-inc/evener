@@ -71,9 +71,10 @@ public struct WorkingFile: Hashable, Sendable {
         self.init(path: decoded, model: model)
     }
 
-    /// Inline code can name a bare filename. Ordinary prose must name a directory
-    /// and filename. Either way the filename needs an alphanumeric extension
-    /// with a letter in it, so a model name like `vendor/model-4.1-flash` is not a file. Explicit Markdown links retain their own destination.
+    /// Inline code can name a bare filename, whose extension must be alphanumeric
+    /// (plus `+`) with a letter in it, so a model name like
+    /// `vendor/model-4.1-flash` is not a file. Ordinary prose must name a
+    /// directory and filename. Explicit Markdown links retain their own destination.
     public static func linkingPaths(in source: AttributedString, model: ThreadModel) -> AttributedString {
         let text = String(source.characters)
         guard !model.cwd.isEmpty, text.contains("/") || text.contains(".") else { return source }
@@ -101,7 +102,8 @@ public struct WorkingFile: Hashable, Sendable {
                 guard !path.contains("@"), !path.contains(where: { openings.contains($0) || closings.contains($0) }),
                       path.firstMatch(of: /^[a-zA-Z][a-zA-Z0-9+.\-]*:/) == nil,
                       path.firstMatch(of: /^(?:\.\/)?(?:(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[vV]?\d+(?:\.\d+)+)\//) == nil,
-                      (code || path.contains("/")) && path.firstMatch(of: /[^\/]+\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$/) != nil,
+                      code ? path.firstMatch(of: /[^\/]+\.[A-Za-z0-9+]*[A-Za-z][A-Za-z0-9+]*$/) != nil
+                           : path.contains("/") && path.firstMatch(of: /[^\/]+\.[^.\/]+$/) != nil,
                       let file = WorkingFile(path: String(path), model: model),
                       let range = Range(surface.startIndex..<surface.endIndex, in: source),
                       run.range.upperBound >= range.upperBound else { continue }

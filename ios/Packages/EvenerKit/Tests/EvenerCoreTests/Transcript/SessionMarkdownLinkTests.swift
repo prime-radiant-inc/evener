@@ -68,9 +68,23 @@ import Testing
         #expect(asked == 3)
     }
 
-    @Test func theDemoReplyLinksSessionOwnsAJobThatLinksByItsId() {
+    @Test @MainActor func theDemoReplyNamesItsJobByTitleAndOpensItsLog() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
         let owner = DemoWorld.replyLinksSessionID
-        #expect(SessionEntityLink("job_\(owner)_000000000123") == .job(id: "job_\(owner)_000000000123", owner: owner))
+        let id = "job_\(owner)_000000000123"
+        harness.app.router.open("local:\(owner)")
+        let scope = try #require(hub.conversation)
+        let observation = scope.activity.observe(.jobs)
+        defer { _ = observation }
+        try await settled("the demo job loads") { scope.activity.jobs.rows.contains { $0.jobId == id } }
+        let row = try #require(scope.activity.jobs.rows.first { $0.jobId == id })
+        let reply = AttributedString("It runs as \(id).")
+        let linked = SessionEntityLink.linkingBareIDs(in: reply, titles: [id: shellJobTitle(row)])
+        #expect(String(linked.characters) == "It runs as \(shellJobTitle(row)).")
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [id])
+        let link = try #require(SessionEntityLink(id))
+        await harness.app.router.open(link, from: scope)
+        #expect(harness.app.router.path.last == .jobLog(ownerRef: "local:\(owner)", jobId: id))
     }
 
     @Test @MainActor func destinationsKeepTheSourceAndRevealTheExactTask() async throws {

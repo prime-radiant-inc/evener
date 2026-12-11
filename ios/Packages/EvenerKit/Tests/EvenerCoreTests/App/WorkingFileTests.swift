@@ -95,9 +95,11 @@ struct WorkingFileTests {
             span.inlinePresentationIntent = .code
             return AttributedString("See ") + span + AttributedString(".")
         }
-        for file in ["ios/README.md", "notes.md", "cmd/main.go", "dist/archive.7z"] {
+        for file in ["docs/retry-budget.md", "README.md","cmd/main.go", "dist/archive.7z", "src/main.c++"] {
             #expect(WorkingFile.linkingPaths(in: codeSpan(file), model: model).runs.contains { $0.link != nil })
         }
+        let prose = WorkingFile.linkingPaths(in: AttributedString("Tail logs/server.log.1 for it."), model: model)
+        #expect(prose.runs.contains { $0.link != nil })
         for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "cmd/evener-hub", "ios/Makefile"] {
             #expect(WorkingFile.linkingPaths(in: codeSpan(notFile), model: model).runs.allSatisfy { $0.link == nil })
         }

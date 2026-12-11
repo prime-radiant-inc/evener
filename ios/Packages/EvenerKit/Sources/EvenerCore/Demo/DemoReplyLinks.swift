@@ -37,7 +37,7 @@ extension DemoWorld {
             exchange("Which model wrote this, and where are the notes?", [],
                      answer: """
                      I used `lunaroute/deepseek-4.1-flash`, which is a model name and not a file. \
-                     The setup steps are in `ios/README.md` and my own notes are in `notes.md`.
+                     The retry numbers are in `docs/retry-budget.md` and the overview is in `README.md`.
                      """),
         ])
         markSeen(session)
