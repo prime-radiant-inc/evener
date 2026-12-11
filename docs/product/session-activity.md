@@ -256,10 +256,22 @@ The web rail shows the StatusDot's spinning `--alive` green ring, and the
 phone Board marks a working parent with its existing pulse meter in Live and
 static mark elsewhere. A row works while its turn is active, and a
 nonblocking warning with live work behind it keeps its working presentation.
-A quiet parent rests: the background jobs, running children and armed watches
-it owns are wake facts (the row's `wake_pending`, or against an older hub the
-job, watch and subagent counts it already sends), so between turns the row
-reads waiting, whatever failed children it also carries.
+A quiet parent's turn has ended, but the background jobs, running children and
+armed watches it owns are wake facts (the row's `wake_pending`, or against an
+older hub the job, watch and subagent counts it already sends), so between
+turns the row reads waiting, whatever failed children it also carries. A
+waiting session is still in flight: both clients file it in Working, after
+the sessions whose own turn is active, and everything that asks whether a
+session is in flight (the phone's background conversation holds, its stop
+notification) treats it as running. It keeps its own class and word, and its
+line says what will wake it. A row waiting on running subagents draws the
+working ring or pulse, since work runs on its behalf; a row only a job or an
+armed watch will wake draws no mark, like an idle one, and its line names the
+job or the watches. What asks whether the session's own turn runs (the Stop
+control, the wire's `active` state, the conversation's title state line) does
+not count a waiting session. On the phone, the conversation of a session
+resting on its running agents shows the composer's liveness line waiting on
+them, which opens the Agents list.
 A pending `ask_user` question or a `communicate` stop with
 `next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
 `awaitingAnswer` names the latter, and a pending approval is a separate reason
@@ -344,7 +356,10 @@ the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
 running-job, armed-watch and running-child counts an older hub already sends)
 is waiting: it will wake on its own and never enters the needs-you family.
 A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. The phone Board marks and
+the warning; every other rest is idle. Live's bands (`bandOf` and its Swift
+port `BoardState.band`) file working and waiting in Working, the waiting rests
+after the active turns and newest finished turn first, and only idle in Idle.
+The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
 restart need, an ended or not-loaded session; the hub states the same rule in
@@ -1053,8 +1068,12 @@ subscription lease keyed by the session's requested ref, the same membership
 its conversation, a Needs-you card or a sheet joins; opening the session adds a
 holder and closing it removes one, so neither starts nor drops a second
 subscription. The background holder keeps only the thread model: no transcript
-projection, activity store or composer runs until a view holds the session. It
-lets go when the session leaves Needs-you and Working, after saving the final
+projection, activity store or composer runs until a view holds the session.
+The holds are capped; Needs-you sessions and those whose own turn is active
+take them ahead of waiting sessions, whose threads stay quiet until something
+wakes them, and within each
+group a held session keeps its hold and free places go to the most recently
+active. It lets go when the session leaves Needs-you and Working, after saving the final
 state, and every holder's subscription ends with the connection as before. A
 Recent session is read once through a share of the same lease, given up as soon
 as the read lands, so the subscription a hub registers for a read of a session
