@@ -41,6 +41,9 @@ struct TranscriptBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             content
         }
+        // An open group's members stand in from its header, so the eye
+        // sees where the group ends.
+        .padding(.leading, block.memberOf == nil ? 0 : Metrics.listMemberIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if isFound {
@@ -203,8 +206,12 @@ struct TranscriptBlockView: View, Equatable {
         toggle()
     }
 
-    /// The space above the block at the default text size. A machinery line
-    /// is a tap target tall, so it brings most of its own space.
+    /// The space above the block at the default text size.
+    ///
+    /// Small things in a row sit `smallGap` apart; a different kind of thing
+    /// stands a full gap from its neighbours. A machinery line is a tap
+    /// target tall and brings most of its own space, so the small gap under
+    /// or over one reads as a full one.
     private var gap: CGFloat {
         switch block.lead {
         case .first:
@@ -217,10 +224,10 @@ struct TranscriptBlockView: View, Equatable {
             case .moreQueued: return 6
             default: return 8
             }
-        case .followsMachinery:
-            return 10
+        case .followsAside, .followsMachinery:
+            return Self.smallGap
         case .follows:
-            if isMachinery { return 10 }
+            if isMachinery { return Self.smallGap }
             switch block.content {
             case .seenDivider:
                 return 28
@@ -232,6 +239,8 @@ struct TranscriptBlockView: View, Equatable {
             }
         }
     }
+
+    private static let smallGap: CGFloat = 10
 
     private var isMachinery: Bool {
         switch block.content {

@@ -35,10 +35,30 @@ private struct CodeSize: ViewModifier {
 
 extension DynamicTypeSize {
     /// Code embedded in prose needs its own font without resizing the sentence.
-    var inlineCodeFont: Font {
+    func inlineCodeFont(_ textStyle: Font.TextStyle) -> Font {
         let category = UIContentSizeCategory(self)
         let traits = UITraitCollection(preferredContentSizeCategory: category)
-        let size = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
+        let size = UIFont.preferredFont(forTextStyle: UIFont.TextStyle(textStyle), compatibleWith: traits).pointSize
         return .system(size: size, design: .monospaced)
+    }
+}
+
+extension UIFont.TextStyle {
+    fileprivate init(_ style: Font.TextStyle) {
+        self = switch style {
+        case .largeTitle: .largeTitle
+        case .title: .title1
+        case .title2: .title2
+        case .title3: .title3
+        case .headline: .headline
+        case .subheadline: .subheadline
+        case .body: .body
+        case .callout: .callout
+        case .footnote: .footnote
+        case .caption: .caption1
+        case .caption2: .caption2
+        // A style a later SDK adds is read at the reading size until it is named here.
+        @unknown default: .body
+        }
     }
 }

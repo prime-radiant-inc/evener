@@ -12,6 +12,11 @@ public enum Metrics {
     /// two rows starts here.
     public static let rowTextInset: CGFloat = 36
 
+    /// How far the lines a list's header opens to stand in from it: an
+    /// open action group's thoughts and calls. Fixed, so at the largest
+    /// text sizes it takes no word from a line.
+    public static let listMemberIndent: CGFloat = 14
+
     /// The smallest tap target.
     public static let minimumTarget: CGFloat = 44
 

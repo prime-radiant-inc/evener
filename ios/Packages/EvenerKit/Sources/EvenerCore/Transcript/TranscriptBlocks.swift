@@ -11,6 +11,11 @@ import Foundation
 /// One block of the transcript.
 public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// How a block stands to the one above it. The view turns it into space.
+    ///
+    /// Small things in a row sit close: an aside under an aside
+    /// `followsAside`. Anything else that begins `follows` at a full gap: a
+    /// reply, a person's message, and the time marker over a person's
+    /// message, which starts a new stretch of the conversation.
     public enum Lead: Hashable, Sendable {
         /// The first block.
         case first
@@ -23,6 +28,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// Something new under a thought or a tool call, whose line brings
         /// space of its own.
         case followsMachinery
+        /// An aside under another aside.
+        case followsAside
     }
 
     public enum Content: Equatable, Sendable {
@@ -60,7 +67,7 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public let lead: Lead
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
-    var memberOf: String? = nil
+    public internal(set) var memberOf: String? = nil
 
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
@@ -70,6 +77,28 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
             guard case .activity(let activity) = row.content, activity.family != .reasoning else { return nil }
             return open
         default: return nil
+        }
+    }
+}
+
+extension TranscriptBlock.Content {
+    /// Whether the block is a small thing beside the conversation: a
+    /// thought, a call or an action group, a notice or notification, the
+    /// person's note, a turn's metrics, a time marker.
+    var isAside: Bool {
+        switch self {
+        case .actionGroup, .step:
+            return true
+        case .row(let row, _):
+            switch row.content {
+            case .activity, .notice, .note, .metrics, .time: return true
+            case .failure(let failure):
+                if case .thought = failure.kind { return true }
+                return false
+            case .user, .assistant, .attachments, .run, .question: return false
+            }
+        case .prose, .seenDivider, .pending, .moreQueued, .warning:
+            return false
         }
     }
 }
@@ -139,19 +168,27 @@ extension TranscriptBlock {
             findDisclosures[id] ?? (byDefault != opened.contains(id))
         }
 
-        /// How a block of `joins` stands to the block above it.
-        func lead(_ joins: Group?) -> Lead {
+        /// How a block of `joins` showing `content` stands to the block
+        /// above it. One that `startsStretch` stands apart whatever is above.
+        func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
             if blocks.isEmpty { return .first }
             if let joins, joins.continues(group) { return .continues }
+            if startsStretch { return .follows }
+            if content.isAside, blocks.last?.content.isAside == true { return .followsAside }
             if case .machinery = group { return .followsMachinery }
             return .follows
         }
 
-        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group) {
+        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
             blocks.append(
-                TranscriptBlock(id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content, lead: lead(joins)))
+                TranscriptBlock(
+                    id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
+                    lead: lead(joins, content, startsStretch: startsStretch)))
             group = joins
         }
+
+        // The first row of what comes after the row being arranged.
+        var upcoming: TranscriptRow?
 
         func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
             if step.isFailedStep {
@@ -202,7 +239,15 @@ extension TranscriptBlock {
                 // and a row without one by its id, which their own id holds.
                 let source = attachments.sourceTranscriptKey ?? String(row.id.dropLast(attachmentsSuffix.count))
                 append(row.key, .row(row, isOpen: false), row: row, joins: .images(of: source))
-            case .user, .note, .notice, .time, .metrics:
+            case .time:
+                // Over the person's next message a time marker starts a new
+                // stretch of the conversation; over the agent's own next
+                // turn it is one more aside.
+                let overMessage = if case .user = upcoming?.content { true } else { false }
+                append(
+                    row.key, .row(row, isOpen: isOpen(row.key)), row: row,
+                    joins: .message(row.transcriptKey ?? row.id), startsStretch: overMessage)
+            case .user, .note, .notice, .metrics:
                 append(
                     row.key, .row(row, isOpen: isOpen(row.key)), row: row,
                     joins: .message(row.transcriptKey ?? row.id))
@@ -210,12 +255,14 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        for arranged in arrangedRows(rows, verbosity: verbosity) {
+        let arrangement = arrangedRows(rows, verbosity: verbosity)
+        for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
+            upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
             if !dividerPlaced, head.turnId == dividerTurnId {
                 dividerPlaced = true
                 blocks.append(
-                    TranscriptBlock(id: "seen", rowKey: nil, turnId: dividerTurnId, content: .seenDivider, lead: lead(nil)))
+                    TranscriptBlock(id: "seen", rowKey: nil, turnId: dividerTurnId, content: .seenDivider, lead: lead(nil, .seenDivider)))
                 group = nil
             }
             switch arranged {
@@ -259,7 +306,7 @@ extension TranscriptBlock {
             .map(\.element)
         {
             // What stood under the item now stands under a warning.
-            if index < blocks.count, blocks[index].lead == .continues {
+            if index < blocks.count {
                 blocks[index] = blocks[index].leading(.follows)
             }
             blocks.insert(Self.warning(warning), at: index)

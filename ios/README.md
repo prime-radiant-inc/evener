@@ -221,7 +221,9 @@ completion list scrolls vertically. Choosing a built-in session action such as
 
 In **Chat**, tap the action count between messages to see what the agent did.
 **Intent** opens the group and shows each action in italic, with the agent's
-thoughts between them where it thought between calls. A lone call stands
+thoughts between them where it thought between calls. The group's lines
+stand in a step from its count, so you can see where it ends, and they read
+a size under the agent's replies. A lone call stands
 without a count. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
 opens its recorded results. **Full** includes recorded thinking. Failed calls

@@ -296,6 +296,54 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.map(\.lead) == [.first, .follows, .follows, .followsMachinery, .follows, .follows])
     }
 
+    @Test func smallThingsInARowSitCloseAndADifferentKindStandsApart() async {
+        let notice = TranscriptRow(
+            id: "notice", content: .notice(Notice(
+                origin: .system, family: .informational, tone: .system, steeringKind: nil, labelledSteeringKind: nil,
+                fromParent: false, eventKind: nil, exitCode: nil, text: "notice", event: nil, notifications: nil,
+                hint: nil, decidedAt: nil)),
+            turnId: "turn-1")
+        func small(_ id: String, _ content: TranscriptRow.Content, turnId: String) -> TranscriptRow {
+            TranscriptRow(id: id, content: content, turnId: turnId)
+        }
+        let first = sessionRows(
+            [makeTurn([user("u"), reply("r1", "Planned."), thought("t"), tool("a"), tool("b")])], verbosity: .intent)
+        let second = sessionRows(
+            [makeTurn([tool("c", turnId: "turn-2"), tool("d", turnId: "turn-2")], id: "turn-2")], verbosity: .intent)
+        let third = sessionRows(
+            [makeTurn([user("u3", turnId: "turn-3"), reply("r3", "Again.", turnId: "turn-3")], id: "turn-3")],
+            verbosity: .intent)
+        var later = notice
+        later.id = "notice-2"
+        later.turnId = "turn-2"
+        let rows = first + [
+            notice,
+            small("note", .note(text: "Ship it"), turnId: "turn-1"),
+            small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1"),
+            small("time-2", .time(Date(timeIntervalSince1970: 1_000_000)), turnId: "turn-2"),
+            later,
+        ] + second + [small("time-3", .time(Date(timeIntervalSince1970: 2_000_000)), turnId: "turn-3")] + third
+        let replies = await parsed(rows)
+
+        let blocks = TranscriptBlock.arrange(rows: rows, verbosity: .intent, reply: { replies[$0] })
+
+        #expect(shape(blocks) == [
+            "user", "prose0", "actions:2:open", "thought:t", "step:a:closed", "step:b:closed",
+            "row", "row", "row", "time", "row", "actions:2:open", "step:c:closed", "step:d:closed",
+            "time", "user", "prose0",
+        ])
+        #expect(blocks.map(\.lead) == [
+            .first, .follows, .follows, .continues, .continues, .continues,
+            // A notice, a note, a turn's metrics, a time marker over the
+            // agent's own next turn, and a group sit close under each other.
+            .followsAside, .followsAside, .followsAside, .followsAside, .followsAside, .followsAside,
+            .continues, .continues,
+            // A time marker over the person's next message starts a new
+            // stretch, though an aside stands above it.
+            .follows, .follows, .follows,
+        ])
+    }
+
     @Test func aRunShowsEveryCallOfItsOwn() async {
         let steps = [tool("a"), tool("b"), tool("c", failed: true)]
         let blocks = await arrange([makeTurn([user("u")] + steps)])
