@@ -333,8 +333,10 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     if (hydrator === undefined || !expanded || disclosureTranscriptKey === undefined) return;
     hydrator.pin("disclosure", disclosureTranscriptKey);
     if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    else if (!live && item.overlayKey === undefined && (item.argumentsJSON || item.output || item.raw !== undefined))
+      hydrator.offerToCache([hydrator.bodyFor(item) ?? item]);
     return () => hydrator.unpin("disclosure", disclosureTranscriptKey);
-  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item]);
+  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item, live]);
 
   // The descriptor's statusLine hook renders the row's standalone status
   // line in the slot below the summary; the delegate descriptor is the one

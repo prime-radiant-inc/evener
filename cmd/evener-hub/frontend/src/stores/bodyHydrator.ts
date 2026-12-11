@@ -556,7 +556,8 @@ export class BodyHydrator {
         if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
       }
-      if (priority === "disclosure") this.#offerResident(request);
+      const resident = priority === "disclosure" ? this.bodyFor(request) : undefined;
+      if (resident !== undefined) this.offerToCache([resident]);
       if (this.#residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
@@ -628,7 +629,7 @@ export class BodyHydrator {
   /** Writes scanned bodies to the shared cache without adopting them, so a
    * caller does not build its own encoding, fence, and write-admission path. */
   offerToCache(items: readonly ItemModel[]): void {
-    this.#persist(items);
+    this.#persist(items.filter((item) => !this.#offered.has(item)));
   }
 
   /** Reclaims resident bodies not pinned by an active write or disclosure. */
@@ -662,15 +663,6 @@ export class BodyHydrator {
     if (transcriptKey === undefined) return false;
     const resident = this.#bodies.get(transcriptKey);
     return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);
-  }
-
-  /** A reader's disclosure persists a resident body once, even when no fetch runs. */
-  #offerResident(request: BodyHydrationRequest): void {
-    const resident = this.bodyFor(request);
-    if (resident?.transcriptKey === undefined) return;
-    if (this.#offered.has(resident)) return;
-    this.#offered.add(resident);
-    this.#persist([resident]);
   }
 
   #dropQueuedOverscan(): void {
