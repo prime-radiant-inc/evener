@@ -458,20 +458,7 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 	if child == nil {
 		return sendPlan{}, unknownChild(req.ChildID)
 	}
-	if _, stopping := c.stopping[req.ChildID]; stopping {
-		// The stop is already queued but its journal fence has not committed:
-		// admitting a new generation now would race the close.
-		return sendPlan{}, stopPendingRefusal(req.ChildID)
-	}
-	if c.runStoppingLocked(child) {
-		return sendPlan{}, stopPendingRefusal(req.ChildID)
-	}
-	if c.closeFailed[req.ChildID] {
-		return sendPlan{}, stopPendingRefusal(req.ChildID)
-	}
-	if aggregate := c.state[req.ChildID]; aggregate != nil && aggregate.Phase == delegatestore.PhaseStopping {
-		// A failed teardown leaves the aggregate stopping after the in-memory
-		// plan retired, so a follow-up must still wait for the stop to finish.
+	if c.stopPendingLocked(req.ChildID, child) {
 		return sendPlan{}, stopPendingRefusal(req.ChildID)
 	}
 	if err := checkAfterRun(req.ChildID, req.AfterRun, child, c.runs); err != nil {
@@ -559,10 +546,7 @@ func (c *Controller) commitSend(req SendRequest, digest string, plan sendPlan) (
 			Message: fmt.Sprintf("child %q changed while its follow-up was admitted", req.ChildID),
 		}
 	}
-	if c.runStoppingLocked(child) {
-		return Receipt{}, true, stopPendingRefusal(req.ChildID)
-	}
-	if c.closeFailed[req.ChildID] {
+	if c.stopPendingLocked(req.ChildID, child) {
 		return Receipt{}, true, stopPendingRefusal(req.ChildID)
 	}
 	if running := c.runningLocked(); running >= delegateConcurrencyLimit {
@@ -626,6 +610,29 @@ func (c *Controller) childLiveLocked(childID string) bool {
 		return liveness.ChildLive(childID)
 	}
 	return c.live[childID]
+}
+
+// stopPendingLocked reports whether a permanent stop of the child is still
+// unsettled: queued, executing, failed with an open handle, or folded as
+// stopping. Admission must refuse while any of those hold, or a follow-up
+// would race the teardown.
+func (c *Controller) stopPendingLocked(childID string, child *childRecord) bool {
+	if c.stopping[childID] != nil || c.closeFailed[childID] {
+		return true
+	}
+	if child != nil && c.runStoppingLocked(child) {
+		return true
+	}
+	aggregate := c.state[childID]
+	return aggregate != nil && aggregate.Phase == delegatestore.PhaseStopping
+}
+
+// pendingStopSeqLocked reports the child's folded pending stop sequence.
+func (c *Controller) pendingStopSeqLocked(childID string) uint64 {
+	if aggregate := c.state[childID]; aggregate != nil {
+		return aggregate.PendingStopSeq
+	}
+	return 0
 }
 
 // runStoppingLocked reports whether the child's open generation is stopping.

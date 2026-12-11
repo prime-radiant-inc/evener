@@ -200,11 +200,7 @@ func (c *Controller) fenceStoppedRun(childID string) (*runRecord, uint64, bool, 
 	if rec == nil || rec.settled {
 		// The run already settled, so a retried stop owes only the pending
 		// stop fence's completion; reusing the settlement appends nothing.
-		requestSeq := uint64(0)
-		if aggregate := c.state[childID]; aggregate != nil {
-			requestSeq = aggregate.PendingStopSeq
-		}
-		return nil, requestSeq, false, nil
+		return nil, c.pendingStopSeqLocked(childID), false, nil
 	}
 	stamped, err := c.appendStampedLocked(delegatestore.Event{
 		Kind:                 delegatestore.EventDelegateSubtreeStopRequested,
@@ -374,6 +370,12 @@ func (c *Controller) closeLiveChild(childID string) error {
 	// A resumed bind can hold a child the controller has not marked live yet,
 	// so the driver's own liveness keeps a stop from finalizing a live handle.
 	live := c.childLiveLocked(childID)
+	if !live {
+		// The harness exited on its own: clear stale bookkeeping so a later
+		// stop or shutdown does not reselect a child that is already gone.
+		delete(c.live, childID)
+		delete(c.closeFailed, childID)
+	}
 	c.mu.Unlock()
 	if !live {
 		return nil
@@ -419,7 +421,7 @@ func (c *Controller) ShutdownChildren(_ context.Context) {
 	c.shuttingDown = true
 	order := make([]string, 0, len(c.order))
 	for _, childID := range c.order {
-		if aggregate := c.state[childID]; aggregate != nil && (aggregate.Resumable || aggregate.PendingStopSeq != 0 || c.live[childID] || c.closeFailed[childID]) {
+		if aggregate := c.state[childID]; aggregate != nil && (aggregate.Resumable || c.pendingStopSeqLocked(childID) != 0 || c.live[childID] || c.closeFailed[childID]) {
 			order = append(order, childID)
 		}
 	}
@@ -451,10 +453,7 @@ func (c *Controller) stopForShutdown(childID string) {
 		r.stopping = true
 		rec = r
 	}
-	requestSeq := uint64(0)
-	if aggregate := c.state[childID]; aggregate != nil {
-		requestSeq = aggregate.PendingStopSeq
-	}
+	requestSeq := c.pendingStopSeqLocked(childID)
 	c.mu.Unlock()
 	if rec != nil {
 		c.cancelAndSettleRun(rec, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent, true, false)

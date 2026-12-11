@@ -86,7 +86,6 @@ type acpDelegateChild struct {
 	// concurrent one and the store closes exactly once.
 	retireMu sync.Mutex
 	once     sync.Once
-	closeErr error
 	storeErr error
 }
 
@@ -741,8 +740,7 @@ func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error
 			d.worker.publishChild(live.sessionID, events.New(events.SessionEndData{}))
 		}
 	})
-	live.closeErr = errors.Join(closeErr, live.storeErr)
-	return live.closeErr
+	return errors.Join(closeErr, live.storeErr)
 }
 
 // closeAll synchronously retires every resident child, so a serve root returns
