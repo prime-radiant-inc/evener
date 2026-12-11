@@ -1,4 +1,4 @@
-You can send a message as soon as a conversation opens, even before it finishes loading. It goes out once the session is ready, and if the session changed in the meantime the message comes back to your draft.
+You can send a message as soon as a conversation opens, even before it finishes loading. It goes out once the session is ready, and if the session changed in the meantime, the message is held for you to edit and send again or discard.
 
 Switch a conversation to Intent and open an action count. The agent's thoughts now sit in that list among its actions, in the order they happened. Tap a thought to read it with its formatting: lists, bold, italics and code show as written.
 
