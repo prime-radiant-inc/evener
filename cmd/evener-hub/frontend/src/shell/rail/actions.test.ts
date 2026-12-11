@@ -2,6 +2,7 @@
 
 import { type SessionDeleteResponse, WireError } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
+import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, completeSession, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
@@ -12,7 +13,11 @@ import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { navigationStore } from "../../stores/navigation/store";
-import { setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
+import {
+  setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
+  transcriptCacheHubScope,
+} from "../../stores/outlineTranscriptSync";
 import { holdNextTransaction } from "../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import {
@@ -351,7 +356,7 @@ describe("delete response fences", () => {
         databaseName: `actions-${crypto.randomUUID()}`,
       });
       setTranscriptCachePortForTests(adapter);
-      // The v5 cached-open lookup reads both fences, the ref row, the metadata
+      // The cached-open lookup reads both fences, the ref row, the metadata
       // and the session rows in one readwrite transaction.
       const lookup = holdNextTransaction(
         ["cacheState", "refGenerations", "sessionRefs", "sessionMeta", "outlineItems", "turns"],
@@ -371,40 +376,13 @@ describe("delete response fences", () => {
       const deletionResponse = deferred<SessionDeleteResponse>();
       client.on("evener/session/delete", () => deletionResponse.promise);
       client.on("evener/project/delete", () => deletionResponse.promise);
-      client.on("thread/read", () => ({
-        thread: {
-          id: "gone",
-          sessionId: "gone",
-          preview: "Stale session",
-          ephemeral: false,
-          modelProvider: "test",
-          createdAt: 1,
-          updatedAt: 1,
-          status: { type: "notLoaded" },
-          cwd: "/w/p",
-          cliVersion: "test",
-          source: "evener",
-          evener: {
-            ref: "local:gone",
-            queue: { revision: 0 },
-            capabilities: {
-              send: false,
-              steer: false,
-              interrupt: false,
-              compact: false,
-              clear: false,
-              forkFromTurn: false,
-              shutdown: false,
-              changeModel: false,
-              changeVisionModel: false,
-              queue: false,
-              goal: false,
-              sharedNotes: false,
-              rename: false,
-            },
-          },
-        },
-      }));
+      const readStarted = deferred<void>();
+      const finishRead = deferred<void>();
+      client.on("thread/read", async (params) => {
+        readStarted.resolve();
+        await finishRead.promise;
+        return { ...currentRead("local:gone"), requestGeneration: params.requestGeneration };
+      });
       connectionStore.getState().connect(client);
       const hydration = threadsStore.getState().ensureThread("local:gone");
       const navigationStarted = deferred<void>();
@@ -418,20 +396,23 @@ describe("delete response fences", () => {
         return result;
       })();
       try {
-        await lookup.reached;
+        await Promise.all([lookup.reached, readStarted.promise]);
         expect(threadsStore.getState().deletedRefs.size).toBe(0);
         expect(postMessage).not.toHaveBeenCalled();
 
         deletionResponse.resolve(response);
         await navigationStarted.promise;
         lookup.release();
+        finishRead.resolve();
         await hydration;
+        await settleOutlineWritesForTests();
 
         expect(navigationFinished).toBe(false);
         // The deletion fence admits no cached or read snapshot for the ref; the
         // owned ref keeps only its empty shell until the pane releases it.
         expect(threadsStore.getState().threads.get("local:gone")?.history).toBeUndefined();
-        expect(client.calls.filter((call) => call.method === "thread/read")).toEqual([]);
+        expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
+        expect(await adapter.count(transcriptCacheHubScope())).toBe(0);
         expect([...threadsStore.getState().deletedRefs]).toEqual(["local:gone", "local:also-gone"]);
         expect(postMessage).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ kind: "deletion", refs: ["local:gone", "local:also-gone"] }),
@@ -443,6 +424,7 @@ describe("delete response fences", () => {
       } finally {
         deletionResponse.resolve(response);
         lookup.release();
+        finishRead.resolve();
         navigation.resolve();
         await Promise.all([caller, hydration]);
         adapter.close();

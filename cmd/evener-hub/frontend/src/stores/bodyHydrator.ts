@@ -23,6 +23,10 @@ import {
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
+  parseArgs,
+  shellCommand,
+  taskMutationSummary,
+  toolFamily,
   wireItemToModel,
 } from "@evener/appwire-client";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
@@ -49,6 +53,8 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
+const SHELL_SUMMARY_LIMIT = 120;
+const TASK_SUMMARY_LIMIT = 160;
 // The classifier fields a stripped systemMessage raw must keep so clients can
 // still tell what kind of event it was.
 const ESSENTIAL_RAW_FIELDS = ["warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"] as const;
@@ -240,11 +246,11 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
 }
 
 /**
- * Applies the wire's outline-stripping thresholds to one full live item.
+ * Applies the wire's display thresholds or omits tool payloads for storage.
  * The result is a shallow copy; nested values are replaced rather than
  * mutated, so a caller can keep rendering the full item.
  */
-export function normalizeItemToOutline(item: ItemModel): ItemModel {
+export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "on-demand" = "inline"): ItemModel {
   // The clone must keep the omitted-text and identity-only markers: without
   // them a bodyless background item would read as an authoritative empty
   // settle and block the page that later brings its text. The markers are
@@ -309,15 +315,24 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         if (promoted !== undefined) outline.exitCode = promoted;
       }
       let stripped = false;
-      if (argsBytes > argsLimit) {
+      if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
+        if (!meta.summaryTarget && toolFamily(item.toolName ?? "") === "shell") {
+          const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
+          meta.summaryTarget = truncateUTF8(line.trim(), SHELL_SUMMARY_LIMIT);
+          metaChanged = true;
+        } else if (toolDetail === "on-demand" && item.toolName === "task_list") {
+          // The server's task flag describes the request, including status reassertions.
+          meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+          metaChanged = true;
+        }
         outline.argumentsJSON = "";
         stripped = true;
       }
-      if (outputBytes > COMMAND_OUTPUT_LIMIT) {
+      if (outputBytes > (toolDetail === "on-demand" ? 0 : COMMAND_OUTPUT_LIMIT)) {
         outline.output = "";
         stripped = true;
       }
-      if (rawBytes > COMMAND_RAW_LIMIT) {
+      if (rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) {
         outline.raw = undefined;
         stripped = true;
       }
@@ -325,7 +340,7 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
       // re-normalizing it must not turn that absence into an authoritative
       // inline body.
       outline.bodyOmitted = stripped || item.bodyOmitted === true;
-      if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
+      if (stripped) outline.bodyBytes = Math.max(item.bodyBytes ?? 0, argsBytes, outputBytes, rawBytes);
       outline.argumentsJSON = outline.argumentsJSON ?? "";
       // The hub owns outlineMeta. Only a live row that has not been through
       // the Go stripper needs the delegate fallback from its own output.
@@ -444,6 +459,7 @@ export class BodyHydrator {
   readonly #bodies = new Map<string, ResidentBody>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
+  readonly #offered = new WeakSet<ItemModel>();
   readonly #listeners = new Set<() => void>();
   // While a Find typing landing owns the view, every automatic body read stays
   // local. Only an explicit step, gesture, or Find close releases them. See
@@ -559,6 +575,8 @@ export class BodyHydrator {
         if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
       }
+      const resident = priority === "disclosure" ? this.bodyFor(request) : undefined;
+      if (resident !== undefined) this.offerToCache([resident]);
       if (this.#residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
@@ -630,7 +648,7 @@ export class BodyHydrator {
   /** Writes scanned bodies to the shared cache without adopting them, so a
    * caller does not build its own encoding, fence, and write-admission path. */
   offerToCache(items: readonly ItemModel[]): void {
-    this.#persist(items);
+    this.#persist(items.filter((item) => !this.#offered.has(item)));
   }
 
   /** Reclaims resident bodies not pinned by an active write or disclosure. */
@@ -724,6 +742,7 @@ export class BodyHydrator {
             if (cached === undefined) continue;
             if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
+            this.#offered.add(cached.item);
             resolved.add(positionKey(pending.position));
             this.#resolve(pending, cached.item);
           }
@@ -854,6 +873,7 @@ export class BodyHydrator {
     const persistable = items.filter((item) => item.transcriptKey !== undefined && item.ephemeralFlush !== true);
     if (persistable.length === 0) return;
     for (const item of persistable) {
+      this.#offered.add(item);
       if (item.transcriptKey !== undefined) this.pin("liveWrite", item.transcriptKey);
     }
     void this.#writeBodies(persistable);

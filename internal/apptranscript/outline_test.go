@@ -602,8 +602,9 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 		{"edit_file", `{"file_path":"docs/guide.md","old_string":"a","new_string":"b"}`, "edited docs/guide.md -> docs/screenshot.png\n", "docs/guide.md", nil},
 		{"grep", `{"pattern":"screenshot"}`, "docs/guide.md:3: docs/screenshot.png\n", `"screenshot"`, nil},
 		{"web_fetch", `{"url":"https://example.test/guide"}`, "<img src=\"/img/hero.png\">\n", "https://example.test/guide", nil},
-		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "exec_command", []string{"plot.png"}},
-		{"run_shell_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "run_shell_command", []string{"plot.png"}},
+		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "cp fixture.png plot.png", []string{"plot.png"}},
+		{"run_shell_command", `{"cmd":"cp fixture.png plot.png\nls"}`, "created plot.png\n", "cp fixture.png plot.png", []string{"plot.png"}},
+		{"shell", `{}`, "created plot.png\n", "", []string{"plot.png"}},
 		{"apply_patch", `{"patch":"*** Begin Patch\n*** Add File: plot.txt\n+x\n*** End Patch"}`, "wrote docs/chart.png\n", "plot.txt", []string{"docs/chart.png"}},
 	}
 	for _, m := range cases {

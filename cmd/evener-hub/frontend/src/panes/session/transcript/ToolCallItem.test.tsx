@@ -2,17 +2,29 @@
 
 import type { ThreadItem } from "@evener/appwire-client";
 import {
+  AppwireClient,
   hydrateThread,
   makeTranscriptDisplayConfig,
   type TranscriptDisplayConfigV1,
   wireItemToModel,
 } from "@evener/appwire-client";
+import { FAKE_INITIALIZE_RESULT, FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { outlineParityCase } from "@evener/appwire-client/testing/outlineParityFixtures";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import type { ReactElement } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import memoryCalls from "../../../../../../../agent/testdata/toolwire/memory.json?raw";
+import type { BodyHydrator } from "../../../stores/bodyHydrator";
+import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
+import {
+  captureOutlineHistory,
+  closeOutlineSession,
+  commitOutlineRead,
+  openCachedOutline,
+  setTranscriptCachePortForTests,
+} from "../../../stores/outlineTranscriptSync";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import {
   createTranscriptRenderContext,
@@ -20,6 +32,7 @@ import {
   TranscriptRenderProvider,
 } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { BodyHydrationProvider, hydrateThreadModel } from "./bodyHydration";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
@@ -254,6 +267,231 @@ function renderAtLevel(
 function renderTools(node: ReactElement, source?: SourceFixture) {
   return renderAtLevel(toolsConfig, "test:tools", node, source);
 }
+
+async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, itemsView: "full" | "outline" = "full") {
+  const ref = "local:inline-shell";
+  const key = "shell:1";
+  const command = "pwd";
+  const output = "/worktrees/inline-shell";
+  const shell: ThreadItem = {
+    type: "commandExecution",
+    id: "shell-1",
+    turnId: turn.id,
+    toolName: "shell",
+    status: "completed",
+    transcriptKey: key,
+    position: { entry: 1, item: 0 },
+    version: 1,
+    argumentsJson: JSON.stringify({ command }),
+    output,
+    ...overrides,
+  };
+  const response = {
+    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items: [shell] }] }),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-shell", length: 2 },
+  };
+  const options = { indexedDB: new IDBFactory(), keyRange: IDBKeyRange };
+  const disk = new IndexedDBTranscriptCachePort(options);
+  setTranscriptCachePortForTests(disk);
+  const socket = new FakeSocket({
+    autoInitialize: true,
+    initializeResult: {
+      ...FAKE_INITIALIZE_RESULT,
+      features: { ...FAKE_INITIALIZE_RESULT.features, historyOutlineV1: true },
+    },
+  });
+  const client = new AppwireClient({ url: "ws://fixture/rpc", socketFactory: () => socket });
+  onTestFinished(() => client.close());
+  const connected = client.connect();
+  socket.open();
+  await connected;
+  const model = hydrateThread(response, ref, 0);
+  const committed = await commitOutlineRead({ client, ref, response, model, readFreshFence: true });
+  if (committed?.outcome !== "applied") throw new Error("missing durable outline");
+  const { session } = committed;
+  const online = captureOutlineHistory(ref, model);
+  function renderShell(model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) {
+    const recorded = hydrateThreadModel(model, hydrator).turns[0]!;
+    const item = recorded.items[0]!;
+    return renderAtLevel(
+      config,
+      ref,
+      <BodyHydrationProvider hydrator={hydrator}>
+        <ToolCallItem item={item} turn={recorded} live={item.status === "inProgress"} sessionRef={ref} />
+      </BodyHydrationProvider>,
+    );
+  }
+  let writes = 0;
+  disk.subscribeWrites(() => {
+    writes++;
+  });
+  const bodyRequests = () =>
+    socket.sent
+      .map((frame) => JSON.parse(frame))
+      .filter((frame) => frame.method === "evener/thread/history/items/fetch");
+  const settle = () => expect.poll(() => session.hydrator.isPinned("liveWrite", key)).toBe(false);
+  const readBodies = () => disk.getBodies(session.hubScope, session.cacheKey, [key]);
+  return {
+    ref,
+    key,
+    command,
+    output,
+    shell,
+    session,
+    online,
+    options,
+    socket,
+    renderShell,
+    bodyRequests,
+    settle,
+    readBodies,
+    writes: () => writes,
+  };
+}
+
+function shellBlocks() {
+  return Array.from(screen.getByTestId("tool-call-body").querySelectorAll("pre"), (pre) => pre.textContent);
+}
+
+test.each(["outline", "full"] as const)(
+  "a folded shell from a %s read keeps its command on a cold offline open",
+  async (itemsView) => {
+    const command = "git diff --stat";
+    const { ref, session, online, options, renderShell, readBodies, bodyRequests } = await shellDisclosureFixture(
+      {
+        argumentsJson: JSON.stringify({ command }),
+        outlineMeta: itemsView === "outline" ? { summaryTarget: command } : undefined,
+      },
+      itemsView,
+    );
+    const view = renderShell(online, session.hydrator);
+    const summary = screen.getByTestId("tool-row-summary").textContent;
+    expect(summary).toContain(command);
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    view.unmount();
+    closeOutlineSession(ref);
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
+    const reopened = await openCachedOutline(undefined, ref);
+    if (!reopened?.model || !reopened.session) throw new Error("missing offline outline");
+    expect((await readBodies()).size).toBe(0);
+    expect(reopened.model.turns[0]?.items[0]).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    renderShell(reopened.model, reopened.session.hydrator);
+    expect(bodyRequests()).toHaveLength(0);
+    expect(screen.getByTestId("tool-row-summary").textContent).toBe(summary);
+  },
+);
+
+test.each(["resident", "evicted", "stale"])(
+  "opening an inline shell preserves its detail offline when its body is %s",
+  async (residency) => {
+    const {
+      ref,
+      key,
+      command,
+      output,
+      shell,
+      online,
+      session,
+      options,
+      renderShell,
+      bodyRequests,
+      settle,
+      readBodies,
+      writes,
+    } = await shellDisclosureFixture();
+    if (residency !== "resident") session.hydrator.evictUnpinned();
+    if (residency === "stale") session.hydrator.remember([wireItemToModel({ ...shell, version: 0, output: "stale" })]);
+    expect(session.hydrator.bodyFor(shell) !== undefined).toBe(residency === "resident");
+    const view = renderShell(online, session.hydrator);
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    expect((await readBodies()).size).toBe(0);
+    expandRow();
+    expect(shellBlocks()).toEqual([command, output]);
+    await settle();
+    expandRow();
+    view.unmount();
+    // Remounting the same logical row may layer its resident body onto a fresh display item.
+    const next = renderShell(online, session.hydrator);
+    expandRow();
+    await settle();
+    expandRow();
+    next.unmount();
+    closeOutlineSession(ref);
+    const offline = new IndexedDBTranscriptCachePort(options);
+    setTranscriptCachePortForTests(offline);
+    const reopened = await openCachedOutline(undefined, ref);
+    if (!reopened?.model || !reopened.session) throw new Error("missing offline outline");
+    expect(reopened.model.turns[0]?.items[0]).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    expect(bodyRequests()).toHaveLength(0);
+    let offlineWrites = 0;
+    offline.subscribeWrites(() => {
+      offlineWrites++;
+    });
+    const first = renderShell(reopened.model, reopened.session.hydrator);
+    expandRow();
+    await waitFor(() => expect(shellBlocks()).toEqual([command, output]));
+    expect(writes()).toBe(1);
+    expandRow();
+    first.unmount();
+    // A cached body layered over the outline is already durable.
+    renderShell(reopened.model, reopened.session.hydrator);
+    expandRow();
+    expect(shellBlocks()).toEqual([command, output]);
+    await expect.poll(() => reopened.session?.hydrator.isPinned("liveWrite", key)).toBe(false);
+    expect(offlineWrites).toBe(0);
+  },
+);
+
+test.each([
+  ["empty", { argumentsJson: "", output: "" }],
+  ["live", { status: "inProgress" }],
+  ["ephemeral", { ephemeralFlush: true }],
+] as const)("opening a %s shell leaves no detail on disk and sends no body request", async (_kind, overrides) => {
+  const { online, session, renderShell, settle, readBodies, bodyRequests, writes } =
+    await shellDisclosureFixture(overrides);
+  renderShell(online, session.hydrator);
+  expandRow();
+  await settle();
+  expect((await readBodies()).size).toBe(0);
+  expect(bodyRequests()).toHaveLength(0);
+  expect(writes()).toBe(0);
+});
+
+test.each(["click", "held landing"])(
+  "opening a partial shell fetches and stores only the full detail on %s",
+  async (opening) => {
+    const { online, session, shell, socket, renderShell, settle, readBodies, bodyRequests } =
+      await shellDisclosureFixture({ bodyOmitted: true, output: "" });
+    if (opening === "held landing") {
+      session.hydrator.holdFetches();
+      renderShell(online, session.hydrator, makeTranscriptDisplayConfig({ kind: "preset", level: "full" }));
+      expect(session.hydrator.remainingPositions).toEqual([shell.position]);
+      expect(bodyRequests()).toHaveLength(0);
+      expect((await readBodies()).size).toBe(0);
+      session.hydrator.releaseFetchHold();
+    } else {
+      renderShell(online, session.hydrator);
+      expect(bodyRequests()).toHaveLength(0);
+      expandRow();
+    }
+    await waitFor(() => expect(bodyRequests()).toHaveLength(1));
+    const full = {
+      ...shell,
+      bodyOmitted: false,
+      argumentsJson: JSON.stringify({ command: "pwd -P" }),
+      output: "/worktrees/physical",
+    };
+    await act(async () => socket.receive({ id: bodyRequests()[0].id, result: { items: [full] } }));
+    await waitFor(() => expect(shellBlocks()).toEqual(["pwd -P", full.output]));
+    await settle();
+    expect((await readBodies()).get(shell.transcriptKey!)?.item).toMatchObject({
+      argumentsJSON: full.argumentsJson,
+      output: full.output,
+    });
+  },
+);
 
 // Intent level (toolCalls=false) collapses every intent-bearing row's summary
 // line, leaving only the stated rationale - the view in which an open

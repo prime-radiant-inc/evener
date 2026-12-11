@@ -283,8 +283,11 @@ export function stripRedundantCd(command: string, cwd: string | undefined): stri
   return rest === "" ? command : rest;
 }
 
-function commandOf(step: Pick<ToolStep, "argumentsJSON">, ctx?: ToolSummaryContext): string {
-  return stripRedundantCd(shellCommand(parseArgs(step.argumentsJSON)), ctx?.cwd).trim();
+function commandOf(step: Pick<ToolStep, "argumentsJSON" | "outlineMeta">, ctx?: ToolSummaryContext): string {
+  const command = step.argumentsJSON
+    ? shellCommand(parseArgs(step.argumentsJSON))
+    : (step.outlineMeta?.summaryTarget ?? "");
+  return stripRedundantCd(command, ctx?.cwd).trim();
 }
 
 /** "Ran go test ./agent/...", or "Ran a command". The exit code stays out: a

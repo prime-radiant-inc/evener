@@ -13,7 +13,7 @@ import {
 import { clearProjectionWorkForTests } from "../../../stores/projectionWork";
 import {
   deleteIndexedDatabase,
-  holdNextWriteTransaction,
+  holdNextTranscriptWrite,
   neverSettlingFactory,
 } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
@@ -201,15 +201,7 @@ describe("SessionCacheStatus", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await seedCacheWithRecords(1);
     await sessionCacheRowStore.getState().refresh();
-    const hold = holdNextWriteTransaction([
-      "cacheState",
-      "refGenerations",
-      "sessionMeta",
-      "sessionRefs",
-      "outlineItems",
-      "turns",
-      "itemBodies",
-    ]);
+    const hold = holdNextTranscriptWrite();
     const clearing = sessionCacheRowStore.getState().clear();
     try {
       await hold.reached;
@@ -242,15 +234,7 @@ describe("SessionCacheStatus", () => {
     await act(async () => {
       await sessionCacheRowStore.getState().refresh();
     });
-    const hold = holdNextWriteTransaction([
-      "cacheState",
-      "refGenerations",
-      "sessionMeta",
-      "sessionRefs",
-      "outlineItems",
-      "turns",
-      "itemBodies",
-    ]);
+    const hold = holdNextTranscriptWrite();
     let clearing: Promise<void> | undefined;
     try {
       await act(async () => {

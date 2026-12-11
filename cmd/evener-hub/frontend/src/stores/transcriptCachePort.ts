@@ -55,6 +55,7 @@ export const TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS = 5_000;
 
 export interface TranscriptCachePortOptions {
+  /** Disk target for cleanup; excess may live between passes. */
   maxBytes?: number;
   ttlMs?: number;
   now?: () => number;
@@ -70,7 +71,12 @@ export interface TranscriptCachePortOptions {
 export interface TranscriptCachePort {
   readonly kind: "indexeddb" | "ios-sqlite" | "memory";
   readFence(hubScope: string, refs: readonly string[]): Promise<CacheFence>;
-  getSessionByRef(hubScope: string, ref: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
+  /** `readerOpened` marks a foreground open; background acquisition must not refresh recency. */
+  getSessionByRef(
+    hubScope: string,
+    ref: string,
+    readerOpened?: boolean,
+  ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
   putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome>;
   getBodies(hubScope: string, cacheKey: string, keys: readonly string[]): Promise<Map<string, CachedItemBody>>;
   putBodies(

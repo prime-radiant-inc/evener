@@ -11,26 +11,15 @@ import {
   setTranscriptCachePortForTests,
   settleOutlineWritesForTests,
 } from "./outlineTranscriptSync";
-import { holdNextWriteTransaction, nextRealTask } from "./testing/stalledIndexedDB";
+import { holdNextTranscriptWrite, nextRealTask } from "./testing/stalledIndexedDB";
 import { acquireBackgroundThread, resetThreadsStoreForTests, settleBackgroundTranscriptsForTests } from "./threads";
 
 // Mechanism probe for settleBackgroundTranscriptsForTests: it must drain the
-// v5 outline write a live frame issues. This probe holds that write's real
+// outline write a live frame issues. This probe holds that write's real
 // IndexedDB transaction open and asserts the helper does not resolve until it
 // is released: a no-op helper resolves here immediately and fails the first
 // assertion.
 const REF = "local:settle-probe";
-// The v5 outline cache's readwrite transaction. Holding exactly this scope
-// stalls one real outline write.
-const WRITE_STORES = [
-  "cacheState",
-  "refGenerations",
-  "sessionMeta",
-  "sessionRefs",
-  "outlineItems",
-  "turns",
-  "itemBodies",
-];
 
 let cache: IndexedDBTranscriptCachePort;
 
@@ -92,7 +81,7 @@ function completedFrame(ref: string, position: number): AnyNotification {
 test("settleBackgroundTranscriptsForTests waits for a real in-flight outline write", async () => {
   const fake = connectClient();
   const background = acquireBackgroundThread(REF);
-  let hold: ReturnType<typeof holdNextWriteTransaction> | undefined;
+  let hold: ReturnType<typeof holdNextTranscriptWrite> | undefined;
   try {
     await background.ready;
     // The first outline write is issued a task after the read publishes; drain
@@ -102,7 +91,7 @@ test("settleBackgroundTranscriptsForTests waits for a real in-flight outline wri
     expect(outlineSessionForTests(REF)?.cacheWritten).toBe(true);
     await settleOutlineWritesForTests();
 
-    hold = holdNextWriteTransaction(WRITE_STORES);
+    hold = holdNextTranscriptWrite();
     fake.emitNotification(completedFrame(REF, 1));
     await new Promise((r) => setTimeout(r, 400));
     // The accept path issues the background batch synchronously; wait until the
