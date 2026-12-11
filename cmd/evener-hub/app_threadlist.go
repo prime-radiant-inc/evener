@@ -272,29 +272,49 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if limit <= 0 {
 			limit = 100
 		}
-		for _, entry := range cfg.Past.Search(params.SearchTerm, limit, 0) {
-			if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
-				continue
+		// Search returns the newest matches first, but appThreadMatches may
+		// reject one that only matches the looser per-term past search. Keep
+		// paging until the literal filter has admitted the caller's limit, or
+		// the past search runs out, so a rejected candidate cannot shorten the
+		// page.
+		for pastAdded, offset := 0, 0; pastAdded < limit; {
+			want := limit - pastAdded
+			page := cfg.Past.Search(params.SearchTerm, want, offset)
+			if len(page) == 0 {
+				break
 			}
-			// The filters and both list orders read only resident row fields, so
-			// the whole roster is projected without a detail load here; the page
-			// that survives paging gets its detail filled below.
-			thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
-			if err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return appwire.ThreadListResponse{}, nil, nil, ctxErr
+			offset += len(page)
+			for _, entry := range page {
+				if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
+					continue
 				}
-				if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
-					return appwire.ThreadListResponse{}, nil, nil, err
+				// The filters and both list orders read only resident row fields,
+				// so the whole roster is projected without a detail load here;
+				// the page that survives paging gets its detail filled below.
+				thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
+				if err != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return appwire.ThreadListResponse{}, nil, nil, ctxErr
+					}
+					if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
+						return appwire.ThreadListResponse{}, nil, nil, err
+					}
+					// One row whose daemon ancestry no longer resolves must not
+					// lose the page: a saved delegate whose parent was deleted
+					// reads as a read-only row and keeps its roster place.
+					thread.Evener.Capabilities = readablePastCapabilities()
 				}
-				// One row whose daemon ancestry no longer resolves must not lose
-				// the page: a saved delegate whose parent was deleted reads as a
-				// read-only row and keeps its place in the roster order.
-				thread.Evener.Capabilities = readablePastCapabilities()
+				if appThreadMatches(thread, params) {
+					threads = append(threads, thread)
+					pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
+					pastAdded++
+					if pastAdded == limit {
+						break
+					}
+				}
 			}
-			if appThreadMatches(thread, params) {
-				threads = append(threads, thread)
-				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
+			if len(page) < want {
+				break
 			}
 		}
 	}
