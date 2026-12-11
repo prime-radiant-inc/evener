@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
@@ -1088,6 +1089,16 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 		_, err := f.adapter.PollTurn(ctx, "local:02wMz5Txv5aIxgf9yVdd9Z", "02wMz5Txv5aIxgf9yVdd9Z", "turn-gone")
 		if !errors.Is(err, schedule.ErrTargetMissing) {
 			t.Fatalf("PollTurn(vanished local) = %v, want ErrTargetMissing", err)
+		}
+	})
+
+	t.Run("unattached_configured_remote_host_returns_Unavailable_not_missing", func(t *testing.T) {
+		f := newScheduleRPCWebFixture(t, nil)
+		f.adapter.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-offline"}}
+		tgt, err := f.adapter.ReadTarget(ctx, "peer-offline:sess-1")
+		var wire appwire.WireError
+		if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || tgt.Exists {
+			t.Fatalf("ReadTarget(unattached configured host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt, err)
 		}
 	})
 }

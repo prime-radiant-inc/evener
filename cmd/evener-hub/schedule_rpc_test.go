@@ -182,11 +182,8 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 		t.Fatalf("list after delete = %+v, want 0 jobs", listAfterDelete.Jobs)
 	}
 	var runsAfterDelete appwire.ScheduleRunsResponse
-	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "morning", Limit: 5}, &runsAfterDelete); err != nil {
-		t.Fatalf("schedule/runs after delete: %v", err)
-	}
-	if len(runsAfterDelete.Runs) < 1 || runsAfterDelete.Runs[0].Status != schedule.StatusCancelled {
-		t.Fatalf("runs after delete = %+v, want newest status=cancelled", runsAfterDelete.Runs)
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "morning", Limit: 5}, &runsAfterDelete); err == nil {
+		t.Fatalf("schedule/runs after delete = %+v, want not-found error after state removal", runsAfterDelete)
 	}
 	close(holdSecondTurn)
 }

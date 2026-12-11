@@ -214,7 +214,7 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 	return l.cancelLockedWithKeepRuns(ctx, def, js)
 }
 
-func (l *Loop) cancelWithKeepRuns(ctx context.Context, jobID string, keepRuns int) error {
+func (l *Loop) cancelWithKeepRuns(ctx context.Context, jobID string, keepRuns int, dropState bool) error {
 	if err := l.acquirePass(ctx); err != nil {
 		return err
 	}
@@ -224,11 +224,22 @@ func (l *Loop) cancelWithKeepRuns(ctx context.Context, jobID string, keepRuns in
 		return roErr
 	}
 	js := st.Jobs[jobID]
-	if js == nil || js.ActiveRun == nil {
-		return nil
+	if js != nil && js.ActiveRun != nil {
+		def := Definition{ID: jobID, KeepRuns: cmp.Or(keepRuns, DefaultKeepRuns)}
+		if err := l.cancelLockedWithKeepRuns(ctx, def, js); err != nil {
+			return err
+		}
 	}
-	def := Definition{ID: jobID, KeepRuns: cmp.Or(keepRuns, DefaultKeepRuns)}
-	return l.cancelLockedWithKeepRuns(ctx, def, js)
+	if dropState {
+		stNow, err := l.store.Load()
+		if err == nil {
+			if cur, ok := stNow.Jobs[jobID]; ok && (cur == nil || cur.ActiveRun == nil) {
+				delete(stNow.Jobs, jobID)
+				return l.store.Save(stNow)
+			}
+		}
+	}
+	return nil
 }
 
 func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js *JobState) error {

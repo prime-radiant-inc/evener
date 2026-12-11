@@ -66,6 +66,16 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 		resp, err = a.operations.readCore(appwire.WithHistoryServingFacts(ctx), params, false, true)
 	}
 	if err != nil {
+		if errors.Is(err, appsource.ErrSourceNotFound) {
+			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && remoteHostKnown(a.cfg, parsed.SourceID) {
+				return schedule.Target{}, appwire.Unavailable(fmt.Sprintf("remote host %q is not attached; attach the host to run schedules targeting it", parsed.SourceID))
+			}
+		}
+		if !isLocal && isSessionUnavailableError(err) && strings.Contains(err.Error(), "is not attached") {
+			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil {
+				return schedule.Target{}, appwire.Unavailable(fmt.Sprintf("remote host %q is not attached; attach the host to run schedules targeting it", parsed.SourceID))
+			}
+		}
 		if isScheduleDeadSessionError(err) || isScheduleTargetMissingError(err) {
 			return schedule.Target{Exists: false}, nil
 		}

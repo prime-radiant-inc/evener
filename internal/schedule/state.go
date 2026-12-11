@@ -81,14 +81,14 @@ func LoadState(path string) (State, error) {
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return emptyState(), fmt.Errorf("%w: %w: top-level value must be a JSON object", ErrReadOnly, ErrCorruptState)
+		return emptyState(), fmt.Errorf("%w: %w (%s): top-level value must be a JSON object", ErrReadOnly, ErrCorruptState, path)
 	}
 	var env stateEnvelope
 	if err := json.Unmarshal(trimmed, &env); err != nil {
-		return emptyState(), fmt.Errorf("%w: %w: %w", ErrReadOnly, ErrCorruptState, err)
+		return emptyState(), fmt.Errorf("%w: %w (%s): %w", ErrReadOnly, ErrCorruptState, path, err)
 	}
 	if env.Version == nil {
-		return emptyState(), fmt.Errorf("%w: %w: missing version", ErrReadOnly, ErrCorruptState)
+		return emptyState(), fmt.Errorf("%w: %w (%s): missing version", ErrReadOnly, ErrCorruptState, path)
 	}
 	if env.Jobs == nil {
 		env.Jobs = make(map[string]*JobState)
@@ -100,7 +100,7 @@ func LoadState(path string) (State, error) {
 	}
 	if *env.Version != StateVersion {
 		return State{Version: *env.Version, Jobs: env.Jobs},
-			fmt.Errorf("%w: %w: got %d, want %d", ErrReadOnly, ErrUnsupportedVersion, *env.Version, StateVersion)
+			fmt.Errorf("%w: %w (%s): got %d, want %d", ErrReadOnly, ErrUnsupportedVersion, path, *env.Version, StateVersion)
 	}
 	return State{Version: StateVersion, Jobs: env.Jobs}, nil
 }

@@ -212,12 +212,30 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return notFoundOrErr(id, err)
 	}
 	if s.loop != nil {
-		if err := s.loop.cancelWithKeepRuns(ctx, id, keepRuns); err != nil {
+		if err := s.loop.cancelWithKeepRuns(ctx, id, keepRuns, true); err != nil {
 			return err
 		}
+	} else {
+		s.removeJobState(id)
 	}
 	s.notifyChange()
 	return nil
+}
+
+func (s *Service) removeJobState(id string) {
+	if s.store == nil {
+		return
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		return
+	}
+	js, ok := st.Jobs[id]
+	if !ok || (js != nil && js.ActiveRun != nil) {
+		return
+	}
+	delete(st.Jobs, id)
+	_ = s.store.Save(st)
 }
 
 func (s *Service) RunNow(ctx context.Context, id string) (Run, error) { // delegates a manual execution to Loop.RunNow

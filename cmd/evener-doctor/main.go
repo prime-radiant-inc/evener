@@ -631,7 +631,10 @@ type scheduleHubConfig struct {
 // cmdSchedules runs the read-only scheduled-jobs health check backed by
 // internal/schedule.Doctor. It takes no selector.
 func cmdSchedules(args []string, stdout, stderr io.Writer) int {
-	fs, stateDir, asJSON := stateFlags("schedules", stderr)
+	fs := flag.NewFlagSet("schedules", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", "", fmt.Sprintf("state root (default: %s / ~/.local/state; ignores %s)", envvars.XDGStateHome.Name, envvars.EVENERStateDir.Name))
+	asJSON := fs.Bool("json", false, "emit JSON instead of the human summary")
 	hubConfig := fs.String("hub-config", "", "path to hub.toml (mutually exclusive with --schedules-dir; default: ~/.config/evener/hub.toml when present)")
 	schedulesDir := fs.String("schedules-dir", "", "path to schedules directory (mutually exclusive with --hub-config; pair with --state-dir for session checks)")
 	if err := fs.Parse(args); err != nil {

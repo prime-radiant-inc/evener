@@ -178,15 +178,22 @@ func TestSetEnabledMissingJob(t *testing.T) {
 func TestDeleteRemovesFileAndCancelsRun(t *testing.T) {
 	js := &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))}
 	svc, h := newService(t, new(testDef("job")), js)
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
 	if err := svc.Delete(context.Background(), "job"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "job.toml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("file still present: %v", err)
 	}
-	got := h.state(t)
-	if got.ActiveRun != nil || len(got.Runs) != 1 || got.Runs[0].Status != StatusCancelled {
-		t.Fatalf("runs = %+v", got.Runs)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts = %v, want 1 interrupt on active turn", h.ad.interrupts)
+	}
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	if _, exists := st.Jobs["job"]; exists {
+		t.Fatalf("state.json still holds deleted job: %+v", st.Jobs["job"])
 	}
 }
 
@@ -287,37 +294,58 @@ func TestWrittenDefinitionRoundTrips(t *testing.T) {
 	}
 }
 
-func TestDeletePreservesKeepRunsAndAlreadyCompletedOutcome(t *testing.T) {
-	def := testDef("job")
-	def.KeepRuns = 2
-	js := &JobState{
-		LastSlot:      baseNow.Add(-time.Hour),
-		TargetSession: "local:s1",
-		ActiveRun: &Run{
-			RunID: "run_live", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
-			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
-		},
-		Runs: []Run{
-			{RunID: "r2", Status: StatusSucceeded, EndedAt: baseNow.Add(-2 * time.Hour)},
-			{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-3 * time.Hour)},
-		},
-	}
-	svc, h := newService(t, &def, js)
-	// Target already finished t1 before Delete ran (ActiveTurnID empty).
-	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: ""}
-	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusSucceeded}, nil }
+func TestDeleteRemovesStateEntryAndCancelPreservesKeepRunsAndOutcome(t *testing.T) {
+	t.Run("Cancel_preserves_KeepRuns_and_already_completed_outcome", func(t *testing.T) {
+		def := testDef("job")
+		def.KeepRuns = 2
+		js := &JobState{
+			LastSlot:      baseNow.Add(-time.Hour),
+			TargetSession: "local:s1",
+			ActiveRun: &Run{
+				RunID: "run_live", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+				SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+			},
+			Runs: []Run{
+				{RunID: "r2", Status: StatusSucceeded, EndedAt: baseNow.Add(-2 * time.Hour)},
+				{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-3 * time.Hour)},
+			},
+		}
+		_, h := newService(t, &def, js)
+		h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: ""}
+		h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusSucceeded}, nil }
 
-	if err := svc.Delete(context.Background(), "job"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	got := h.state(t)
-	if got.ActiveRun != nil {
-		t.Fatalf("ActiveRun = %+v, want nil", got.ActiveRun)
-	}
-	if len(got.Runs) != 2 {
-		t.Fatalf("len(Runs) = %d, want 2 (KeepRuns must prune on Delete)", len(got.Runs))
-	}
-	if got.Runs[0].RunID != "run_live" || got.Runs[0].Status != StatusSucceeded {
-		t.Fatalf("Runs[0] = %+v, want run_live preserved as StatusSucceeded", got.Runs[0])
-	}
+		if err := h.loop.Cancel(context.Background(), "job"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		got := h.state(t)
+		if got.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil", got.ActiveRun)
+		}
+		if len(got.Runs) != 2 {
+			t.Fatalf("len(Runs) = %d, want 2 (KeepRuns must prune on Cancel)", len(got.Runs))
+		}
+		if got.Runs[0].RunID != "run_live" || got.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("Runs[0] = %+v, want run_live preserved as StatusSucceeded", got.Runs[0])
+		}
+	})
+
+	t.Run("Delete_removes_state_entry_so_recreated_id_starts_clean", func(t *testing.T) {
+		def := testDef("morning")
+		js := &JobState{
+			LastSlot:      baseNow.Add(-time.Hour),
+			TargetSession: "local:s-old",
+			Runs:          []Run{{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-time.Hour)}},
+		}
+		svc, h := newService(t, &def, js)
+		if err := svc.Delete(context.Background(), "morning"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		st, err := h.store.Load()
+		if err != nil {
+			t.Fatalf("store.Load: %v", err)
+		}
+		if _, exists := st.Jobs["morning"]; exists {
+			t.Fatalf("state.json still contains deleted job entry: %+v", st.Jobs["morning"])
+		}
+	})
 }
