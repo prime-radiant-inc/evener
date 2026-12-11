@@ -125,7 +125,7 @@ export function ThemeSection() {
           value={sessionListStyle}
           options={SESSION_LIST_OPTIONS}
           onChange={(value) => prefsStore.getState().setSessionListStyle(layout, value as SessionListStylePref)}
-          description={`Applies only to the ${layout} layout in this browser. Automatic uses ${automaticStyle}.`}
+          description={`Applies only to the ${layout} layout in this browser. Automatic uses ${automaticStyle}; Live rows always use three lines.`}
         />
       </div>
 
