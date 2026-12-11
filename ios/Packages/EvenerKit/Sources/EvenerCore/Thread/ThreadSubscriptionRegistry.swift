@@ -389,58 +389,11 @@ private final class Membership {
     }
 }
 
-/// How a thread store reads its latest window: through a shared subscription
-/// lease, or once without subscribing.
-@MainActor
-protocol ThreadWindowReader: AnyObject {
-    /// Reads and, when the hub answers, runs `apply` with the answer in the
-    /// hub's order. A read that returns has run `apply` exactly once.
-    func read(
-        _ params: ThreadReadParams,
-        apply: @escaping @MainActor (ThreadHistoryReadResponse) -> Void
-    ) async throws -> ThreadHistoryReadResponse
-    func release()
-}
-
-/// Reads one thread without subscribing to it. The hub keeps no subscription
-/// for it and sends it no notifications, so its holder folds one answer and
-/// follows nothing.
-@MainActor
-final class UnsubscribedThreadReader: ThreadWindowReader {
-    private let ref: String
-    private let wire: any ThreadWire
-    private let history: ThreadHistoryWire
-    private var released = false
-
-    init(ref: String, wire: any ThreadWire, history: ThreadHistoryWire) {
-        self.ref = ref
-        self.wire = wire
-        self.history = history
-    }
-
-    func read(
-        _ params: ThreadReadParams,
-        apply: @escaping @MainActor (ThreadHistoryReadResponse) -> Void
-    ) async throws -> ThreadHistoryReadResponse {
-        if released { throw ThreadSubscriptionError.released }
-        if !wire.isConnectionReady { throw ThreadSubscriptionError.notConnected }
-        var reading = params
-        reading.ref = ref
-        reading.subscribe = false
-        reading.replaceSubscription = false
-        return try await history.read(reading, apply: apply)
-    }
-
-    func release() {
-        released = true
-    }
-}
-
 /// The registry's lease. Beyond `ThreadSubscriptionLease`, a holder that
 /// folds the read into state the session's notifications also change reads
 /// with `read(_:apply:)`.
 @MainActor
-final class ThreadLease: ThreadSubscriptionLease, ThreadWindowReader {
+final class ThreadLease: ThreadSubscriptionLease {
     private let registry: ThreadSubscriptionRegistry
     private let member: Membership
     private(set) var isReleased = false

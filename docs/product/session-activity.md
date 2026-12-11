@@ -1056,7 +1056,9 @@ subscription. The background holder keeps only the thread model: no transcript
 projection, activity store or composer runs until a view holds the session. It
 lets go when the session leaves Needs-you and Working, after saving the final
 state, and every holder's subscription ends with the connection as before. A
-Recent session is read once without a subscription. Saved snapshots and Board
+Recent session is read once through a share of the same lease, given up as soon
+as the read lands, so the subscription a hub registers for a read of a session
+with a live relay ends unless a view holds it. Saved snapshots and Board
 marks belong to the session's ref and instance; an answer from another instance
 replaces the saved copy instead of merging into it.
 

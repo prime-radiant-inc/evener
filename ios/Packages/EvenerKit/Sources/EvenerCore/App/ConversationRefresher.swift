@@ -8,7 +8,7 @@ import os
 public struct ConversationRefreshReport: Equatable, Sendable {
     /// Sessions whose saved copy the pass wrote from a read.
     public var refreshed = 0
-    /// Unsubscribed reads the pass sent.
+    /// Refresh reads the pass sent.
     public var reads = 0
     /// Reads that failed and left the saved copy as it was.
     public var failed = 0
@@ -28,7 +28,7 @@ public struct ConversationRefreshReport: Equatable, Sendable {
 ///   conversation joins when opened. Its frames fold into the thread model
 ///   and are written through to the saved copy `writeDelay` after they
 ///   arrive. No transcript projection runs for it until a view opens it.
-/// - Every other session is read once, unsubscribed, when it has no saved
+/// - Every other session is read once, keeping no subscription, when it has no saved
 ///   copy or its Board row's mark differs from the one its copy was saved
 ///   under. The read is the one the conversation itself opens with, merged by
 ///   the same thread store code.
@@ -181,7 +181,7 @@ public final class ConversationRefresher {
     /// is saved; a read the deadline cuts off leaves its copy as it was.
     ///
     /// - Parameter holding: hold live sessions as described on the type.
-    ///   Without it every session that needs it is read once, unsubscribed,
+    ///   Without it every session that needs it is read once, keeping no subscription,
     ///   which is all a pass may do when the connection will not outlive it.
     public func refresh(until deadline: Duration?, holding: Bool) async -> ConversationRefreshReport {
         let started = clock.now()
@@ -314,7 +314,7 @@ public final class ConversationRefresher {
         row.updatedAt ?? row.turnEndedAt ?? .distantPast
     }
 
-    // MARK: Unsubscribed reads
+    // MARK: Refresh reads
 
     private enum ReadOutcome: Sendable { case refreshed, failed, skipped }
 
@@ -330,7 +330,7 @@ public final class ConversationRefresher {
         // A view reading the session saves its own copy.
         if savedByView(ref) { return .skipped }
         let openings = threads.openings(of: ref)
-        let store = threads.unsubscribedStore(ref, checkpoint: cache.load(ref, for: access))
+        let store = threads.detachedStore(ref, checkpoint: cache.load(ref, for: access))
         defer { store.close() }
         store.start()
         do { try await waitUntil { !store.isReading } } catch { return .skipped }

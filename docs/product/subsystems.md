@@ -231,8 +231,8 @@ opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
 the same shared lease their conversation joins, and their frames are written
 through to the saved copy a second after they arrive. Every other session is
-read once, unsubscribed, when it has no copy or its Board row moved since the
-copy was saved; a live session that comes to rest is saved, released and read
+read once, releasing any subscription the read takes, when it has no copy or
+its Board row moved since the copy was saved; a live session that comes to rest is saved, released and read
 once more. Refresh reads wait while the open conversation reads and keep at
 most two in flight; a held session rereads after a reconnect as any open
 conversation does, which the hub serves alongside the conversation's read. A

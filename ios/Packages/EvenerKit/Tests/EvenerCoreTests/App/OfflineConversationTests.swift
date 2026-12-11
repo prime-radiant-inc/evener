@@ -143,7 +143,8 @@ import Testing
         #expect(!offline.composer.actions.stop.isAvailable)
         #expect(!offline.composer.actions.steer.isAvailable)
         #expect(offline.composer.draft.text == draft)
-        #expect(await next.hub?.savedConversations().map(\.ref) == [ref])
+        // The Board's other sessions may be saved too.
+        #expect(await next.hub?.savedConversations().map(\.ref).contains(ref) == true)
 
         let paired = try #require(next.hub)
         let pending = try paired.mutations.store.enqueue(textIntent(UUID().uuidString, target: ref))

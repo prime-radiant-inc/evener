@@ -110,24 +110,26 @@ public final class ThreadStores {
         return ThreadStoreHandle(store: entry.store) { [weak self] in self?.release(ref) }
     }
 
-    /// A store of its own for `ref` that reads without subscribing and hears
-    /// no notification: one read, folded by the same code as a shared
-    /// store's, for an owner that keeps no live view. Start it, and close it
-    /// when done.
-    func unsubscribedStore(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStore {
+    /// A store of its own for `ref`, for an owner that keeps no live view: it
+    /// reads once, folded by the same code as a shared store's, and hears no
+    /// notification. It holds a share of `ref`'s lease only until it is
+    /// closed. A hub subscribes a connection that reads a session with a live
+    /// relay, asked or not, so the share is what releases that subscription
+    /// when no view holds one. Start it, and close it when its read lands.
+    func detachedStore(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStore {
         ThreadStore(
             ref: ref,
             wire: wire,
             history: subscriptions.history,
-            lease: UnsubscribedThreadReader(ref: ref, wire: wire, history: subscriptions.history),
+            lease: subscriptions.lease(ref),
             clock: clock,
             checkpoint: checkpoint,
             diagnose: diagnose
         )
     }
 
-    /// How many times `ref` has been opened. A change across an unsubscribed
-    /// read means a view held the session meanwhile and may have saved a
+    /// How many times `ref` has been opened. A change across a detached
+    /// store's read means a view held the session meanwhile and may have saved a
     /// newer copy than that read's.
     func openings(of ref: String) -> Int {
         openings[ref] ?? 0

@@ -80,7 +80,7 @@ public final class ThreadStore {
     private var state: ThreadSyncState?
     @ObservationIgnored private let wire: any ThreadWire
     @ObservationIgnored private let history: ThreadHistoryWire
-    @ObservationIgnored private let lease: any ThreadWindowReader
+    @ObservationIgnored private let lease: ThreadLease
     @ObservationIgnored private let clock: any SessionClock
     @ObservationIgnored private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var readInFlight = false
@@ -137,7 +137,7 @@ public final class ThreadStore {
         ref: String,
         wire: any ThreadWire,
         history: ThreadHistoryWire,
-        lease: any ThreadWindowReader,
+        lease: ThreadLease,
         clock: any SessionClock,
         checkpoint: Task<ConversationCheckpoint?, Never>? = nil,
         diagnose: @escaping @MainActor (ThreadSyncDiagnostic) -> Void

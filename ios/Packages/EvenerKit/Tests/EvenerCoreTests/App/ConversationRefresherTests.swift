@@ -54,7 +54,17 @@ private final class RefresherRig {
             guard let answer = answer(params) else { return .hold }
             return (try? JSONValue(encoding: answer)).map(FakeThreadWire.Answer.value) ?? .hold
         }
+        wire.respond(to: WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe) { _ in EmptyResponse() }
         stores.receive(.connected(generation: 1))
+    }
+
+    /// History reads sent so far.
+    var readCount: Int { wire.calls(to: Self.read.name).count }
+
+    /// The refs the phone told the hub to stop sending, in order.
+    var unsubscribed: [String] {
+        wire.calls(to: WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe.name)
+            .compactMap { try? $0.decoded(ThreadUnsubscribeParams.self).ref }
     }
 
     func answer(_ params: ThreadReadParams) -> ThreadHistoryReadResponse? {
@@ -181,7 +191,8 @@ private final class RefresherRig {
         #expect(report.refreshed == 2)
         let reads = try rig.reads()
         #expect(Set(reads.map(\.ref)) == ["n1", "w1", "i1", "i2"])
-        #expect(Set(reads.filter(\.subscribe).map(\.ref)) == ["n1", "w1"])
+        // A refresh read keeps no subscription; a hold keeps its own.
+        try await settled("the refreshed sessions are released") { Set(rig.unsubscribed) == ["i1", "i2"] }
         try await rig.advance(until: "every board session is saved") {
             await rig.cache.marks(rig.access).keys.sorted() == ["i1", "i2", "n1", "w1"]
         }
@@ -206,7 +217,7 @@ private final class RefresherRig {
         #expect(try rig.reads().count == 3)
         #expect(reread.heldSnapshot != nil)
         #expect(reread.itemsView == "outline")
-        #expect(!reread.subscribe)
+        try await settled("the reread keeps no subscription") { rig.unsubscribed.filter { $0 == "i1" }.count == 2 }
         #expect(await rig.saved("i1")?.boardMark == ConversationMark(rig.bands.idle[0].summary))
     }
 
@@ -268,7 +279,8 @@ private final class RefresherRig {
         let pass = Task { await rig.refresher.refresh(until: nil, holding: true) }
         try await settled("the read after the release is out") {
             guard let last = rig.wire.calls.last, last.method == Rig.read.name else { return false }
-            return (try? last.decoded(ThreadReadParams.self).subscribe) == false && rig.wire.heldCalls.contains(last.index)
+            return (try? last.decoded(ThreadReadParams.self).ref) == "w1" && rig.unsubscribed == ["w1"]
+                && rig.wire.heldCalls.contains(last.index)
         }
 
         // Saved from the hold's own frames before the read could bring them.
@@ -311,8 +323,11 @@ private final class RefresherRig {
         let reads = try rig.reads()
         let newest = Set(refs.suffix(ConversationRefresher.subscriptionLimit))
         #expect(report.subscribed == ConversationRefresher.subscriptionLimit)
-        #expect(Set(reads.filter(\.subscribe).map(\.ref)) == newest)
-        #expect(Set(reads.filter { !$0.subscribe }.map(\.ref)) == Set(refs).subtracting(newest))
+        #expect(Set(reads.map(\.ref)) == Set(refs))
+        try await settled("only the sessions beyond the cap are released") {
+            Set(rig.unsubscribed) == Set(refs).subtracting(newest)
+        }
+        for ref in newest { #expect(rig.stores.store(for: ref) != nil) }
     }
 
     @Test func aHeldSessionKeepsItsHoldWhileANewerOneWaits() async throws {
@@ -321,15 +336,16 @@ private final class RefresherRig {
         for ref in refs { rig.session(ref) }
         rig.bands.working = refs.enumerated().map { Rig.row($0.element, state: "active", updated: $0.offset) }
         _ = await rig.refresher.refresh(until: nil, holding: true)
-        let subscribing = try rig.reads().filter(\.subscribe).count
+        let held = Set(refs.suffix(ConversationRefresher.subscriptionLimit))
 
         rig.bands.working[0] = Rig.row("w0", state: "active", updated: 100)
         _ = await rig.refresher.refresh(until: nil, holding: true)
 
-        let unsubscribe = WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe.name
-        #expect(rig.wire.calls(to: unsubscribe).isEmpty)
-        #expect(try rig.reads().filter(\.subscribe).count == subscribing)
-        #expect(try rig.reads(of: "w0").last?.subscribe == false)
+        // w0 is read again and released; no held session gives up its hold.
+        try await settled("w0's refresh is released") { rig.unsubscribed.filter { $0 == "w0" }.count == 2 }
+        #expect(held.isDisjoint(with: rig.unsubscribed))
+        for ref in held { #expect(rig.stores.store(for: ref) != nil) }
+        #expect(rig.stores.store(for: "w0") == nil)
     }
 
     @Test func aHistoryTheHubKeepsFailingIsNotPolled() async throws {
@@ -412,16 +428,16 @@ private final class RefresherRig {
 
         try await settled("two reads are out") { rig.wire.heldCalls.count == 2 }
         for _ in 0..<20 { await Task.yield() }
-        #expect(rig.wire.calls.count == 2)
+        #expect(rig.readCount == 2)
         #expect(Set(try rig.reads().map(\.ref)) == ["i0", "i1"])
         try rig.resolve(0)
-        try await settled("the next read follows") { rig.wire.calls.count == 3 }
+        try await settled("the next read follows") { rig.readCount == 3 }
         #expect(rig.wire.heldCalls.count == 2)
         // Each read that lands lets exactly one more out.
         for expected in 4...5 {
             let held = try #require(rig.wire.heldCalls.min())
             try rig.resolve(held)
-            try await settled("read \(expected) follows") { rig.wire.calls.count == expected }
+            try await settled("read \(expected) follows") { rig.readCount == expected }
             #expect(rig.wire.heldCalls.count == 2)
         }
         for held in rig.wire.heldCalls.sorted() { try rig.resolve(held) }
@@ -442,16 +458,16 @@ private final class RefresherRig {
         try rig.resolve(0)
         for _ in 0..<20 { await Task.yield() }
         // No refresher read starts while the conversation is reading.
-        #expect(rig.wire.calls.count == 3)
+        #expect(rig.readCount == 3)
         let conversationRead = try #require(rig.wire.calls.firstIndex {
             (try? $0.decoded(ThreadReadParams.self))?.ref == "c1"
         })
         try rig.resolve(conversationRead)
         try await settled("the conversation's read landed") { rig.conversation?.store.model != nil }
-        try await settled("the refresher resumes") { rig.wire.calls.count == 4 }
+        try await settled("the refresher resumes") { rig.readCount == 4 }
         rig.holding = []
         for held in rig.wire.heldCalls.sorted() { try rig.resolve(held) }
-        try await settled("the rest is read") { rig.wire.calls.count == 5 && rig.wire.heldCalls.isEmpty }
+        try await settled("the rest is read") { rig.readCount == 5 && rig.wire.heldCalls.isEmpty }
         #expect(await pass.value.refreshed == 4)
     }
 
@@ -565,14 +581,14 @@ private final class RefresherRig {
         let deadline = rig.clock.now() + .seconds(20)
         let pass = Task { await rig.refresher.refresh(until: deadline, holding: false) }
         try await settled("the slow read is out") { rig.wire.heldCalls.count == 1 }
-        try await settled("the others are saved") { rig.wire.calls.count == 3 }
+        try await settled("the others are saved") { rig.readCount == 3 }
         rig.clock.advance(by: .seconds(20))
         let report = await pass.value
 
         #expect(!report.finished)
         #expect(report.refreshed == 2)
-        // Unsubscribed only: the pass may outlive nothing it holds.
-        #expect(try rig.reads().allSatisfy { !$0.subscribe })
+        // The pass holds nothing that could outlive it.
+        try await settled("what it read is released") { Set(rig.unsubscribed) == ["i0", "w1"] }
         #expect(rig.stores.store(for: "w1") == nil)
         #expect(Set(await rig.cache.marks(rig.access).keys) == ["i0", "w1"])
     }
