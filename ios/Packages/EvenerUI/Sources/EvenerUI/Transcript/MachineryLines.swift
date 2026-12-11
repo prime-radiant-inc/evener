@@ -252,6 +252,8 @@ struct FoldMark {
 /// A thought, folded to one line that opens to its text.
 struct ThoughtLine: View, Equatable {
     let text: String
+    /// The thought's length in characters while only its outline is here.
+    let recordedLength: Int?
     let duration: TimeInterval?
     let isOpen: Bool
     let toggle: () -> Void
@@ -259,24 +261,24 @@ struct ThoughtLine: View, Equatable {
     @State private var content = MarkdownContent()
 
     nonisolated static func == (lhs: ThoughtLine, rhs: ThoughtLine) -> Bool {
-        lhs.text == rhs.text && lhs.duration == rhs.duration && lhs.isOpen == rhs.isOpen
+        lhs.text == rhs.text && lhs.recordedLength == rhs.recordedLength && lhs.duration == rhs.duration
+            && lhs.isOpen == rhs.isOpen
     }
 
     var body: some View {
-        let opening = thoughtOpening(text, isOpen: isOpen)
+        let facts = ThoughtLineFacts(text: text, recordedLength: recordedLength, isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                line(opening).modifier(FoldLineTarget())
+                line(facts).modifier(FoldLineTarget())
             }
             .buttonStyle(.plain)
             .disabled(text.isEmpty)
             .accessibilityElement(children: .combine)
             // Folded, the visible words are the thought's own, so VoiceOver
             // says that it is a thought.
-            .accessibilityLabel(opening.map {
-                MachineryWords.thoughtLabel(
-                    opening: Self.cut($0, to: Self.cuts[0]), tokens: approximateTokenCount(text), duration: duration)
-            } ?? MachineryWords.thought(tokens: approximateTokenCount(text), duration: duration))
+            .accessibilityLabel(facts.opening.map {
+                MachineryWords.thoughtLabel(opening: Self.cut($0, to: Self.cuts[0]), tokens: facts.tokens, duration: duration)
+            } ?? MachineryWords.thought(tokens: facts.tokens, duration: duration))
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
                 OpenedThought(content: content)
@@ -291,11 +293,10 @@ struct ThoughtLine: View, Equatable {
     /// of text; open, the plain word stands for the words its body shows.
     /// Long opening words are cut short so the size stays on the line;
     /// where even the shortest cut does not fit, the line wraps.
-    @ViewBuilder private func line(_ opening: String?) -> some View {
-        if let opening {
-            let tokens = approximateTokenCount(text)
+    @ViewBuilder private func line(_ facts: ThoughtLineFacts) -> some View {
+        if let opening = facts.opening {
             let words = { (length: Int) in
-                MachineryWords.thought(opening: Self.cut(opening, to: length), tokens: tokens, duration: duration)
+                MachineryWords.thought(opening: Self.cut(opening, to: length), tokens: facts.tokens, duration: duration)
             }
             ViewThatFits(in: .horizontal) {
                 FoldLine.text(words(Self.cuts[0]), isOpen: isOpen).lineLimit(1).fixedSize()
@@ -310,8 +311,7 @@ struct ThoughtLine: View, Equatable {
             }
         } else {
             FoldLine.text(
-                MachineryWords.thought(tokens: approximateTokenCount(text), duration: duration), isOpen: isOpen,
-                folds: !text.isEmpty)
+                MachineryWords.thought(tokens: facts.tokens, duration: duration), isOpen: isOpen, folds: !text.isEmpty)
         }
     }
 

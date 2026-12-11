@@ -43,4 +43,24 @@ import Testing
     @Test func anEmptyThoughtIsEstimatedAtNothing() {
         #expect(approximateTokenCount("") == 0)
     }
+
+    @Test func aThoughtWithItsWholeBodyShowsItsOpeningAndItsSize() {
+        let text = "Weighing the retry budget.\n\n" + String(repeating: "more ", count: 400)
+        let facts = ThoughtLineFacts(text: text, recordedLength: nil, isOpen: false)
+        #expect(facts.opening == thoughtOpening(text))
+        #expect(facts.tokens == approximateTokenCount(text))
+    }
+
+    @Test func anOutlinedThoughtHasNoOpeningWordsAndIsSizedByItsRecordedLength() {
+        // An outlined thought's text is only its last line until its body arrives.
+        let lastLine = "So the budget goes in the dispatcher."
+        let facts = ThoughtLineFacts(text: lastLine, recordedLength: 4_000, isOpen: false)
+        #expect(facts.opening == nil)
+        #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
+        #expect(facts.tokens > approximateTokenCount(lastLine))
+    }
+
+    @Test func anOpenThoughtsFactsLeaveItsWordsToItsBody() {
+        #expect(ThoughtLineFacts(text: "Weighing.", recordedLength: nil, isOpen: true).opening == nil)
+    }
 }

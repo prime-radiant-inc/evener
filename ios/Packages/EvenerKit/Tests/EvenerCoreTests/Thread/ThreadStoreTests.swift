@@ -923,6 +923,27 @@ struct ThreadStoreTests {
         #expect(isOpen() == false)
     }
 
+    @Test func aFoldedOutlinedThoughtOnScreenAsksForItsBody() async throws {
+        // Its folded line shows its opening words, which only its body has.
+        wire.offersHistoryOutlines = true
+        var thought = K.item("t", 5) { $0.type = "reasoning" }
+        thought.bodyOmitted = true
+        thought.outlineMeta = .init(thoughtCharCount: 4_000, thoughtPreview: "So the budget goes in the dispatcher.")
+        serve([K.turn("t", 9, [thought])])
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: .activity)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        defer { presentation.close() }
+        await eventually { presentation.isReady }
+        let block = try #require(presentation.blocks.first {
+            guard case .row(let row, let open) = $0.content, case .activity(let activity) = row.content else { return false }
+            return activity.family == .reasoning && !open
+        })
+        #expect(presentation.visibleDemand(for: [block.id]).map(\.position) == [try #require(thought.position)])
+    }
+
     @Test(arguments: [(TranscriptVerbosity.tools, nil as String?), (.tools, ""), (.tools, "harbor.yaml"),
                       (.activity, "harbor.yaml"), (.full, "harbor.yaml")])
     func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(preset: TranscriptVerbosity, queryAtTap: String?) async throws {
