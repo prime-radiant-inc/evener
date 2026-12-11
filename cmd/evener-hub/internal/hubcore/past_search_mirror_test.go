@@ -182,6 +182,16 @@ func TestFTSFindsComposedHangulInDecomposedStoredText(t *testing.T) {
 	if results := idx.Search(composed, 10, 0); !containsEntryID(results, id) {
 		t.Fatal("FTS did not fold the decomposed Hangul stored in the mirror")
 	}
+	// A rename upserts the raw name through the delta path, which must fold it
+	// the same way a full rebuild does.
+	renamed := norm.NFD.String("회의록")
+	idx.UpdateMeta(id, schema.SessionMeta{
+		ID: id, Name: renamed, OriginalPrompt: decomposed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	if results := idx.Search(norm.NFC.String("회의록"), 10, 0); !containsEntryID(results, id) {
+		t.Fatal("FTS did not fold a decomposed name written by the delta path")
+	}
 }
 
 // A query made only of characters the word splitter discards yields no words,

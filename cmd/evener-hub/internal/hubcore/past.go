@@ -1231,8 +1231,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			row := in.entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, promptByID[row.ID], row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
+			if err := execInsertPastSessionsFTS(stmt, in.entry, promptByID[in.entry.row.ID], in.rank); err != nil {
 				return err
 			}
 		}
@@ -1369,12 +1368,22 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 	}
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
-		row := entry.row
-		if _, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompts[row.ID]), searchFold(row.WorkingDir), entry.StateDir, rank); err != nil { //nolint:noctx
+		if err := execInsertPastSessionsFTS(stmt, entry, prompts[entry.row.ID], rank); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// execInsertPastSessionsFTS writes one mirror row. The full rebuild and the
+// delta share it so their folding cannot drift: every searchable text column
+// carries searchFold's result, matching the query side. The id stays verbatim
+// because Search joins match ids back to the resident rows, and the state
+// directory stays verbatim because it is UNINDEXED.
+func execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
+	row := entry.row
+	_, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
+	return err
 }
 
 // resolveFTSPrompt returns the full prompt to mirror for an entry the current
