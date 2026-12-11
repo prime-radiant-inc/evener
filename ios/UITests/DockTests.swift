@@ -197,9 +197,11 @@ final class DockTests: EvenerUITestCase {
     }
 
     func testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce() {
-        // The demo hub answers this conversation's reads 15 seconds late.
-        launch("-demo", "-session", "long", "-lateReads", "15")
+        // The demo hub answers this conversation's reads a minute late, which
+        // leaves room for typing on a slow simulator.
+        launch("-demo", "-session", "long", "-lateReads", "60")
         type(message, into: "dock.field")
+        XCTAssertFalse(first("transcript.row.").exists, "the read landed before Send could be pressed")
         XCTAssertTrue(element("dock.send").isEnabled)
         XCTAssertFalse(element("dock.notice").exists)
         tap("dock.send")
@@ -211,7 +213,7 @@ final class DockTests: EvenerUITestCase {
         shot("dock-sent-before-read")
 
         // The read lands, and the message reaches the transcript once.
-        waitFor(element("transcript.row.user", holding: message))
+        XCTAssertTrue(element("transcript.row.user", holding: message).waitForExistence(timeout: 120))
         waitUntilGone(element("transcript.pending", holding: message))
         XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
     }
