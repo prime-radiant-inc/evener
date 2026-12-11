@@ -326,6 +326,11 @@ func (d *acpDelegateDriver) Close(_ context.Context, childID string) error {
 		return d.retire(childID, live)
 	case spawn != nil:
 		<-spawn.done // The binding owns its process until it has torn it down.
+		// A binding that aborted kept its handle when the close failed, so the
+		// stop owns that close now.
+		if live := d.child(childID); live != nil {
+			return d.retire(childID, live)
+		}
 	}
 	return nil
 }
@@ -339,6 +344,16 @@ func (d *acpDelegateDriver) stopHandles(childID string) (*acpDelegateChild, *acp
 		spawn.cancel()
 	}
 	return live, spawn
+}
+
+// retainBindAbort registers and closes a child whose binding aborted before the
+// child was admitted. A close that cannot confirm the harness exited keeps the
+// handle, so a later stop or shutdown can retry it.
+func (d *acpDelegateDriver) retainBindAbort(childID string, live *acpDelegateChild) {
+	d.mu.Lock()
+	d.children[childID] = live
+	d.mu.Unlock()
+	_ = d.retire(childID, live)
 }
 
 // ReconcileChild restores one child's archive through its recorded session id.
@@ -479,7 +494,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	d.mu.Lock()
 	if startup.Err() != nil {
 		d.mu.Unlock()
-		_ = d.retire(child.ChildID, live)
+		d.retainBindAbort(child.ChildID, live)
 		return nil, errSpawnCancelled
 	}
 	d.children[child.ChildID] = live

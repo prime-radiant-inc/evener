@@ -214,3 +214,111 @@ func TestACPDelegateSendRefusesADeadResidentHandle(t *testing.T) {
 	}
 	_ = store.Close()
 }
+
+// bindAbortFixture assembles one bind-aborted child: a real harness session, an
+// archive store and the vendor-group claim bindChild records before it notices
+// the spawn was cancelled.
+func bindAbortFixture(t *testing.T, sessionID string) (*acpDelegateDriver, *acpDelegateChild, string) {
+	t.Helper()
+	stateDir, workingDir := t.TempDir(), t.TempDir()
+	session := openRetiredPeerSession(t, workingDir)
+	store, err := acpbridge.Open(stateDir, sessionID, "fixture", workingDir)
+	if err != nil {
+		t.Fatalf("acpbridge.Open: %v", err)
+	}
+	if err := acpbridge.SaveVendorGroup(stateDir, sessionID, 1<<30, time.Now()); err != nil {
+		t.Fatalf("SaveVendorGroup: %v", err)
+	}
+	sessionDir, err := schema.SessionDir(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("schema.SessionDir: %v", err)
+	}
+	restore := closeACPDelegateSession
+	t.Cleanup(func() { closeACPDelegateSession = restore })
+	return newACPDelegateDriver(stateDir, workingDir), &acpDelegateChild{sessionID: sessionID, session: session, store: store}, filepath.Join(sessionDir, "acp-vendor-group.json")
+}
+
+// TestACPDelegateBindAbortRetainsAFailedClose pins the bind-abort contract: a
+// close that cannot confirm the aborted harness exited keeps a resident handle,
+// so the controller's stop can retry it instead of reporting a clean closure.
+func TestACPDelegateBindAbortRetainsAFailedClose(t *testing.T) {
+	const (
+		childID   = "dlg_bind_abort"
+		sessionID = "child-bind-abort"
+	)
+	driver, live, claimPath := bindAbortFixture(t, sessionID)
+	attempts := 0
+	closeACPDelegateSession = func(*acpclient.Session) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("probe harness has not exited")
+		}
+		return nil
+	}
+
+	driver.retainBindAbort(childID, live)
+	if attempts != 1 {
+		t.Fatalf("bind abort made %d close attempts, want 1", attempts)
+	}
+	if driver.child(childID) != live {
+		t.Fatalf("a bind abort whose close failed left no resident handle; a later stop would find nothing to close")
+	}
+	if _, statErr := os.Stat(claimPath); statErr != nil {
+		t.Fatalf("a bind abort whose close failed spent the vendor-group claim: %v", statErr)
+	}
+
+	if err := driver.Close(context.Background(), childID); err != nil {
+		t.Fatalf("Close after a bind abort: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("Close after a bind abort made %d close attempts, want 2", attempts)
+	}
+	if driver.child(childID) != nil {
+		t.Fatalf("Close after a bind abort kept the resident handle")
+	}
+	if _, statErr := os.Stat(claimPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Close after a bind abort kept the vendor-group claim: %v", statErr)
+	}
+}
+
+// TestACPDelegateCloseRetriesAHandleABindAbortKept pins the close that arrives
+// while the binding still owns the process: it waits for the binding's exit and
+// then retries the close of whatever handle the abort kept.
+func TestACPDelegateCloseRetriesAHandleABindAbortKept(t *testing.T) {
+	const (
+		childID   = "dlg_bind_abort_spawn"
+		sessionID = "child-bind-abort-spawn"
+	)
+	driver, live, claimPath := bindAbortFixture(t, sessionID)
+	attempts := 0
+	closeACPDelegateSession = func(*acpclient.Session) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("probe harness has not exited")
+		}
+		return nil
+	}
+	cancelled := make(chan struct{})
+	spawn := &acpDelegateSpawn{cancel: func() { close(cancelled) }, done: make(chan struct{})}
+	driver.mu.Lock()
+	driver.spawning[childID] = spawn
+	driver.mu.Unlock()
+	closed := make(chan error, 1)
+	go func() { closed <- driver.Close(context.Background(), childID) }()
+	<-cancelled // Close has read the registry and is waiting on the binding.
+	driver.retainBindAbort(childID, live)
+	close(spawn.done)
+
+	if err := <-closed; err != nil {
+		t.Fatalf("Close after a bind abort: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("Close after a bind abort made %d close attempts, want 2", attempts)
+	}
+	if driver.child(childID) != nil {
+		t.Fatalf("Close after a bind abort kept the resident handle")
+	}
+	if _, statErr := os.Stat(claimPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Close after a bind abort kept the vendor-group claim: %v", statErr)
+	}
+}
