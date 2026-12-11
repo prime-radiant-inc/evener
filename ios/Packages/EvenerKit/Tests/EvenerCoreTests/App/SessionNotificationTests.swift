@@ -169,7 +169,11 @@ struct SessionNotificationTests {
         hub.shutDown()
 
         // While the app is gone, the busy hub's sessions stop, fail and ask.
-        for _ in 0..<40 { harness.clock.advance(by: .seconds(2)) }
+        // Each step gives the hub a moment to take it in, as `advancing` does.
+        for _ in 0..<40 {
+            harness.clock.advance(by: .seconds(2))
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         let second = RecordingNotifications()
         second.shown = first.shown
@@ -178,7 +182,7 @@ struct SessionNotificationTests {
         await app.start()
         let again = try #require(app.hub)
         try await settled("the Board reads the hub") { again.board.loaded && !again.board.retained }
-        try await settled("what changed in the gap is posted") { !second.posted.isEmpty }
+        try await harness.advancing(until: "what changed is posted") { !second.posted.isEmpty }
         #expect(!second.posted.contains { $0.ref == ref })
         #expect(second.posted.allSatisfy { !before.contains($0.id) })
     }
