@@ -1407,6 +1407,29 @@ func pastSearchTokens(q string) []string {
 	})
 }
 
+// pastSearchTerms splits folded query text into the terms a search requires.
+// Both the trigram query and the resident scan use it, so the two paths cannot
+// disagree about word boundaries: "auth-service" and "auth service" ask the
+// same question, and the resident scan no longer insists on the literal
+// hyphenated string the mirror already split. A term containing a slash names
+// a path fragment and stays whole, so "work/repo" cannot match
+// "/work/monorepo". Punctuation-only text stays one literal term with its
+// spaces kept: "{ }" describes an empty block, not two brace terms.
+func pastSearchTerms(folded string) []string {
+	if len(pastSearchTokens(folded)) == 0 {
+		return []string{folded}
+	}
+	terms := []string{}
+	for term := range strings.FieldsSeq(folded) {
+		if strings.ContainsRune(term, '/') || len(pastSearchTokens(term)) == 0 {
+			terms = append(terms, term)
+			continue
+		}
+		terms = append(terms, pastSearchTokens(term)...)
+	}
+	return terms
+}
+
 // ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages
 // mirror): every word of it as a prefix, all required.
 func ftsQuery(q string) string {
@@ -1430,42 +1453,15 @@ func ftsQuery(q string) string {
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
 	trimmed := searchFold(strings.TrimSpace(q))
-	if len(pastSearchTokens(trimmed)) == 0 {
-		// Punctuation-only text is one literal phrase even when it contains
-		// spaces: "{ }" describes an empty block, not two brace terms. Text
-		// shorter than a trigram stays with the resident scan.
-		if utf8.RuneCountInString(trimmed) < 3 {
+	parts := []string{}
+	for _, term := range pastSearchTerms(trimmed) {
+		// A term shorter than a trigram produces no token at all, and dropping
+		// it would silently turn an AND into a narrower search of the other
+		// terms, so the whole query is left to the resident-row scan instead.
+		if utf8.RuneCountInString(term) < 3 {
 			return ""
 		}
-		return `"` + strings.ReplaceAll(trimmed, `"`, `""`) + `"`
-	}
-	parts := []string{}
-	for term := range strings.FieldsSeq(trimmed) {
-		if strings.ContainsRune(term, '/') {
-			if utf8.RuneCountInString(term) < 3 {
-				return ""
-			}
-			parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
-			continue
-		}
-		tokens := pastSearchTokens(term)
-		if len(tokens) == 0 {
-			// Punctuation-only text still has trigrams, and the full-prompt
-			// scan this replaced matched it; send it as one escaped literal. A
-			// one- or two-rune query has no trigram and stays with the resident
-			// scan.
-			if utf8.RuneCountInString(term) < 3 {
-				return ""
-			}
-			parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
-			continue
-		}
-		for _, token := range tokens {
-			if utf8.RuneCountInString(token) < 3 {
-				return ""
-			}
-			parts = append(parts, `"`+token+`"`)
-		}
+		parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -1512,23 +1508,18 @@ func isASCII(s string) bool {
 }
 
 // matches applies the same folded, per-term substring test the mirror uses:
-// every whitespace-separated term must appear in some searchable field, and a
-// punctuation-only query is one literal substring with its spaces kept. The
+// every term pastSearchTerms yields must appear in some searchable field. The
 // resident scan answers queries with a word too short for the trigram mirror,
 // and the mirror ANDs words, so requiring the whole query as one contiguous
-// string would make "ui flicker" miss "UI rendering flicker". Splitting on
-// whitespace rather than on punctuation keeps a path-like "/work/a" one term,
-// so a stray "a" inside another row's text cannot pull it into the results.
+// string would make "ui flicker" miss "UI rendering flicker". Using the same
+// splitter as the mirror keeps "ui-flicker" finding the same rows. A path-like
+// "/work/a" stays one term, so a stray "a" inside another row's text cannot
+// pull it into the results.
 // Folding matches the mirror too, so "re" still finds "Réconciliation" and a
 // decomposed syllable is not a prefix of a longer one.
 func matches(row PastRow, query string) bool {
 	folded := searchFold(strings.TrimSpace(query))
-	var terms []string
-	if len(pastSearchTokens(folded)) == 0 {
-		terms = []string{folded}
-	} else {
-		terms = strings.Fields(folded)
-	}
+	terms := pastSearchTerms(folded)
 	fields := [...]string{
 		searchFold(row.Name),
 		searchFold(row.OriginalPrompt),

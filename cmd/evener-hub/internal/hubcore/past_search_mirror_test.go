@@ -318,6 +318,9 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		if results := idx.Search("ui flicker", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a short and a long term did not both match")
 		}
+		if results := idx.Search("ui-flicker", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a hyphenated short and long term did not both match")
+		}
 		if results := idx.Search("ui lag", 10, 0); containsEntryID(results, id) {
 			t.Fatal("a missing term still matched")
 		}
