@@ -11,7 +11,7 @@ Scroll back toward the latest messages to bring it back.
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
-while this conversation's own question is up. The pill and the rest of the
+while this conversation's own question or approval is up. The pill and the rest of the
 dock's first row stop short of it, and it stays in reach with the keyboard
 up. When Duo uses its vertical rail, the button lives there with the
 conversation's other toolbar actions. Recent sessions and **New session**
@@ -120,8 +120,11 @@ working directory, artifacts or scratch directory and open in the file reader.
 An approval row on the Board opens the pending decision in its conversation.
 Pending sandbox requests appear in the transcript with the operation, target,
 scope and decision buttons together. The composer and keyboard give way while
-a request is pending. Stop is available when the turn can be interrupted.
-Each request needs its own decision. After the last one clears, the composer
+a request is pending, and so do Stop and **Needs you**: with no messages
+waiting, the card is the last thing on screen. To stop the turn, Deny, then
+Stop in the composer that returns (with an empty draft, as at any time while
+the agent works). While the hub is out of reach, Deny cannot be sent, so
+Stop stays under the card and waits on the phone for the hub. Each request needs its own decision. After the last one clears, the composer
 returns with its unsent draft.
 
 Hold a Board row and choose **Session info** to inspect it without opening its

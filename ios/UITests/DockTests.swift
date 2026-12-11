@@ -363,16 +363,6 @@ final class DockTests: EvenerUITestCase {
         tap("find.done")
         XCTAssertFalse(waitFor("dock.send").isEnabled)
         shot("dock-stopped")
-
-        launch("-demo", "-session", "approval")
-        waitFor("transcript.approval")
-        XCTAssertFalse(element("dock.field").exists)
-        let stopDuringApproval = waitFor("dock.stop")
-        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
-        stopDuringApproval.tap()
-        waitUntilGone(element("transcript.approval"))
-        waitUntilGone(stopDuringApproval)
-        waitFor("dock.field")
     }
 
     // MARK: A question
@@ -508,9 +498,9 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(transcript.frame.contains(details.frame))
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        // An approval takes the dock, not the question's place, so the
-        // triage button remains beside it.
-        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        // The approval is this conversation's own decision: the triage
+        // button is away until it is decided.
+        XCTAssertFalse(element("conversation.needsYou").exists)
         shot("transcript-approval")
         allow.tap()
         waitUntilGone(approval)
@@ -519,10 +509,34 @@ final class DockTests: EvenerUITestCase {
         shot("transcript-approval-allowed")
     }
 
-    func testDenyingAnApprovalClearsIt() {
-        launch("-demo", "-session", "approval")
-        tap("transcript.approval.deny")
-        waitUntilGone(element("transcript.approval"))
+    /// A pending approval takes the place of the composer, Stop and the
+    /// Needs you button: the card ends the screen, Deny is the way out, and
+    /// the composer and the queue come back once it is decided.
+    func testAnApprovalTakesTheDockUntilItIsDenied() {
+        launch("-demo", "-session", "long")
+        // Reach the approval through the queue, so the queue is known to be
+        // loaded when it steps aside. The rows follow the Board's order: the
+        // failed session, the question, then the approval.
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitFor("conversation.needsYou").press(forDuration: 1.2)
+        waitUntil("the queue lists every session that needs the person") { rows.count == 3 }
+        rows.element(boundBy: 2).tap()
+
+        let approval = waitFor("transcript.approval")
+        let allow = element("transcript.approval.allow")
+        let deny = element("transcript.approval.deny")
+        waitUntil("the approval can be decided") { allow.isHittable && deny.isHittable }
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(approval.frame), "the approval runs off the screen")
+        waitUntilGone(element("conversation.needsYou"))
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertFalse(element("dock.stop").exists)
+        XCTAssertFalse(element("conversation.dock.bar").exists)
+        shot("dock-approval-alone")
+
+        deny.tap()
+        waitUntilGone(approval)
+        waitFor("dock.field")
         waitFor("conversation.needsYou")
     }
 

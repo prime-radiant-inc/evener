@@ -25,24 +25,26 @@ struct ConversationView: View {
         let showsQuestion = !hasApproval && !scope.questions.batches.isEmpty
         // The floating triage queue, read once and shared with the dock: it
         // is away beside a rail, where the chrome's toolbar item carries it,
-        // and while this conversation asks its question. Passing it in keeps
-        // the dock's reservation and the button on one value, and lets the
-        // dock stay on screen over located history, where the queue is the
-        // only thing it has to show.
-        let needsYou = duoRail ? nil
-            : NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+        // and while this conversation asks its question or waits on its
+        // approval. Passing it in keeps the dock's reservation and the
+        // button on one value, and lets the dock stay on screen over located
+        // history, where the queue is the only thing it has to show.
+        let needsYou = duoRail ? nil : NeedsYouEntries.offered(hub: app.hub, scope: scope)
+        // Stop on its own, while the composer that holds it is away and no
+        // pending approval stands in for it.
+        let showsStop = !showsComposer && scope.composer.actions.stop.isAvailable && !scope.approvalTakesStopsPlace
         // The dock's content beyond the triage queue. Without any of it the
         // dock holds only the queue's button, and its bar floats over the
         // transcript instead of ending it at the fold for one control.
         let holdsDockContent = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
-            || scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
+            || showsStop || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
         ConversationFrame(showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
         } dock: {
             ConversationDock(
                 scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
-                revealDraft: revealDraft, resolved: $resolved)
+                showsStop: showsStop, revealDraft: revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {
@@ -69,7 +71,7 @@ struct ConversationView: View {
         .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing > 70 } action: { rail in
             duoRail = rail
         }
-        .conversationChrome(scope: scope, rail: duoRail, showsQuestion: showsQuestion)
+        .conversationChrome(scope: scope, rail: duoRail)
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
