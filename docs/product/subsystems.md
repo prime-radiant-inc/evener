@@ -249,9 +249,12 @@ across hubs and screens. Text and code sizes include two compact choices.
 The smallest text choice also sizes native controls, while iOS accessibility
 text sizes remain the minimum. Settings holds this iPhone’s transcript
 verbosity override and the hub’s separate mobile and desktop defaults.
-In Chat and Intent, consecutive ordinary calls share an action count. The
-group starts closed in Chat and open in Intent. Each intent can disclose its
-own call inline. Tools shows inputs, Activity adds results, and Full includes
+In Chat and Intent, consecutive ordinary calls share an action count. In
+Intent the group also lists the thoughts among those calls, so a turn that
+thinks and acts in turns reads as one group. The count is the calls, and
+anything else (a reply, a message, a notice, a failed call) ends the group.
+The group starts closed in Chat and open in Intent, where a lone call with no
+thought stands without a count. Each intent can disclose its own call inline. Tools shows inputs, Activity adds results, and Full includes
 recorded reasoning. A failed call stays visible outside a group.
 The hub owns shared keyboard bindings. Native Settings operates controller
 updates, inspects and retires resident daemons, and approves a selected

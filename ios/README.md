@@ -220,10 +220,12 @@ completion list scrolls vertically. Choosing a built-in session action such as
 `/goal` inserts its invocation so you can edit the argument before sending.
 
 In **Chat**, tap the action count between messages to see what the agent did.
-**Intent** opens the group and shows each action in italic. Tap an intent to
-inspect just that call without leaving the conversation. **Tools** adds each
-call’s command or target. **Activity** also opens its recorded results.
-**Full** includes recorded thinking. Failed calls stay outside the group.
+**Intent** opens the group and shows each action in italic, with the agent's
+thoughts between them where it thought between calls. A lone call stands
+without a count. Tap an intent to inspect just that call without leaving the
+conversation. **Tools** adds each call’s command or target. **Activity** also
+opens its recorded results. **Full** includes recorded thinking. Failed calls
+stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
 
 Routine updates and successful reports show the agent and one line of its finding.
