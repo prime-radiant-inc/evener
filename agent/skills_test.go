@@ -3,7 +3,6 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -40,13 +39,9 @@ func writeSkillMD(t *testing.T, dir, name, content string) {
 // extraDirs outside the bundled set, keyed by catalog name.
 func discoverProjectSkills(t *testing.T, env execenv.ExecutionEnvironment, extraDirs ...string) map[string]skill.SkillMeta {
 	t.Helper()
-	bundledDir, err := skill.EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
-	}
 	out := map[string]skill.SkillMeta{}
 	for name, d := range skill.Discover(env, skill.DiscoverOptions{ExtraDirs: extraDirs}).Entries {
-		if d.Unavailable || strings.HasPrefix(d.Meta.SkillFile, bundledDir+string(filepath.Separator)) {
+		if d.Unavailable || d.Bundled {
 			continue
 		}
 		out[name] = d.Meta
