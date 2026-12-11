@@ -91,7 +91,7 @@ public struct ReplyRow: Equatable, Sendable {
 
     /// A selectable snapshot of the visible words across all the reply’s rows.
     @MainActor public var messageText: String {
-        reply.rows.map(\.plainText).joined(separator: "\n\n")
+        MarkdownRow.plainText(of: reply.rows)
     }
 
     public static func == (lhs: ReplyRow, rhs: ReplyRow) -> Bool {
@@ -405,7 +405,7 @@ extension TranscriptRow {
         case .assistant(let message):
             return message.markdown
         case .activity(let activity):
-            if activity.family == .reasoning { return isOpen ? activity.thought ?? "" : "" }
+            if activity.family == .reasoning { return isOpen ? thoughtText(activity.thought ?? "") : "" }
             let item = activity.item
             var fields = [activity.intent, activity.toolName]
             let arguments = parseArguments(item.argumentsJSON)
@@ -460,7 +460,7 @@ extension TranscriptRow {
             case .warning(let warning):
                 return [warning.title, warning.message, warning.hint].compactMap { $0 }.joined(separator: "\n")
             case .thought(let text, _):
-                return isOpen ? text : ""
+                return isOpen ? thoughtText(text) : ""
             }
         case .attachments(let attachments):
             return attachments.images.compactMap(\.image.name).joined(separator: "\n")
@@ -504,7 +504,18 @@ extension ToolSummary {
     }
 }
 
+/// A thought's words as its opened fold shows them: set as Markdown, which
+/// Find then reads away, as it does a reply's.
+private func thoughtText(_ source: String) -> String {
+    MarkdownRow.plainText(of: MarkdownRow.rows(of: MarkdownDocument.parse(source).blocks))
+}
+
 extension MarkdownRow {
+    /// The words of `rows`, one row to a paragraph.
+    static func plainText(of rows: [MarkdownRow]) -> String {
+        rows.map(\.plainText).joined(separator: "\n\n")
+    }
+
     /// The row's text with its Markdown read away.
     var plainText: String {
         switch content {

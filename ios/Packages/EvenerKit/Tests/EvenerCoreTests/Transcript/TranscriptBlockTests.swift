@@ -350,7 +350,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(rows.first { $0.id == matches.first?.id.block }?.searchText.contains(phrase) == true)
     }
 
-    @Test func aBlocksSearchTextIsWhatItShows() async {
+    @Test func aBlocksSearchTextIsWhatItShows() async throws {
         let blocks = await arrange([
             makeTurn([user("where is the budget"), reply("r", "The **budget** lives in `dispatch`.\n\n```go\nfunc Allow() {}\n```")])
         ])
@@ -358,6 +358,17 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks[0].searchText == "where is the budget")
         #expect(blocks[1].searchText == "The budget lives in dispatch.")
         #expect(blocks[2].searchText.contains("func Allow()"))
+
+        // An opened thought is set as Markdown, whether it settled or its turn cut it short.
+        let thought = "Check the *existing* `budget` call:\n\n- first\n- second"
+        for turn in [
+            makeTurn([makeItem("t", "reasoning", text: thought)]),
+            makeTurn([makeItem("t", "reasoning", text: thought, status: "inProgress")], status: "interrupted"),
+        ] {
+            let id = try #require(await arrange([turn]).first?.id)
+            let opened = try #require(await arrange([turn], findDisclosures: [id: true]).first)
+            #expect(opened.searchText == "Check the existing budget call:\n\nfirst\n\nsecond")
+        }
     }
 
     @Test func chatAndIntentAlwaysGroupOrdinaryCalls() async throws {
