@@ -14,10 +14,8 @@ public struct TextStyle: Sendable {
     let font: Font
     let lineHeight: AttributedString.LineHeight?
     private(set) var usesCodeSize = false
-    /// The size of code inside text in this style: SF Mono a size under
-    /// the text around it, where its taller letters sit level with New
-    /// York's.
-    private(set) var inlineCodeSize: Font.TextStyle = .subheadline
+    /// The size of code inside text in this style.
+    private(set) var inlineCodeSize = InlineCodeSize.underProse
 
     /// The Board's title and other screen titles. New York.
     public static let largeTitle = TextStyle(
@@ -43,14 +41,14 @@ public struct TextStyle: Sendable {
     public static let aside = TextStyle(
         font: .system(.subheadline, design: .serif, weight: .regular),
         lineHeight: .multiple(factor: 1.4),
-        inlineCodeSize: .footnote
+        inlineCodeSize: .underAside
     )
 
     /// A heading in what an agent thought: no larger than the text it heads.
     static let asideHeading = TextStyle(
         font: .system(.subheadline, design: .serif, weight: .semibold),
         lineHeight: .multiple(factor: 1.4),
-        inlineCodeSize: .footnote
+        inlineCodeSize: .underAside
     )
 
     /// The first-level heading of what an agent wrote. New York.

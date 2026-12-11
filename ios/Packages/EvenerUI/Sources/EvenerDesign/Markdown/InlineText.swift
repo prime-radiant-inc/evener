@@ -57,7 +57,7 @@ enum InlineStyling {
                 // Code keeps one face: it is told from prose by that face
                 // alone, with no box or tint to shout over the sentence.
                 var font = (codeSize?.inlineCodeFont(style.inlineCodeSize)
-                    ?? .system(style.inlineCodeSize, design: .monospaced)).scaled(by: codeScale)
+                    ?? .system(style.inlineCodeSize.textStyle, design: .monospaced)).scaled(by: codeScale)
                 if intent.contains(.stronglyEmphasized) { font = font.weight(.semibold) }
                 piece.swiftUI.font = font
             } else {

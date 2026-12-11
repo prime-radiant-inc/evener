@@ -35,30 +35,33 @@ private struct CodeSize: ViewModifier {
 
 extension DynamicTypeSize {
     /// Code embedded in prose needs its own font without resizing the sentence.
-    func inlineCodeFont(_ textStyle: Font.TextStyle) -> Font {
+    func inlineCodeFont(_ size: InlineCodeSize) -> Font {
         let category = UIContentSizeCategory(self)
         let traits = UITraitCollection(preferredContentSizeCategory: category)
-        let size = UIFont.preferredFont(forTextStyle: UIFont.TextStyle(textStyle), compatibleWith: traits).pointSize
-        return .system(size: size, design: .monospaced)
+        let points = UIFont.preferredFont(forTextStyle: size.uiTextStyle, compatibleWith: traits).pointSize
+        return .system(size: points, design: .monospaced)
     }
 }
 
-extension UIFont.TextStyle {
-    fileprivate init(_ style: Font.TextStyle) {
-        self = switch style {
-        case .largeTitle: .largeTitle
-        case .title: .title1
-        case .title2: .title2
-        case .title3: .title3
-        case .headline: .headline
-        case .subheadline: .subheadline
-        case .body: .body
-        case .callout: .callout
-        case .footnote: .footnote
-        case .caption: .caption1
-        case .caption2: .caption2
-        // A style a later SDK adds is read at the reading size until it is named here.
-        @unknown default: .body
+/// How large code inside text is set: SF Mono a size under the text
+/// around it, where its taller letters sit level with New York's.
+enum InlineCodeSize: Sendable {
+    /// Under prose: subheadline.
+    case underProse
+    /// Under an aside: footnote.
+    case underAside
+
+    var textStyle: Font.TextStyle {
+        switch self {
+        case .underProse: .subheadline
+        case .underAside: .footnote
+        }
+    }
+
+    var uiTextStyle: UIFont.TextStyle {
+        switch self {
+        case .underProse: .subheadline
+        case .underAside: .footnote
         }
     }
 }
