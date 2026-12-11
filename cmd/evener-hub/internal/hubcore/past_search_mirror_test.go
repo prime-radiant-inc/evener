@@ -190,23 +190,23 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "refresh")
 	writeMeta(t, project, schema.SessionMeta{
-		ID: id, OriginalPrompt: header + "first-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		ID: id, OriginalPrompt: header + "первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.UpdateMeta(id, schema.SessionMeta{
-		ID: id, OriginalPrompt: header + "second-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+		ID: id, OriginalPrompt: header + "второй-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
-	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"second-щвост" {
+	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"второй-щвост" {
 		t.Fatal("UpdateMeta did not apply the rewritten prompt")
 	}
-	results, ok := idx.searchFTS("second-щвост")
+	results, ok := idx.searchFTS("второй-щвост")
 	if !ok || !containsEntryID(results, id) {
 		t.Fatalf("the mirror did not pick up the rewritten tail (ok=%v results=%d)", ok, len(results))
 	}
-	if results, ok := idx.searchFTS("first-щвост"); ok && containsEntryID(results, id) {
+	if results, ok := idx.searchFTS("первый-щвост"); ok && containsEntryID(results, id) {
 		t.Fatal("the mirror still answers text the rewrite removed")
 	}
 }
@@ -366,11 +366,11 @@ func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
-		ID: id, OriginalPrompt: "probe body first-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		ID: id, OriginalPrompt: "probe body первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx.afterFindProbe = func() {
 		writeMeta(t, project, schema.SessionMeta{
-			ID: id, OriginalPrompt: "probe body second-щвост",
+			ID: id, OriginalPrompt: "probe body второй-щвост",
 			UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 		})
 	}
@@ -378,10 +378,10 @@ func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 	if _, ok := idx.Find(id); !ok {
 		t.Fatal("Find did not fold the probed session")
 	}
-	if got := ftsStoredPrompt(t, dbPath, id); got != "probe body first-щвост" {
+	if got := ftsStoredPrompt(t, dbPath, id); got != "probe body первый-щвост" {
 		t.Fatalf("mirror prompt = %q, want the text the fold installed", got)
 	}
-	if results := idx.Search("second-щвост", 10, 0); containsEntryID(results, id) {
+	if results := idx.Search("второй-щвост", 10, 0); containsEntryID(results, id) {
 		t.Fatal("the mirror answered text the installed row does not contain")
 	}
 }
