@@ -117,9 +117,9 @@ order:
 
 The rail keeps the shared model's classes without a promotion rule of its
 own, so a resting row that owns a wake source sits in Idle as a waiting rest.
-The shared model bands a row nowhere when its host is offline or it has not
-loaded; the rail and the phone Board both keep such a Live row at the end of
-Idle rather than dropping it
+The shared model bands a row nowhere when its host is offline, it has ended,
+or it has not loaded; the rail and the phone Board both keep such a Live row
+at the end of Idle rather than dropping it
 ([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
 
 Live is grouped by attention in every Organize-by mode; hosts group the
