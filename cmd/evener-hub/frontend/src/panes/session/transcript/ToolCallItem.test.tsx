@@ -272,29 +272,21 @@ function renderTools(node: ReactElement, source?: SourceFixture) {
   return renderAtLevel(toolsConfig, "test:tools", node, source);
 }
 
-async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, itemsView: "full" | "outline" = "full") {
-  const ref = "local:inline-shell";
-  const key = "shell:1";
-  const command = "pwd";
-  const output = "/worktrees/inline-shell";
-  const shell: ThreadItem = {
-    type: "commandExecution",
-    id: "shell-1",
-    turnId: turn.id,
-    toolName: "shell",
-    status: "completed",
-    transcriptKey: key,
-    position: { entry: 1, item: 0 },
-    version: 1,
-    argumentsJson: JSON.stringify({ command }),
-    output,
-    ...overrides,
-  };
+interface OutlineDisclosureRow {
+  ref: string;
+  key: string;
+  row: ThreadItem;
+}
+
+async function outlineDisclosureFixture(
+  { ref, key, row }: OutlineDisclosureRow,
+  itemsView: "full" | "outline" = "full",
+) {
   const response = {
-    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items: [shell] }] }),
+    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items: [row] }] }),
     bootGeneration: "1",
     epoch: 1,
-    snapshot: { incarnation: "inc-shell", length: 2 },
+    snapshot: { incarnation: `inc-${key}`, length: 2 },
   };
   const options = { indexedDB: new IDBFactory(), keyRange: IDBKeyRange };
   const disk = new IndexedDBTranscriptCachePort(options);
@@ -307,7 +299,10 @@ async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, items
     },
   });
   const client = new AppwireClient({ url: "ws://fixture/rpc", socketFactory: () => socket });
-  onTestFinished(() => client.close());
+  onTestFinished(() => {
+    closeOutlineSession(ref);
+    client.close();
+  });
   const connected = client.connect();
   socket.open();
   await connected;
@@ -316,7 +311,7 @@ async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, items
   if (committed?.outcome !== "applied") throw new Error("missing durable outline");
   const { session } = committed;
   const online = captureOutlineHistory(ref, model);
-  function renderShell(model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) {
+  function renderRow(model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) {
     const recorded = hydrateThreadModel(model, hydrator).turns[0]!;
     const item = recorded.items[0]!;
     return renderAtLevel(
@@ -340,18 +335,45 @@ async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, items
   return {
     ref,
     key,
-    command,
-    output,
-    shell,
+    row,
+    response,
     session,
     online,
     options,
     socket,
-    renderShell,
+    client,
+    renderRow,
     bodyRequests,
     settle,
     readBodies,
     writes: () => writes,
+  };
+}
+
+async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, itemsView: "full" | "outline" = "full") {
+  const command = "pwd";
+  const output = "/worktrees/inline-shell";
+  const shell: ThreadItem = {
+    type: "commandExecution",
+    id: "shell-1",
+    turnId: turn.id,
+    toolName: "shell",
+    status: "completed",
+    transcriptKey: "shell:1",
+    position: { entry: 1, item: 0 },
+    version: 1,
+    argumentsJson: JSON.stringify({ command }),
+    output,
+    ...overrides,
+  };
+  const fixture = await outlineDisclosureFixture({ ref: "local:inline-shell", key: "shell:1", row: shell }, itemsView);
+  return {
+    ...fixture,
+    command,
+    output,
+    shell,
+    renderShell: (model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) =>
+      fixture.renderRow(model, hydrator, config),
   };
 }
 
@@ -2695,19 +2717,13 @@ test("the job_watch clear row renders its cleared watch id whole and as an entit
   expect(within(summary).getByTestId("entity-trigger").textContent).toBe(SUMMARY_WATCH);
 });
 
-interface FoldedEvidenceCase {
-  name: string;
-  fixture: string;
-  target?: (args: Record<string, string>) => string;
-}
-
-const foldedEvidenceCases: FoldedEvidenceCase[] = [
+const foldedEvidenceCases = [
   { name: "compact_context", fixture: callsFixture },
-  { name: "use_skill", fixture: callsFixture, target: (args) => args.skill_name! },
+  { name: "use_skill", fixture: callsFixture, target: (args: Record<string, string>) => args.skill_name! },
   {
     name: "memory_read",
     fixture: memoryCalls,
-    target: (args) => `${args.scope}/${args.file_path}`,
+    target: (args: Record<string, string>) => `${args.scope}/${args.file_path}`,
   },
 ];
 
@@ -2716,114 +2732,79 @@ const foldedEvidenceCases: FoldedEvidenceCase[] = [
 // rows must still name their target, on a fresh cache reopen - offline and
 // with a connected hub confirming the unchanged cut. The body stays out of
 // the cache until the reader opens the disclosure.
-test.each(["full", "outline"] as const)(
-  "a %s read keeps folded tool evidence across a cold cache reopen",
-  async (itemsView) => {
-    for (const { name, fixture, target } of foldedEvidenceCases) {
-      const ref = `local:folded-${itemsView}-${name}`;
-      const rows = (JSON.parse(fixture) as { items: ThreadItem[] }).items.filter(
-        (entry) => entry.callId === `call_${name}`,
-      );
-      expect(rows).toHaveLength(2);
-      const output = rows[1]!.output ?? "";
-      const wire = (items: ThreadItem[]) =>
-        wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items }] });
-      const full = hydrateThread({ thread: wire(rows) }, ref, 0).turns[0]!.items[0]!;
-      const row: ThreadItem = {
-        ...rows[0]!,
-        ...rows[1]!,
-        id: full.id,
-        transcriptKey: name,
-        position: { entry: 1, item: 0 },
-        version: 1,
-        // The Go outline producer's fallback label for an unhandled tool.
-        ...(itemsView === "outline" ? { outlineMeta: { summaryTarget: name } } : {}),
-      };
-      const response = {
-        thread: wire([row]),
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: `inc-${itemsView}-${name}`, length: 2 },
-      };
-      const options = { indexedDB: new IDBFactory(), keyRange: IDBKeyRange };
-      const disk = new IndexedDBTranscriptCachePort(options);
-      setTranscriptCachePortForTests(disk);
-      const socket = new FakeSocket({
-        autoInitialize: true,
-        initializeResult: {
-          ...FAKE_INITIALIZE_RESULT,
-          features: { ...FAKE_INITIALIZE_RESULT.features, historyOutlineV1: true },
-        },
-      });
-      const client = new AppwireClient({ url: "ws://fixture/rpc", socketFactory: () => socket });
-      const connected = client.connect();
-      socket.open();
-      await connected;
-      const saved = await commitOutlineRead({
-        client,
-        ref,
-        response,
-        model: hydrateThread(response, ref, 0),
-        readFreshFence: true,
-      });
-      if (saved?.outcome !== "applied") throw new Error("missing durable outline");
-      expect((await disk.getBodies(saved.session.hubScope, saved.session.cacheKey, [name])).size).toBe(0);
-      closeOutlineSession(ref);
-      for (const rpc of [undefined, client] as const) {
-        setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
-        const cached = await openCachedOutline(rpc, ref);
-        if (!cached?.model || !cached.session) throw new Error("missing cached outline");
-        if (rpc) {
-          const confirmed = await commitOutlineRead({
-            client,
-            ref,
-            model: cached.model,
-            fence: cached.fence,
-            cachedKey: cached.session.cacheKey,
-            heldSnapshotLength: cached.heldSnapshot!.length,
-            response: { ...response, thread: wire([]), deltaOnly: true, changes: { items: [], turns: [] } },
-          });
-          expect(confirmed?.outcome).toBe("applied");
-        }
-        const recorded = hydrateThreadModel(cached.model, cached.session.hydrator).turns[0]!;
-        const view = renderAtLevel(
-          toolsConfig,
+test.each(
+  foldedEvidenceCases.flatMap((evidence) =>
+    (["full", "outline"] as const).map((itemsView) => ({ ...evidence, itemsView })),
+  ),
+)(
+  "a $itemsView read keeps folded evidence for $name across a cold cache reopen",
+  async ({ name, fixture, target, itemsView }) => {
+    onTestFinished(() => setTranscriptCachePortForTests(undefined));
+    const ref = `local:folded-${itemsView}-${name}`;
+    const rows = (JSON.parse(fixture) as { items: ThreadItem[] }).items.filter(
+      (entry) => entry.callId === `call_${name}`,
+    );
+    expect(rows).toHaveLength(2);
+    const output = rows[1]!.output ?? "";
+    const row: ThreadItem = {
+      ...rows[0]!,
+      ...rows[1]!,
+      transcriptKey: name,
+      position: { entry: 1, item: 0 },
+      version: 1,
+      // The Go outline producer's fallback label for an unhandled tool.
+      ...(itemsView === "outline" ? { outlineMeta: { summaryTarget: name } } : {}),
+    };
+    const { options, socket, client, renderRow, response, bodyRequests, readBodies } = await outlineDisclosureFixture(
+      { ref, key: name, row },
+      itemsView,
+    );
+    expect((await readBodies()).size).toBe(0);
+    closeOutlineSession(ref);
+    for (const cachedClient of [undefined, client] as const) {
+      setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
+      const cached = await openCachedOutline(cachedClient, ref);
+      if (!cached?.model || !cached.session) throw new Error("missing cached outline");
+      if (cachedClient) {
+        const confirmed = await commitOutlineRead({
+          client,
           ref,
-          <BodyHydrationProvider hydrator={cached.session.hydrator}>
-            <ToolCallItem item={recorded.items[0]!} turn={recorded} live={false} sessionRef={ref} />
-          </BodyHydrationProvider>,
-        );
-        if (target === undefined) {
-          const trigger = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
-          expect(trigger).not.toBeNull();
-          if (rpc) {
-            const fetches = () =>
-              socket.sent
-                .map((frame) => JSON.parse(frame))
-                .filter((frame) => frame.method === "evener/thread/history/items/fetch");
-            expect(fetches()).toHaveLength(0);
-            fireEvent.click(trigger!);
-            await waitFor(() => expect(fetches()).toHaveLength(1));
-            await act(async () =>
-              socket.receive({
-                id: fetches()[0].id,
-                result: {
-                  items: [{ ...row, bodyOmitted: false, argumentsJson: rows[0]!.argumentsJson, output }],
-                },
-              }),
-            );
-            await waitFor(() => expect(screen.getByTestId("tool-call-body").textContent).toContain(output));
-            expect(fetches()).toHaveLength(1);
-          }
-        } else {
-          const summary = screen.getByTestId("tool-row-summary").textContent ?? "";
-          expect(summary).toContain(target(JSON.parse(rows[0]!.argumentsJson!) as Record<string, string>));
-        }
-        view.unmount();
-        closeOutlineSession(ref);
+          model: cached.model,
+          fence: cached.fence,
+          cachedKey: cached.session.cacheKey,
+          heldSnapshotLength: cached.heldSnapshot!.length,
+          response: {
+            ...response,
+            thread: wireThread(ref, { turns: [] }),
+            deltaOnly: true,
+            changes: { items: [], turns: [] },
+          },
+        });
+        expect(confirmed?.outcome).toBe("applied");
       }
-      client.close();
-      setTranscriptCachePortForTests(undefined);
+      const view = renderRow(cached.model, cached.session.hydrator);
+      if (target) {
+        const args = JSON.parse(rows[0]!.argumentsJson!) as Record<string, string>;
+        expect(screen.getByTestId("tool-row-summary").textContent).toContain(target(args));
+      } else {
+        const trigger = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+        expect(trigger).not.toBeNull();
+        if (cachedClient) {
+          expect(bodyRequests()).toHaveLength(0);
+          fireEvent.click(trigger!);
+          await waitFor(() => expect(bodyRequests()).toHaveLength(1));
+          await act(async () =>
+            socket.receive({
+              id: bodyRequests()[0].id,
+              result: { items: [{ ...row, bodyOmitted: false, argumentsJson: rows[0]!.argumentsJson, output }] },
+            }),
+          );
+          await waitFor(() => expect(screen.getByTestId("tool-call-body").textContent).toContain(output));
+          expect(bodyRequests()).toHaveLength(1);
+        }
+      }
+      view.unmount();
+      closeOutlineSession(ref);
     }
   },
 );
