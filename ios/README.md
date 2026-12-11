@@ -123,8 +123,9 @@ scope and decision buttons together. The composer and keyboard give way while
 a request is pending, and so do Stop and **Needs you**: with no messages
 waiting, the card is the last thing on screen. To stop the turn, Deny, then
 Stop in the composer that returns (with an empty draft, as at any time while
-the agent works). While the hub is out of reach, Deny cannot be sent, so
-Stop stays under the card and waits on the phone for the hub. Stop also
+the agent works). While the hub is out of reach, or the hub reports the
+session's host away, Deny cannot reach the session, so Stop stays under the
+card. Stop also
 stays while you read with Find or in located history, and on a Duo folded
 like a laptop, where the dock has the half below the fold to itself and the
 conversation ends at the fold. Each request needs its own decision. After the last one clears, the composer

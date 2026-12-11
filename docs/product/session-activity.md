@@ -26,8 +26,9 @@ pending requests. Queued-message controls stay available while the editor is
 hidden. The request also takes the place of Stop and of the Needs you
 control, so the card ends the conversation: stopping the turn is Deny, then
 Stop in the composer that returns, which offers Stop while its draft is
-empty. While the hub is out of reach, Deny cannot be sent, and Stop stays
-under the card; it waits on the phone and reaches the hub when it is back.
+empty. While the hub is out of reach, or the hub reports a remote session's
+owning host away, Deny cannot reach the session, and Stop stays under the
+card as a durable action.
 While Find or indexed history has the reading surface, Stop stays too, and
 so it does where a fold divides the conversation: the dock owns the half
 below the fold, Stop takes nothing from the transcript there, and the

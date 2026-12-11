@@ -88,4 +88,51 @@ struct ConversationDecisionTests {
         try await settled("the approval is answered") { scope.approvals.pending.isEmpty }
         #expect(!scope.approvalTakesStopsPlace)
     }
+
+    @Test func anApprovalOnAHostThatIsAwayLeavesStopInPlace() async throws {
+        let ref = "builder:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.pendingEscalations = [
+            SandboxEscalationRequested(threadId: Kit.threadId, ref: ref, escalationId: "edit",
+                                       tool: "edit_file", deniedPath: "/outside/schema.proto"),
+        ]
+        let wire = try BoardHarness(results: [
+            WireMethod.evenerThreadHistoryRead.name: String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        // Started as the app starts it, so the hub's reach follows the
+        // connection.
+        await hub.start()
+        try await wire.takeConnection()
+        let handle = hub.open(ref)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+
+        func publish(online: Bool, revision: UInt) async throws {
+            if revision > 1 {
+                wire.notify(.evenerNavigationInvalidated,
+                            NavFixture.invalidated(sequence: revision - 1, NavigationInvalidationTarget(kind: .manifest, revision: revision)))
+            }
+            let sources = [Source(id: "builder", kind: "remote", online: online)]
+            wire.reply(await wire.read(.manifest), NavFixture.manifestResponse(revision: revision, sources: sources))
+            try await settled("the owning host's state reaches the Board") { hub.board.manifest?.revision == revision }
+        }
+
+        try await publish(online: true, revision: 1)
+        try await settled("the approval arrives") { !scope.approvals.pending.isEmpty }
+        try await settled("the hub is connected") { hub.reach == .connected }
+        #expect(scope.approvalTakesStopsPlace)
+
+        // The phone still reaches its hub, but the hub cannot reach the host
+        // the session runs on: Deny cannot be delivered, and Stop stays.
+        try await publish(online: false, revision: 2)
+        #expect(!scope.approvalTakesStopsPlace)
+
+        try await publish(online: true, revision: 3)
+        #expect(scope.approvalTakesStopsPlace)
+        await wire.close()
+    }
 }

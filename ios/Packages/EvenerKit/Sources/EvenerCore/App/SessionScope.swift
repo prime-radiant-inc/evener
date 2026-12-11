@@ -149,10 +149,11 @@ public final class SessionScope {
     /// Deny: Deny is the way out of the decision, and Stop returns with the
     /// composer once it is answered. A Deny pressed while the app connects
     /// again waits for the connection, so that brief state changes nothing.
-    /// Out of the hub's reach Deny cannot be sent, while a Stop waits on
-    /// the phone until the hub is back, so Stop stays.
+    /// Out of the hub's reach, or while the hub reports the session's own
+    /// host away, Deny cannot reach the session, while a Stop waits until it
+    /// can, so Stop stays.
     public var approvalTakesStopsPlace: Bool {
-        guard !approvals.pending.isEmpty else { return false }
+        guard !approvals.pending.isEmpty, unavailableModelHost == nil else { return false }
         switch context.reach() {
         case .connected, .connecting, .paused: return true
         case .unreachable, .credentialRefused, .appNeedsUpdate, .hubNeedsUpdate: return false
