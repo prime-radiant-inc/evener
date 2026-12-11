@@ -1,6 +1,7 @@
 import AppWireTypes
 import EvenerCore
 import EvenerDesign
+import EvenerMarkdown
 import Foundation
 import SwiftUI
 
@@ -58,7 +59,7 @@ struct NoticeWords {
                 : Text("Denied: \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
             return NoticeWords(caption: caption, target: decision.deniedPath.isEmpty ? nil : decision.deniedPath)
         case .quietYield(let label, let commentary):
-            let caption = label.map { Text(verbatim: $0) } ?? Text("Waiting quietly", comment: "Transcript caption: the agent yielded without a message.")
+            let caption = label.map { Text(MarkdownLinks.inline($0)) } ?? Text("Waiting quietly", comment: "Transcript caption: the agent yielded without a message.")
             return NoticeWords(caption: caption, folded: commentary)
         case .compactionSummary(let markdown):
             return NoticeWords(
@@ -141,152 +142,61 @@ struct NoticeWords {
     }
 }
 
-/// What a notification's row says.
+/// What happened, as a notification's row says it before the name of what
+/// it happened to, and the signal it shows in.
 struct NotificationWords {
-    /// What kind of thing reported: its glyph.
-    var symbol: String
-    /// Who or what the card is about: a delegate's name, a job's purpose.
-    var title: String
-    /// What happened to it, in a word or two.
-    var outcome: Text
-    /// The signal the outcome shows in; nil for one with no color.
+    var event: Text
+    /// Nil for one with no color.
     var signal: Signal?
-    var body: String?
-    /// Output, set in SF Mono.
-    var excerpt: String?
-    var concerns: [String]
-    var match: WatchMatch?
-    /// What a watch's progress update or output match is about: what the
-    /// job runs, or this session. Nil for every other notification.
-    var subject: String?
 
-    struct WatchMatch {
-        let text: String?
-        let excerpt: String?
-        let note: String?
-        let message: String?
-    }
-
-    /// `watchedJob` is what the job a watch's notification names runs, when
-    /// the session's activity knows; the card says it in place of the id.
-    init(_ notification: SteeringNotification, watchedJob: String? = nil) {
-        switch notification.source {
-        case .delegate:
-            symbol = "person.2"
-            title = notification.name ?? notification.description
-                ?? String(localized: "Agent", comment: "Title of a delegate's report card when the delegate has no name.")
-        case .job:
-            symbol = "terminal"
-            title = notification.description ?? notification.intent ?? notification.jobId
-                ?? String(localized: "Job", comment: "Title of a job's outcome card when nothing names the job.")
-        case .watch, .watchSend, .observerCallback:
-            symbol = "eye"
-            title = notification.description ?? notification.intent
-                ?? String(localized: "Watch", comment: "Title of a watch's delivery card.")
-        }
-        outcome = Self.outcome(notification, watchedJob: watchedJob)
+    init(_ notification: SteeringNotification) {
+        event = Self.event(notification)
         signal =
             switch notification.tone {
             case .error: .failed
             case .warning: .needsYou
             case .success, .neutral: nil
             }
-        body = Self.body(notification)
-        let output = notification.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
-        excerpt = output.isEmpty || output == body ? nil : output
-        concerns = notification.concerns
-        switch notification.headline {
-        case .watchProgress(let job?):
-            subject = notification.intent ?? notification.description
-                ?? Self.job(job, watchedJob: watchedJob).capitalizedSentence
-            // A watch with no name of its own is named by its job.
-            if notification.description == nil, notification.intent == nil, let subject { title = subject }
-        case .outputMatched(let job):
-            subject = notification.intent ?? notification.description ?? watchedJob
-                ?? (job == "self" ? String(localized: "This session") : nil)
-            // A watch with no name of its own is named by its job.
-            if notification.description == nil, notification.intent == nil, let subject { title = subject }
-            let matched: String? = if case .outputMatched(let text, _) = notification.watchBody { text } else { nil }
-            match = WatchMatch(text: matched, excerpt: output.isEmpty ? nil : notification.excerpt,
-                               note: notification.watchNote, message: notification.message)
-            body = nil
-            excerpt = nil
-        default:
-            break
-        }
     }
 
-    /// A watch's target in words: this session, what the job runs, or, when
-    /// nothing says that, the job's id.
-    private static func job(_ id: String, watchedJob: String?) -> String {
-        id == "self"
-            ? String(localized: "this session", comment: "A watch's target when it is the session itself.")
-            : watchedJob ?? id
-    }
-
-    private static func outcome(_ notification: SteeringNotification, watchedJob: String?) -> Text {
-        let target = { (id: String) in Self.job(id, watchedJob: watchedJob) }
+    private static func event(_ notification: SteeringNotification) -> Text {
         switch notification.headline {
         case .delegateQuiet:
             if let silence = notification.quiet?.silence {
-                return Text("Quiet for \(silence)", comment: "On a delegate's card: it has been silent this long. The placeholder is a duration like 5m.")
+                return Text("Agent quiet for \(silence)", comment: "A delegate's row: it has been silent this long. The placeholder is a duration like 5m.")
             }
-            return Text("Quiet", comment: "On a delegate's card: it has been silent for a while.")
-        case .delegateUpdate: return Text("Update", comment: "On a delegate's card: a report made while it still works.")
-        case .delegateOutcome(.completed): return Text("Finished", comment: "On a card: the delegate or job finished.")
-        case .delegateOutcome(.failed): return Text("Failed", comment: "On a card: the delegate or job failed.")
-        case .delegateOutcome(.stopped): return Text("Stopped", comment: "On a card: the delegate or job was stopped.")
-        case .delegateOutcome(nil): return Text("Reported", comment: "On a delegate's card: it reported, and how it ended is not known.")
+            return Text("Agent quiet", comment: "A delegate's row: it has been silent for a while.")
+        case .delegateUpdate, .delegateOutcome(nil):
+            return Text("Agent reported", comment: "A delegate's row: it reported.")
+        case .delegateOutcome(.completed): return Text("Agent finished", comment: "A delegate's row: it finished.")
+        case .delegateOutcome(.failed): return Text("Agent failed", comment: "A delegate's row: it failed.")
+        case .delegateOutcome(.stopped): return Text("Agent stopped", comment: "A delegate's row: it was stopped.")
         case .delegateStatus(let status):
-            if let status, !status.isEmpty { return Text(verbatim: toolNameWords(status).capitalizedSentence) }
-            return Text("Update", comment: "On a delegate's card: a report made while it still works.")
-        case .watchDelivered: return Text("Watch delivered", comment: "On a watch's card.")
-        case .longRunningJobs: return Text("Jobs still running", comment: "On a card: background jobs have been running a long time.")
-        case .watchEnded: return Text("Watch ended", comment: "On a watch's card.")
-        case .watchAutoCleared: return Text("Watch cleared", comment: "On a watch's card: the watch was cleared automatically.")
-        case .watchDeliveryFailed: return Text("Watch delivery failed", comment: "On a watch's card.")
-        case .outputMatched: return Text("Output matched")
-        case .watchProgress:
-            // The row's title, or the line under it, names what the update is about.
-            return Text("Progress update", comment: "On a periodic watch update.")
-        case .timerFired: return Text("Timer fired", comment: "On a watch's card.")
-        case .watchEvent(let job, let event): return Text("\(toolNameWords(event).capitalizedSentence) on \(target(job))", comment: "On a watch's card. The first placeholder is an event's name, the second what a job runs (else its id) or the words this session.")
-        case .watchFired(let job): return Text("Watch fired on \(target(job))", comment: "On a watch's card. The placeholder is what a job runs (else its id), or the words this session.")
-        case .watchTriggered: return Text("Watch fired", comment: "On a watch's card.")
+            guard let status, !status.isEmpty else { return Text("Agent reported", comment: "A delegate's row: it reported.") }
+            if status == "completed" || status == "done" { return Text("Agent finished", comment: "A delegate's row: it finished.") }
+            return Text("Agent \(toolNameWords(status))", comment: "A delegate's row. The placeholder is the status it reported, like completed.")
+        case .watchDelivered: return Text("Watch delivered", comment: "A watch's row: it delivered.")
+        case .longRunningJobs: return Text("Jobs still running", comment: "A row: background jobs have been running a long time.")
+        case .watchEnded: return Text("Watch ended", comment: "A watch's row: it ended.")
+        case .watchAutoCleared: return Text("Watch cleared", comment: "A watch's row: it was cleared automatically.")
+        case .watchDeliveryFailed: return Text("Watch delivery failed", comment: "A watch's row: it could not deliver.")
+        case .outputMatched: return Text("Watch matched", comment: "A watch's row: the output it watches matched its rule.")
+        case .watchProgress: return Text("Watch update", comment: "A watch's row: a periodic update.")
+        case .timerFired: return Text("Timer fired", comment: "A watch's row: its timer fired.")
+        case .watchEvent(_, let event):
+            return Text("Watch saw \(toolNameWords(event))", comment: "A watch's row. The placeholder is the event it saw, like exited.")
+        case .watchFired, .watchTriggered: return Text("Watch fired", comment: "A watch's row: it fired.")
         case .jobEnded(.commandFailed):
-            if let code = notification.exitCode { return Text("Failed · exit \(code)", comment: "On a job's card. The placeholder is the command's exit status.") }
-            return Text("Failed", comment: "On a card: the delegate or job failed.")
-        case .jobEnded(.commandKilled): return Text("Killed", comment: "On a job's card: the command was killed.")
+            if let code = notification.exitCode {
+                return Text("Job failed · exit \(code)", comment: "A job's row. The placeholder is the command's exit status.")
+            }
+            return Text("Job failed", comment: "A job's row: it failed.")
+        case .jobEnded(.commandKilled): return Text("Job killed", comment: "A job's row: its command was killed.")
         case .jobEnded(.other(let status)):
-            if status == "completed" || status == "done" { return Text("Finished", comment: "On a card: the delegate or job finished.") }
-            return Text(verbatim: toolNameWords(status).capitalizedSentence)
-        case .jobEnded(nil): return Text("Ended", comment: "On a job's card: the job ended, and how is not known.")
-        case .observerCallback: return Text("Callback", comment: "On a card: an observer's callback arrived.")
+            if status == "completed" || status == "done" { return Text("Job finished", comment: "A job's row: it finished.") }
+            return Text("Job \(toolNameWords(status))", comment: "A job's row. The placeholder is the status it ended in, like cancelled.")
+        case .jobEnded(nil): return Text("Job ended", comment: "A job's row: it ended, and how is not known.")
+        case .observerCallback: return Text("Callback", comment: "A row: an observer's callback arrived.")
         }
-    }
-
-    private static func body(_ notification: SteeringNotification) -> String? {
-        var parts: [String] = []
-        switch notification.watchBody {
-        case .outputMatched:
-            break
-        case .teardown(let reason), .reason(let reason):
-            if !reason.isEmpty { parts.append(reason) }
-        case .eventTriggered, .progressTick:
-            // The card's head already says which event on which job.
-            break
-        case .prose, nil:
-            if let message = notification.message ?? notification.error ?? notification.prose { parts.append(message) }
-        }
-        if let note = notification.watchNote { parts.append(note) }
-        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
-    }
-}
-
-extension String {
-    /// The string with its first letter capitalized and the rest as written.
-    fileprivate var capitalizedSentence: String {
-        prefix(1).localizedUppercase + dropFirst()
     }
 }

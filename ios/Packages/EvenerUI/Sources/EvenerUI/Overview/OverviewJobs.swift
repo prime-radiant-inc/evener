@@ -159,6 +159,9 @@ private struct JobProgress: View {
 private struct WatchRowView: View {
     let row: WatchRow
     var showsOutputRule = true
+    /// Whether a watch with a note names what it watches under it; not where
+    /// a row right after it already does.
+    var showsSubject = true
 
     var body: some View {
         MarkedRow {
@@ -179,7 +182,7 @@ private struct WatchRowView: View {
                         .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
                         .lineLimit(3)
                 }
-                if row.note != nil {
+                if row.note != nil, showsSubject {
                     subject
                         .textStyle(.supporting)
                         .foregroundStyle(Theme.inkSecondary)
@@ -235,6 +238,8 @@ struct WatchDetail: View {
     let receiverRef: String
     let id: String
     var recorded: WatchToolResult? = nil
+    /// The job a notification said the watch watches.
+    var watchedJob: String? = nil
 
     var body: some View {
         let collection = scope.activity.watches
@@ -254,10 +259,16 @@ struct WatchDetail: View {
                 }
             }
             if let watch {
-                WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows))
-            } else if let recorded {
-                Section("Recorded watch") {
-                    WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
+                WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows),
+                                scope: scope, watchedJob: watchedJob)
+            } else {
+                if let recorded {
+                    Section("Recorded watch") {
+                        WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
+                    }
+                }
+                if let watchedJob {
+                    WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
                 }
             }
         }
@@ -272,11 +283,22 @@ struct WatchDetail: View {
 
 private struct WatchDetailRows: View {
     let row: WatchRow
+    let scope: SessionScope
+    /// The job a notification said the watch reported on.
+    let watchedJob: String?
 
     var body: some View {
         Section {
-            WatchRowView(row: row, showsOutputRule: false)
+            // The job row names the job it watches, so the summary does not.
+            WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob)
                 .accessibilityIdentifier("overview.watch.summary")
+            if watchesAJob {
+                WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)
+            } else if let watchedJob {
+                // A watch on a session reports on that session's jobs; the
+                // notification says which one.
+                WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+            }
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)
             }
@@ -327,6 +349,12 @@ private struct WatchDetailRows: View {
         }
     }
 
+    /// Whether what the watch watches is a job, listed in the session or not.
+    private var watchesAJob: Bool {
+        if case .job = row.subject { return true }
+        return row.watch.watch.source.hasPrefix("job_")
+    }
+
     private func condition(_ cadence: EvenerWatchCadence) -> Text {
         let period = Duration.seconds(cadence.seconds).shortly
         switch cadence.kind {
@@ -339,5 +367,31 @@ private struct WatchDetailRows: View {
             return events.isEmpty ? trigger : Text("\(trigger) · \(events)")
         default: return Text(verbatim: cadence.kind)
         }
+    }
+}
+
+/// The row on a watch's details that goes to the log of the job it watches,
+/// named as the session names the job, else by its id.
+private struct WatchedJobRow: View {
+    let scope: SessionScope
+    let id: String
+    /// The session the watch reads from, which holds the job's log when
+    /// this session does not list the job.
+    let sourceRef: String
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let name: String =
+            if case .job(let title) = scope.activity.watchSubject(id) { title } else { id }
+        DestinationRow(kind: .job, name: name, identifier: DestinationKind.job.identifier("overview.watch"), go: go)
+    }
+
+    private var go: (() -> Void)? {
+        if let owner = scope.activity.jobs.rows.first(where: { $0.jobId == id })?.ownerRef, !owner.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: owner, jobId: id)) }
+        }
+        if !sourceRef.isEmpty { return { app.router.push(.jobLog(ownerRef: sourceRef, jobId: id)) } }
+        guard let link = SessionEntityLink(id), case .job = link else { return nil }
+        return { Task { await app.router.open(link, from: scope) } }
     }
 }

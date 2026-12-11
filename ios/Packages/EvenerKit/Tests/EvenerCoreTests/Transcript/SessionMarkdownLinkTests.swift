@@ -61,6 +61,11 @@ import Testing
         router.openWatch(watch, receiverRef: scope.ref, recorded: receipt)
         #expect(router.inspectorPath.last == .watch(ref: scope.ref, id: watch, recorded: receipt))
         router.dismissSheet()
+        // A watch's notification carries the job it watches, so its details
+        // reach that job's log after the hub stops listing the watch.
+        router.openWatch(watch, receiverRef: scope.ref, watchedJob: "job_7")
+        #expect(router.inspectorPath.last == .watch(ref: scope.ref, id: watch, watchedJob: "job_7"))
+        router.dismissSheet()
         router.open(scope.ref)
         router.path = []
         await router.open(.session(scope.ref), from: scope)

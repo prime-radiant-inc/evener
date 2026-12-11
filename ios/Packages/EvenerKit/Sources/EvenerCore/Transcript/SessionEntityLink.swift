@@ -130,8 +130,10 @@ extension AppRouter {
         }
     }
 
-    public func openWatch(_ id: String, receiverRef: String, recorded: WatchToolResult? = nil) {
+    public func openWatch(
+        _ id: String, receiverRef: String, recorded: WatchToolResult? = nil, watchedJob: String? = nil
+    ) {
         present(.overview(ref: receiverRef, section: .watches))
-        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded))
+        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded, watchedJob: watchedJob))
     }
 }

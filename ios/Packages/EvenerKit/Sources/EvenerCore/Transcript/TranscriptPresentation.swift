@@ -134,8 +134,9 @@ public final class TranscriptPresentation {
 
     // MARK: Folds
 
-    /// Reading a collapsed tool or thought only needs its outline. The
-    /// expanded evidence or thought and visible conversation prose need bodies.
+    /// Reading a collapsed tool only needs its outline. Expanded evidence,
+    /// a thought, whose line shows its opening words, and visible
+    /// conversation prose need bodies.
     public struct BodyDemand: Hashable, Sendable {
         let position: ThreadItemPosition
         let version: UInt?
@@ -782,7 +783,9 @@ public final class TranscriptPresentation {
                 case .prose: viewport[block.id] = body
                 case .row(let row, let open):
                     switch row.content {
-                    case .activity where !open: break
+                    // A folded thought's line shows its opening words, which
+                    // only its body has; a folded call shows nothing of its.
+                    case .activity(let activity) where !open && activity.family != .reasoning: break
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }

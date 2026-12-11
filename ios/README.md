@@ -255,16 +255,24 @@ conversation. **Tools** adds each call’s command or target. **Activity** also
 opens its recorded results. **Full** includes recorded thinking. Failed calls
 stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
+A folded thought shows its opening words and a rough count of its tokens,
+estimated from its length; tap it to read the rest, and the line keeps
+only the word Thought and the count.
 
-Routine updates and successful reports show the agent and one line of its finding.
-Tap that row to open the child transcript. The document button expands the full
-report in place. Warnings, failures and reports with concerns retain their detail.
+What the agent thought or did unfolds in place, with a chevron after its
+words. What lives elsewhere, a job, a watch or an agent, is a row with a
+chevron at its trailing edge that goes there in one tap. When one of them
+reports back, its row says what happened and names it: an agent's report
+shows up to four lines of its words and opens its transcript, a job shows
+its last line of output and opens its log, and a watch, named by its note,
+shows the line that matched and opens its details, where its rule and the
+job it watches are. A failure keeps its red mark, and a report with concerns
+its amber one and the concerns. A reminder from the system that goes
+nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
-previews show the recorded condition and note. When a watch matches output,
-the transcript shows the actual text that fired it, with surrounding log output
-when supplied. Open the watch for its rule or the source job for its log.
+previews show the recorded condition and note.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
@@ -464,10 +472,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
 | `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
-| `transcript.notification`, `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; the title line of a job's or delegate's; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
-| `transcript.agentReport`, `transcript.reportDetail`, `transcript.reportText`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s report (the title line of a routine one, the container of any other), the button that opens a routine one in place and what it opens to, its tool step, and individual child transcripts in a recorded list or its details |
-| `transcript.watch.progress`, `.match`, `.notification`, `.sourceJob` | A watch's progress, output-match or other notification, by its title line; the button that opens the job it watches |
-| `transcript.watch.matchedOutput`, `.outputExcerpt`, `.matchUnavailable`, `.message`, `.note` | An output match's matched output, the output when the match is not in it, the line when nothing matched, and the watch's message or note |
+| `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
+| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
+| `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
+| `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
+| `overview.watch.go.job` | The job a watch watches, on the watch's details |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
