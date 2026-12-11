@@ -367,17 +367,22 @@ func (c *Controller) closeLiveChild(childID string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 	defer cancel()
 	c.mu.Lock()
-	// A resumed bind can hold a child the controller has not marked live yet,
-	// so the driver's own liveness keeps a stop from finalizing a live handle.
-	live := c.childLiveLocked(childID)
-	if !live {
+	// A recorded liveness bit or a failed close means a handle may still own an
+	// unreaped process: close it even when the transport already ended. The
+	// driver probe covers a child bound by a resume the controller has not
+	// marked live yet.
+	needsClose := c.live[childID] || c.closeFailed[childID]
+	if !needsClose {
+		needsClose = c.childLiveLocked(childID)
+	}
+	if !needsClose {
 		// The harness exited on its own: clear stale bookkeeping so a later
 		// stop or shutdown does not reselect a child that is already gone.
 		delete(c.live, childID)
 		delete(c.closeFailed, childID)
 	}
 	c.mu.Unlock()
-	if !live {
+	if !needsClose {
 		return nil
 	}
 	if err := c.driver.Close(ctx, childID); err != nil {
@@ -402,7 +407,7 @@ func (c *Controller) retireSpentChild(childID string, generation uint64) {
 		return
 	}
 	c.mu.Lock()
-	owned := c.shuttingDown || c.stopping[childID] != nil
+	owned := c.shuttingDown || c.stopping[childID] != nil || c.pendingStopSeqLocked(childID) != 0
 	c.mu.Unlock()
 	if owned {
 		return
