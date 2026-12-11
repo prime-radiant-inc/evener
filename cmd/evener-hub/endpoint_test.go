@@ -395,22 +395,21 @@ func TestEndpointActualHubLifecycle(t *testing.T) {
 	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return ctx, func() {} }
 	deps.serve = func(ctx context.Context, srv hubHTTPServer) error { close(served); return serveHub(ctx, srv) }
 	done := make(chan error, 1)
-	exited := make(chan struct{})
 	go func() {
-		defer close(exited)
 		done <- runMain([]string{"--config", path}, io.Discard, deps)
+		close(done)
 	}()
+	// The deferred cancel above has run by cleanup time; runMain must also
+	// be gone before this test ends. A boot whose serve wait expired is
+	// still working through startup, which does not watch ctx, and left
+	// running it keeps writing this package's launch, client-version, and
+	// bind-address globals with no edge the race detector can see. Closing
+	// done after the buffered send means this receive never blocks a body
+	// that already read the result, and holds cleanup until the goroutine
+	// returns — the binary's deadline backstops a worker that never does.
 	t.Cleanup(func() {
-		// The deferred cancel above has run by cleanup time; runMain must
-		// also be gone before this test ends. A boot whose serve wait
-		// expired is still working through startup, which does not watch
-		// ctx, and left running it keeps writing this package's launch,
-		// client-version, and bind-address globals with no edge the race
-		// detector can see.
-		select {
-		case <-exited:
-		case <-time.After(testwait.Budget(t)):
-			t.Errorf("runMain did not exit after cancel")
+		if err := <-done; err != nil {
+			t.Errorf("runMain: %v", err)
 		}
 	})
 	select {
