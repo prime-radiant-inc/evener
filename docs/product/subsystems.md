@@ -216,7 +216,16 @@ phone, so a cause notifies once across reconnects and relaunches. A hub's first
 read seeds the record silently. Later reads raise only differences. An event ends
 when its cause does, and the app withdraws its notification. While the app is in
 front, the in-app banner alerts instead. Notifications arrive only while iOS lets
-the app run. The icon badge counts the Needs-you band. Permission is asked only
+the app run: while it is running out of front, and during a background app
+refresh. A refresh catches up with every paired hub under one deadline inside
+the time iOS grants: each connects within a bound, its first settled Board is
+compared with the saved record, what changed is posted and what ended
+withdrawn, the saved conversations are refreshed with plain reads, and the
+connection closes. Expiry stops it at once with the record and the saved
+copies whole. In the background the conversation left open is out of front, so
+it marks nothing seen and its session notifies like any other. Settings says
+when Background App Refresh is off or Low Power Mode stops it. The icon badge
+counts the Needs-you band of the hub in use. Permission is asked only
 when the person turns a notification on or accepts the Board's one-time offer. A
 Board question keeps its attention signal and opens the conversation
 to read and answer it. A Board approval summary opens the pending decision in

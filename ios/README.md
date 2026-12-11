@@ -60,8 +60,13 @@ about: a session that needs you (a question, an approval, an awaited reply, a
 warning or a restart; on by default), a session whose turn fails (on), and a
 working session that stops with a reply you have not read (off). While the
 app is open, a banner tells you; otherwise a notification does. A
-notification arrives only while iOS lets Evener run, so after the app has
-been closed it can come late. The same cause notifies once, even across a
+notification arrives only while iOS lets Evener run. After the app has been
+closed, that is when iOS next gives Evener a background refresh: Evener asks
+for one at most every fifteen minutes, and iOS decides when, and whether, it
+runs, from how often you use the app, the battery and the network. Each
+refresh reads every paired hub, posts what changed and closes the connection
+again. With Background App Refresh off for Evener, or in Low Power Mode, none
+runs, notifications come only while Evener is open, and the settings say so. The same cause notifies once, even across a
 relaunch, and its notification goes away when the cause ends: the request is
 answered or decided, the turn is retried, the session works again or is
 archived, or, for a stop, you read the reply. Tapping a notification opens
@@ -390,6 +395,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-lateReads <seconds>` | Runs fresh, and the demo hub answers each conversation read that arrives in its first `<seconds>` only once they have passed, as a slow hub would. `DockTests/testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce` sends in that time. |
 | `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `lost` answers the first connection and drops it when the first conversation is left (that conversation is saved on the phone, and the hub is gone for good), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
 | `-notifications <permission>` | Runs as if iOS said `undetermined`, `allowed` or `denied` about notifications, without asking iOS and without showing any; asking, when undetermined, is answered allowed. Without it the app uses iOS's own notifications: on `-demo busy`, sessions stop within a minute or two, one turn fails and one ends on a question, which raise notifications while the app is under Control Center or in the switcher. `NotificationTests` receives one and opens it. |
+| `-backgroundRefresh [seconds]` | Each time the app goes to the background, waits `<seconds>` (5 when none is given), holding the app awake, and then runs the background refresh iOS would run: every paired hub, or the demo, is read, what changed is posted, and the connection closes. The simulator never runs a real background refresh task. With `-demo`, retry the failed session before going to the background, and its approval arrives as a notification. |
 | `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
 
 The arguments combine, and `-screen` (below) still stands in for the whole
@@ -490,7 +496,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
 | `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
-| `settings.notifications`, `settings.needsYouAlerts`, `settings.failureAlerts`, `settings.stopAlerts`, `settings.holdAlerts`; `settings.notifications.allow`, `.denied`, `.openSystemSettings` | Settings → Notifications: the switches, and where iOS's permission stands |
+| `settings.notifications`, `settings.needsYouAlerts`, `settings.failureAlerts`, `settings.stopAlerts`, `settings.holdAlerts`; `settings.notifications.allow`, `.denied`, `.openSystemSettings`; `settings.notifications.backgroundRefreshOff`, `.openRefreshSettings` | Settings → Notifications: the switches, where iOS's permission stands, and whether iOS runs Evener in the background |
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |
 | `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |

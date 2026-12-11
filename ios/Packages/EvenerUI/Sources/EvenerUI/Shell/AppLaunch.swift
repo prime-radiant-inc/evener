@@ -20,7 +20,7 @@ public final class AppLaunch {
     /// the network, and never while Background App Refresh is off.
     static let refreshInterval: TimeInterval = 15 * 60
 
-    private static let logger = Logger(subsystem: "com.primeradiant.evener.ios", category: "BackgroundRefresh")
+    private nonisolated static let logger = Logger(subsystem: "com.primeradiant.evener.ios", category: "BackgroundRefresh")
 
     private let notifications: any SessionNotifications
     private(set) var app: AppModel?
