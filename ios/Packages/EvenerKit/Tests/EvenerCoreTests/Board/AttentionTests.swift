@@ -260,20 +260,119 @@ import Testing
         let waiting = row("session") { $0.state = "awaiting"; $0.awaitingAnswer = true }
         var active = waiting
         active.state = "active"
-        let alert = try #require(bands([waiting]).needsYou.first)
 
-        var baseline = BoardAlertBaseline()
-        #expect(baseline.update(bands([waiting])).isEmpty)
-        #expect(baseline.update(bands([active])).isEmpty)
-        #expect(baseline.contains(alert))
-        #expect(baseline.update(bands([waiting])).isEmpty)
+        var tracker = tracker()
+        #expect(tracker.update(bands([waiting]), complete: true).raised.isEmpty)
+        #expect(tracker.update(bands([active]), complete: true).raised.isEmpty)
+        #expect(tracker.holdsAwaitedReply(waiting.ref))
+        #expect(tracker.update(bands([waiting]), complete: true).raised.isEmpty)
         active.awaitingAnswer = false
-        #expect(baseline.update(bands([active])).isEmpty)
-        #expect(!baseline.contains(alert))
+        #expect(tracker.update(bands([active]), complete: true).raised.isEmpty)
+        #expect(!tracker.holdsAwaitedReply(waiting.ref))
         active.awaitingAnswer = true
-        #expect(baseline.update(bands([active])).isEmpty)
-        #expect(!baseline.contains(alert))
-        #expect(baseline.update(bands([waiting])) == [alert])
+        #expect(tracker.update(bands([active]), complete: true).raised.isEmpty)
+        #expect(!tracker.holdsAwaitedReply(waiting.ref))
+        #expect(tracker.update(bands([waiting]), complete: true).raised.map(\.state) == [.awaitingAnswer])
+
+        // A background turn ends with a newer turn end; the reply it awaits
+        // is the same one.
+        var interrupted = waiting
+        interrupted.turnEndedAt = at(1)
+        interrupted.state = "active"
+        #expect(tracker.update(bands([interrupted]), complete: true).raised.isEmpty)
+        interrupted.state = "awaiting"
+        interrupted.turnEndedAt = at(2)
+        let after = tracker.update(bands([interrupted]), complete: true)
+        #expect(after.raised.isEmpty && after.ended.isEmpty)
+    }
+
+    @Test func aHostThatGoesOfflineKeepsItsRequestsNotification() throws {
+        let question = row("session") { $0.state = "awaiting"; $0.askPending = true; $0.turnEndedAt = at(2) }
+        var tracker = tracker()
+        _ = tracker.update(bands([row("session") { $0.state = "active" }]), complete: true)
+        let id = try #require(tracker.update(bands([question]), complete: true).raised.first).id
+        var offline = question
+        offline.offline = true
+        let away = tracker.update(bands([offline]), complete: true)
+        #expect(away.ended.isEmpty)
+        #expect(tracker.active == [id])
+        let back = tracker.update(bands([question]), complete: true)
+        #expect(back.raised.isEmpty && back.ended.isEmpty)
+    }
+
+    @Test func aRequestOnAHostThatDisconnectsStandsWhileItsRowIsGone() throws {
+        let question = row("remote:session") {
+            $0.hostId = "remote"; $0.state = "awaiting"; $0.askPending = true; $0.turnEndedAt = at(2)
+        }
+        var tracker = tracker()
+        _ = tracker.update(bands([row("remote:session") { $0.hostId = "remote"; $0.state = "active" }]), complete: true)
+        let id = try #require(tracker.update(bands([question]), complete: true).raised.first).id
+        // The hub leaves an offline host's sessions out of Live, and can
+        // say so before its manifest says the host is offline: while a read
+        // is out, a missing session is not yet known to be gone.
+        let early = tracker.update(bands([]), complete: true, readsSettled: false)
+        #expect(early.ended.isEmpty)
+        let away = tracker.update(bands([]), complete: true, offlineHosts: ["remote"])
+        #expect(away.ended.isEmpty)
+        #expect(tracker.active == [id])
+        let back = tracker.update(bands([question]), complete: true)
+        #expect(back.raised.isEmpty && back.ended.isEmpty)
+    }
+
+    @Test func aStopThePersonReadBeforeItWasMarkedUnreadRaisesNothing() {
+        let working = row("session") { $0.state = "active" }
+        let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        // The turn ends while the person watches it.
+        #expect(tracker.update(bands([stopped], seen: { _ in true }), complete: true).raised.isEmpty)
+        #expect(tracker.update(bands([stopped]), complete: true).raised.isEmpty)
+    }
+
+    @Test func aStopRaisedOnceIsNotRaisedAgainByReadingOrPaging() throws {
+        let working = row("session") { $0.state = "active" }
+        let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        let other = row("other") { $0.state = "idle"; $0.turnEndedAt = at(1) }
+        var tracker = tracker()
+        _ = tracker.update(bands([working, other]), complete: true)
+
+        let stop = tracker.update(bands([stopped, other]), complete: true)
+        #expect(stop.raised.map(\.kind) == [.stopped])
+        let id = try #require(stop.raised.first).id
+        // Read: the stop ends, and marking it unread raises nothing again.
+        let read = tracker.update(bands([stopped, other], seen: { $0.ref == stopped.ref }), complete: true)
+        #expect(read.ended == [id])
+        #expect(tracker.update(bands([stopped, other]), complete: true).raised.isEmpty)
+        // A session on a Live page not read yet has not left the Board.
+        #expect(tracker.update(bands([other]), complete: false).ended.isEmpty)
+        #expect(tracker.update(bands([stopped, other]), complete: true).raised.isEmpty)
+        // A Board read whole without it: it left, and coming back is new.
+        #expect(tracker.update(bands([other]), complete: true).ended.isEmpty)
+        #expect(tracker.update(bands([stopped, other]), complete: true).raised.count == 1)
+    }
+
+    @Test func aRecordedCauseOutlivesTheTracker() throws {
+        let persistence = InMemoryPersistence()
+        let hub = UUID()
+        let question = row("session") { $0.state = "awaiting"; $0.askPending = true; $0.turnEndedAt = at(2) }
+        var first = SessionEventTracker(hub: hub, persistence: persistence)
+        _ = first.update(bands([row("session") { $0.state = "active" }]), complete: true)
+        #expect(first.update(bands([question]), complete: true).raised.count == 1)
+        first.save(to: persistence)
+
+        var second = SessionEventTracker(hub: hub, persistence: persistence)
+        #expect(second.active == first.active)
+        #expect(second.update(bands([question]), complete: true).raised.isEmpty)
+        var failed = question
+        failed.state = "errored"
+        failed.askPending = false
+        let changes = second.update(bands([failed]), complete: true)
+        #expect(changes.raised.map(\.kind) == [.failed])
+        #expect(changes.ended == Array(first.active))
+    }
+
+    private func tracker() -> SessionEventTracker {
+        SessionEventTracker(hub: UUID(), persistence: InMemoryPersistence())
     }
 
     @Test func approvalsAreInferredFromTheNeedsYouSection() {
@@ -494,19 +593,21 @@ import Testing
         waiting.approvalPending = true
         waiting.approvalTool = "write_file"
         waiting.approvalTarget = "/project/README.md"
-        var baseline = BoardAlertBaseline()
-        _ = baseline.update(bands([working]))
-        let alert = try #require(baseline.update(bands([working], [waiting])).first)
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        let alert = try #require(tracker.update(bands([working], [waiting]), complete: true).raised.first)
         #expect(alert.state == .approval)
-        #expect(alert.approval == BoardApproval(tool: waiting.approvalTool, target: waiting.approvalTarget))
+        #expect(alert.detail == waiting.approvalTarget)
+        #expect(alert.row?.approval == BoardApproval(tool: waiting.approvalTool, target: waiting.approvalTarget))
 
         var resumed = working
         resumed.updatedAt = at(3)
         let afterResolution = bands([resumed], [waiting])
         #expect(afterResolution.working.first?.ref == resumed.ref)
         #expect(afterResolution.needsYou.isEmpty)
-        #expect(baseline.update(afterResolution).isEmpty)
-        #expect(!baseline.contains(alert))
+        let resolved = tracker.update(afterResolution, complete: true)
+        #expect(resolved.raised.isEmpty)
+        #expect(resolved.ended == [alert.id])
 
         var replacement = working
         replacement.sessionId = "different-instance"

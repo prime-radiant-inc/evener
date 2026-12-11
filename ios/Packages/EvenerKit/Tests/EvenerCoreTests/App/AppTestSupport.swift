@@ -66,6 +66,7 @@ final class AppHarness {
     init(
         saved scenarios: [DemoScenario] = [],
         appClock: any SessionClock = SystemSessionClock(),
+        notifications: RecordingNotifications? = nil,
         connect: (@MainActor (SavedHub, ClientInfo) throws -> HubSession)? = nil
     ) throws {
         var hubs: [SavedHub] = []
@@ -92,21 +93,25 @@ final class AppHarness {
             return try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: appClock)
         }
         dependencies.makeDemo = { [clock] scenario in DemoHub(scenario: scenario, clock: clock) }
+        dependencies.notifications = notifications
         self.dependencies = dependencies
         app = AppModel(dependencies: dependencies)
     }
 
     /// Another app on this one's persistence, saved hubs and demo hubs, as
-    /// the app is after a relaunch.
-    func relaunched() -> AppModel {
-        AppModel(dependencies: dependencies)
+    /// the app is after a relaunch, with notifications of its own.
+    func relaunched(notifications: RecordingNotifications? = nil) -> AppModel {
+        var next = dependencies
+        next.notifications = notifications
+        return AppModel(dependencies: next)
     }
 
     /// An app running on the demo hub, its Board loaded.
     static func exploring(
-        _ scenario: DemoScenario = .standard, appClock: any SessionClock = SystemSessionClock()
+        _ scenario: DemoScenario = .standard, appClock: any SessionClock = SystemSessionClock(),
+        notifications: RecordingNotifications? = nil
     ) async throws -> (AppHarness, HubScope) {
-        let harness = try AppHarness(appClock: appClock)
+        let harness = try AppHarness(appClock: appClock, notifications: notifications)
         await harness.app.start()
         harness.app.exploreDemo(scenario)
         let hub = try #require(harness.app.hub)

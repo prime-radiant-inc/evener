@@ -34,30 +34,51 @@ extension BoardState {
     }
 }
 
+/// The reasons a session is worth a look when the hub gives no detail, for
+/// the Board, the banner and a notification alike.
+enum StateWords {
+    static let untitled = LocalizedStringResource(
+        "Untitled session", comment: "Stands in for the name of a session that has none yet.")
+    static let question = LocalizedStringResource(
+        "Has a question for you", comment: "Why a session needs the person: it asked a question.")
+    static let awaitingAnswer = LocalizedStringResource(
+        "Waiting for your reply", comment: "Why a session needs the person: it awaits a free-form reply.")
+    static let approval = LocalizedStringResource(
+        "Waiting for approval", comment: "Why a session needs the person: it wants an approval.")
+    static let failed = LocalizedStringResource(
+        "Its last turn failed", comment: "Why a session needs the person: its last turn failed.")
+    static let warning = LocalizedStringResource(
+        "Raised a warning", comment: "Why a session needs the person: it raised a warning.")
+    static let restartNeeded = LocalizedStringResource(
+        "Needs a restart", comment: "Why a session needs the person: it must be restarted.")
+    static let stopped = LocalizedStringResource(
+        "Its turn ended", comment: "A notification's text when a session stopped without a message to show.")
+}
+
 extension BoardRow {
     /// Why the session needs the person, in a sentence: the question it
     /// asked, what it wants approved, or how it failed.
     var needsYouReason: Text {
         switch state {
         case .awaitingAnswer:
-            return lastMessage.map { Text(verbatim: $0) } ?? Text("Waiting for your reply")
+            return lastMessage.map { Text(verbatim: $0) } ?? Text(StateWords.awaitingAnswer)
         case .question:
             if let question = question?.text, !question.isEmpty { return Text(verbatim: question) }
-            return Text("Has a question for you", comment: "Why a session needs the person: it asked a question.")
+            return Text(StateWords.question)
         case .approval:
             if let target = approval?.target, !target.isEmpty {
                 return Text(
                     "Waiting for approval: \(Text(verbatim: target).font(.system(.subheadline, design: .monospaced)))",
                     comment: "Why a session needs the person. The placeholder is the path or command it wants approved.")
             }
-            return Text("Waiting for approval", comment: "Why a session needs the person: it wants an approval.")
+            return Text(StateWords.approval)
         case .failed:
             if let title = failure?.title, !title.isEmpty { return Text(verbatim: title) }
-            return Text("Its last turn failed", comment: "Why a session needs the person: its last turn failed.")
+            return Text(StateWords.failed)
         case .warning:
-            return Text("Raised a warning", comment: "Why a session needs the person: it raised a warning.")
+            return Text(StateWords.warning)
         case .restartNeeded:
-            return Text("Needs a restart", comment: "Why a session needs the person: it must be restarted.")
+            return Text(StateWords.restartNeeded)
         case .working, .waiting, .idle, .shutDown:
             return Text(verbatim: "")
         }

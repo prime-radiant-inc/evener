@@ -387,14 +387,17 @@ extension DemoWorld {
                             ]),
                             DemoRound(prose: "The first ten days are backfilled."),
                            ]),
+            // The next day's backfill fails: a session whose turn fails
+            // while the app is open.
             DemoTurnScript(input: day, rounds: [
                 DemoRound(prose: "Backfilling March 11 to 20.", tools: [
                     DemoTools.shell("python -m orchard.rollups backfill --start 2026-03-11 --end 2026-03-20",
                                     "Backfill March 11 to 20",
                                     (11...20).map { "2026-03-\($0)  rows=\(121_000 + $0 * 503)  \(DemoANSI.green("done"))\n" }.joined()),
                 ]),
-                DemoRound(prose: "Twenty days done; the row counts match the repaired source tables."),
-            ]),
+            ], ending: .failed(DemoFailure(
+                title: "The model provider timed out", message: "meridian did not answer within 120 seconds.",
+                hint: "Retry when the provider is back.", provider: "meridian", status: 504))),
         ])
     }
 
@@ -423,14 +426,20 @@ extension DemoWorld {
                 ]),
                 DemoRound(prose: "The spec has 23 paths. I'll generate one page per tag."),
             ]),
+            // The next turn ends on a question: a session that starts
+            // needing the person while the app is open.
             DemoTurnScript(input: nudge, rounds: [
                 DemoRound(prose: "Generating pages.", tools: [
                     DemoTools.shell("npm run docs:reference", "Generate the reference pages",
                                     ["endpoints", "deliveries", "dead-letters", "signing-keys", "events"]
                                         .map { "wrote docs/reference/\($0).md\n" }.joined()),
                 ]),
-                DemoRound(prose: "Five reference pages are written. Next I'll link them from the sidebar."),
-            ]),
+                DemoRound(prose: "Five reference pages are written. The sidebar can list them two ways.", tools: [
+                    DemoTools.ask(DemoQuestion(
+                        header: "Sidebar", question: "How should the sidebar order the reference pages?",
+                        options: ["Alphabetically", "In the spec's tag order"]), "Ask how to order the sidebar"),
+                ]),
+            ], ending: .awaitingAnswer),
         ])
     }
 

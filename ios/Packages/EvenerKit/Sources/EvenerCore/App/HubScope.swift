@@ -95,11 +95,16 @@ public final class HubScope {
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var notice: Task<Void, Never>?
-    /// The settled attention states to compare across Board reads.
-    @ObservationIgnored private(set) var alertBaseline = BoardAlertBaseline()
-    /// A settled Board supplies new attention rows and lets queued alerts
-    /// recheck sessions that no longer need the person.
-    @ObservationIgnored var attentionChanged: (@MainActor ([BoardRow]) -> Void)?
+    /// The session events of this hub, compared across settled Boards and
+    /// kept between launches.
+    @ObservationIgnored private(set) var events: SessionEventTracker
+    /// The first settled Board since the scope started or came back from
+    /// the background has not been taken in yet: what it raises happened
+    /// while the app was not looking.
+    @ObservationIgnored private var catchingUp = true
+    /// Every settled Board: what it raised and ended, and whether it is
+    /// that first one. Queued alerts recheck on it too.
+    @ObservationIgnored var eventsChanged: (@MainActor (SessionEventChanges, _ catchingUp: Bool) -> Void)?
     /// The person cleared the downloaded history on this scope.
     @ObservationIgnored var downloadsCleared: (@MainActor () -> Void)?
     /// Downloads were cleared since the app last came to the screen, so this
@@ -132,6 +137,7 @@ public final class HubScope {
         cacheAccess = conversationCache.bind(hub)
         self.settings = settings
         if retryingRefusedHandshake { reach = .hubNeedsUpdate }
+        events = SessionEventTracker(hub: hub.id, persistence: persistence)
         board = BoardStore(session: session, persistence: persistence)
         organization = BoardOrganization(session: session)
         updates = HubUpdates(session: session)
@@ -370,7 +376,7 @@ public final class HubScope {
         notice?.cancel()
         notice = nil
         conversation?.leftFront()
-        alertBaseline = BoardAlertBaseline()
+        catchingUp = true
         if started { board.pause() }
         // The refresher stops before the first wait, so a return to the front
         // during these saves finds it stopped and starts it again.
@@ -465,6 +471,9 @@ public final class HubScope {
         withObservationTracking {
             _ = board.bands
             _ = board.loaded
+            _ = board.needsYouLoaded
+            _ = board.reading
+            _ = board.manifest
             _ = board.retained
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -475,14 +484,21 @@ public final class HubScope {
         }
     }
 
-    /// Cards and alert candidates use the same settled Board.
+    /// Cards and session events use the same settled Board.
     private func boardChanged() {
         let bands = board.bands
         deck.sync(with: bands.needsYou)
         // Rows kept from an earlier connection say nothing about now.
         guard board.loaded, !board.retained, !paused else { return }
-        let fresh = alertBaseline.update(bands)
-        attentionChanged?(fresh)
         refresher.schedulePass()
+        guard board.needsYouLoaded else { return }
+        let before = events
+        let offline = Set((board.manifest?.sources ?? []).filter { !$0.online }.map(\.id))
+        let changes = events.update(
+            bands, complete: board.live.remaining == 0, offlineHosts: offline, readsSettled: !board.reading)
+        if events != before { events.save(to: persistence) }
+        let first = catchingUp
+        catchingUp = false
+        eventsChanged?(changes, first)
     }
 }

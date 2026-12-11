@@ -89,9 +89,7 @@ extension BoardReason {
 extension BoardRow {
     /// The session's name, or what stands in for one it does not have yet.
     var titleText: Text {
-        title.isEmpty
-            ? Text("Untitled session", comment: "Stands in for the name of a session that has none yet.")
-            : Text(verbatim: title)
+        title.isEmpty ? Text(StateWords.untitled) : Text(verbatim: title)
     }
 
     /// When the session last finished a turn, else when it last changed.

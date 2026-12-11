@@ -86,6 +86,9 @@ private struct DebugScreenReplacement: ViewModifier {
 ///   `lost` answers the first connection and drops it when the first conversation is left,
 ///   `refused` refuses the credential, `app-update` is a hub one protocol
 ///   version ahead of this app, and `hub-update` one behind.
+/// - `-notifications <permission>`: run as if iOS said `undetermined`,
+///   `allowed` or `denied` about notifications, without asking iOS and
+///   without showing any. Asking, when undetermined, is answered allowed.
 /// - `-lateReads <seconds>`: run fresh, and the demo hub answers every
 ///   conversation read that arrives in its first `<seconds>` only once they
 ///   have passed, as a slow hub would.
@@ -96,6 +99,7 @@ struct DebugLaunch {
     private var push: String?
     private var alert = false
     private var reach: String?
+    private var permission: NotificationPermission?
     private var lateReads: Double?
     private var clipboardURLs: [URL] = []
     /// The app model is built on stores that live in memory only.
@@ -118,6 +122,13 @@ struct DebugLaunch {
             case "-alert": alert = true
             case "-fresh": startsFresh = true
             case "-reach": reach = value()
+            case "-notifications":
+                switch value() {
+                case "undetermined": permission = .undetermined
+                case "allowed": permission = .allowed
+                case "denied": permission = .denied
+                default: break
+                }
             case "-lateReads": lateReads = value().flatMap(Double.init)
             case "-clipboardURL":
                 if let address = value(), let url = URL(string: address) { clipboardURLs.append(url) }
@@ -167,6 +178,12 @@ struct DebugLaunch {
             break
         }
         return dependencies
+    }
+
+    /// Notifications that stand in for iOS's when the arguments script the
+    /// permission; nil otherwise.
+    @MainActor var notifications: (any SessionNotifications)? {
+        permission.map(ScriptedNotifications.init)
     }
 
     /// Opens a saved hub's session over `dial` in place of the network.
@@ -318,6 +335,31 @@ struct DebugLaunch {
             }
         }
     }
+}
+
+/// Notifications for a debug launch that scripts iOS's answer: the
+/// permission it was given, a prompt answered allowed, and nothing shown,
+/// so a UI test sees each permission state without iOS's own prompt.
+@MainActor
+private final class ScriptedNotifications: SessionNotifications {
+    var opened: (@MainActor (SessionEventTarget) -> Void)?
+    private var current: NotificationPermission
+
+    init(_ permission: NotificationPermission) {
+        current = permission
+    }
+
+    func permission() async -> NotificationPermission { current }
+
+    func requestPermission() async -> NotificationPermission {
+        if current == .undetermined { current = .allowed }
+        return current
+    }
+
+    func post(_ event: SessionEvent) {}
+    func withdraw(_ ids: [String]) {}
+    func delivered() async -> [String] { [] }
+    func setBadge(_ count: Int) {}
 }
 #endif
 
