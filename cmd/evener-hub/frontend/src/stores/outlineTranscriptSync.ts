@@ -1182,7 +1182,13 @@ export function captureOutlineHistory(
         // disclosure persists the optional ones.
         session.hydrator.remember([item]);
         if (queueLiveWrites && item.position !== undefined && isNew(item)) {
-          session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : outline);
+          // The queued row is normalized on demand at flush, so record its
+          // bounded summary from the complete body now; `outline` may already
+          // have dropped the raw the summary derives from.
+          session.pending.items.set(
+            item.transcriptKey,
+            isTranscriptChat(item) ? item : normalizeItemToOutline(item, "on-demand"),
+          );
         }
       }
       if (outline !== item) turnChanged = true;

@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import {
+  applyNotification,
   hydrateThread,
   makeTranscriptDisplayConfig,
   parseTaskListData,
@@ -13,8 +14,10 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, test } from "vitest";
 import { IndexedDBTranscriptCachePort } from "../../../../stores/indexedDBTranscriptCache";
 import {
+  captureOutlineHistory,
   closeOutlineSession,
   commitOutlineRead,
+  flushLiveWrite,
   openCachedOutline,
   setTranscriptCachePortForTests,
 } from "../../../../stores/outlineTranscriptSync";
@@ -97,4 +100,82 @@ test("a short task start reopens folded offline and fetches its full task window
   expect(within(await screen.findByTestId("task-card")).getByText(next.description)).toBeTruthy();
   expect(positions).toEqual([position]);
   await expect.poll(async () => (await bodies()).get(full.transcriptKey)?.item.raw).toEqual(full.raw);
+});
+
+test("a large task reassertion stays quiet and a real start keeps its name after a cold reopen", async () => {
+  const [call, result] = toolWireItems().filter((item) => item.callId === "call_task_list_start");
+  const rows = result?.raw as Record<string, unknown>[] | undefined;
+  if (!call?.turnId || !Array.isArray(rows)) throw new Error("missing recorded task start");
+  const raws = [false, true].map((started) =>
+    rows.map((row) =>
+      row.id === 1
+        ? { ...row, prompt: `Run go test -race ./agent until the settle race shows. ${"x".repeat(2400)}`, started }
+        : row,
+    ),
+  );
+  const description = rows.find((row) => row.id === 1)?.description;
+  if (!description) throw new Error("missing recorded task");
+  const seedTurn = { id: call.turnId, status: "completed", itemsView: "full" as const, items: [], version: 1 };
+  const response = {
+    thread: wireThread(ref, { turns: [seedTurn] }),
+    snapshot: { incarnation: "inc_1", length: 1 },
+    bootGeneration: "1",
+    epoch: 1,
+  };
+  const client = new FakeClient("idle");
+  const init = await client.connect();
+  client.emitReady({ ...init, features: { ...init.features, historyOutlineV1: true } });
+  const indexedDB = new IDBFactory();
+  setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+  const previous = hydrateThread(response, ref, 0);
+  const seed = await commitOutlineRead({ client, ref, response, model: previous, readFreshFence: true });
+  if (seed?.outcome !== "applied" || !seed.session) throw new Error("seed not applied");
+  const items = raws.map((raw, index) => ({
+    ...call,
+    ...result,
+    id: `${call.id}-${index}`,
+    transcriptKey: `${call.id}-${index}`,
+    callId: `${call.id}-${index}`,
+    argumentsJson: JSON.stringify({ update: [{ id: 1, status: "in_progress" }] }),
+    raw,
+    position: { entry: 1, item: index },
+    version: 2,
+    outlineMeta: { taskMutation: true, taskSummary: `${description} · in_progress` },
+  }));
+  const params = {
+    threadId: response.thread.id,
+    ref,
+    epoch: 1,
+    bootGeneration: "1",
+    snapshot: { incarnation: "inc_1", length: 2 },
+    turns: [{ ...seedTurn, version: 2 }],
+    items,
+  };
+  const model = applyNotification(previous, { method: "history/updated", params }, 1);
+  const display = captureOutlineHistory(ref, model, previous, true);
+  const props = {
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+    surface: "preview" as const,
+    disclosureScope: ref,
+  };
+  const live = render(<TranscriptBody {...props} model={display} hydrator={seed.session.hydrator} />);
+  const liveSummaries = screen.queryAllByTestId("tool-row-summary");
+  expect(liveSummaries).toHaveLength(1);
+  expect(liveSummaries[0]?.textContent).toContain(description);
+  live.unmount();
+  expect(await flushLiveWrite(seed.session)).toBe("applied");
+  closeOutlineSession(ref);
+
+  const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+  setTranscriptCachePortForTests(disk);
+  const offline = await openCachedOutline(undefined, ref);
+  if (!offline?.model || !offline.session) throw new Error("missing offline session");
+  const keys = items.map((item) => item.transcriptKey);
+  expect((await disk.getBodies(offline.session.hubScope, offline.session.cacheKey, keys)).size).toBe(0);
+  const coldItems = offline.model.history?.turns[0]?.items ?? [];
+  expect(coldItems.every((item) => item.bodyOmitted === true && item.raw === undefined)).toBe(true);
+  render(<TranscriptBody {...props} model={offline.model} hydrator={offline.session.hydrator} />);
+  const coldSummaries = screen.queryAllByTestId("tool-row-summary");
+  expect(coldSummaries).toHaveLength(1);
+  expect(coldSummaries[0]?.textContent).toBe(liveSummaries[0]?.textContent);
 });
