@@ -19,6 +19,25 @@ import (
 // child transition must publish.
 const activityNotificationBudget = 30 * time.Second
 
+// delegationChildStopWaitMS outlasts one running child's stop: the ACP stop
+// budget its cancel answer may consume plus the teardown that follows. A
+// shorter wait answers the stopping phase while the close is still executing.
+const delegationChildStopWaitMS = 15000
+
+// stopDelegationChild stops one running child and requires the settled close,
+// so a stop that times out fails here instead of surfacing later as an
+// unsettled activity summary.
+func stopDelegationChild(t *testing.T, f *acpMCPFixture, client *appwire.Client, ref, childID string) {
+	t.Helper()
+	stop, err := delegationJobsStop(t, f, client, ref, childID, delegationChildStopWaitMS)
+	if err != nil {
+		t.Fatalf("stop child: %v", err)
+	}
+	if stop.Job == nil || stop.Job.Status != "closed" || stop.Job.Outcome != "stopped" {
+		t.Fatalf("stop receipt = %+v, want closed/stopped", stop.Job)
+	}
+}
+
 // openDelegationActivityRoot boots one ACP delegation root that hosts
 // child-alpha in the named child peer mode, holds its turn open, and returns
 // the fixture, the opened wire client, the root entry and a bound MCP helper.
@@ -307,9 +326,7 @@ func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
 
 	// Stop the child so its run settles on disk, then read activity/read
 	// BEFORE any new delegates/list call.
-	if _, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000); err != nil {
-		t.Fatalf("stop child: %v", err)
-	}
+	stopDelegationChild(t, f, client, entry.WorkspaceRef, child.ChildID)
 	settledSummary, err := client.ThreadActivityRead(f.ctx, appwire.SessionActivityReadParams{Ref: entry.WorkspaceRef})
 	if err != nil {
 		t.Fatalf("activity/read after settlement: %v", err)
@@ -420,9 +437,7 @@ func TestServeACPDelegationActivityListReportsRunningChild(t *testing.T) {
 		t.Fatalf("root subagents tally while the parent is idle and the child runs = %+v, want running=1", running)
 	}
 
-	if _, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000); err != nil {
-		t.Fatalf("stop child: %v", err)
-	}
+	stopDelegationChild(t, f, client, entry.WorkspaceRef, child.ChildID)
 	if settled := threadListRootTally(t, client, entry.WorkspaceRef); settled == nil ||
 		settled.Running != 0 || settled.Failed != 0 || settled.Done != 1 {
 		t.Fatalf("root subagents tally after the child settled = %+v, want done=1", settled)
