@@ -2,12 +2,13 @@ package doctor
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/schema"
@@ -123,8 +124,8 @@ func Mutations(stateBase, selector string) (MutationReport, error) {
 		}
 		report.Journal = append(report.Journal, view)
 	}
-	sort.Slice(report.Journal, func(i, j int) bool {
-		return report.Journal[i].ClientMutationID < report.Journal[j].ClientMutationID
+	slices.SortFunc(report.Journal, func(a, b MutationRecordView) int {
+		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	// The queue is a slice on disk: its order is the drain order, so it is kept.
 	for _, entry := range store.InputQueue {
@@ -143,8 +144,8 @@ func Mutations(stateBase, selector string) (MutationReport, error) {
 			ProjectionState:  pending.ProjectionState,
 		})
 	}
-	sort.Slice(report.PendingExecutions, func(i, j int) bool {
-		return report.PendingExecutions[i].ClientMutationID < report.PendingExecutions[j].ClientMutationID
+	slices.SortFunc(report.PendingExecutions, func(a, b PendingExecutionView) int {
+		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	return report, nil
 }

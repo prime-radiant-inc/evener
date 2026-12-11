@@ -1,10 +1,10 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -162,7 +162,7 @@ type watchReportFolds struct {
 // update settles it, and an older pending update never replaces a newer one).
 func foldWatchReport(events []jobstore.Event) watchReportFolds {
 	ordered := append([]jobstore.Event(nil), events...)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Seq < ordered[j].Seq })
+	slices.SortStableFunc(ordered, func(a, b jobstore.Event) int { return cmp.Compare(a.Seq, b.Seq) })
 
 	fold := watchReportFolds{
 		registry:     make(map[string]*jobstore.WatchRecord),
@@ -236,7 +236,7 @@ func buildWatchView(wID string, rec *jobstore.WatchRecord, settledByID map[strin
 	for _, d := range settledByID {
 		deliveries = append(deliveries, d)
 	}
-	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i].ev.Seq < deliveries[j].ev.Seq })
+	slices.SortFunc(deliveries, func(a, b settledDelivery) int { return cmp.Compare(a.ev.Seq, b.ev.Seq) })
 
 	for _, d := range deliveries {
 		ws := d.ev.WatchSend
