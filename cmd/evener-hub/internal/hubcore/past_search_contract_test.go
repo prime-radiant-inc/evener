@@ -91,6 +91,31 @@ func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
 	}
 }
 
+// A query made only of characters the word splitter discards yields no words,
+// but the trigram mirror still indexes those characters. Three or more of them
+// go to the mirror as an escaped literal so prompt text beyond the title
+// prefix stays reachable; one or two keep the resident fallback.
+func TestFTSMatchesAPunctuationOnlyQueryBeyondTheTitlePrefix(t *testing.T) {
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + ` !== "quoted"`
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), prompt)
+
+	for _, q := range []string{"!=="} {
+		results, ok := idx.searchFTS(q)
+		if !ok {
+			t.Fatalf("FTS unavailable for punctuation-only query %q", q)
+		}
+		if !containsEntryID(results, id) {
+			t.Errorf("FTS did not find punctuation-only query %q in the prompt (results: %d)", q, len(results))
+		}
+	}
+	if !containsEntryID(idx.Search("!==", 10, 0), id) {
+		t.Error("Search did not find a punctuation-only query in the prompt")
+	}
+	if containsEntryID(idx.Search("!=", 10, 0), id) {
+		t.Error("a two-rune punctuation query reached prompt text past the resident title")
+	}
+}
+
 // Search reaches a prompt whose only evidence sits beyond the resident title
 // projection: the row keeps the title, the mirror keeps the whole prompt.
 func TestSearchFindsAPromptBeyondTheRetainedTitlePrefix(t *testing.T) {

@@ -1544,7 +1544,17 @@ func ftsQuery(q string) string {
 // dropping it would silently turn an AND into a narrower search of the other
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
-	tokens := SearchTokens(q)
+	trimmed := strings.TrimSpace(q)
+	tokens := SearchTokens(trimmed)
+	if len(tokens) == 0 {
+		// Punctuation-only text still has trigrams, and the full-prompt scan
+		// this replaced matched it; send it as one escaped literal. A one- or
+		// two-rune query has no trigram and stays with the resident scan.
+		if utf8.RuneCountInString(trimmed) < 3 {
+			return ""
+		}
+		return `"` + strings.ReplaceAll(trimmed, `"`, `""`) + `"`
+	}
 	parts := make([]string, 0, len(tokens))
 	for _, token := range tokens {
 		if utf8.RuneCountInString(token) < 3 {
