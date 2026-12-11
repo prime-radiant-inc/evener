@@ -242,22 +242,6 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	}
 }
 
-// A scan decodes each meta's prompt before the row is published; that decoded
-// text is what the rebuild must write, even when the entry it holds projects
-// something else.
-func TestFTSRebuildWritesTheScannedPrompt(t *testing.T) {
-	id := hubtest.SessionID(t)
-	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(t.TempDir(), "*"), dbPath))
-	entry := PastEntry{row: PastRow{ID: id, OriginalPrompt: "stale-prompt"}, StateDir: t.TempDir()}
-	if err := idx.rebuildFTS([]PastEntry{entry}, map[string]string{id: "fresh-prompt"}); err != nil {
-		t.Fatalf("rebuildFTS: %v", err)
-	}
-	if got := ftsStoredPrompt(t, dbPath, id); got != "fresh-prompt" {
-		t.Fatalf("mirror prompt = %q, want the text the scan decoded", got)
-	}
-}
-
 // The resident scan answers every query the mirror cannot tokenize, so it must
 // fold text the same way the mirror does: a short query still finds an accented
 // title, and a decomposed syllable stays distinct from a longer one that

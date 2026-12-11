@@ -276,7 +276,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		startGen := i.gen
 		i.mu.RUnlock()
 
-		all, byID, identities, skipped, complete, prompts, err := i.scanAll()
+		all, byID, identities, skipped, complete, err := i.scanAll()
 		if err != nil {
 			// A scan that could not run left the index where it was; nothing
 			// about the tree was verified, so nothing may read as covered.
@@ -317,7 +317,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		// superseded attempt's stale view must not move the skip baseline or
 		// emit a diagnostic for a scan that was discarded.
 		i.reportSkips(skipped)
-		return i.publishAndSignal(all, prompts, gen), nil
+		return i.publishAndSignal(all, false, gen), nil
 	}
 	// Contended on every attempt: keep the newer in-memory snapshot rather than
 	// overwrite it with a scan already known to be stale.
@@ -395,17 +395,15 @@ var loadSessionMetaForRebuild = schema.LoadSessionMeta
 // project's session metas, decodes the ones whose identity moved, and returns
 // the entries sorted per the Hub ordering contract, the by-id map, the
 // identities behind the decoded entries, the skip reasons for reportSkips,
-// whether the scan reached every project (see RebuildCoveredTree), and the
-// prompt text each freshly decoded meta carried, keyed by id.
-func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKey]pastMetaIdentity, map[string]string, bool, map[string]string, error) {
+// whether the scan reached every project (see RebuildCoveredTree).
+func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKey]pastMetaIdentity, map[string]string, bool, error) {
 	matches, err := filepath.Glob(i.stateGlob)
 	if err != nil {
-		return nil, nil, nil, nil, false, nil, err
+		return nil, nil, nil, nil, false, err
 	}
 	byID := make(map[string]PastEntry)
 	identities := make(map[pastMetaKey]pastMetaIdentity)
 	skipped := make(map[string]string)
-	prompts := make(map[string]string)
 	covered := true
 	for _, project := range matches {
 		if err := identifier.ValidateProjectID(filepath.Base(project)); err != nil {
@@ -436,9 +434,6 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			key := pastMetaKey{project: project, id: file.ID}
 			if cached, ok := i.cachedMetaIdentity(key, file.Info); ok {
 				byID[file.ID] = cached
-				// The winning project's entry decides the prompt; an earlier
-				// project's decoded copy must not override it.
-				delete(prompts, file.ID)
 				identities[key] = pastMetaIdentity{entry: cached, info: file.Info}
 				indexed[file.ID] = true
 				continue
@@ -446,13 +441,12 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			// Decode one listed meta at a time: the scan holds rows, never a
 			// project's decoded batch, so peak memory stays bounded by the
 			// resident index.
-			entry, identity, decoded, prompt := i.decodeListedMeta(project, file.ID, file.Info)
+			entry, identity, decoded := i.decodeListedMeta(project, file.ID, file.Info)
 			if !decoded {
 				continue
 			}
 			byID[file.ID] = entry
 			indexed[file.ID] = true
-			prompts[file.ID] = prompt
 			if identity != nil {
 				identities[key] = pastMetaIdentity{entry: entry, info: identity}
 			}
@@ -475,7 +469,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 		all = append(all, pe)
 	}
 	sortPastEntries(all)
-	return all, byID, identities, skipped, covered, prompts, nil
+	return all, byID, identities, skipped, covered, nil
 }
 
 // cachedMetaIdentity returns the entry memoized for key when the listed file
@@ -491,23 +485,23 @@ func (i *PastIndex) cachedMetaIdentity(key pastMetaKey, listed os.FileInfo) (Pas
 }
 
 // decodeListedMeta reads one listed meta through the normal decode path and
-// returns the identity to record for it and the prompt text it carried.
-// decoded is false when the read or decode failed. identity is nil when the
+// returns the identity to record for it. decoded is false when the read or
+// decode failed. identity is nil when the
 // file moved across the read (the post-read stat no longer matches the
 // listing): the entry still serves this rebuild, but it is not memoized, so
 // the next rebuild re-reads it instead of pinning bytes that did not hold
 // still.
-func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, decoded bool, prompt string) {
+func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, decoded bool) {
 	meta, err := loadSessionMetaForRebuild(project, id)
 	if err != nil {
-		return PastEntry{}, nil, false, ""
+		return PastEntry{}, nil, false
 	}
 	entry = NewPastEntryFromMeta(meta, project)
 	after, err := statSessionMeta(i.fs, project, id)
 	if err != nil || !sameStat(listed, after) {
-		return entry, nil, true, meta.OriginalPrompt
+		return entry, nil, true
 	}
-	return entry, after, true, meta.OriginalPrompt
+	return entry, after, true
 }
 
 // statSessionMeta stats a meta path with the listing's Lstat semantics, so a
@@ -688,7 +682,7 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(all, map[string]string{id: meta.OriginalPrompt}, gen)
+	return i.publishAndSignal(all, false, gen)
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -725,9 +719,9 @@ func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
 // publisher owns both the FTS mirror and rootFingerprint, so writing this
 // stale snapshot would regress rootFingerprint (a spurious onRootChange on
 // unchanged disk) and could lock stale rows into the mirror.
-func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string, gen uint64) bool {
+func (i *PastIndex) publishAndSignal(all []PastEntry, repair bool, gen uint64) bool {
 	if i.dbPath != "" {
-		i.publishFTS(all, prompts, gen)
+		i.publishFTS(all, repair, gen)
 	}
 	rootFP := rootFingerprint(all)
 	i.mu.Lock()
@@ -903,7 +897,7 @@ func (i *PastIndex) ensureFTSFresh() {
 	i.mu.RUnlock()
 	if ftsStale {
 		all, gen := i.installedSnapshot()
-		i.publishAndSignal(all, nil, gen)
+		i.publishAndSignal(all, true, gen)
 	}
 }
 
@@ -972,7 +966,7 @@ tokenize='trigram remove_diacritics 1'
 // token-prefix contract forever. The match names the whole tokenizer setting,
 // not just trigram, so a mirror built before diacritic folding is replaced
 // too. Dropping is safe whenever the table's DDL is not the one above: the
-// first write after startup is a full rebuild from the scan's prompts (the
+// first write after startup is a full rebuild from the scan (the
 // in-memory baseline starts empty), so no delta can reach a table this
 // function dropped.
 func dropForeignFTSTokenizer(db *sql.DB) error {
@@ -1029,7 +1023,7 @@ seq INTEGER NOT NULL
 // fold or rename superseded abandons its write outright rather than rewriting
 // the mirror back to stale content; the newer publisher owns the mirror and
 // Search's repair gate. This is the fold-vs-Rebuild stale-publish race (#724).
-func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen uint64) {
+func (i *PastIndex) publishFTS(all []PastEntry, repair bool, gen uint64) {
 	if pastBeforePublishFTS != nil {
 		pastBeforePublishFTS()
 	}
@@ -1049,14 +1043,14 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 
 	var err error
 	if healthy && i.published != nil {
-		err = i.rewriteFTSDelta(i.published, all, prompts)
+		err = i.rewriteFTSDelta(i.published, all)
 		if errors.Is(err, errFTSBaselineStale) {
 			// The mirror no longer holds the snapshot the delta was computed
 			// against (its DB file was deleted or replaced); rebuild it whole.
-			err = i.rebuildFTS(all, prompts)
+			err = i.rebuildFTS(all, repair)
 		}
 	} else {
-		err = i.rebuildFTS(all, prompts)
+		err = i.rebuildFTS(all, repair)
 	}
 	if err != nil {
 		// The table may now reflect neither snapshot, so drop the baseline and
@@ -1120,7 +1114,7 @@ var errFTSBaselineStale = errors.New("fts mirror does not match the published sn
 // check would accept it, skip the "unchanged" ids, and leave foreign text in a
 // mirror marked healthy. Either mismatch returns errFTSBaselineStale for
 // publishFTS to repair with a rewrite.
-func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 	prevIdx := make(map[string]int, len(prev))
 	for k, e := range prev {
 		prevIdx[e.row.ID] = k
@@ -1192,7 +1186,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
 			row := in.entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(in.entry, prompts), row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
+			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(in.entry, false), row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
@@ -1289,7 +1283,7 @@ func (i *PastIndex) Close() error {
 	return i.readHandle_.close()
 }
 
-func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) rebuildFTS(entries []PastEntry, repair bool) error {
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
 			return err
@@ -1301,7 +1295,7 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) e
 		defer func() { _ = stmt.Close() }()
 		for rank, entry := range entries {
 			row := entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(entry, prompts), row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
+			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(entry, repair), row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
@@ -1309,16 +1303,16 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) e
 	})
 }
 
-// ftsPrompt returns the full prompt text the mirror should hold for entry.
-// prompts carries the text a scan, meta update, or probe decoded just now and wins.
-// Otherwise MetaFor re-reads the session's meta, the repair path's source when
-// no fresh text was decoded; the row's projected prompt is the last resort.
-func ftsPrompt(entry PastEntry, prompts map[string]string) string {
-	if prompt, ok := prompts[entry.row.ID]; ok {
-		return prompt
-	}
-	if meta, err := entry.MetaFor(); err == nil {
-		return meta.OriginalPrompt
+// ftsPrompt returns the full prompt text the mirror should hold for entry. A
+// scan, meta update, or fold writes the prompt its row carries: that row was
+// decoded or identity-verified just now, so re-reading the file would pay a
+// second decode for the same text. A repair after a failed write has no such
+// fresh text and re-reads the session meta instead, falling back to the row.
+func ftsPrompt(entry PastEntry, repair bool) string {
+	if repair {
+		if meta, err := entry.MetaFor(); err == nil {
+			return meta.OriginalPrompt
+		}
 	}
 	return entry.row.OriginalPrompt
 }
@@ -1945,7 +1939,7 @@ func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64) b
 	gen := i.gen
 	all := i.all
 	i.mu.Unlock()
-	i.publishAndSignal(all, nil, gen)
+	i.publishAndSignal(all, false, gen)
 	return true
 }
 
@@ -2077,10 +2071,7 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	// The probe decoded entry from disk; hand its prompt to the publisher so the
-	// mirror reflects the row this fold installs instead of re-reading a file
-	// that may have moved since the probe.
-	i.publishAndSignal(all, map[string]string{entry.row.ID: entry.row.OriginalPrompt}, gen)
+	i.publishAndSignal(all, false, gen)
 	return true
 }
 
