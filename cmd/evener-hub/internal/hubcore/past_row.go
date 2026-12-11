@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -16,15 +17,18 @@ import (
 // split between what the hub retains and what it reads per request explicit.
 type PastRow struct {
 	// Identity and ordering.
-	ID             string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	NameUpdatedAt  time.Time
-	Revision       uint64
-	Name           string
-	OriginalPrompt string
-	ForkLabel      string
-	IsSubagent     bool
+	ID            string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	NameUpdatedAt time.Time
+	Revision      uint64
+	Name          string
+	// PromptPrefix is the prompt's title projection: the first maxTitleRunes
+	// runes of its trimmed text, ellipsis included. A reader that needs the
+	// whole prompt loads the meta; the row retains only what a title renders.
+	PromptPrefix string
+	ForkLabel    string
+	IsSubagent   bool
 
 	// Lineage and row facts.
 	ParentSessionID      string
@@ -66,7 +70,7 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		NameUpdatedAt:        meta.NameUpdatedAt,
 		Revision:             meta.Revision,
 		Name:                 meta.Name,
-		OriginalPrompt:       meta.OriginalPrompt,
+		PromptPrefix:         truncateTitle(strings.TrimSpace(meta.OriginalPrompt)),
 		ForkLabel:            meta.ForkLabel,
 		IsSubagent:           meta.IsSubagent,
 		ParentSessionID:      meta.ParentSessionID,
@@ -105,7 +109,7 @@ func (r PastRow) Meta() schema.SessionMeta {
 		NameUpdatedAt:        r.NameUpdatedAt,
 		Revision:             r.Revision,
 		Name:                 r.Name,
-		OriginalPrompt:       r.OriginalPrompt,
+		OriginalPrompt:       r.PromptPrefix,
 		ForkLabel:            r.ForkLabel,
 		IsSubagent:           r.IsSubagent,
 		ParentSessionID:      r.ParentSessionID,

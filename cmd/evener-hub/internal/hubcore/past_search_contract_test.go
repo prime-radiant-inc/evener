@@ -1,0 +1,290 @@
+package hubcore
+
+import (
+	"database/sql"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+)
+
+// beyondTitlePrefix is a prompt whose distinguishing text sits well past the
+// resident title projection, so only the full text stored in the FTS mirror can
+// answer a search for it.
+func beyondTitlePrefix() string {
+	return strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+}
+
+// searchContractIndex writes one session under a fresh projects root and
+// returns a rebuilt FTS-backed index and the session id.
+func searchContractIndex(t *testing.T, id, prompt string) (*PastIndex, string) {
+	t.Helper()
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "search")
+	writeMeta(t, project, schema.SessionMeta{
+		ID:             id,
+		OriginalPrompt: prompt,
+		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	return idx, id
+}
+
+// ftsStoredPrompt reads the prompt text the mirror holds for one session.
+func ftsStoredPrompt(t *testing.T, dbPath, id string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open %s: %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+	var prompt string
+	if err := db.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, id).Scan(&prompt); err != nil {
+		t.Fatalf("read mirrored prompt for %s: %v", id, err)
+	}
+	return prompt
+}
+
+// ftsQuery renders every word as a quoted trigram phrase: FTS5's trigram
+// tokenizer indexes each 3-rune sequence, so a phrase finds its text as a
+// substring anywhere in a field. A word shorter than a trigram has no token at
+// all; the query must then leave the whole search to the resident-row scan
+// instead of silently dropping that word from an AND.
+func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
+	cases := []struct {
+		query string
+		want  string
+	}{
+		{"foo", `"foo"`},
+		{"Foo Bar", `"foo" AND "bar"`},
+		{"auth-service", `"auth" AND "service"`},
+		{" ui quick", ""},
+		{"ui", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := pastFTSQuery(tc.query); got != tc.want {
+			t.Errorf("pastFTSQuery(%q) = %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}
+
+// The trigram mirror matches a substring inside a word: "thor" finds
+// "authorization", where the token-prefix query this replaced could not. This
+// goes through searchFTS directly so the assertion cannot be satisfied by the
+// resident-row fallback.
+func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), "authorization token refresh")
+	results, ok := idx.searchFTS("thor")
+	if !ok {
+		t.Fatal("FTS unavailable for a trigram query")
+	}
+	if !containsEntryID(results, id) {
+		t.Fatalf("FTS did not find %q inside %q (results: %d)", "thor", "authorization token refresh", len(results))
+	}
+}
+
+// Search reaches a prompt whose only evidence sits beyond the resident title
+// projection: the row keeps the title, the mirror keeps the whole prompt.
+func TestSearchFindsAPromptBeyondTheRetainedTitlePrefix(t *testing.T) {
+	prompt := beyondTitlePrefix()
+	id := hubtest.SessionID(t)
+	idx, _ := searchContractIndex(t, id, prompt)
+
+	entry, ok := idx.Find(id)
+	if !ok {
+		t.Fatal("indexed session missing")
+	}
+	row := entry.Row()
+	if strings.Contains(row.PromptPrefix, "needle-beyond-prefix") {
+		t.Fatalf("resident row retained text beyond the title projection: %q", row.PromptPrefix)
+	}
+	if got, want := len([]rune(row.PromptPrefix)), maxTitleRunes; got > want {
+		t.Fatalf("resident prompt prefix is %d runes, want at most the %d-rune title cap", got, want)
+	}
+	if !containsEntryID(idx.Search("needle", 10, 0), id) {
+		t.Fatal("Search did not find the prompt text the mirror holds beyond the resident title")
+	}
+}
+
+// A word shorter than a trigram cannot be matched by the mirror, so the whole
+// search falls back to the resident fields. Prompt text past the title
+// projection is then not searched; the title itself, the name, the id and the
+// working directory still are.
+func TestShortSearchWordSearchesResidentFieldsOnly(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "short")
+	deepID := hubtest.SessionID(t)
+	namedID := hubtest.SessionID(t)
+	base := time.Unix(1_700_000_000, 0).UTC()
+	writeMeta(t, project, schema.SessionMeta{
+		ID: deepID, OriginalPrompt: strings.Repeat("filler words ", 40) + "zz", UpdatedAt: base,
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: namedID, Name: "zz named session", UpdatedAt: base.Add(time.Minute),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	got := idx.Search("zz", 10, 0)
+	if containsEntryID(got, deepID) {
+		t.Fatal("a two-rune search found prompt text past the resident title projection")
+	}
+	if !containsEntryID(got, namedID) {
+		t.Fatal("a two-rune search did not find the resident name that contains it")
+	}
+}
+
+// The resident row keeps exactly the title projection of the first prompt and
+// nothing more: the title is unchanged, the stored row is bounded, and no
+// stored entry carries the transient decode that fed the mirror.
+func TestPastRowRetainsOnlyTheTitleProjectionOfThePrompt(t *testing.T) {
+	prompts := []string{
+		"short prompt",
+		strings.Repeat("a", maxTitleRunes),
+		strings.Repeat("b", maxTitleRunes+1),
+		strings.Repeat("界", maxTitleRunes+40),
+		"first line title\nsecond line body",
+		beyondTitlePrefix(),
+	}
+	for _, prompt := range prompts {
+		meta := schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", OriginalPrompt: prompt}
+		row := rowFromMeta(meta)
+		if got, want := row.PromptPrefix, truncateTitle(strings.TrimSpace(prompt)); got != want {
+			t.Errorf("row prefix for %d-byte prompt = %q, want the title projection %q", len(prompt), got, want)
+		}
+		if got, want := nodeTitle(row.Meta(), nodeKind(meta)), nodeTitle(meta, nodeKind(meta)); got != want {
+			t.Errorf("row title for %d-byte prompt = %q, want the full meta's title %q", len(prompt), got, want)
+		}
+	}
+
+	rowType := reflect.TypeFor[PastRow]()
+	if _, ok := rowType.FieldByName("OriginalPrompt"); ok {
+		t.Fatal("PastRow still carries OriginalPrompt: the full prompt must live only in the mirror and meta.json")
+	}
+	if _, ok := rowType.FieldByName("PromptPrefix"); !ok {
+		t.Fatal("PastRow lacks PromptPrefix: a prompt-titled session would need a detail load to render")
+	}
+
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "retained")
+	const sessions = 30
+	base := time.Unix(1_700_000_000, 0).UTC()
+	long := strings.Repeat("prompt mass ", 300)
+	for n := range sessions {
+		writeMeta(t, project, schema.SessionMeta{
+			ID: hubtest.SessionID(t), OriginalPrompt: long, UpdatedAt: base.Add(time.Duration(n) * time.Minute),
+		})
+	}
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	titleBytes := len(truncateTitle(strings.TrimSpace(long)))
+	retained := 0
+	for _, entry := range idx.All() {
+		if entry.prompt != "" {
+			t.Fatalf("a stored entry retained its decode-time prompt (%d bytes)", len(entry.prompt))
+		}
+		retained += len(entry.Row().PromptPrefix)
+	}
+	if limit := sessions * titleBytes; retained > limit {
+		t.Fatalf("resident prompt prefixes hold %d bytes for %d sessions, want at most %d (one title projection each)", retained, sessions, limit)
+	}
+	if retained == 0 {
+		t.Fatal("no prompt title was retained: prompt-titled sessions would fall back to their ids")
+	}
+	t.Logf("resident prompt bytes: %d for %d sessions (%d per session) against %d bytes of prompt text",
+		retained, sessions, retained/sessions, sessions*len(long))
+}
+
+// A repair rebuild has no fresh decode for unchanged sessions, so it must keep
+// the full prompt already in the mirror instead of rewriting it from the
+// resident title prefix.
+func TestFTSRepairKeepsTheFullMirroredPrompt(t *testing.T) {
+	prompt := beyondTitlePrefix()
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
+		t.Fatalf("mirror prompt = %q, want the full %d-byte prompt", got, len(prompt))
+	}
+
+	// Force the repair path Search takes for a stale mirror.
+	idx.mu.Lock()
+	idx.fts = false
+	idx.mu.Unlock()
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("repair Rebuild: %v", err)
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
+		t.Fatalf("repair rebuild rewrote the mirrored prompt to %q, want the full %d-byte prompt", got, len(prompt))
+	}
+	results, ok := idx.searchFTS("needle")
+	if !ok || !containsEntryID(results, id) {
+		t.Fatalf("repair lost the beyond-title prompt (ok=%v results=%d)", ok, len(results))
+	}
+}
+
+func containsEntryID(entries []PastEntry, id string) bool {
+	for _, entry := range entries {
+		if entry.Row().ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// A mirror an earlier build created with the old tokenizer is replaced on the
+// first write, so an upgraded install gets substring search without a manual
+// step, and the replacement rebuilds from the scan's own decode.
+func TestFTSMirrorReplacesAForeignTokenizer(t *testing.T) {
+	prompt := "authorization token refresh"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "legacy")
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+
+	legacy, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy index: %v", err)
+	}
+	if _, err := legacy.Exec(`CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
+id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED)`); err != nil {
+		t.Fatalf("create legacy mirror: %v", err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, '', ?, '', '', 0)`, id, prompt); err != nil {
+		t.Fatalf("seed legacy mirror: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy index: %v", err)
+	}
+
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	results, ok := idx.searchFTS("thor")
+	if !ok || !containsEntryID(results, id) {
+		t.Fatalf("replaced mirror does not answer a substring query (ok=%v results=%d)", ok, len(results))
+	}
+}

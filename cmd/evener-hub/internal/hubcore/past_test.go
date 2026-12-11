@@ -1411,15 +1411,15 @@ func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	if got.StateDir != projB {
 		t.Fatalf("StateDir = %q, want the last project in glob order %q", got.StateDir, projB)
 	}
-	if got.Row().OriginalPrompt != "from project b" {
-		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().OriginalPrompt)
+	if got.Row().PromptPrefix != "from project b" {
+		t.Fatalf("PromptPrefix = %q, want the last project's meta", got.Row().PromptPrefix)
 	}
 	// The fold must agree with what a full Rebuild produces for the same id.
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, ok := idx.findCached("02wMz5Txv8Vo4rqb3QYZuV")
-	if !ok || rebuilt.StateDir != projB || rebuilt.Row().OriginalPrompt != "from project b" {
+	if !ok || rebuilt.StateDir != projB || rebuilt.Row().PromptPrefix != "from project b" {
 		t.Fatalf("probe and rebuild disagree: probe=%+v rebuilt=%+v ok=%v", got, rebuilt, ok)
 	}
 }

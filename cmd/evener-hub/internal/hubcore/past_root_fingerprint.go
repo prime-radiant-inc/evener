@@ -20,8 +20,11 @@ import (
 // so a write that changes one refreshes the row and a write that changes only
 // something else does not.
 //
-// Where each is read: ID, Name, OriginalPrompt and ForkLabel build the title
-// (nodeTitle); ParentSessionID, IsSubagent and ForkLabel place the row
+// Where each is read: ID, Name and ForkLabel build the title (nodeTitle;
+// OriginalPrompt is deliberately absent — the row keeps only a truncated
+// title prefix and the full prompt lives in the mirror, so the title cannot
+// change without the row's own fields changing); ParentSessionID, IsSubagent
+// and ForkLabel place the row
 // (nestedSessionIDs, nodeKind); WorktreePath, WorktreeManaged,
 // WorktreeRestoreRoot and EnvInfo.WorkingDir resolve the project
 // (EffectiveWorkingDir); EnvInfo.GitBranch is the branch; Origin classifies test
@@ -32,7 +35,7 @@ import (
 // restart-required ownership walk; MCPToolsEnabled lets an archived navigation
 // row advertise the session's MCP surface tools.
 var shownMetaFields = []string{
-	"ID", "Name", "OriginalPrompt", "ForkLabel", "ParentSessionID", "IsSubagent",
+	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent",
 	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
@@ -43,7 +46,7 @@ var shownMetaFields = []string{
 // SessionMeta field on neither list fails TestShownMetaFieldsCoverSessionMeta,
 // which is what forces the next added field to be classified.
 var notShownMetaFields = []string{
-	"ProfileID", "ACPHarness", "CheapModel", "VisionModel", "Config", "Revision",
+	"OriginalPrompt", "ProfileID", "ACPHarness", "CheapModel", "VisionModel", "Config", "Revision",
 	"TurnBudgetWarningEmitted", "LastInputTokens", "LastInputMeasuredLen", "LastInputAnchor", "LastInputTarget",
 	"ContextWindow", "ContextWindowSource", "NameSource", "NameUpdatedAt",
 	"DivergenceTurn", "Goal", "PinnedNote", "Skills", "MemorySaveUnavailable", "HumanNote", "AgentNote",
