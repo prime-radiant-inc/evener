@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,7 +342,7 @@ func TestMessageSearchKeepsTheNewestHitsPerSession(t *testing.T) {
 	for _, position := range all {
 		positions = append(positions, position)
 	}
-	sort.Slice(positions, func(i, j int) bool { return appitempaging.ComparePosition(positions[i], positions[j]) > 0 })
+	slices.SortFunc(positions, func(a, b appwire.ThreadItemPosition) int { return -appitempaging.ComparePosition(a, b) })
 	for i, hit := range match.Hits {
 		if hit.Position != positions[i] {
 			t.Fatalf("hit %d = %+v, want position %+v, the %d-th newest", i, hit, positions[i], i+1)

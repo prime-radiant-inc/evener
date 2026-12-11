@@ -19,6 +19,7 @@ import {
   registerConversationHostVisibility,
   restrictConversationHandoff,
 } from "../stores/conversationClaimHandoff";
+import { readStorageJSON, writeStorageJSON } from "../stores/localStoragePort";
 import { useNavigationStore } from "../stores/navigation/store";
 import { threadsStore, useThreadsStore } from "../stores/threads";
 import { Skeleton } from "../widgets";
@@ -146,12 +147,8 @@ const PANE_COMPONENT_KEY = "pane";
 const COMPONENTS = { [PANE_COMPONENT_KEY]: PaneHost as React.FunctionComponent<IDockviewPanelProps> };
 
 function readStoredLayout(): unknown {
-  try {
-    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
-    return raw === null ? undefined : JSON.parse(raw);
-  } catch {
-    return undefined; // malformed JSON, or localStorage itself unavailable
-  }
+  // Undefined covers malformed JSON and localStorage itself being unavailable.
+  return readStorageJSON(LAYOUT_STORAGE_KEY);
 }
 
 // Serializes the live layout and writes it. Skips a null layout outright:
@@ -164,10 +161,11 @@ function saveLayout(): void {
   try {
     const json = workspaceStore.getState().layoutJSON();
     if (json === null) return;
-    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(json));
+    writeStorageJSON(LAYOUT_STORAGE_KEY, json);
   } catch {
-    // Best-effort: a full quota (or Safari private-mode) must never be
-    // fatal to the workspace itself, only to persistence across reloads.
+    // Only layoutJSON() can throw here; the storage write is best-effort in
+    // the port. A layout-serialization failure must never be fatal to the
+    // workspace itself, only to persistence across reloads.
   }
 }
 

@@ -75,27 +75,15 @@ type persistedJobFixture struct {
 // uses, since cmd/evener-hub cannot import agent/internal/jobstore.
 func seedPastSessionWithJobs(t *testing.T, jobs []persistedJobFixture) (hubcore.WebConfig, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-jobs-0000000000")
-	sessionDir := filepath.Join(stateDir, "sessions", "")
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sessionID, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5",
+	idx, sessionID, stateDir := seedPastProjectState(t, "project-jobs", "", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5",
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if jobs != nil {
-		writePersistedJobsLog(t, stateDir, sessionID, now, jobs)
-	}
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	}, func(stateDir, sessionID string) {
+		if jobs != nil {
+			writePersistedJobsLog(t, stateDir, sessionID, now, jobs)
+		}
+	})
 	return hubcore.WebConfig{Past: idx}, sessionID, stateDir
 }
 
@@ -160,90 +148,82 @@ func writePersistedJobsLog(t *testing.T, stateDir, sessionID string, now time.Ti
 
 func seedPastSessionWithActivity(t *testing.T, childJobs int) (hubcore.WebConfig, string, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-jobs-0000000000")
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rootID, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	childID, err := identifier.NewSessionID()
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(1700000000, 0).UTC()
-	for sessionID, name := range map[string]string{rootID: "Root", childID: "Child"} {
-		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-			ID:        sessionID,
-			ProfileID: "openai",
-			Model:     "gpt-5",
-			Name:      name,
-			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
-			CreatedAt: now,
-			UpdatedAt: now,
-		}); err != nil {
+	meta := schema.SessionMeta{
+		ProfileID: "openai",
+		Model:     "gpt-5",
+		Name:      "Root",
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	idx, rootID, stateDir := seedPastProjectState(t, "project-jobs", "", meta, func(stateDir, sessionID string) {
+		childMeta := meta
+		childMeta.ID, childMeta.Name = childID, "Child"
+		if err := schema.SaveSessionMeta(stateDir, childMeta); err != nil {
 			t.Fatal(err)
 		}
-	}
-	writePersistedDelegateCreated(t, stateDir, rootID, childID, now)
-	writePersistedActivityLog(t, stateDir, rootID, now, []map[string]any{
-		{
-			"kind":                  "job_started",
-			"ts":                    now.Add(3 * time.Second).Format(time.RFC3339Nano),
-			"job_id":                "job_root_shell",
-			"type":                  "shell",
-			"background":            true,
-			"status":                "running",
-			"description":           "root shell",
-			"command":               "make root",
-			"owner_session_id":      rootID,
-			"visible_to_session_id": rootID,
-			"started_at":            now.Add(3 * time.Second).Format(time.RFC3339Nano),
-		},
-		{
-			"kind":     "job_finished",
-			"ts":       now.Add(4 * time.Second).Format(time.RFC3339Nano),
-			"job_id":   "job_root_shell",
-			"status":   "completed",
-			"reason":   "exit_zero",
-			"ended_at": now.Add(4 * time.Second).Format(time.RFC3339Nano),
-		},
-	})
-	childEvents := make([]map[string]any, 0, childJobs*2)
-	for i := range childJobs {
-		started := now.Add(time.Duration(i+10) * time.Second)
-		ended := started.Add(500 * time.Millisecond)
-		jobID := fmt.Sprintf("job_child_%04d", i)
-		startedText := started.Format(time.RFC3339Nano)
-		endedText := ended.Format(time.RFC3339Nano)
-		childEvents = append(childEvents,
-			map[string]any{
+		writePersistedDelegateCreated(t, stateDir, sessionID, childID, now)
+		writePersistedActivityLog(t, stateDir, sessionID, now, []map[string]any{
+			{
 				"kind":                  "job_started",
-				"ts":                    startedText,
-				"job_id":                jobID,
+				"ts":                    now.Add(3 * time.Second).Format(time.RFC3339Nano),
+				"job_id":                "job_root_shell",
 				"type":                  "shell",
 				"background":            true,
 				"status":                "running",
-				"description":           fmt.Sprintf("child shell %d", i),
-				"command":               fmt.Sprintf("echo child-%d", i),
-				"owner_session_id":      childID,
-				"visible_to_session_id": childID,
-				"started_at":            startedText,
+				"description":           "root shell",
+				"command":               "make root",
+				"owner_session_id":      sessionID,
+				"visible_to_session_id": sessionID,
+				"started_at":            now.Add(3 * time.Second).Format(time.RFC3339Nano),
 			},
-			map[string]any{
+			{
 				"kind":     "job_finished",
-				"ts":       endedText,
-				"job_id":   jobID,
+				"ts":       now.Add(4 * time.Second).Format(time.RFC3339Nano),
+				"job_id":   "job_root_shell",
 				"status":   "completed",
 				"reason":   "exit_zero",
-				"ended_at": endedText,
+				"ended_at": now.Add(4 * time.Second).Format(time.RFC3339Nano),
 			},
-		)
-	}
-	writePersistedActivityLog(t, stateDir, childID, now, childEvents)
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+		})
+		childEvents := make([]map[string]any, 0, childJobs*2)
+		for i := range childJobs {
+			started := now.Add(time.Duration(i+10) * time.Second)
+			ended := started.Add(500 * time.Millisecond)
+			jobID := fmt.Sprintf("job_child_%04d", i)
+			startedText := started.Format(time.RFC3339Nano)
+			endedText := ended.Format(time.RFC3339Nano)
+			childEvents = append(childEvents,
+				map[string]any{
+					"kind":                  "job_started",
+					"ts":                    startedText,
+					"job_id":                jobID,
+					"type":                  "shell",
+					"background":            true,
+					"status":                "running",
+					"description":           fmt.Sprintf("child shell %d", i),
+					"command":               fmt.Sprintf("echo child-%d", i),
+					"owner_session_id":      childID,
+					"visible_to_session_id": childID,
+					"started_at":            startedText,
+				},
+				map[string]any{
+					"kind":     "job_finished",
+					"ts":       endedText,
+					"job_id":   jobID,
+					"status":   "completed",
+					"reason":   "exit_zero",
+					"ended_at": endedText,
+				},
+			)
+		}
+		writePersistedActivityLog(t, stateDir, childID, now, childEvents)
+	})
 	return hubcore.WebConfig{Past: idx}, rootID, childID, stateDir
 }
 

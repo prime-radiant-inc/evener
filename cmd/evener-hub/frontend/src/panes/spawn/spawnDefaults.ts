@@ -9,6 +9,13 @@
 // that the daemon later stops honoring is harmless; the stale-model sweep only
 // prunes model values the hub can PROVE are gone (see modelValidityAgainstList).
 import type { ModelDescriptor } from "@evener/appwire-client";
+import {
+  parseStorageJSON,
+  readStorageJSON,
+  readStorageRaw,
+  removeStorageRaw,
+  writeStorageRaw,
+} from "../../stores/localStoragePort";
 
 export const SPAWN_DEFAULTS_PREFIX = "evener-hub.spawn-defaults.";
 // Global scalar keys (distinct from the `.global` blob defaultsKeyFor("")
@@ -39,31 +46,6 @@ export interface ResolvedDefaults {
   reasoningEffort?: string;
 }
 
-function readRaw(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeRaw(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // Best-effort (quota/denied): the session still works, just without
-    // persistence, matching prefs.ts's own storage discipline.
-  }
-}
-
-function removeRaw(key: string): void {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // Best-effort, same rationale as writeRaw.
-  }
-}
-
 // The per-project blob key: keyed by the working dir, or the shared "global"
 // blob when there is no working dir yet (floor §1.9).
 export function defaultsKeyFor(cwd: string): string {
@@ -72,22 +54,16 @@ export function defaultsKeyFor(cwd: string): string {
 }
 
 export function loadDefaultsBlob(cwd: string): SpawnDefaultsBlob {
-  const raw = readRaw(defaultsKeyFor(cwd));
-  if (raw === null) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as SpawnDefaultsBlob) : {};
-  } catch {
-    return {};
-  }
+  const parsed: unknown = readStorageJSON(defaultsKeyFor(cwd));
+  return parsed && typeof parsed === "object" ? (parsed as SpawnDefaultsBlob) : {};
 }
 
 export function getGlobalLastWorkingDir(): string {
-  return readRaw(GLOBAL_LAST_WORKING_DIR_KEY) ?? "";
+  return readStorageRaw(GLOBAL_LAST_WORKING_DIR_KEY) ?? "";
 }
 
 export function setGlobalLastWorkingDir(dir: string): void {
-  if (dir.trim() !== "") writeRaw(GLOBAL_LAST_WORKING_DIR_KEY, dir);
+  if (dir.trim() !== "") writeStorageRaw(GLOBAL_LAST_WORKING_DIR_KEY, dir);
 }
 
 // Computes the spawn form's initial field values with the floor §1.9 layering:
@@ -96,9 +72,9 @@ export function setGlobalLastWorkingDir(dir: string): void {
 // the global model layering UNDER any per-project model default.
 export function resolveInitialDefaults(opts: { serverPrefillDir?: string }): ResolvedDefaults {
   const serverDir = opts.serverPrefillDir?.trim();
-  const workingDir = serverDir && serverDir !== "" ? serverDir : (readRaw(GLOBAL_WORKING_DIR_KEY) ?? "").trim();
+  const workingDir = serverDir && serverDir !== "" ? serverDir : (readStorageRaw(GLOBAL_WORKING_DIR_KEY) ?? "").trim();
   const blob = loadDefaultsBlob(workingDir);
-  const model = blob.model ?? readRaw(GLOBAL_MODEL_KEY) ?? undefined;
+  const model = blob.model ?? readStorageRaw(GLOBAL_MODEL_KEY) ?? undefined;
   return {
     harness: blob.harness,
     model: model ?? undefined,
@@ -127,7 +103,7 @@ export interface SaveDefaultsInput {
   // OWN (the cwd key cannot distinguish a local checkout of the same path from
   // the remote one) while keeping a model already stored there (a remote
   // submit must not erase the local project's sticky choice). A remote submit
-  // never takes the blob's removeRaw path either, so an empty remote form
+  // never takes the blob's removeStorageRaw path either, so an empty remote form
   // cannot delete a local project's stored layer (see saveDefaults).
   remoteLaunch?: boolean;
 }
@@ -176,21 +152,21 @@ export function saveDefaults(input: SaveDefaultsInput): void {
   // blob base above carries it over: a remote submit starts from the stored
   // blob verbatim, contributes no model of its own, and leaves the local one
   // exactly as it found it.
-  if (Object.keys(blob).length > 0) writeRaw(key, JSON.stringify(blob));
+  if (Object.keys(blob).length > 0) writeStorageRaw(key, JSON.stringify(blob));
   // A remote submit that contributes no field of its own must not take the
-  // removeRaw path either: an empty blob here means "this remote form named nothing",
+  // removeStorageRaw path either: an empty blob here means "this remote form named nothing",
   // not "this path has no stored layer", and the evidence would only ever
   // describe another machine. The carry-over above keeps the stored model; this
   // keeps the rest of the layer - and the blob itself - intact.
-  else if (!input.remoteLaunch) removeRaw(key);
+  else if (!input.remoteLaunch) removeStorageRaw(key);
 
   // Global scalars are controller-wide defaults; a remote launch must not
   // rewrite them. The per-project blob above stays keyed by the
   // submitted cwd, so the remote project's own layer is still remembered
   // (only the host-specific model is withheld from it).
   if (!input.remoteLaunch) {
-    if (model && input.harnessUsesEvenerModels) writeRaw(GLOBAL_MODEL_KEY, model);
-    if (input.cwd.trim() !== "") writeRaw(GLOBAL_WORKING_DIR_KEY, input.cwd);
+    if (model && input.harnessUsesEvenerModels) writeStorageRaw(GLOBAL_MODEL_KEY, model);
+    if (input.cwd.trim() !== "") writeStorageRaw(GLOBAL_WORKING_DIR_KEY, input.cwd);
   }
 }
 
@@ -220,16 +196,17 @@ export function modelValidityAgainstList(value: string, models: ModelDescriptor[
 export function sweepStaleModels(models: ModelDescriptor[]): { discarded: string[] } {
   const discarded: string[] = [];
 
-  const globalModel = readRaw(GLOBAL_MODEL_KEY);
+  const globalModel = readStorageRaw(GLOBAL_MODEL_KEY);
   if (globalModel !== null && globalModel !== "") {
     const verdict = modelValidityAgainstList(globalModel, models);
     if (verdict === "malformed" || verdict === "stale") {
-      removeRaw(GLOBAL_MODEL_KEY);
+      removeStorageRaw(GLOBAL_MODEL_KEY);
       discarded.push(globalModel);
     }
   }
 
   // Snapshot keys first: removeItem during iteration reindexes localStorage.
+  // Enumeration stays local to this sweep: the port is keyed access only.
   const keys: string[] = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -241,23 +218,18 @@ export function sweepStaleModels(models: ModelDescriptor[]): { discarded: string
   }
 
   for (const key of keys) {
-    const raw = readRaw(key);
+    const raw = readStorageRaw(key);
     if (raw === null) continue;
-    let blob: SpawnDefaultsBlob;
-    try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") continue;
-      blob = parsed as SpawnDefaultsBlob;
-    } catch {
-      continue;
-    }
+    const parsed: unknown = parseStorageJSON(raw);
+    if (!parsed || typeof parsed !== "object") continue;
+    const blob = parsed as SpawnDefaultsBlob;
     if (typeof blob.model !== "string" || blob.model === "") continue;
     const verdict = modelValidityAgainstList(blob.model, models);
     if (verdict !== "malformed" && verdict !== "stale") continue;
     discarded.push(blob.model);
     delete blob.model;
-    if (Object.keys(blob).length === 0) removeRaw(key);
-    else writeRaw(key, JSON.stringify(blob));
+    if (Object.keys(blob).length === 0) removeStorageRaw(key);
+    else writeStorageRaw(key, JSON.stringify(blob));
   }
 
   return { discarded };

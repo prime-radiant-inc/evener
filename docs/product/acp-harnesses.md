@@ -143,6 +143,62 @@ Use the second-terminal command above with the matching registry ID and `-acp-pr
 
 Claude uses a different wire format. The check served the repository's [Anthropic Messages SSE response](../../llm/provider_wire_testkit_test.go) at `POST /v1/messages`. In an empty home, the `claude` profile passed `ANTHROPIC_BASE_URL` pointing to that loopback server and `ANTHROPIC_API_KEY=loopback-only`, a placeholder the server ignored. `TestLiveProfile -acp-profile=claude -acp-prompt` reached the fixture twice. The adapter sent the fixture's exact `hello` as an ACP `agent_message_chunk` with text content, followed by `stopReason: end_turn`.
 
+## Give the harness Evener’s MCP tools
+
+An ACP session starts without Evener’s tools. Opt a profile in with an overlay
+table in the same `acp-harnesses.toml`:
+
+```toml
+[mcp.opencode]
+tools = true
+```
+
+Settings-managed harnesses opt in through the same table. The overlay attaches
+MCP policy without replacing the profile’s command, private bin directory or
+installation check. A malformed block or an unknown key removes the tools for
+that profile alone and leaves its text sessions working. Pi stores the flag but
+does not forward session servers on its pinned adapter, so it runs without the
+tools.
+
+An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
+`urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
+`memory_edit`, `memory_search`, and `memory_delete`. They read and write the
+same session whiteboards and URL list, the same file-backed task store, and the
+same project and personal memory pages as a native session. `notes_read`
+returns both notes and links. A bare `task_list` is a view; `add` and `update`
+steer the list, and completion information comes back in the tool output
+because an ACP worker has no steering channel. `memory_read` covers both
+scopes and is text-only: image and PDF inputs are refused. `MEMORY.md` is a
+generated index, so `memory_read` renders it read-only and writes, edits and
+deletes against it are refused. Memory writes and edits stamp `by:` frontmatter
+the way a native session does.
+
+The worker supplies the harness with its own executable as `evener
+acp-mcp-helper` and speaks MCP over the helper’s stdio. The helper relays calls
+over a private Unix socket and holds one unguessable grant per live binding; it
+never calls the hub, opens a listener, or receives the hub token, provider
+credentials or a second app-server identity. Only `initialize` and `tools/list`
+answer before the session’s store commits. Every tool call needs that committed
+binding, and a call that changes durable state also needs a live parent prompt:
+a helper whose parent is idle cannot mutate anything. Resuming a root whose
+overlay was revoked or became invalid keeps the binding in revoked state, so it
+refuses every surface tool while the thread’s saved notes, links and tasks stay
+visible.
+
+Each memory mutation first appends an `attempt` record to
+`<sessionDir>/mcp-memory-audit.jsonl` and syncs it before touching the page; the
+mutation aborts if that append fails. A best-effort `result` record follows.
+The journal is the attribution of record for memory changes, and session
+retention covers it.
+
+The relay never retries a call. A harness that loses a reply recovers by
+reading the surface before resending: `notes_agent_set`, `urls_add`,
+`memory_write` and `memory_delete` are idempotent, while `task_list` with `add`
+or `update`, a repeated `urls_remove`, and a repeated `memory_edit` are not.
+When the harness asks its own approval for an MCP tool call, that request
+reaches the person through the same permission surface as its other requests,
+and Evener adds no second approval layer.
+
 ## Route and recover a thread
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
@@ -173,4 +229,4 @@ The detached owner can keep running while a hub reconnects. You can read a saved
 
 Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
 
-If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
+If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.

@@ -678,6 +678,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// been admitted yet, so it opens on the picked model with the switch
 		// marker between the two turns.
 		s.applyPendingModelSwitch()
+		// A root user turn owns a fresh tree budget: counters accumulated by the
+		// previous turn must not permanently disable llm.query, delegate, or
+		// auxiliary summarization for the rest of the session. Internal nudges
+		// run as EntryUserInput but carry internalTranscriptInputKey, and
+		// descendant delegates inherit the parent's budget, so neither resets it.
+		if nextKind == EntryUserInput && !s.cfg.rootCodeBudgetInherited && s.rootCodeBudget != nil && processCtx.Value(internalTranscriptInputKey{}) == nil {
+			s.rootCodeBudget.ResetTurn()
+		}
 		out, progressed, err := s.processOneInput(processCtx, next, nextImages, nextKind, nextProvenance)
 		// The durable name of the turn that just ran, read before this turn's
 		// completion below releases it. An interrupt's marker is that turn's
@@ -2092,7 +2100,19 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Execute tool calls (possibly in parallel) and send results back.
 		s.noteParentJobActivity(jobPhaseToolRunning)
 		s.beginToolRound()
-		results, execErr := s.execToolBatch(roundCtx, calls, profile, resp.Finish.Reason)
+		dispatchProfile := usedProfile
+		if dispatchProfile == nil {
+			dispatchProfile = profile
+		}
+		var dispatchNameMap map[string]string
+		if dispatchProfile != nil {
+			dispatchNameMap = dispatchProfile.ToolNameMap()
+		}
+		var admitted *admittedDirectTools
+		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
+			admitted = snapshotAdmittedDirectTools(req.Tools, dispatchNameMap)
+		}
+		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
@@ -2105,8 +2125,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// result. Credited from the executed results, not the proposed calls,
 		// so an unknown name or a rejected write never resets the no-progress
 		// streak. Accumulated as a turn-level OR across the turn's rounds.
-		if !progressed && s.toolResultsMadeProgress(results) {
+		if s.toolResultsMadeProgress(results) {
 			progressed = true
+			s.hasMutated.Store(true)
 		}
 
 		timings.ToolExec = time.Since(tPhaseStart)

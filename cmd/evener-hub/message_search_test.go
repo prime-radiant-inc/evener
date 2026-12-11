@@ -45,7 +45,11 @@ func seedSearchSession(t *testing.T, projectsRoot, readable string, updated time
 		t.Fatal(err)
 	}
 	indexPastTranscriptForTest(t, stateDir, sessionID)
-	return hubcore.PastEntry{ID: sessionID, StateDir: stateDir}, sessionID
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hubcore.NewPastEntryFromMeta(meta, stateDir), sessionID
 }
 
 // A message hit opens its session at the item a thread read shows for that

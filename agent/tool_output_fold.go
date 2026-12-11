@@ -139,6 +139,7 @@ func (s *Session) stageLiveToolResultParts(results []tool.ExecResult, parts []ll
 			tr := *p.ToolResult
 			tr.Content = r.EphemeralPostFold
 			live[i].ToolResult = &tr
+			live[i].SchemaDisclosureKeys = nil
 		}
 		if r.UncachedTurnOutput != "" && p.ToolResult.ToolCallID != "" {
 			if usedBytes+len(r.UncachedTurnOutput) <= oneTurnPreviewBatchMaxBytes || usedBytes == 0 {
@@ -458,6 +459,9 @@ func foldTranscriptGrepResults(
 		}
 		if clonedParts != nil {
 			out[i].Message.Content = clonedParts
+			// The folded digest is not the line the seed wrote, so the
+			// range (if any) cannot restore this turn.
+			out[i].Stored = nil
 		}
 	}
 	if firstColdDigestRewrite >= 0 {

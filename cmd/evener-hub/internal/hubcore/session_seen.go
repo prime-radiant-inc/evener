@@ -20,11 +20,11 @@ import (
 // Rows are source-qualified like session pins (SessionPinKey): two hosts'
 // sessions that share a bare ID keep separate markers.
 type SessionSeenStore struct {
-	dbPath   string
-	fs       afero.Fs
-	openDB   func(driverName, dataSourceName string) (*sql.DB, error)
-	now      func() time.Time
-	onChange func()
+	dbPath string
+	fs     afero.Fs
+	openDB func(driverName, dataSourceName string) (*sql.DB, error)
+	now    func() time.Time
+	hook   onChangeHook
 
 	// handle is the store's process-lifetime connection, created by the first
 	// call and reused by every later one, so a call pays the connect, the DDL
@@ -39,7 +39,7 @@ func NewSessionSeenStore(dbPath string) *SessionSeenStore {
 }
 
 // SetOnChange registers a callback fired after a write that changed a marker.
-func (s *SessionSeenStore) SetOnChange(fn func()) { s.onChange = fn }
+func (s *SessionSeenStore) SetOnChange(fn func()) { s.hook.Set(fn) }
 
 // SessionSeenRecord is one session's stored marker. SeenThrough is the newest
 // turn-ended time a client showed when it marked the session seen; Unread is
@@ -269,8 +269,8 @@ func (s *SessionSeenStore) MarkBatch(marks []SessionSeenMark) (bool, error) {
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if changed && s.onChange != nil {
-		s.onChange()
+	if changed {
+		s.hook.Fire()
 	}
 	return changed, nil
 }
@@ -299,8 +299,6 @@ func (s *SessionSeenStore) write(query string, args ...any) (bool, error) {
 	if err != nil || changed == 0 {
 		return false, err
 	}
-	if s.onChange != nil {
-		s.onChange()
-	}
+	s.hook.Fire()
 	return true, nil
 }

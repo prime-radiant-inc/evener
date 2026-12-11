@@ -37,26 +37,31 @@ var (
 var memoryScopes = []string{"personal", "project"}
 
 // memoryScopeBinding resolves scope to its directory under the memory state
+// root through the shared MemoryScopeBinding.
+func (s *Session) memoryScopeBinding(scope string) (string, error) {
+	return MemoryScopeBinding(s.cfg.MemoryProjectID, scope)
+}
+
+// MemoryScopeBinding resolves scope to its directory under the memory state
 // root: personal memory is the root's memory directory, and project memory is
 // the memory directory in that project's own state directory,
 // projects/<Project.ID>. An error means the scope is unknown or not bound for
-// this session.
+// the acting session.
 //
 // Every entry under memory/ belongs to personal memory, and nothing reads or
 // excludes the earlier memory/personal/, memory/projects/<id>/ and
 // memory/sessions/ directories. That is deliberate: the product chose no
 // migration code and no fallback for the old layout, and each host moves its
 // files once by hand (a one-time script outside the repo) when it upgrades.
-func (s *Session) memoryScopeBinding(scope string) (string, error) {
+func MemoryScopeBinding(projectID, scope string) (string, error) {
 	switch scope {
 	case "personal":
 		return "memory", nil
 	case "project":
-		id := s.cfg.MemoryProjectID
-		if id == "" || !filepath.IsLocal(id) || strings.ContainsAny(id, `/\\`) || id == "." {
+		if projectID == "" || !filepath.IsLocal(projectID) || strings.ContainsAny(projectID, `/\\`) || projectID == "." {
 			return "", errors.New("project memory is not bound")
 		}
-		return filepath.Join("projects", id, "memory"), nil
+		return filepath.Join("projects", projectID, "memory"), nil
 	default:
 		return "", fmt.Errorf("unknown memory scope %q", scope)
 	}
@@ -107,6 +112,9 @@ const gardeningMemorySkillName = skill.GardeningMemorySkillName
 // profile that denies a save tool) must neither see it in its catalog nor
 // activate it. Every other skill is available as the catalog advertises it.
 func (s *Session) skillAvailableToSession(name string) bool {
+	if d, ok := s.skills.Entries[name]; ok {
+		return s.skillAvailability().DescriptorAvailable(d)
+	}
 	return s.skillAvailability().SkillAvailable(name)
 }
 
@@ -119,6 +127,7 @@ func (s *Session) skillAvailability() skill.SessionAvailability {
 		RunningJobsAvailable: s.canInstructTool("delegate") || s.canInstructTool("job_watch") || s.canInstructTool("job_list"),
 		WorktreeAvailable:    s.canInstructTool("manage_worktree") && !s.worktreeDisposeOnlySurface(),
 		TranscriptsAvailable: s.canInstructTool("read_transcript") || s.canInstructTool("find_session_transcripts"),
+		CodeModeAvailable:    s.canInstructTool("run_code"),
 	}
 }
 

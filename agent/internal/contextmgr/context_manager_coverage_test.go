@@ -152,6 +152,9 @@ func TestElicitNote_FallsBackAcrossModels(t *testing.T) {
 		name: "anthropic",
 		respFn: func(req llm.Request) (llm.Response, error) {
 			cheapCalled = true
+			if !req.DisablePromptCache {
+				t.Errorf("cheap ElicitNote DisablePromptCache = false, want true")
+			}
 			return llm.Response{}, llm.ErrorFromHTTPStatus("anthropic", 400, "bad request", nil, nil)
 		},
 	}
@@ -159,6 +162,9 @@ func TestElicitNote_FallsBackAcrossModels(t *testing.T) {
 		name: "openai",
 		respFn: func(req llm.Request) (llm.Response, error) {
 			activeCalled = true
+			if !req.DisablePromptCache {
+				t.Errorf("fallback ElicitNote DisablePromptCache = false, want true")
+			}
 			return llm.Response{Message: llm.Assistant("- survived")}, nil
 		},
 	}

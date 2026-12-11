@@ -7,12 +7,14 @@ import SwiftUI
 /// share one stack so Back returns to the collection that opened the item.
 struct OverviewSheet: View {
     let scope: SessionScope
+    let hub: HubScope
+    let boardRow: NavigationSessionSummary?
     @Environment(AppModel.self) private var app
 
     var body: some View {
         @Bindable var router = app.router
         NavigationStack(path: $router.inspectorPath) {
-            OverviewPage(scope: scope, section: nil)
+            OverviewPage(scope: scope, hub: hub, section: nil)
                 .navigationDestination(for: InspectorPage.self) { page in
                     if let hub = app.hub {
                         switch page {
@@ -28,14 +30,20 @@ struct OverviewSheet: View {
                             }
                         case let .overview(ref, section, taskID):
                             if ref == scope.ref {
-                                OverviewPage(scope: scope, section: section, taskID: taskID)
+                                OverviewPage(scope: scope, hub: hub, section: section, taskID: taskID,
+                                             allowsArchive: boardRow == nil, boardRow: boardRow)
                             } else {
                                 SessionScopeReader(hub: hub, ref: ref) { child in
-                                    OverviewPage(scope: child, section: section, taskID: taskID)
+                                    OverviewPage(scope: child, hub: hub, section: section, taskID: taskID)
                                 }
                             }
                         case let .conversation(push):
                             PushedView(hub: hub, push: push)
+                        case let .sessionCommand(ref, command):
+                            SessionScopeReader(hub: hub, ref: ref) { owner in
+                                SessionCommandEditor(command: command, scope: owner,
+                                                     close: command == .aside ? { router.dismissSheet() } : nil)
+                            }
                         }
                     }
                 }
@@ -70,7 +78,7 @@ struct InspectorDemand: ViewModifier {
                 case .jobs: observation = scope.activity.observe(.jobs)
                 case .watches: observation = scope.activity.observe(.watches)
                 case .tasks: observation = tasks?.observe()
-                case .links, .notes, .about: observation = nil
+                case .links, .notes, .info: observation = nil
                 }
             }
             .onDisappear {
@@ -84,8 +92,11 @@ struct InspectorDemand: ViewModifier {
 
 private struct OverviewPage: View {
     let scope: SessionScope
+    let hub: HubScope
     let section: OverviewSection?
     var taskID: Int? = nil
+    var allowsArchive = false
+    var boardRow: NavigationSessionSummary? = nil
     @Environment(AppModel.self) private var app
     @State private var searchText = ""
     @State private var finishedScan: SessionActivityStore.SearchScanID?
@@ -106,7 +117,7 @@ private struct OverviewPage: View {
         } else {
             PaperList(.flat) {
                 directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks], workspace: FileWorkspace(scope.thread.model))
-                directoryGroup("Session", sections: [.links, .notes, .about])
+                directoryGroup("Session", sections: [.info, .links, .notes])
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Session details")
@@ -177,7 +188,7 @@ private struct OverviewPage: View {
             guard let model = scope.thread.model else { return nil }
             let count = [scope.notes.text, model.agentNote].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
             return Text(count, format: .number)
-        case .about: return nil
+        case .info: return nil
         }
     }
 
@@ -222,9 +233,9 @@ private struct OverviewPage: View {
                     if !Task.isCancelled { reader.scrollTo(id, anchor: .center) }
                 }
         }
-            .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(section == .info ? .immediately : .interactively)
             .navigationTitle(Text(section.title))
-            .navigationSubtitle(Text(verbatim: scope.title))
+        .navigationSubtitle(Text(verbatim: section == .info ? "" : scope.title))
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -236,6 +247,7 @@ private struct OverviewPage: View {
                     } label: {
                         Label("Switch section", systemImage: "list.bullet")
                     }
+                    .menuOrder(.fixed)
                     .accessibilityIdentifier("overview.sections")
                 }
                 closeButton
@@ -299,20 +311,19 @@ private struct OverviewPage: View {
                     if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
                     else { message("No saved links") }
                 } else {
-                    OverviewLinks(notes: scope.notes, links: links, writable: model.capabilities.sharedNotes)
+                    OverviewLinks(notes: scope.notes, links: links, writable: model.canEditSharedNotes)
                         .sessionMarkdownLinks(scope: scope)
                 }
             } else { threadStatus }
         case .notes:
             if let model = scope.thread.model {
-                OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.capabilities.sharedNotes)
+                OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.canEditSharedNotes)
                     .sessionMarkdownLinks(scope: scope)
                     .task { await scope.notes.retryKeptNote() }
             } else { threadStatus }
-        case .about:
-            if let model = scope.thread.model {
-                OverviewAbout(model: model, scope: scope, host: host)
-            } else { threadStatus }
+        case .info:
+            OverviewInfo(scope: scope, hub: hub, allowsArchive: allowsArchive, boardRow: boardRow)
+            if scope.thread.model == nil { threadStatus }
         }
     }
 
@@ -377,8 +388,4 @@ private struct OverviewPage: View {
             .listRowSeparator(.hidden)
     }
 
-    private var host: String? {
-        guard let hostId = scope.boardRow?.hostId else { return nil }
-        return LaunchHost.isLocal(hostId) ? app.hubName : hostId
-    }
 }

@@ -14,8 +14,8 @@ import (
 const cloneBootstrapJS = `
 (function() {
   const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const B64_LOOKUP = new Uint8Array(128);
-  B64_LOOKUP.fill(255);
+  const B64_LOOKUP = new Int8Array(128);
+  B64_LOOKUP.fill(-1);
   for (let i = 0; i < B64_CHARS.length; i++) {
     B64_LOOKUP[B64_CHARS.charCodeAt(i)] = i;
   }
@@ -50,23 +50,49 @@ const cloneBootstrapJS = `
   }
 
   function base64ToU8(b64) {
-    const len = b64.length;
-    if (len === 0) return new Uint8Array(0);
-    let pad = 0;
-    if (b64.charCodeAt(len - 1) === 61) pad++;
-    if (len >= 2 && b64.charCodeAt(len - 2) === 61) pad++;
-    const outLen = ((len * 3) >> 2) - pad;
-    const out = new Uint8Array(outLen);
-    let oi = 0;
-    for (let i = 0; i < len; i += 4) {
-      const c0 = B64_LOOKUP[b64.charCodeAt(i)];
-      const c1 = B64_LOOKUP[b64.charCodeAt(i + 1)];
-      const c2 = i + 2 < len && b64.charCodeAt(i + 2) !== 61 ? B64_LOOKUP[b64.charCodeAt(i + 2)] : 0;
-      const c3 = i + 3 < len && b64.charCodeAt(i + 3) !== 61 ? B64_LOOKUP[b64.charCodeAt(i + 3)] : 0;
-      const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-      if (oi < outLen) out[oi++] = (n >> 16) & 255;
-      if (oi < outLen) out[oi++] = (n >> 8) & 255;
-      if (oi < outLen) out[oi++] = n & 255;
+    // Node-compatible base64/base64url decoder: whitespace is skipped, '-'/'_'
+    // map onto '+'/'/', '=' ends the input (keeping any partial quad collected
+    // before it), and any other invalid character stops decoding there.
+    const s = String(b64);
+    const parts = [];
+    let quad = -1;
+    let quadLen = 0;
+    let done = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || (c >= 9 && c <= 13)) continue;
+      if (c === 61) {
+        done = true;
+        continue;
+      }
+      if (done) continue;
+      let v;
+      if (c === 45) v = 62;
+      else if (c === 95) v = 63;
+      else if (c >= 43 && c < 128) v = B64_LOOKUP[c];
+      else v = -1;
+      if (v < 0) break;
+      quad = quad < 0 ? v : (quad << 6) | v;
+      quadLen++;
+      if (quadLen === 4) {
+        parts.push((quad >> 16) & 255, (quad >> 8) & 255, quad & 255);
+        quad = -1;
+        quadLen = 0;
+      }
+    }
+    let out;
+    if (quadLen === 2) {
+      out = new Uint8Array(parts.length + 1);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
+      out[parts.length] = (quad >> 4) & 255;
+    } else if (quadLen === 3) {
+      out = new Uint8Array(parts.length + 2);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
+      out[parts.length] = (quad >> 10) & 255;
+      out[parts.length + 1] = (quad >> 2) & 255;
+    } else {
+      out = new Uint8Array(parts.length);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
     }
     return out;
   }
@@ -93,6 +119,16 @@ const cloneBootstrapJS = `
     }
     return bytes;
   }
+
+  // One-shot handoff so BootstrapJS shares these codecs without duplicating
+  // them or leaving helper globals visible to cells.
+  let __bootstrapCodecs = Object.freeze({ u8ToBase64, base64ToU8, utf8ByteLength });
+  globalThis.__evenerTakeBootstrapCodecs__ = function() {
+    const c = __bootstrapCodecs;
+    __bootstrapCodecs = null;
+    delete globalThis.__evenerTakeBootstrapCodecs__;
+    return c;
+  };
 
   function isLiveOnly(v) {
     if (v === null || v === undefined) return false;
@@ -165,24 +201,13 @@ const cloneBootstrapJS = `
     __hostCallSync: true,
   };
 
-  const OPTIONAL_NODE_WS_KEYS = {
-    fs: true,
-    path: true,
-    Buffer: true,
-    process: true,
-    require: true,
-  };
-
-  function isReservedWsKey(k) {
-    if (Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener")) {
-      return true;
-    }
-    return Object.prototype.hasOwnProperty.call(OPTIONAL_NODE_WS_KEYS, k) && typeof globalThis[k] !== "undefined";
+  function isCoreReservedWsKey(k) {
+    return Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener");
   }
 
   globalThis.store = function(key, val) {
     const k = String(key);
-    if (isReservedWsKey(k)) {
+    if (isCoreReservedWsKey(k)) {
       throw new TypeError("cannot store reserved Code Mode global " + JSON.stringify(k) + "; choose a different key");
     }
     globalThis.__evener_ws__[k] = val;
@@ -687,10 +712,10 @@ const cloneBootstrapJS = `
         }
         case "builtin": {
           const reg = globalThis.__evenerBuiltinModules__;
-          if (!reg || !Object.prototype.hasOwnProperty.call(reg, node.m)) {
-            throw new Error("unknown built-in module alias: " + String(node.m));
+          if (reg && Object.prototype.hasOwnProperty.call(reg, node.m)) {
+            return reg[node.m];
           }
-          return reg[node.m];
+          throw new Error("unknown built-in module alias: " + String(node.m));
         }
         case "blob": {
           const typedKey = node.kind + ":" + node.blob_id;
@@ -788,7 +813,7 @@ const cloneBootstrapJS = `
       const pair = envelope.bindings[i];
       const key = String(pair[0]);
       const val = decode(pair[1]);
-      if (isReservedWsKey(key)) {
+      if (isCoreReservedWsKey(key)) {
         continue;
       }
       nextWS[key] = val;

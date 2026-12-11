@@ -196,6 +196,9 @@ func EffectiveToolsJSONBytes(req Request, res registry.Resolved, override bool) 
 // an additional_tools item, and a top-level tools value is not the catalog that
 // endpoint reads.
 func providerToolsReplacement(req Request, res registry.Resolved) (any, bool) {
+	if req.AuthoritativeTools {
+		return nil, false
+	}
 	switch res.Protocol {
 	case registry.ProtocolOpenAIChat, registry.ProtocolOpenAIResponses,
 		registry.ProtocolAnthropic, registry.ProtocolGoogle:

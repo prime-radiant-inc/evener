@@ -26,13 +26,7 @@ import (
 
 func seedPastMetadataSession(t *testing.T, id string) (hubcore.WebConfig, string) {
 	t.Helper()
-	root := t.TempDir()
-	state := filepath.Join(root, "projects", "project-meta-0000000000")
-	if err := os.MkdirAll(filepath.Join(state, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(state, schema.SessionMeta{
-		ID:        id,
+	idx, sessionID, stateDir := seedPastProjectState(t, "project-meta", id, schema.SessionMeta{
 		Name:      "Metadata Preview Session",
 		ProfileID: "anthropic",
 		Model:     "claude-sonnet-4-5",
@@ -43,32 +37,27 @@ func seedPastMetadataSession(t *testing.T, id string) (hubcore.WebConfig, string
 			GitOriginURL: "https://builder@git.example/team/widgets.git?view=internal#checkout",
 		},
 		CreatedAt: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(state, "sessions", id+".transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.Turn{
-		Format:   schema.TurnFormatIdentity,
-		TurnID:   "turn_1",
-		TurnKind: schema.TurnSpanExecution,
-		Kind:     schema.TurnUserInput,
-		Message:  llm.User("hello metadata"),
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, state, id)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	return hubcore.WebConfig{Past: past}, path
+	}, func(stateDir, sessionID string) {
+		path := filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
+		w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Record(schema.Turn{
+			Format:   schema.TurnFormatIdentity,
+			TurnID:   "turn_1",
+			TurnKind: schema.TurnSpanExecution,
+			Kind:     schema.TurnUserInput,
+			Message:  llm.User("hello metadata"),
+		}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
+	})
+	return hubcore.WebConfig{Past: idx}, filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
 }
 
 func checkMetadataSessionGit(t *testing.T, thread appwire.Thread) {

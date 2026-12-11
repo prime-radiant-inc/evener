@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,8 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/plugin"
@@ -79,9 +81,8 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 	registry := appsource.NewRegistry()
 	roster := cfg.Roster
 	if roster != nil {
-		local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-			return localDaemonEntriesFromRoster(roster.List())
-		}, http.DefaultClient)
+		localEntries := newLocalRosterEntriesView(roster)
+		local := appsource.NewLocalDaemonSourceWithEntries("local", localEntries.get, http.DefaultClient)
 		// A daemon that leaves for good is announced by the roster, the one place
 		// that sees its process or its file go; the relay tells that daemon's
 		// subscribers to re-read.
@@ -122,6 +123,46 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// localRosterEntriesView is the local source's shared display view of the
+// roster. It builds the entries once per roster publication, so the source's
+// readers - thread/list, every forwarded call's ref lookup, the relay
+// reservation and the session-tools reconcile - derive from one snapshot
+// instead of rebuilding the projection per call.
+type localRosterEntriesView struct {
+	roster *hubcore.Roster
+
+	mu      sync.Mutex
+	gen     uint64
+	built   bool
+	entries []appsource.LocalDaemonEntry
+	builds  int
+}
+
+func newLocalRosterEntriesView(roster *hubcore.Roster) *localRosterEntriesView {
+	return &localRosterEntriesView{roster: roster}
+}
+
+// get answers the source's entries from the roster's current publication.
+//
+// The publication and its listing are read together under the roster lock, so
+// the generation never names a publication older than the entries served with
+// it: a newer publication always rebuilds, and a reader that lost a race with
+// the builder serves the entries of the publication it recorded. The entries
+// are read-only to every caller.
+func (v *localRosterEntriesView) get() []appsource.LocalDaemonEntry {
+	live, gen := v.roster.ListSnapshot()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.built && v.gen == gen {
+		return v.entries
+	}
+	v.entries = localDaemonEntriesFromRoster(live)
+	v.gen = gen
+	v.built = true
+	v.builds++
+	return v.entries
 }
 
 // localDaemonEntriesFromRoster is the local source's display view of a roster's
@@ -1268,7 +1309,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 					return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionInvalid}
 				}
 				if threadRead && params.Subscribe {
-					if past, ok := pastEntryForRead(cfg, params); ok && past.ID != "" {
+					if past, ok := pastEntryForRead(cfg, params); ok && past.Row().ID != "" {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
@@ -1283,7 +1324,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
-					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.ID != "" {
+					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.Row().ID != "" {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
@@ -2376,14 +2417,14 @@ func hubCommandList(ctx context.Context, cfg hubcore.WebConfig) (appwire.Command
 // It is stable so rows with equal keys keep their discovery order instead of
 // shuffling nondeterministically under sort.Slice's unstable pdqsort.
 func sortCommandDescriptors(commands []appwire.CommandDescriptor) {
-	sort.SliceStable(commands, func(i, j int) bool {
-		if commands[i].Name != commands[j].Name {
-			return commands[i].Name < commands[j].Name
+	slices.SortStableFunc(commands, func(a, b appwire.CommandDescriptor) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
 		}
-		if commands[i].PluginName != commands[j].PluginName {
-			return commands[i].PluginName < commands[j].PluginName
+		if c := cmp.Compare(a.PluginName, b.PluginName); c != 0 {
+			return c
 		}
-		return commands[i].Source < commands[j].Source
+		return cmp.Compare(a.Source, b.Source)
 	})
 }
 

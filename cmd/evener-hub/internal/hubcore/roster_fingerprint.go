@@ -71,6 +71,7 @@ var rosterNotShownFields = []string{
 	"PendingEscalations.ThreadID", "PendingEscalations.Ref", "PendingEscalations.Mode",
 	"PendingEscalations.Tool", "PendingEscalations.Kind", "PendingEscalations.DeniedPath", "PendingEscalations.RequestedPath",
 	"PendingEscalations.Command", "PendingEscalations.OutputSoFar", "PendingEscalations.PartiallyRan",
+	"PendingEscalations.OuterCallID", "PendingEscalations.InnerCallID",
 	"RunningJobs.ExhaustionBudget", "RunningJobs.ExhaustionLimit", "RunningJobs.Resumable", "RunningJobs.ExitCode", "RunningJobs.OutputBytes", "RunningJobs.TranscriptRef",
 	"RunningJobs.FromWatch", "RunningJobs.Background", "RunningJobs.ParentDelegateID", "RunningJobs.DelegateID", "RunningJobs.OriginTurnID", "RunningJobs.OriginToolCallID", "RunningJobs.OriginItemID",
 	"CompletedJobs.ExhaustionBudget", "CompletedJobs.ExhaustionLimit", "CompletedJobs.Resumable", "CompletedJobs.ExitCode", "CompletedJobs.OutputBytes", "CompletedJobs.TranscriptRef",

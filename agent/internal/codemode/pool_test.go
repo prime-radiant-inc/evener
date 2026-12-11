@@ -424,6 +424,89 @@ func TestWorkerPool_MaxActiveCPUEnforcedAcrossSessions(t *testing.T) {
 	})
 }
 
+func TestWorkerLease_CPUPermitReleaseAndReacquire(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var nextID atomic.Int64
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   1,
+			MaxLiveWorkers: 4,
+			BuildID:        "permit-handoff-test",
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				id := nextID.Add(1)
+				h, _ := spawnFakePipeWorker(id, int(3000+id), fakeWorkerBehavior{buildID: "permit-handoff-test"})
+				return h, nil
+			},
+		})
+		defer pool.Close()
+		ctx := context.Background()
+
+		parentLease, err := pool.Acquire(ctx, "parent")
+		if err != nil {
+			t.Fatalf("Acquire(parent): %v", err)
+		}
+		if !parentLease.HasCPUPermit() {
+			t.Fatal("fresh lease does not hold a CPU permit")
+		}
+
+		// Releasing while the VM is suspended frees the permit, and repeating
+		// the release is a no-op.
+		parentLease.ReleaseCPUPermit()
+		parentLease.ReleaseCPUPermit()
+		if parentLease.HasCPUPermit() {
+			t.Fatal("lease still holds a CPU permit after ReleaseCPUPermit")
+		}
+		if pool.ActiveCPUCount() != 0 {
+			t.Fatalf("ActiveCPUCount after release = %d, want 0", pool.ActiveCPUCount())
+		}
+
+		// The freed permit admits a recursive child on the same pool.
+		childLease, err := pool.Acquire(ctx, "child")
+		if err != nil {
+			t.Fatalf("Acquire(child): %v", err)
+		}
+		if pool.ActiveCPUCount() != 1 {
+			t.Fatalf("ActiveCPUCount with child = %d, want 1", pool.ActiveCPUCount())
+		}
+
+		// The parent's reacquire waits for the child to release.
+		reacquireDone := make(chan error, 1)
+		go func() { reacquireDone <- parentLease.AcquireCPUPermit(ctx) }()
+		synctest.Wait()
+		select {
+		case <-reacquireDone:
+			t.Fatal("parent reacquired the CPU permit while the child still held it")
+		default:
+		}
+
+		childLease.Release()
+		synctest.Wait()
+		select {
+		case err := <-reacquireDone:
+			if err != nil {
+				t.Fatalf("parent AcquireCPUPermit: %v", err)
+			}
+		default:
+			t.Fatal("parent did not reacquire the CPU permit after the child released it")
+		}
+		if !parentLease.HasCPUPermit() {
+			t.Fatal("parent lease does not hold the reacquired CPU permit")
+		}
+		if err := parentLease.AcquireCPUPermit(ctx); err != nil {
+			t.Fatalf("idempotent AcquireCPUPermit: %v", err)
+		}
+		if pool.ActiveCPUCount() != 1 {
+			t.Fatalf("ActiveCPUCount after reacquire = %d, want 1", pool.ActiveCPUCount())
+		}
+
+		parentLease.Release()
+		if err := parentLease.AcquireCPUPermit(ctx); !errors.Is(err, ErrWorkerDead) {
+			t.Fatalf("AcquireCPUPermit on released lease = %v, want ErrWorkerDead", err)
+		}
+	})
+}
+
 func TestWorkerPool_HandshakeMismatchReturnsDaemonRestartRequired(t *testing.T) {
 	t.Parallel()
 
@@ -1107,5 +1190,79 @@ func TestWorkerPool_DeadWorkerDuringCPUPermitWaitRespawnsWithoutWedging(t *testi
 				t.Fatal("Acquire(sessionB) wedged")
 			}
 		}
+	})
+}
+
+func TestWorkerPool_ReserveDescendantSlotFor(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var nextID atomic.Int64
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "reserve-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				id := nextID.Add(1)
+				h, _ := spawnFakePipeWorker(id, int(9000+id), fakeWorkerBehavior{buildID: "reserve-test"})
+				return h, nil
+			},
+		})
+		defer pool.Close()
+
+		ctx := context.Background()
+		if rel, ok := pool.ReserveDescendantSlotFor(""); ok || rel != nil {
+			t.Fatal("ReserveDescendantSlotFor(\"\") succeeded, want false")
+		}
+
+		// Parent occupies 1 of 2 live worker slots.
+		parentLease, err := pool.Acquire(ctx, "parent")
+		if err != nil {
+			t.Fatalf("Acquire(parent): %v", err)
+		}
+		defer parentLease.Release()
+
+		// Reserve the remaining slot specifically for childA.
+		releaseChildA, ok := pool.ReserveDescendantSlotFor("childA")
+		if !ok || releaseChildA == nil {
+			t.Fatal("ReserveDescendantSlotFor(childA) failed, want ok")
+		}
+		defer releaseChildA()
+
+		// Headroom is now exhausted for any second descendant.
+		if rel, ok := pool.ReserveDescendantSlotFor("childB"); ok || rel != nil {
+			t.Fatal("ReserveDescendantSlotFor(childB) succeeded while pool full, want false")
+		}
+
+		// An unrelated cold session must not steal childA's reserved slot.
+		otherCtx, cancelOther := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancelOther()
+		otherDone := make(chan error, 1)
+		go func() {
+			_, err := pool.Acquire(otherCtx, "other")
+			otherDone <- err
+		}()
+		time.Sleep(60 * time.Millisecond)
+		synctest.Wait()
+		if err := <-otherDone; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Acquire(other) = %v, want context.DeadlineExceeded while slot reserved for childA", err)
+		}
+
+		// childA itself can Acquire cleanly into its reserved slot.
+		childALease, err := pool.Acquire(ctx, "childA")
+		if err != nil {
+			t.Fatalf("Acquire(childA): %v", err)
+		}
+		childALease.Release()
+
+		// Idempotent double release frees headroom for another descendant.
+		releaseChildA()
+		releaseChildA()
+
+		releaseChildB, ok := pool.ReserveDescendantSlotFor("childB")
+		if !ok || releaseChildB == nil {
+			t.Fatal("ReserveDescendantSlotFor(childB) after childA release failed, want ok")
+		}
+		releaseChildB()
 	})
 }

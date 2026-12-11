@@ -24,13 +24,15 @@ func TestPastThreadReadProjectsPersistedAgentNotesAndURLs(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	entry.Meta.HumanNote = "human hello"
-	entry.Meta.AgentNote = "agent hello"
-	entry.Meta.SessionURLs = []schema.SessionURL{
-		{ID: "u1", URL: "https://x.test/y", Label: "x", AddedBy: "agent", AddedAt: 7},
-	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.HumanNote = "human hello"
+		meta.AgentNote = "agent hello"
+		meta.SessionURLs = []schema.SessionURL{
+			{ID: "u1", URL: "https://x.test/y", Label: "x", AddedBy: "agent", AddedAt: 7},
+		}
+	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -51,7 +53,11 @@ func TestPastThreadReadProjectsPersistedAgentNotesAndURLs(t *testing.T) {
 	// The projection must not alias the stored meta: mutating the served
 	// snapshot must leave the past index's SessionMeta unchanged.
 	thread.Evener.SessionURLs[0].URL = "mutated"
-	if entry.Meta.SessionURLs[0].URL != "https://x.test/y" {
+	stored, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SessionURLs[0].URL != "https://x.test/y" {
 		t.Fatal("past notes projection aliases stored meta")
 	}
 }
@@ -68,7 +74,7 @@ func TestPastThreadForListToleratesCorruptMutationJournal(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	entry.Meta.AgentNote = "agent hello"
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) { meta.AgentNote = "agent hello" })
 	journal := filepath.Join(stateDir, "mutations", sessionID+".json")
 	if err := os.MkdirAll(filepath.Dir(journal), 0o755); err != nil {
 		t.Fatal(err)
@@ -131,7 +137,7 @@ func TestPastThreadReadNotesAbsentWhenUnset(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -151,7 +157,7 @@ func TestPastThreadReadCanonicalHumanNote(t *testing.T) {
 			if !ok {
 				t.Fatal("past entry not found")
 			}
-			entry.Meta.HumanNote = "stale metadata"
+			updatePastDetail(t, entry, func(meta *schema.SessionMeta) { meta.HumanNote = "stale metadata" })
 			dir := filepath.Join(entry.StateDir, "mutations")
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				t.Fatal(err)
@@ -161,7 +167,7 @@ func TestPastThreadReadCanonicalHumanNote(t *testing.T) {
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+			thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,10 +196,12 @@ func TestPastThreadListSanitizesLegacyAgentNoteAndURLs(t *testing.T) {
 		t.Fatal("past entry not found")
 	}
 	const payload = "\x1b]0;owned\x07note\u009b31m\u0085"
-	entry.Meta.AgentNote = payload
-	entry.Meta.SessionURLs = []schema.SessionURL{{
-		ID: "u\x1b1", URL: "https://x.test/a\u0085b", Label: payload, AddedBy: "agent", AddedAt: 7,
-	}}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.AgentNote = payload
+		meta.SessionURLs = []schema.SessionURL{{
+			ID: "u\x1b1", URL: "https://x.test/a\u0085b", Label: payload, AddedBy: "agent", AddedAt: 7,
+		}}
+	})
 
 	thread, err := pastEntryThreadForList(context.Background(), cfg, entry)
 	if err != nil {

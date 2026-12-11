@@ -1,15 +1,16 @@
+import AppWireTypes
 import Foundation
 import Observation
 
 public enum OverviewSection: String, CaseIterable, Hashable, Sendable {
-    case agents, jobs, watches, tasks, links, notes, about
+    case info, agents, jobs, watches, tasks, links, notes
 }
 
 /// A sheet the app presents over the Board or a conversation.
 public enum AppSheet: Hashable, Identifiable, Sendable {
     case newSession
     case sharedItems
-    case overview(ref: String, section: OverviewSection? = nil)
+    case overview(ref: String, section: OverviewSection? = nil, boardRow: NavigationSessionSummary? = nil)
     case settings
     /// Pairing with another hub.
     case addHub
@@ -58,6 +59,7 @@ public enum InspectorPage: Hashable, Sendable {
     case task(ref: String, id: Int)
     case watch(ref: String, id: String, recorded: WatchToolResult? = nil)
     case overview(ref: String, section: OverviewSection?, taskID: Int? = nil)
+    case sessionCommand(ref: String, command: SessionCommand)
     case conversation(ConversationPush)
 
     /// The resumed conversation has its own job IDs, transcript rows, and working files.
@@ -68,6 +70,7 @@ public enum InspectorPage: Hashable, Sendable {
         case let .conversation(.session(ref)): .conversation(.session(ref: ref == source ? destination : ref))
         case let .overview(ref, section, taskID):
             .overview(ref: ref == source ? destination : ref, section: section, taskID: ref == source ? nil : taskID)
+        case .sessionCommand(let ref, _) where ref == source: nil
         case let .conversation(.delegate(ref)): .conversation(.delegate(ref: ref == source ? destination : ref))
         case let .conversation(.jobLog(ref, _)) where ref == source: nil
         case let .conversation(.evidence(ref, _)) where ref == source: nil
@@ -207,8 +210,8 @@ public final class AppRouter {
                 if path[index + 1].conversationRef == nil { path.removeSubrange((index + 1)...) }
             }
         }
-        if case let .overview(ref, section) = activeSheet {
-            sheet = .overview(ref: ref == source ? destination : ref, section: section)
+        if case let .overview(ref, section, boardRow) = activeSheet {
+            sheet = .overview(ref: ref == source ? destination : ref, section: section, boardRow: boardRow)
             var pages: [InspectorPage] = []
             for page in inspectedPages {
                 guard let resumed = page.followingResume(from: source, to: destination) else { break }
@@ -224,7 +227,7 @@ public final class AppRouter {
     }
 
     public func present(_ destination: AppSheet) {
-        if case let .overview(ref, section) = destination {
+        if case let .overview(ref, section, _) = destination {
             if case .overview = sheet {
                 inspectorPath.append(.overview(ref: ref, section: section))
                 return

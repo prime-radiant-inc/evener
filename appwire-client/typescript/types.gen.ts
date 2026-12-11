@@ -4161,6 +4161,8 @@ export interface SandboxEscalationRequested {
   command?: string;
   outputSoFar?: string;
   partiallyRan?: boolean;
+  outerCallId?: string;
+  innerCallId?: string;
 }
 
 export interface SandboxEscalationResolveParams {
@@ -7605,7 +7607,7 @@ export const WIRE_FIELD_KEYS = {
   JobActivityWorktree: ["path", "branch", "headSha", "ahead", "dirty"],
   CommandDescriptor: ["name", "pluginName", "description", "argumentHint", "source"],
   EvenerSkillInfo: ["name", "description", "disableModelInvocation", "userInvocable", "available", "allowedTools"],
-  SandboxEscalationRequested: ["threadId", "ref", "escalationId", "mode", "tool", "kind", "deniedPath", "requestedPath", "command", "outputSoFar", "partiallyRan"],
+  SandboxEscalationRequested: ["threadId", "ref", "escalationId", "mode", "tool", "kind", "deniedPath", "requestedPath", "command", "outputSoFar", "partiallyRan", "outerCallId", "innerCallId"],
   SessionURL: ["id", "url", "label", "addedBy", "addedAt"],
   ThreadStatus: ["type", "activeFlags"],
   TaskAggregate: ["total", "done", "cancelled", "remaining", "current"],

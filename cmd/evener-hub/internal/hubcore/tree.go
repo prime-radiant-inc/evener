@@ -689,6 +689,11 @@ func ResolveProjectMapStrict(metas []schema.SessionMeta, live []LiveEntry) (map[
 }
 
 func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
+	return resolveProjectMapInputs(cache, ProjectMapInputsFor(metas, live), strict)
+}
+
+// resolveProjectMapInputs is the one resolution walk every form shares.
+func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, strict bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
 	// failedPaths records paths whose non-strict resolution failed earlier in
 	// this call, so a missing path repeated across many entries costs one
@@ -698,31 +703,33 @@ func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live 
 	// freshness for every capture, and a ProjectMapCache preserves it by
 	// re-validating each answer's stat guards on every hit.
 	var failedPaths map[string]struct{}
-	for _, m := range metas {
-		path := EffectiveWorkingDir(m)
-		if path == "" {
-			continue
-		}
+	resolve := func(path string) error {
 		if _, ok := projects[path]; ok {
-			continue
+			return nil
 		}
 		if _, ok := failedPaths[path]; ok {
-			continue
+			return nil
 		}
 		project, err := resolveProjectForMap(cache, path)
 		if err != nil {
 			if strict {
-				return nil, fmt.Errorf("resolve project %q: %w", path, err)
+				return fmt.Errorf("resolve project %q: %w", path, err)
 			}
 			if failedPaths == nil {
 				failedPaths = make(map[string]struct{})
 			}
 			failedPaths[path] = struct{}{}
-			continue
+			return nil
 		}
 		projects[path] = project
+		return nil
 	}
-	for _, le := range live {
+	for _, path := range inputs.Dirs {
+		if err := resolve(path); err != nil {
+			return nil, err
+		}
+	}
+	for _, le := range inputs.Live {
 		path := le.WorkingDir
 		if path == "" {
 			continue
@@ -734,21 +741,9 @@ func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live 
 			projects[path] = le.Project
 			continue
 		}
-		if _, ok := failedPaths[path]; ok {
-			continue
+		if err := resolve(path); err != nil {
+			return nil, err
 		}
-		project, err := resolveProjectForMap(cache, path)
-		if err != nil {
-			if strict {
-				return nil, fmt.Errorf("resolve project %q: %w", path, err)
-			}
-			if failedPaths == nil {
-				failedPaths = make(map[string]struct{})
-			}
-			failedPaths[path] = struct{}{}
-			continue
-		}
-		projects[path] = project
 	}
 	return projects, nil
 }
@@ -1461,8 +1456,8 @@ func splitProjectsByArchive(treeProjects []TreeProject) (activeProjects, archive
 			activeProjects = append(activeProjects, p)
 		}
 	}
-	sort.SliceStable(activeProjects, func(i, j int) bool { return ProjectNameLess(activeProjects[i], activeProjects[j]) })
-	sort.SliceStable(archivedProjects, func(i, j int) bool { return ProjectNameLess(archivedProjects[i], archivedProjects[j]) })
+	slices.SortStableFunc(activeProjects, ProjectNameCompare)
+	slices.SortStableFunc(archivedProjects, ProjectNameCompare)
 	return activeProjects, archivedProjects
 }
 
@@ -1475,6 +1470,10 @@ func ProjectNameLess(a, b TreeProject) bool {
 	}
 	return compareOrderText(a.Key, b.Key) < 0
 }
+
+// ProjectNameCompare is the three-way form of ProjectNameLess for
+// slices.SortFunc.
+func ProjectNameCompare(a, b TreeProject) int { return compareFromLess(a, b, ProjectNameLess) }
 
 // sortLiveNodes orders the Live tier by attention rank, highest first, then by
 // the Hub session ordering contract.

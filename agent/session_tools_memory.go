@@ -47,8 +47,9 @@ func (s *Session) memoryFileArgs(args map[string]any, key, operation string) (*e
 	if key == "path" && path == "" {
 		path = "."
 	}
-	if !filepath.IsLocal(path) {
-		return nil, nil, nil, errors.New("memory path must be relative and remain in its scope")
+	path, err := MemoryLocalPath(path)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	env, release, err := s.acquireMemoryEnvironment(scope)
 	if err != nil {
@@ -166,12 +167,22 @@ type memoryPathError struct {
 func (e memoryPathError) Error() string { return e.message }
 func (e memoryPathError) Unwrap() error { return e.err }
 
-// errMemoryIndexGenerated refuses a write, edit or delete of the index.
-var errMemoryIndexGenerated = errors.New(tool.MemoryIndexGenerated)
+// ErrMemoryIndexGenerated refuses a write, edit or delete of the generated
+// index; the index is rendered from the scope's pages, never stored.
+var ErrMemoryIndexGenerated = errors.New(tool.MemoryIndexGenerated)
 
-// errMemoryPathControlCharacter refuses a write or edit of a path holding a
+// ErrMemoryPathControlCharacter refuses a write or edit of a path holding a
 // control character (execenv.PathHasControl), which no index line can link to.
-var errMemoryPathControlCharacter = errors.New("memory path holds a control character, such as a newline; choose a name without one")
+var ErrMemoryPathControlCharacter = errors.New("memory path holds a control character, such as a newline; choose a name without one")
+
+// MemoryLocalPath validates that page is relative to its scope root and never
+// escapes it.
+func MemoryLocalPath(page string) (string, error) {
+	if !filepath.IsLocal(page) {
+		return "", errors.New("memory path must be relative and remain in its scope")
+	}
+	return page, nil
+}
 
 const (
 	memoryMissingWhenNote           = "\n\nThis page has no when line in its frontmatter. Add when: <one line> saying when a future session needs this page: the moments it would otherwise get this wrong, at the level that covers all of them."
@@ -179,6 +190,12 @@ const (
 )
 
 // stampMemoryPage is raw, the bytes a tool is about to write to the file at
+// rel, through the shared StampMemoryPage rule.
+func (s *Session) stampMemoryPage(rel string, raw []byte) (stamped []byte, notes string) {
+	return StampMemoryPage(rel, raw, s.sclock().Now(), s.ID())
+}
+
+// StampMemoryPage is raw, the bytes a tool is about to write to the file at
 // rel, the slash path its scope lists it at, with the updated and by stamps
 // set when the file is a Markdown page, and the notes the tool result should
 // end with. A description or evidence value left unquoted around a colon is
@@ -186,15 +203,15 @@ const (
 // call. The stamps go into the tool's one write, so no second
 // read-modify-write can undo another session's write or delete. Any other
 // file passes through unchanged.
-func (s *Session) stampMemoryPage(rel string, raw []byte) (stamped []byte, notes string) {
+func StampMemoryPage(rel string, raw []byte, now time.Time, by string) (stamped []byte, notes string) {
 	if path.Ext(rel) != ".md" || !memorypages.IsPagePath(rel) {
 		return raw, ""
 	}
 	// updated is written by hand, unquoted, so it reads back as a YAML date.
 	// Valid frontmatter that can't take a key line, such as a flow mapping,
 	// stays unstamped rather than unreadable.
-	stamped = frontmatter.SetField(memorypages.RepairFrontmatter(raw), "updated: "+s.sclock().Now().UTC().Format(time.DateOnly)+"\n")
-	stamped = frontmatter.SetField(stamped, frontmatter.YAMLField("by", s.ID()))
+	stamped = frontmatter.SetField(memorypages.RepairFrontmatter(raw), "updated: "+now.UTC().Format(time.DateOnly)+"\n")
+	stamped = frontmatter.SetField(stamped, frontmatter.YAMLField("by", by))
 	switch page := memorypages.ParsePage(rel, stamped, time.Time{}); {
 	case page.Unreadable:
 		notes = memoryUnreadableFrontmatterNote
@@ -202,6 +219,13 @@ func (s *Session) stampMemoryPage(rel string, raw []byte) (stamped []byte, notes
 		notes = memoryMissingWhenNote
 	}
 	return stamped, notes
+}
+
+// MemoryReadIsMedia reports whether the native image or document parsers
+// recognize a read's content at path as media. memory_read is text-only, so a
+// surface read refuses what these detect instead of returning base64.
+func MemoryReadIsMedia(path, content string) bool {
+	return tool.ParseImageResult(path, content) != nil || tool.ParseDocumentResult(path, content) != nil
 }
 
 // execOwnMemoryWrite runs a write, edit or delete of one memory file. It
@@ -213,12 +237,12 @@ func (s *Session) stampMemoryPage(rel string, raw []byte) (stamped []byte, notes
 func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
 	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
 	if memorypages.IsIndexPath(file) {
-		return nil, errMemoryIndexGenerated
+		return nil, ErrMemoryIndexGenerated
 	}
 	// A delete still takes such a path, so a file named that way from
 	// outside the tools can be removed.
 	if operation != "delete" && execenv.PathHasControl(file) {
-		return nil, errMemoryPathControlCharacter
+		return nil, ErrMemoryPathControlCharacter
 	}
 	env, forwarded, release, err := s.memoryFileArgs(args, "file_path", operation)
 	if err != nil {
@@ -312,7 +336,9 @@ func memoryIndexRowRange(rendered string) (first, last int, ok bool) {
 	return f, l, true
 }
 
-func memoryIndexSliceFooter(body, rendered, scope, toolName string) string {
+// MemoryIndexSliceFooter returns the continuation footer for a sliced
+// MEMORY.md index read when the rendered window ends before the last line.
+func MemoryIndexSliceFooter(body, rendered, scope, toolName string) string {
 	totalLines := strings.Count(body, "\n") + 1
 	start, end, ok := memoryIndexRowRange(rendered)
 	if !ok || end >= totalLines {
@@ -356,7 +382,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 		body := strings.TrimSuffix(rendered.Index, "\n")
 		offset, limit := optionalIntArg(args, "offset"), optionalIntArg(args, "limit")
 		out := execenv.NumberLines(body, offset, limit)
-		return out + memoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
+		return out + MemoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
 	}
 	// Capture the bytes this read loaded, so the page's record is exactly what
 	// the session saw. They are the whole page even for an offset or limit
@@ -415,8 +441,18 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 		return nil, err
 	}
 	defer release()
-	g := parseFileGrepArgs(forwarded)
-	target := filepath.Clean(stringArg(args, "path"))
+	return MemorySearch(ctx, env, filepath.Clean(stringArg(args, "path")), forwarded)
+}
+
+// MemorySearch runs the shared memory_search semantics over env's scope.
+// pagePath is the scope-relative path the call targeted, and args carries the
+// decoded call with its path resolved into env. A scope a session without
+// memory_write has not migrated still has its hand-written root MEMORY.md,
+// which memory_read answers with the generated index instead, so the search
+// never searches that file.
+func MemorySearch(ctx context.Context, env *execenv.LocalExecutionEnvironment, pagePath string, args map[string]any) (string, error) {
+	g := parseFileGrepArgs(args)
+	target := filepath.Clean(pagePath)
 	if memorypages.IsIndexPath(target) {
 		// A search of the index itself finds nothing, but bad arguments are
 		// still an error.
@@ -428,6 +464,13 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 	}
 	return env.GrepConfinedFiles(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines, skip)
 }
+
+// DecodeMemoryEdits decodes a memory_edit call's edits array into the file
+// edits the shared executors apply.
+func DecodeMemoryEdits(args map[string]any) ([]execenv.FileEdit, error) {
+	return parseFileEdits(args)
+}
+
 func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
 		path := stringArg(forwarded, "file_path")
@@ -441,13 +484,13 @@ func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnviron
 		}
 		guard.TrackChange(path, true)
 		if existed {
-			pruneEmptyMemoryDirectories(env, path)
+			PruneEmptyMemoryDirectories(env, path)
 		}
 		return warn + "Removed or already absent: " + path, nil
 	})
 }
 
-// pruneEmptyMemoryDirectories removes the directories above file, an absolute
+// PruneEmptyMemoryDirectories removes the directories above file, an absolute
 // path in env's scope, that are left empty, deepest first, up to but never
 // including the scope root. It stops at the first one it can't remove; a
 // failure leaves only an empty directory, which holds no page, so it is not
@@ -455,7 +498,7 @@ func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnviron
 // rather than landing in the detached directory, as the kernel creates no
 // entry in a removed directory (TestConfinedWriteIntoAPrunedDirectoryFails),
 // so a racing write is never lost and can be retried.
-func pruneEmptyMemoryDirectories(env *execenv.LocalExecutionEnvironment, file string) {
+func PruneEmptyMemoryDirectories(env *execenv.LocalExecutionEnvironment, file string) {
 	root := env.WorkingDirectory()
 	rel, err := filepath.Rel(root, file)
 	if err != nil {

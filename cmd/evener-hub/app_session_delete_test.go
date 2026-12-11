@@ -24,23 +24,7 @@ import (
 
 func dispatchSessionDelete(t *testing.T, web *WebServer, params appwire.SessionDeleteParams) (appwire.SessionDeleteResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal session delete params: %v", err)
-	}
-	result, err := web.appRPC.Router().Dispatch(t.Context(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerSessionDelete,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.SessionDeleteResponse{}, err
-	}
-	response, ok := result.(appwire.SessionDeleteResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.SessionDeleteResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.SessionDeleteResponse](t.Context(), t, web.appRPC.Router(), appwire.MethodEvenerSessionDelete, params)
 }
 
 func mustDeleteSession(t *testing.T, web *WebServer, id string) appwire.SessionDeleteResponse {

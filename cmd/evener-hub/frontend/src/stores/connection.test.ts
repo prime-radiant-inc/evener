@@ -6,6 +6,7 @@ import {
   type ConnectionStoreState,
   connectedClientPort,
   connectionStore,
+  followConnection,
   readyConnectionTransition,
 } from "./connection";
 
@@ -165,5 +166,37 @@ describe("readyConnectionTransition", () => {
     } finally {
       unsubscribe();
     }
+  });
+});
+
+describe("followConnection", () => {
+  afterEach(() => {
+    connectionStore.setState({ state: "idle", serverInfo: undefined, features: undefined, client: null });
+  });
+
+  test("replays the current state to a follower that mounts after the connect", () => {
+    const client = new FakeClient("ready");
+    connectionStore.setState({ client, state: "ready" });
+    const seen: Array<{ client: unknown; state: unknown }> = [];
+
+    followConnection(({ client, state }) => seen.push({ client, state }));
+
+    expect(seen).toEqual([{ client, state: "ready" }]);
+  });
+
+  test("replays the current state first, then forwards every transition", () => {
+    const first = new FakeClient("ready");
+    const second = new FakeClient("ready");
+    const seen: Array<{ client: unknown; state: unknown }> = [];
+    followConnection(({ client, state }) => seen.push({ client, state }));
+
+    connectionStore.setState({ client: first, state: "ready" });
+    connectionStore.setState({ client: second, state: "closed" });
+
+    expect(seen).toEqual([
+      { client: null, state: "idle" },
+      { client: first, state: "ready" },
+      { client: second, state: "closed" },
+    ]);
   });
 });

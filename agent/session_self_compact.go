@@ -230,19 +230,17 @@ func selfCompactNudge(canCompact bool, loadedNames []string) string {
 }
 
 func (s *Session) steerCompactNotice(msg string, discloseCompact bool, failPrefix string) bool {
-	disclosed := false
+	var keys []string
 	if discloseCompact {
-		if notice := formatDeferredToolSchemas(s.deferredToolDefsForDisclosure([]string{"compact_context"}, false)); notice != "" {
+		var notice string
+		notice, keys = s.discloseAutomaticDeferredTools("", []string{"compact_context"}, nil)
+		if notice != "" {
 			msg += "\n" + notice
-			disclosed = true
 		}
 	}
-	if err := s.steerKind(msg, events.SteeringKindCompactNudge); err != nil {
+	if err := s.steerKindWithSchemaKeys(msg, events.SteeringKindCompactNudge, keys); err != nil {
 		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failPrefix, err)})
 		return false
-	}
-	if disclosed {
-		s.markToolSchemasDisclosed([]string{"compact_context"})
 	}
 	return true
 }
@@ -298,7 +296,7 @@ func taskResultsCompletedWithRemaining(results []tool.ExecResult) bool {
 		if res.IsError || res.ToolName != "task_list" {
 			continue
 		}
-		var states []taskToolState
+		var states []TaskToolState
 		if len(res.ToolState) == 0 || json.Unmarshal(res.ToolState, &states) != nil {
 			continue
 		}

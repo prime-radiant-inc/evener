@@ -1,12 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	agentevent "primeradiant.com/evener/agent/events"
@@ -47,7 +47,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 		})
 	}
 	c.mu.Unlock()
-	sort.Slice(targets, func(i, j int) bool { return targets[i].delegateID < targets[j].delegateID })
+	slices.SortFunc(targets, func(a, b stableShellAttentionBootstrapTarget) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
@@ -363,11 +363,11 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	}
 
 	pending := append([]shellNotificationIdentity(nil), plan.pendingNotification...)
-	sort.Slice(pending, func(i, j int) bool {
-		if pending[i].jobID != pending[j].jobID {
-			return pending[i].jobID < pending[j].jobID
+	slices.SortFunc(pending, func(a, b shellNotificationIdentity) int {
+		if c := cmp.Compare(a.jobID, b.jobID); c != 0 {
+			return c
 		}
-		return pending[i].terminalGeneration < pending[j].terminalGeneration
+		return cmp.Compare(a.terminalGeneration, b.terminalGeneration)
 	})
 	seenPending := make(map[shellNotificationIdentity]struct{})
 	for _, identity := range pending {

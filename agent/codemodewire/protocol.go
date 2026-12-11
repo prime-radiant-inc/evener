@@ -75,6 +75,28 @@ const (
 	ErrCodeCheckpointLimit  = "checkpoint_limit"
 )
 
+// MethodFS is the host_call method carrying one confined Node fs operation
+// from a run_code cell (ops: readFile, writeFile, appendFile, readdir, stat,
+// lstat, exists, mkdir, rm, unlink, rename, realpath, cwd).
+const MethodFS = "fs"
+
+// FSClass maps a MethodFS operation onto the canonical tool class its
+// admission and scheduling ride on. ok is false for an unknown operation; an
+// ok op with an empty class ("cwd") needs no tool admission.
+func FSClass(op string) (class string, ok bool) {
+	switch op {
+	case "readFile", "stat", "lstat", "exists", "realpath":
+		return "read_file", true
+	case "readdir":
+		return "list_dir", true
+	case "writeFile", "appendFile", "mkdir", "rm", "unlink", "rename":
+		return "write_file", true
+	case "cwd":
+		return "", true
+	}
+	return "", false
+}
+
 // ErrFrameTooLarge is returned when an inbound NDJSON frame exceeds MaxFrameBytes.
 var ErrFrameTooLarge = errors.New("codemodewire: frame exceeds max byte limit")
 
@@ -129,6 +151,21 @@ type EvalCellPayload struct {
 type HostCallPayload struct {
 	Method string          `json:"method"`
 	Args   json.RawMessage `json:"args,omitempty"`
+}
+
+// FSCallPayload is the args of a MethodFS host call. Mode is a pointer so an
+// explicit zero mode is distinguishable from an omitted mode.
+type FSCallPayload struct {
+	Op        string  `json:"op"`
+	Path      string  `json:"path"`
+	NewPath   string  `json:"new_path,omitempty"`
+	Data      string  `json:"data,omitempty"`
+	DataB64   string  `json:"data_base64,omitempty"`
+	Encoding  string  `json:"encoding,omitempty"`
+	Flag      string  `json:"flag,omitempty"`
+	Mode      *uint32 `json:"mode,omitempty"`
+	Recursive bool    `json:"recursive,omitempty"`
+	Force     bool    `json:"force,omitempty"`
 }
 
 // HostError carries structured error metadata from host back to JS Promises.

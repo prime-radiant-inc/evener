@@ -57,7 +57,7 @@ func managedIDs(root string) (map[string]bool, error) {
 }
 
 func registry(root string) ([]registryRow, map[string]bool, error) {
-	manual, err := manualProfiles(root)
+	manual, toolOptIns, err := manualProfiles(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -78,6 +78,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		p := recipes[id]
 		p.ID = id
 		p.Args = slices.Clone(p.Args)
+		p.mcpTools = toolOptIns[id]
 		dir := filepath.Join(root, "harnesses", id, "bin")
 		name := p.Command
 		p.Command = resolveCommand(name, []string{dir})

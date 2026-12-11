@@ -6,12 +6,7 @@
 // something has read it.
 import { type AuthStatusesState, createAuthStatusesStore } from "@evener/appwire-client/state/credentials";
 import { useStore } from "zustand";
-import {
-  type ConnectionStoreState,
-  connectedClientPort,
-  connectionStore,
-  onConnectionNotification,
-} from "./connection";
+import { connectedClientPort, followConnection, onConnectionNotification } from "./connection";
 
 const { request } = connectedClientPort("auth statuses");
 
@@ -21,11 +16,7 @@ const { request } = connectedClientPort("auth statuses");
 export const authStatusesStore = createAuthStatusesStore({ request, onNotification: onConnectionNotification });
 authStatusesStore.start();
 
-function syncConnection(state: Pick<ConnectionStoreState, "client" | "state">): void {
-  authStatusesStore.connectionChanged(state.client, state.state);
-}
-connectionStore.subscribe(syncConnection);
-syncConnection(connectionStore.getState());
+followConnection(({ client, state }) => authStatusesStore.connectionChanged(client, state));
 
 export function useAuthStatusesStore<T>(selector: (state: AuthStatusesState) => T): T {
   return useStore(authStatusesStore, selector);

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -401,11 +402,13 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// losing fold, or a fold with no captured operation claims nothing.
 	commit.actualCompaction = commit.stagedCompactionCount() > 0
 	// A count recorded before a fold that rewrote history covers a prefix that no
-	// longer exists, so drop it in this same lock hold. An unchanged publication
-	// — the per-request fold that found nothing to fold — keeps it: the history
-	// the provider measured is still the one resident.
+	// longer exists, so drop it in this same lock hold. A request-time fold that
+	// found nothing to fold never reaches this transaction (the request path
+	// publishes only a rewrite), so the resident history keeps its stubs between
+	// requests, no publication advances historyRevision, and the prefix the
+	// provider measured is still the one resident — by construction, not by this
+	// branch keeping a count it would otherwise drop.
 	if commit.actualCompaction {
-		s.disclosedToolSchemas = nil
 		s.prunePendingToolPreviewsLocked()
 		if s.contextMgr != nil {
 			s.contextMgr.ClearInputMeasurement()
@@ -467,14 +470,13 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	markerLanded := commit.commitTranscriptsLocked()
 	// The rewrite exists only to carry these pairs PAST a marker this fold
 	// landed, because ResumeHistory anchors on the last one and discards
-	// everything before it. A model request publishes a fold whether or not a
-	// layer folded anything (session_model_call.go's ManageContext block is
-	// gated only on s.strategy != nil), and a fold that landed no marker moved
-	// no anchor, so the pairs' own entries are already on the surviving side
-	// and a copy of them is a pure duplicate: written anyway, an earlier
-	// fold's marker would make the anchored read return the pair twice. A
-	// staged write that already failed means the markers are coming back out,
-	// so there is no anchor to carry past either.
+	// everything before it. A fold that landed no marker moved no anchor — the
+	// request path publishes no fold at all when nothing folded — so the pairs'
+	// own entries are already on the surviving side and a copy of them is a pure
+	// duplicate: written anyway, an earlier fold's marker would make the
+	// anchored read return the pair twice. A staged write that already failed
+	// means the markers are coming back out, so there is no anchor to carry past
+	// either.
 	if markerLanded && !commit.stagedTailWriteFailed {
 		for _, ref := range pairTail {
 			if !ref.recorded && ref.form == nil {
@@ -756,7 +758,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 		// before it is folded. A damaged transcript refuses the fold rather than
 		// summarizing turns whose payloads it could not restore.
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, histCopy)
+		hydrated, hydrateErr := s.decodeCapturedTurns(ctx, histCopy)
 		if hydrateErr != nil {
 			return false, hydrateErr
 		}
@@ -778,7 +780,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy, droppedAt := s.dropUnleasedWatchAttentionTurns(ctx, histCopy)
 		filteredPreLen := len(histCopy)
 
-		compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
+		compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
 		commit.captured = captured
 		if automatic {
 			s.contextMgr.ForceCompactAutomatic(compactionCtx, &histCopy, instructions, emitFn)
@@ -786,7 +788,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 			s.contextMgr.ForceCompact(compactionCtx, &histCopy, instructions, emitFn)
 		}
 		postLen := len(histCopy)
-		injected := foldInjectedCount()
+		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
 			s.rebaseTurnHistoryBaselineAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
@@ -1021,7 +1023,7 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 	return true
 }
 
-func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() int) {
+func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (int, bool)) {
 	preCompactRan := false
 	artifactProduced := false
 	var existingArtifacts []schema.Turn
@@ -1034,6 +1036,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	var pendingSteering []steeringTurnRecord
 	strategyInjected := 0
+	strategyReported := false
 
 	s.mu.Lock()
 	liveBaseline := s.turnHistoryBaseline
@@ -1073,7 +1076,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// ManageContext — not through runPreCompactHook below, so it needs its own
 	// reporting channel into the same injected-turn correction (issue #634).
 	// See contextmgr.WithPostFoldInjectionCallback.
-	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) { strategyInjected += n })
+	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) {
+		strategyInjected += n
+		strategyReported = true
+	})
 	// liveBaseline lets a self-injecting Strategy tell whether the marker
 	// turn it's about to replace sits before or after the N4 boundary — the
 	// net-delta report above can't see a marker-before-baseline removal (it
@@ -1284,10 +1290,9 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		if hook := s.cfg.testOnly.afterFoldSideEffectsFlush; hook != nil {
 			hook()
 		}
-		// PostCompact fires once per WINNING fold that actually compacted: a
-		// request-time fold publishes on every model request whether or not a
-		// layer folded anything, so actualCompaction (the staged
-		// EventContextCompaction payloads) is the gate. Fairness is judged
+		// PostCompact fires once per WINNING fold that actually compacted:
+		// actualCompaction (the staged EventContextCompaction payloads) is the
+		// gate. Fairness is judged
 		// HERE, not from the flag sampled above: the events, turn effects,
 		// steering writes, note commit and nudge latch in between can take
 		// long enough for a newer fold to publish, and this hook's
@@ -1321,7 +1326,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 		}
 	}
-	// injectedTurns reports how many turns were appended directly to *history
+	// foldInjected reports how many turns were appended directly to *history
 	// during this call from either source: runPreCompactHook (pinned-note
 	// handoff, PreCompact plugin hook output, goal-objective steering —
 	// appendSteeringMessagesToHistory above) or a Strategy's own post-fold
@@ -1334,7 +1339,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// runPreCompactHook fires at most once per compactionEmitFunc instance, on
 	// the first EventContextCompaction, and strategyInjected accumulates
 	// across however many times a strategy reports (ordinarily once).
-	injectedTurns := func() int { return len(pendingSteering) + strategyInjected }
+	//
+	// The second result says a strategy reported at all, which includes a
+	// one-for-one marker replacement whose net delta is zero: the count alone
+	// cannot tell a caller whether history content changed.
+	foldInjected := func() (int, bool) { return len(pendingSteering) + strategyInjected, strategyReported }
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() { s.claimCompactionLocked(commit) }
 	commit.claimNoteLocked = func() {
@@ -1349,7 +1358,12 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.commitTranscriptsLocked = commitTranscriptsLocked
 	commit.flush = flush
-	return ctx, emitFn, commit, injectedTurns
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+			ctx = codemode.WithRootBudget(ctx, budget)
+		}
+	}
+	return ctx, emitFn, commit, foldInjected
 }
 
 // claimCompactionLocked is the generation-matched publication claim, run by

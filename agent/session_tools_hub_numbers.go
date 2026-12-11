@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -41,6 +42,8 @@ func managerQuestionPrevalidator(previous func(map[string]any) error) func(map[s
 // Only the fence revision and pending-page bounds bypass float64. All ordinary
 // arguments retain the default decoder's values, types and JSON error handling.
 func unmarshalManagerQuestionArguments(raw []byte, args *map[string]any) error {
+	// The raw-field pass is the gate: an ordinary call (no fence, no page)
+	// goes straight to encoding/json's default decode, exactly as before.
 	var fields, hubFields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return json.Unmarshal(raw, args)
@@ -48,58 +51,66 @@ func unmarshalManagerQuestionArguments(raw []byte, args *map[string]any) error {
 	_ = json.Unmarshal(fields["hub"], &hubFields)
 	_, fenced := fields["expected_ask_revision"]
 	page := false
-	numericPageFields := [...]string{"expected_ask_revision", "offset", "limit"}
-	for _, key := range numericPageFields {
-		if _, present := hubFields[key]; present {
+	for key := range hubFields {
+		if managerQuestionHubNumber(key) {
 			page = true
-			hubFields[key] = json.RawMessage("null")
+			break
 		}
 	}
 	if !fenced && !page {
 		return json.Unmarshal(raw, args)
 	}
 	// Selected values must not visit float64, even when they exceed its range.
-	// The default view still judges every ordinary field with encoding/json.
-	if fenced {
-		fields["expected_ask_revision"] = json.RawMessage("null")
-	}
-	if page {
-		hubRaw, err := json.Marshal(hubFields)
-		if err != nil {
-			return err
-		}
-		fields["hub"] = hubRaw
-	}
-	ordinaryRaw, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	var ordinary map[string]any
-	if err := json.Unmarshal(ordinaryRaw, &ordinary); err != nil {
-		// Keep the untouched input's diagnostic offsets and partial argument
-		// view when an unrelated field fails ordinary decoding.
-		return json.Unmarshal(raw, args)
-	}
+	// One number-preserving decode feeds both the selected tokens and the
+	// ordinary view; converting the ordinary numbers is what reproduces the
+	// default decoder's values and types.
 	var exact map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&exact); err != nil {
-		return err
+		return json.Unmarshal(raw, args)
 	}
-	if fenced {
-		ordinary["expected_ask_revision"] = exact["expected_ask_revision"]
-	}
-	hub, _ := ordinary["hub"].(map[string]any)
-	exactHub, _ := exact["hub"].(map[string]any)
-	for _, key := range numericPageFields {
-		if value, present := exactHub[key]; present {
-			hub[key] = value
+	hub, _ := exact["hub"].(map[string]any)
+	for key, value := range exact {
+		if key == "expected_ask_revision" && fenced {
+			continue
 		}
+		if key == "hub" && hub != nil {
+			for hubKey, hubValue := range hub {
+				if managerQuestionHubNumber(hubKey) {
+					continue
+				}
+				converted, ok := tool.NumbersAsFloat64Value(hubValue)
+				if !ok {
+					return json.Unmarshal(raw, args)
+				}
+				hub[hubKey] = converted
+			}
+			continue
+		}
+		converted, ok := tool.NumbersAsFloat64Value(value)
+		if !ok {
+			// Keep the untouched input's diagnostic offsets and partial
+			// argument view when an ordinary number fails default decoding.
+			return json.Unmarshal(raw, args)
+		}
+		exact[key] = converted
 	}
 	if *args == nil {
-		*args = ordinary
+		*args = exact
 	} else {
-		maps.Copy(*args, ordinary)
+		maps.Copy(*args, exact)
 	}
 	return nil
+}
+
+// managerQuestionHubNumber reports whether hubKey is a hub field whose numeric
+// token must reach the handler without visiting float64: job_status's
+// pending-page bounds and the fence revision.
+func managerQuestionHubNumber(hubKey string) bool {
+	switch hubKey {
+	case "expected_ask_revision", "offset", "limit":
+		return true
+	}
+	return false
 }

@@ -445,6 +445,10 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		truncatedBy = "lines"
 	}
 
+	headerLines := 0
+	if opts.unnumbered {
+		headerLines = 1
+	}
 	meta := ReadFileMeta{
 		StartLine:    rw.startLine,
 		EndLine:      rw.endLine,
@@ -453,6 +457,8 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		TruncatedBy:  truncatedBy,
 		ClampedLines: rw.clampedLines,
 		TailMode:     p.tailMode,
+		HeaderLines:  headerLines,
+		ShownLines:   rw.shownCount,
 	}
 
 	var out strings.Builder
@@ -1409,22 +1415,11 @@ func countRemainingLines(ctx context.Context, pending *[]byte, refill func() (bo
 	count := 0
 	sawBytes := inLine
 	for {
-		cur := *pending
-		if len(cur) > 0 {
-			sawBytes = true
-			pos := 0
-			for {
-				i := bytes.IndexByte(cur[pos:], '\n')
-				if i < 0 {
-					break
-				}
-				count++
-				pos += i + 1
-				sawBytes = false
-			}
-			if pos < len(cur) {
-				sawBytes = true
-			}
+		if cur := *pending; len(cur) > 0 {
+			count += bytes.Count(cur, []byte{'\n'})
+			// The chunk's last byte decides whether its tail is a line of
+			// its own; a newline-terminated chunk leaves no line in flight.
+			sawBytes = cur[len(cur)-1] != '\n'
 			*pending = nil
 		}
 		ok, err := refill()

@@ -480,6 +480,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
@@ -554,8 +555,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		ownsArtifactStore:             ownsArtifactStore,
 		codeWorkerPool:                workerPool,
 		ownsCodeWorkerPool:            ownsCodeWorkerPool,
+		rootCodeBudget:                rootBudget,
 		subscriberCountFn:             cfg.spawn.subscriberCount,
 	}
+	s.codeAgents = newSessionCodeAgentHost(s)
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !initComplete {
@@ -569,6 +572,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	// carry a canonical human note for a reserved session id.
 	s.seedCommittedNotes()
 	s.retirementController.Store(cfg.spawn.retirementController)
+	var inheritedBoundary schema.Turn
 	if inheritedContext != nil {
 		s.fork = forkInfo{parentID: cfg.spawn.parentSessionID, divergence: len(inheritedContext) + 1}
 		// Copied history is background text only: a new or forked delegate
@@ -579,16 +583,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		for i := range inheritedContext {
 			inheritedContext[i].Turn.SkillState = nil
 		}
-		// The inherited prefix comes from the parent's transcript, which keeps the
-		// raw notes block for display; the child's model context gets only the
-		// escaped copy, exactly as the parent's own requests do. The child's own
-		// transcript is seeded from inheritedContext below, so it keeps the raw
-		// text for display.
-		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
-		s.restoreMemoryProjection(s.history)
-		boundary := schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
-		s.history = append(s.history, boundary)
-		s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, boundary)
+		// The child's transcript is seeded from inheritedContext below, so it
+		// keeps the raw text for display. The model-facing conversion runs
+		// after those writes, when each retained turn can name the seed line
+		// that carries its bytes; the synthetic boundary follows the prefix
+		// and carries no range.
+		inheritedBoundary = schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
+		s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, inheritedBoundary)
 	}
 	s.captureModelAvailability(selectedModels)
 	s.createdAt = s.sclock().Now().UTC()
@@ -718,15 +719,28 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if tw == nil {
 			return nil, errors.New("fork delegate context requires a writable child transcript")
 		}
-		for _, entry := range inheritedContext {
+		for i, entry := range inheritedContext {
 			// The inherited context is conversation only, stripped of the
 			// parent's identity (delegateContextEntries): the fresh child
 			// records it as its prelude.
-			if _, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession}); err != nil {
+			rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
+			if err != nil {
 				_ = tw.Close()
 				return nil, fmt.Errorf("persist inherited delegate context: %w", err)
 			}
+			if rec.Recorded {
+				// Stored is not serialized, so the seed line carries no
+				// provenance; attach the write's range to the entry itself
+				// and the conversion below copies it onto the turn.
+				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
+			}
 		}
+		// Build the model-facing inherited prefix once, from the entries the
+		// seed writes recorded, then append the synthetic boundary. The
+		// boundary carries no range, so the sweep leaves it resident.
+		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
+		s.history = append(s.history, inheritedBoundary)
+		s.restoreMemoryProjection(s.history)
 	}
 	s.attachTranscript(tw, nil)
 	if err := s.flushPendingDelegateDeliveries(); err != nil {
@@ -869,6 +883,12 @@ type RestoreSessionConfig struct {
 	// resume (for example upgrading an older session with --code-mode). Nil
 	// preserves the saved setting from SessionMeta.
 	CodeMode *bool
+	// ToolMode, when non-empty, overrides the persisted ToolMode setting on
+	// resume (validated via NormalizeToolMode; code_mode_only also enables CodeMode).
+	ToolMode string
+	// CodeLLMModel, when non-empty, overrides the persisted default route for
+	// run_code llm.query/llm.map calls on resume.
+	CodeLLMModel string
 	// CodeWorkerCommand supplies the _code-worker subprocess argv for a
 	// restored CodeMode session. Engine-only like SessionConfig.CodeWorkerCommand,
 	// so launchers pass it on resume just like ExportATIFPath.
@@ -946,6 +966,8 @@ type RestoreSessionConfig struct {
 	// codeWorkerPoolInherited marks a root-tree code worker pool handed down
 	// by the parent runtime. See SessionConfig.codeWorkerPoolInherited.
 	codeWorkerPoolInherited bool
+	rootCodeBudget          *codemode.RootCodeBudget
+	rootCodeBudgetInherited bool
 }
 
 func loadSessionMetaForRestore(restoreCfg RestoreSessionConfig, stateDir, id string) (schema.SessionMeta, error) {
@@ -1070,6 +1092,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.artifactStoreInherited = restoreCfg.artifactStoreInherited
 	cfg.codeWorkerPool = restoreCfg.codeWorkerPool
 	cfg.codeWorkerPoolInherited = restoreCfg.codeWorkerPoolInherited
+	cfg.rootCodeBudget = restoreCfg.rootCodeBudget
+	cfg.rootCodeBudgetInherited = restoreCfg.rootCodeBudgetInherited
 	if restoreCfg.spawn.parentSessionID != "" {
 		cfg.spawn = restoreCfg.spawn
 	}
@@ -1117,6 +1141,19 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if restoreCfg.CodeMode != nil {
 		cfg.CodeMode = *restoreCfg.CodeMode
 	}
+	if strings.TrimSpace(restoreCfg.ToolMode) != "" {
+		normalized, err := NormalizeToolMode(restoreCfg.ToolMode)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ToolMode = normalized
+		if normalized == ToolModeCodeModeOnly && (restoreCfg.CodeMode == nil || *restoreCfg.CodeMode) {
+			cfg.CodeMode = true
+		}
+	}
+	if strings.TrimSpace(restoreCfg.CodeLLMModel) != "" {
+		cfg.CodeLLMModel = strings.TrimSpace(restoreCfg.CodeLLMModel)
+	}
 	if len(restoreCfg.CodeWorkerCommand) > 0 {
 		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
 	}
@@ -1125,6 +1162,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {
@@ -1145,11 +1183,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// every other open or parse error fails the resume closed.
 	var resumeTranscript *transcript.Writer
 	var transcriptEntries []transcript.Entry
+	var resumeStored []schema.TurnStored
 	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, openErr = transcript.OpenWriterForSession(tpath, meta.ID)
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForSessionWithRanges(tpath, meta.ID)
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -1201,6 +1240,22 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	var superseded map[string]bool
 	if len(transcriptEntries) > 0 {
 		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		// The scan's ranges are indexed by entry position in the full
+		// transcript. Attach them to the retained suffix so the existing
+		// conversion copies each range onto the turn it builds; a compacted
+		// prefix's ranges stay out of resident history instead of pinning the
+		// scan's whole range table for the session.
+		start := retainedFrom(transcriptEntries)
+		retainedRanges := make([]schema.TurnStored, len(transcriptEntries)-start)
+		if len(resumeStored) == len(transcriptEntries) {
+			copy(retainedRanges, resumeStored[start:])
+			for i := range retainedRanges {
+				if retainedRanges[i].Length == 0 {
+					continue
+				}
+				transcriptEntries[start+i].Turn.Stored = &retainedRanges[i]
+			}
+		}
 		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
 	}
 	if resumeHistory == nil {
@@ -1312,8 +1367,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		ownsArtifactStore:           ownsArtifactStore,
 		codeWorkerPool:              workerPool,
 		ownsCodeWorkerPool:          ownsCodeWorkerPool,
+		rootCodeBudget:              rootBudget,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
+	s.codeAgents = newSessionCodeAgentHost(s)
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !restoreComplete {
@@ -2453,11 +2510,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		// Queue a loud warning per UNKNOWN event name: not a recognized Claude or
 		// evener event (likely a typo), so the hook will never fire. This is the
 		// headline diagnostic — an unknown event must never fail silently.
-		unknown := make([]string, 0, len(p.UnknownHooks))
-		for event := range p.UnknownHooks {
-			unknown = append(unknown, event)
-		}
-		slices.Sort(unknown)
+		unknown := slices.Sorted(maps.Keys(p.UnknownHooks))
 		for _, event := range unknown {
 			s.pendingHookWarnings = append(s.pendingHookWarnings, events.WarningData{
 				Source:     "hooks",
@@ -2975,11 +3028,7 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 // with the session's default model and full tool access. Warned once per
 // command at load time, not per invocation.
 func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
-	names := make([]string, 0, len(p.Commands))
-	for name := range p.Commands {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(p.Commands))
 
 	var out []events.WarningData
 	for _, name := range names {

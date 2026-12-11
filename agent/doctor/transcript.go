@@ -34,6 +34,11 @@ var openDoctorTranscriptFile = func(path string) (io.ReadSeekCloser, error) {
 	return os.Open(path)
 }
 
+// decodeDoctorTranscriptEntry decodes one entry line a transcript window
+// materializes. It is a seam so a test can measure how much of a transcript a
+// window read decodes.
+var decodeDoctorTranscriptEntry = transcript.DecodeEntry
+
 // transcriptDoc is the semantic transcript header and conversation entries.
 type transcriptDoc struct {
 	Header  transcript.Header
@@ -183,6 +188,7 @@ type CountResult struct {
 	SessionID             string `json:"session_id"`
 	Tool                  string `json:"tool"`
 	Calls                 int    `json:"calls"`
+	NestedCodeCalls       int    `json:"nested_code_calls,omitempty"`
 	MentionsAssistantText int    `json:"mentions_assistant_text"`
 }
 
@@ -225,16 +231,7 @@ func Count(ctx context.Context, stateBase, selector, tool string) (CountResult, 
 	for _, e := range doc.Entries {
 		for _, part := range e.Turn.Message.Content {
 			if part.Kind == llm.ContentToolCall && part.ToolCall != nil {
-				resolved := resolver.callName(part.ToolCall)
-				if tool == resultTool {
-					if resolved == resultTool {
-						res.Calls++
-					}
-				} else if exactResolved {
-					if resolved == tool {
-						res.Calls++
-					}
-				} else if resolved == target || (resolved == tool && resolved != resultTool) {
+				if matchesCountTool(resolver.callName(part.ToolCall), tool, target, resultTool, exactResolved) {
 					res.Calls++
 				}
 			}
@@ -242,8 +239,25 @@ func Count(ctx context.Context, stateBase, selector, tool string) (CountResult, 
 				res.MentionsAssistantText += countToolMentions(part.Text, mentionNames)
 			}
 		}
+		for _, cc := range e.Turn.CodeCalls.Slice() {
+			for _, tc := range cc.ToolCalls {
+				if matchesCountTool(resolver.canonicalize(tc.Tool), tool, target, resultTool, exactResolved) {
+					res.NestedCodeCalls++
+				}
+			}
+		}
 	}
 	return res, nil
+}
+
+func matchesCountTool(resolved, tool, target, resultTool string, exactResolved bool) bool {
+	if tool == resultTool {
+		return resolved == resultTool
+	}
+	if exactResolved {
+		return resolved == tool
+	}
+	return resolved == target || (resolved == tool && resolved != resultTool)
 }
 
 type sessionToolResolver struct {
@@ -259,6 +273,13 @@ func sessionHasExactResolvedTool(entries []transcript.Entry, resolver sessionToo
 		for _, part := range e.Turn.Message.Content {
 			if part.Kind == llm.ContentToolCall && part.ToolCall != nil && resolver.callName(part.ToolCall) == name {
 				return true
+			}
+		}
+		for _, cc := range e.Turn.CodeCalls.Slice() {
+			for _, tc := range cc.ToolCalls {
+				if resolver.canonicalize(tc.Tool) == name {
+					return true
+				}
 			}
 		}
 	}
@@ -365,6 +386,9 @@ func RenderCount(r CountResult) string {
 		calls = "call"
 	}
 	out := fmt.Sprintf("%s: %d %s", r.Tool, r.Calls, calls)
+	if r.NestedCodeCalls > 0 {
+		out += fmt.Sprintf("  (%d nested inside run_code)", r.NestedCodeCalls)
+	}
 	if r.MentionsAssistantText > 0 {
 		out += fmt.Sprintf("  (%d textual mention(s) in assistant text — not invocations)",
 			r.MentionsAssistantText)
@@ -392,6 +416,24 @@ type ToolResultSummary struct {
 	IsError        bool   `json:"is_error,omitempty"`
 }
 
+// CodeCallSummary is the structural view of one run_code execution recorded on
+// a TurnToolResults entry. Nested counts are kept separate from provider tool calls.
+type CodeCallSummary struct {
+	OuterCallID    string   `json:"outer_call_id"`
+	ResultOrdinal  int      `json:"result_ordinal"`
+	CellID         string   `json:"cell_id,omitempty"`
+	WorkspaceGenID string   `json:"workspace_gen_id,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	DurationMS     int64    `json:"duration_ms,omitempty"`
+	NestedTools    int      `json:"nested_tools,omitempty"`
+	NestedLLMCalls int      `json:"nested_llm_calls,omitempty"`
+	NestedAgents   int      `json:"nested_agents,omitempty"`
+	Phases         int      `json:"phases,omitempty"`
+	OmittedCalls   int      `json:"omitted_calls,omitempty"`
+	ToolNames      []string `json:"tool_names,omitempty"`
+	LLMRoutes      []string `json:"llm_routes,omitempty"`
+}
+
 // TurnSummary is the structural view of one transcript entry.
 type TurnSummary struct {
 	// Turn is the entry's turn number in read_transcript's coordinates, so a
@@ -403,6 +445,7 @@ type TurnSummary struct {
 	Role        string              `json:"role,omitempty"`
 	ToolCalls   []ToolCallSummary   `json:"tool_calls,omitempty"`
 	ToolResults []ToolResultSummary `json:"tool_results,omitempty"`
+	CodeCalls   []CodeCallSummary   `json:"code_calls,omitempty"`
 	Text        string              `json:"text,omitempty"`
 	// SteeringSource carries a steering turn's provenance so a caller can tell
 	// whether the person spoke or the harness did. Empty on non-steering turns.
@@ -458,53 +501,78 @@ func Transcript(ctx context.Context, stateBase, selector string, opts Transcript
 	if err != nil {
 		return TranscriptResult{}, err
 	}
+	spec := strings.TrimSpace(opts.Range)
 	// The recorded view: fold copies are out, exactly as read_transcript leaves
 	// them out. A copy holds no public position, so numbering this document
 	// against the physical file would run one ahead of read_transcript for
 	// every entry after a copy — and a turn number doctor showed would then
 	// fail expand_turn as out of range.
-	doc, err := loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
-	if err != nil {
-		return TranscriptResult{}, err
+	var (
+		doc          transcriptDoc
+		turnOf       []int
+		total        int
+		lo, hi       int
+		rendered     int
+		rangeWarning string
+	)
+	windowed := false
+	// A range window reads only the entries it renders; a malformed or
+	// whole-document range and the whole-transcript render take the full scan
+	// below.
+	if spec != "" {
+		window, ok, err := loadTranscriptWindow(ctx, paths.TranscriptPath, spec)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		if ok {
+			windowed = true
+			doc, turnOf = transcriptDoc{Entries: window.entries}, window.turns
+			total, rendered = window.total, window.rendered
+			lo, hi = 0, len(doc.Entries)
+		}
+	}
+	if !windowed {
+		doc, err = loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		// turnOf[i] is entry i's read_transcript turn number, or -1 for an entry
+		// read_transcript omits; turnStarts[n] is the entry index of Turn n.
+		turnOf = make([]int, len(doc.Entries))
+		var turnStarts []int
+		for i, e := range doc.Entries {
+			turnOf[i] = -1
+			if e.Turn.InPublicTranscript() {
+				turnOf[i] = len(turnStarts)
+				turnStarts = append(turnStarts, i)
+			}
+		}
+		total = len(turnStarts)
+		lo, hi, rendered = 0, len(doc.Entries), total
+		// Surrounding whitespace is ignored, as read_transcript ignores it.
+		if spec != "" {
+			first, last, err := turnwindow.Parse(spec, total)
+			switch {
+			case err != nil:
+				rangeWarning = fmt.Sprintf("invalid range %q; rendered the whole transcript instead. Accepted: %s", opts.Range, turnwindow.Grammar)
+			case last < first:
+				lo, hi, rendered = 0, 0, 0
+			default:
+				// The entry window runs from the first selected turn to just
+				// before the turn after the last, so unnumbered entries ride with
+				// the turn they follow. Entries before Turn 0 belong to a window
+				// that starts there.
+				rendered = last - first + 1
+				if first > 0 {
+					lo = turnStarts[first]
+				}
+				if last+1 < total {
+					hi = turnStarts[last+1]
+				}
+			}
+		}
 	}
 	resultTool := resolveResultTool(paths)
-
-	// turnOf[i] is entry i's read_transcript turn number, or -1 for an entry
-	// read_transcript omits; turnStarts[n] is the entry index of Turn n.
-	turnOf := make([]int, len(doc.Entries))
-	var turnStarts []int
-	for i, e := range doc.Entries {
-		turnOf[i] = -1
-		if e.Turn.InPublicTranscript() {
-			turnOf[i] = len(turnStarts)
-			turnStarts = append(turnStarts, i)
-		}
-	}
-	total := len(turnStarts)
-	lo, hi, rendered := 0, len(doc.Entries), total
-	var rangeWarning string
-	// Surrounding whitespace is ignored, as read_transcript ignores it.
-	if spec := strings.TrimSpace(opts.Range); spec != "" {
-		first, last, err := turnwindow.Parse(spec, total)
-		switch {
-		case err != nil:
-			rangeWarning = fmt.Sprintf("invalid range %q; rendered the whole transcript instead. Accepted: %s", opts.Range, turnwindow.Grammar)
-		case last < first:
-			lo, hi, rendered = 0, 0, 0
-		default:
-			// The entry window runs from the first selected turn to just
-			// before the turn after the last, so unnumbered entries ride with
-			// the turn they follow. Entries before Turn 0 belong to a window
-			// that starts there.
-			rendered = last - first + 1
-			if first > 0 {
-				lo = turnStarts[first]
-			}
-			if last+1 < total {
-				hi = turnStarts[last+1]
-			}
-		}
-	}
 	res := TranscriptResult{
 		SessionID:     paths.SessionID,
 		ResultTool:    resultTool,
@@ -569,8 +637,46 @@ func summarizeTurn(e transcript.Entry, resultTool string, textMax int) TurnSumma
 			})
 		}
 	}
+	if codeCalls := e.Turn.CodeCalls.Slice(); len(codeCalls) > 0 {
+		ts.CodeCalls = summarizeCodeCalls(codeCalls)
+	}
 	ts.Text = Truncate(strings.TrimSpace(text.String()), textMax)
 	return ts
+}
+
+func summarizeCodeCalls(codeCalls []schema.CodeCallEvidence) []CodeCallSummary {
+	out := make([]CodeCallSummary, 0, len(codeCalls))
+	for _, cc := range codeCalls {
+		summary := CodeCallSummary{
+			OuterCallID:    cc.OuterCallID,
+			ResultOrdinal:  cc.ResultOrdinal,
+			CellID:         cc.CellID,
+			WorkspaceGenID: cc.WorkspaceGenID,
+			Status:         cc.Status,
+			DurationMS:     cc.DurationMS,
+			NestedTools:    len(cc.ToolCalls),
+			NestedLLMCalls: len(cc.LLMCalls),
+			NestedAgents:   len(cc.AgentCalls),
+			Phases:         len(cc.Phases),
+			OmittedCalls:   cc.OmittedCalls,
+		}
+		if len(cc.ToolCalls) > 0 {
+			summary.ToolNames = make([]string, 0, len(cc.ToolCalls))
+			for _, tc := range cc.ToolCalls {
+				summary.ToolNames = append(summary.ToolNames, tc.Tool)
+			}
+		}
+		for _, lc := range cc.LLMCalls {
+			if lc.ActualRoute != "" {
+				if summary.LLMRoutes == nil {
+					summary.LLMRoutes = make([]string, 0, len(cc.LLMCalls))
+				}
+				summary.LLMRoutes = append(summary.LLMRoutes, lc.ActualRoute)
+			}
+		}
+		out = append(out, summary)
+	}
+	return out
 }
 
 func toolResultContentText(content any) string {
@@ -611,6 +717,10 @@ func RenderTranscript(r TranscriptResult, format string) string {
 			if names := toolResultNames(t.ToolResults); names != "" {
 				fmt.Fprintf(&b, "  results: %s", names)
 			}
+			if len(t.CodeCalls) > 0 {
+				nt, nl, na := sumNestedCodeCallCounts(t.CodeCalls)
+				fmt.Fprintf(&b, "  code_calls: %d (nested tools=%d, llm=%d, agents=%d)", len(t.CodeCalls), nt, nl, na)
+			}
 			if t.Text != "" {
 				fmt.Fprintf(&b, "  %q", runetrim.OneLine(t.Text))
 			}
@@ -639,6 +749,17 @@ func RenderTranscript(r TranscriptResult, format string) string {
 			}
 			fmt.Fprintf(&b, "%s `%s`\n", label, runetrim.OneLine(tr.ContentPreview))
 		}
+		for _, cc := range t.CodeCalls {
+			fmt.Fprintf(&b, "  ↳ code_call %s", cc.OuterCallID)
+			if cc.Status != "" {
+				fmt.Fprintf(&b, " [%s]", cc.Status)
+			}
+			fmt.Fprintf(&b, " nested_tools=%d nested_llm=%d nested_agents=%d", cc.NestedTools, cc.NestedLLMCalls, cc.NestedAgents)
+			if cc.OmittedCalls > 0 {
+				fmt.Fprintf(&b, " omitted=%d", cc.OmittedCalls)
+			}
+			b.WriteString("\n")
+		}
 		b.WriteString("\n")
 	}
 	if r.RangeWarning != "" {
@@ -647,6 +768,15 @@ func RenderTranscript(r TranscriptResult, format string) string {
 	fmt.Fprintf(&b, "— turns_total=%d turns_rendered=%d elided=%d (session %s, result_tool=%s)\n",
 		r.TurnsTotal, r.TurnsRendered, r.Elided, r.SessionID, r.ResultTool)
 	return b.String()
+}
+
+func sumNestedCodeCallCounts(ccs []CodeCallSummary) (tools, llms, agents int) {
+	for _, cc := range ccs {
+		tools += cc.NestedTools
+		llms += cc.NestedLLMCalls
+		agents += cc.NestedAgents
+	}
+	return tools, llms, agents
 }
 
 func toolCallNames(tcs []ToolCallSummary) string {

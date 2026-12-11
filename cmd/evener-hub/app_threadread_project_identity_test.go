@@ -52,7 +52,7 @@ func TestLiveMergeDoesNotResolveDiscardedProjectIdentity(t *testing.T) {
 		t.Fatalf("merged project identity = %q %q, want the live thread's own", live.ProjectID, live.ProjectPath)
 	}
 
-	archived, err := pastEntryThread(context.Background(), cfg, entry, false)
+	archived, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}

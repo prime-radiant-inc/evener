@@ -1,9 +1,10 @@
 package hubcore
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
-	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 )
@@ -29,7 +30,7 @@ func TestPastIndexFindRejectsAnInvalidID(t *testing.T) {
 	// Seed the cache with the invalid key. If validation moves behind the cache
 	// lookup, this fixture makes the test fail instead of reaching the same
 	// false result through an empty index.
-	idx.byID["not-a-valid-ulid"] = PastEntry{Meta: schema.SessionMeta{ID: "not-a-valid-ulid"}}
+	idx.byID["not-a-valid-ulid"] = NewPastEntryFromMeta(schema.SessionMeta{ID: "not-a-valid-ulid"}, "")
 	if _, ok := idx.Find("not-a-valid-ulid"); ok {
 		t.Fatal("Find admitted an invalid ID already present in the cache")
 	}
@@ -50,15 +51,21 @@ func TestPastIndexMergeSearchResultsOfNothingIsEmpty(t *testing.T) {
 // A project with no sessions directory has nothing the index could have
 // skipped, so it reports no skips.
 func TestReportUnlistedMetasWithoutASessionsDir(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	if err := fs.MkdirAll("/project", 0o755); err != nil {
+	root := t.TempDir()
+	project := filepath.Join(root, "projects", "project-x-0123456789")
+	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	skipped := map[string]string{}
-	if dropped := reportUnlistedMetas(fs, "/project", map[string]bool{}, skipped); dropped {
-		t.Fatal("a project with no sessions directory reports a dropped meta")
+	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	out := captureSkipReport(t, func() {
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+	})
+	if out != "" {
+		t.Fatalf("a project with no sessions directory reported a skip:\n%s", out)
 	}
-	if len(skipped) != 0 {
-		t.Fatalf("skipped = %v, want none for a project with no sessions directory", skipped)
+	if !idx.RebuildCoveredTree() {
+		t.Fatal("a project with no sessions directory left the tree uncovered")
 	}
 }

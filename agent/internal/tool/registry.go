@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,7 +92,7 @@ func numbersAsFloat64(v any) bool {
 	switch x := v.(type) {
 	case map[string]any:
 		for key, value := range x {
-			converted, ok := numbersAsFloat64Value(value)
+			converted, ok := NumbersAsFloat64Value(value)
 			if !ok {
 				return false
 			}
@@ -100,7 +100,7 @@ func numbersAsFloat64(v any) bool {
 		}
 	case []any:
 		for i, value := range x {
-			converted, ok := numbersAsFloat64Value(value)
+			converted, ok := NumbersAsFloat64Value(value)
 			if !ok {
 				return false
 			}
@@ -110,10 +110,12 @@ func numbersAsFloat64(v any) bool {
 	return true
 }
 
-// numbersAsFloat64Value returns the value encoding/json would have placed at
+// NumbersAsFloat64Value returns the value encoding/json would have placed at
 // one position: a number becomes its float64, and a nested container is
-// converted in place and returned unchanged.
-func numbersAsFloat64Value(v any) (any, bool) {
+// converted in place and returned unchanged. It reports false when a number is
+// outside the range encoding/json accepts, leaving the caller to replay its own
+// default decode for the exact error.
+func NumbersAsFloat64Value(v any) (any, bool) {
 	if number, ok := v.(json.Number); ok {
 		f, err := number.Float64()
 		if err != nil {
@@ -474,6 +476,12 @@ type ExecResult struct {
 	// false.
 	Rejected bool
 
+	// ValidationRejected marks a registry refusal caused by invalid arguments,
+	// normalization, pre-validation, or JSON Schema validation (as opposed to
+	// breaker parking or unknown tool names). Always paired with Rejected=true.
+	// Never serialized.
+	ValidationRejected bool `json:"-"`
+
 	// DurationMS is the wall-clock duration of the tool execution in milliseconds.
 	DurationMS int64
 
@@ -496,9 +504,16 @@ type ExecResult struct {
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
 
+	// SchemaDisclosureKeys identifies complete deferred schemas delivered in Output.
+	SchemaDisclosureKeys []string `json:"-"`
+
 	// BreakerHint carries non-parking repetition or failure advice appended to
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
+
+	// BreakerParked marks a registry refusal emitted when the repeated-call
+	// breaker parked the call after reaching its failure threshold. Never serialized.
+	BreakerParked bool `json:"-"`
 
 	// CodeCallEvidence carries structured run_code provenance for durable
 	// persistence on TurnToolResults. Never serialized directly on ExecResult.
@@ -518,6 +533,12 @@ type ExecResult struct {
 	// sandbox.AsDenied(res.Err). Nil on success. Never serialized (it rides only
 	// in-process, between ExecuteCall and its immediate caller).
 	Err error `json:"-"`
+
+	// DeferredSchemaRecovery requests the call's schema after the batch is
+	// resolved. DeferredSchemaRecoverySteer selects
+	// steering delivery instead of appending to this result.
+	DeferredSchemaRecovery      bool `json:"-"`
+	DeferredSchemaRecoverySteer bool `json:"-"`
 }
 
 // StructuredResult is returned by tool executors that carry a native Go
@@ -564,6 +585,15 @@ type StateResult struct {
 	// programmatic consumers (such as code mode) while keeping model-facing
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
+
+	// SchemaDisclosures locates trusted items in a single-line JSON object Output.
+	SchemaDisclosures []SchemaDisclosureSpan `json:"-"`
+}
+
+// SchemaDisclosureSpan identifies a complete tool schema at its source position.
+type SchemaDisclosureSpan struct {
+	Key        string
+	Start, End int // half-open byte range in Output
 }
 
 // TextResult is returned by executors that need different text for the model
@@ -824,7 +854,7 @@ func (r *Registry) Definitions() []llm.ToolDefinition {
 	for _, t := range r.tools {
 		out = append(out, t.Definition)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b llm.ToolDefinition) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -991,7 +1021,9 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if judged {
 		if !t.ReadOnly {
 			if failStreak, _, snippets := r.breaker.check(key); failStreak >= breakerThreshold {
-				return rejectedResult(name, callID, failureParkText(name, snippets), defaultToolLimit(name))
+				res := rejectedResult(name, callID, failureParkText(name, snippets), defaultToolLimit(name))
+				res.BreakerParked = true
+				return res
 			}
 		}
 	} else {
@@ -1010,7 +1042,7 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	}
 
 	if err := ValidateRawArguments(replayed); err != nil {
-		return rejectedResult(name, callID, err.Error(), defaultToolLimit(name))
+		return validationRejectedResult(name, callID, err.Error(), defaultToolLimit(name))
 	}
 
 	var args map[string]any
@@ -1022,7 +1054,7 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if args == nil && len(call.Arguments) > 0 {
 		if err := t.UnmarshalArguments(call.Arguments, &args); err != nil {
 			msg := fmt.Sprintf("invalid tool arguments JSON: %v", err)
-			return rejectedResult(name, callID, msg, t.Limit)
+			return validationRejectedResult(name, callID, msg, t.Limit)
 		}
 	}
 	if args == nil {
@@ -1034,27 +1066,27 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if name == "ask_user" {
 		normalized, err := NormalizeAskUserArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 	if t.NormalizeArgs != nil {
 		normalized, err := t.NormalizeArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 
 	if !prevalidated && t.PreValidate != nil {
 		if err := t.PreValidate(args); err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 	}
 
 	if err := t.Schema.Validate(args); err != nil {
 		msg := fmt.Sprintf("tool args schema validation failed: %v", err)
-		return rejectedResult(name, callID, msg, t.Limit)
+		return validationRejectedResult(name, callID, msg, t.Limit)
 	}
 
 	intent, _ := args["intent"].(string)
@@ -1177,6 +1209,9 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		} else {
 			res.StructuredValue = st.StructuredValue
 		}
+		if !res.IsError && len(st.SchemaDisclosures) > 0 {
+			res.SchemaDisclosureKeys = retainedJSONSchemaKeys(st.Output, res.Output, st.SchemaDisclosures)
+		}
 		if st.State != nil {
 			if data, err := json.Marshal(st.State); err == nil {
 				res.ToolState = data
@@ -1206,6 +1241,29 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 
 	full := toolValueToString(v)
 	return truncateResult(name, callID, full, false, lim)
+}
+
+// Clipping one-line JSON leaves its prefix on line one and its suffix (if
+// any) after the cut marker. Other lines are registry prose, not JSON bytes.
+// Count only items whose original byte range is wholly on one retained side.
+func retainedJSONSchemaKeys(full, output string, spans []SchemaDisclosureSpan) []string {
+	head, rest, _ := strings.Cut(output, "\n")
+	headEnd, tailStart := 0, len(full)
+	if strings.HasPrefix(full, head) {
+		headEnd = len(head)
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		if strings.HasSuffix(full, line) {
+			tailStart = min(tailStart, len(full)-len(line))
+		}
+	}
+	var keys []string
+	for _, span := range spans {
+		if span.End <= headEnd || span.Start >= tailStart {
+			keys = append(keys, span.Key)
+		}
+	}
+	return keys
 }
 
 // legacyTruncationMarker is the wording the registry used before the current
@@ -1297,6 +1355,12 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 func rejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
 	res := truncateResult(toolName, callID, full, true, lim)
 	res.Rejected = true
+	return res
+}
+
+func validationRejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
+	res := rejectedResult(toolName, callID, full, lim)
+	res.ValidationRejected = true
 	return res
 }
 

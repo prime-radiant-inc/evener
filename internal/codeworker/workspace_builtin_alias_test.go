@@ -45,15 +45,25 @@ const builtinFixtureBootstrapJS = `
   fs.promises = fsPromises;
   globalThis.fs = fs;
 
+  for (const mod of [fs, fsPromises]) {
+    Object.defineProperty(mod, "default", { value: mod, writable: true, enumerable: false, configurable: true });
+  }
   const modules = {
     "fs": fs,
     "fs/promises": fsPromises,
   };
   globalThis.__evenerBuiltinModules__ = modules;
 
-  globalThis.require = function (name) {
+  const req = function (name) {
     if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
     throw new Error("unknown module in test fixture: " + name);
+  };
+  globalThis.require = req;
+  globalThis.__evener_imp__ = function (spec) {
+    if (arguments.length === 0) {
+      return Promise.reject(new TypeError("import() requires a specifier"));
+    }
+    return Promise.resolve().then(() => req(` + "`${spec}`" + `));
   };
 })();
 `
@@ -206,6 +216,66 @@ func TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing(t *testing.T) {
 	}
 }
 
+// TestBootstrapSnapshotRestorePreservesDynamicImportSingleton pins the fixture
+// registry's cold-restore path: a dynamic import()'s module singleton — the
+// same object as require(), carrying a non-enumerable .default self-reference
+// — restores into a fresh worker intact.
+func TestBootstrapSnapshotRestorePreservesDynamicImportSingleton(t *testing.T) {
+	t.Parallel()
+
+	src := startWorker(t, "test-esm-ns-a", 1)
+	initBuiltinWorker(t, src, nil, nil)
+	done, _ := src.evalSimple(1, `
+		const fspF = await import('fs/promises');
+		return "saved";
+	`)
+	if !done.OK {
+		t.Fatalf("setup cell failed: %s", done.Error)
+	}
+
+	dst := startWorker(t, "test-esm-ns-b", 1)
+	initBuiltinWorker(t, dst, done.WorkspaceSnapshot, nil)
+	after, _ := dst.evalSimple(1, `
+		return [
+			typeof fspF.readFile,
+			fspF.default === fs.promises,
+			fspF === fs.promises,
+		].join("|");
+	`)
+	if !after.OK {
+		t.Fatalf("cell after restore failed: %s", after.Error)
+	}
+	var got string
+	if err := json.Unmarshal(after.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	want := "function|true|true"
+	if got != want {
+		t.Fatalf("restored esm namespace = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
+	}
+
+	// Snapshot restore must fail cleanly when a referenced builtin module is
+	// absent from __evenerBuiltinModules__.
+	noMod := startWorker(t, "test-builtin-missing", 1)
+	noMod.send(codemodewire.FrameInit, 0, "init-missing-builtin", codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           noMod.buildID,
+		BootstrapJS:       `globalThis.__evenerBuiltinModules__ = {};`,
+		WorkspaceSnapshot: done.WorkspaceSnapshot,
+	})
+	frame := noMod.readFrame()
+	if frame.Type != codemodewire.FrameReady {
+		t.Fatalf("expected FrameReady, got %q", frame.Type)
+	}
+	var ready codemodewire.ReadyPayload
+	if err := codemodewire.DecodePayload(frame, &ready); err != nil {
+		t.Fatalf("decode ready payload: %v", err)
+	}
+	if ready.OK {
+		t.Fatal("restore succeeded without fs/promises in __evenerBuiltinModules__, want failure")
+	}
+}
+
 func TestWorkerDoesNotLeakUnusedBase64Globals(t *testing.T) {
 	t.Parallel()
 	h := startWorker(t, "test-no-b64-globals", 1)
@@ -262,5 +332,101 @@ func TestDefaultWorkerKeepsNodeGlobalNamesUsableForDeclarationsStoreAndRestore(t
 	var got2 string
 	if err := json.Unmarshal(done2.Result, &got2); err != nil || got2 != "reports/summary.txt|42|raw" {
 		t.Fatalf("restored cell result = %q (err=%v), want %q", got2, err, "reports/summary.txt|42|raw")
+	}
+}
+
+// TestUpgradedWorkerPreservesLegacyOptionalNodeBindings pins upgrade recovery
+// under the shadowable globals model: a checkpoint saved before Node globals
+// existed keeps its user-saved values across restore into a bootstrapped
+// worker, allows updating or storing any Node global name via store() or
+// declarations, lets require()/import() rebind module access, and uncovers
+// globalThis built-ins on workspace.reset().
+func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
+	t.Parallel()
+	// Step 1: Pre-upgrade worker (no BootstrapJS) saves user values under path, process, and Buffer.
+	legacy := startWorker(t, "test-legacy-upgrade", 1)
+	legacy.initOK(nil, nil)
+	done1, blobs1 := legacy.evalSimple(1, `
+		const path = '/saved/dir';
+		store('process', { custom: 1 });
+		store('Buffer', 'legacy-buffer');
+		return [path, load('path'), load('process').custom].join('|');
+	`)
+	if !done1.OK {
+		t.Fatalf("legacy cell failed: code=%q err=%q", done1.ErrorCode, done1.Error)
+	}
+
+	// Step 2: Upgraded worker restores the legacy snapshot after bootstrap.js installs globals.
+	upgraded := startWorker(t, "test-legacy-upgrade", 2)
+	upgraded.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           upgraded.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done1.WorkspaceSnapshot,
+	}, blobs1)
+	done2, _ := upgraded.evalSimple(1, `
+		const loadedPath = load('path');
+		const shadowedPath = path;
+		const loadedProcess = load('process');
+		const reqPathJoin = require('path').join('a', 'b');
+		const impPathJoin = (await import('path')).join('c', 'd');
+		const impFsSame = (await import('node:fs')) === require('fs');
+		const impFspSame = (await import('fs/promises')) === require('fs/promises');
+		store('path', '/updated/dir');
+		process = { custom: 2 };
+		store('fs', 'custom-fs');
+		return JSON.stringify([loadedPath, shadowedPath, loadedProcess && loadedProcess.custom, reqPathJoin, impPathJoin, impFsSame, impFspSame, load('path'), process.custom, load('fs')]);
+	`)
+	if !done2.OK {
+		t.Fatalf("upgraded cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
+	}
+	var got2 string
+	if err := json.Unmarshal(done2.Result, &got2); err != nil {
+		t.Fatalf("decode upgraded result: %v", err)
+	}
+	want2 := `["/saved/dir","/saved/dir",1,"a/b","c/d",true,true,"/updated/dir",2,"custom-fs"]`
+	if got2 != want2 {
+		t.Fatalf("upgraded worker bindings = %s, want %s", got2, want2)
+	}
+
+	// Step 3: Next checkpoint preserves updated user bindings across cold restore.
+	next := startWorker(t, "test-legacy-upgrade", 3)
+	next.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           next.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done2.WorkspaceSnapshot,
+	}, nil)
+	done3, _ := next.evalSimple(1, `
+		const summary = [path, load('path'), load('process').custom, load('Buffer'), load('fs')].join('|');
+		const path = require('path');
+		return summary + '|' + path.join('x', 'y');
+	`)
+	if !done3.OK {
+		t.Fatalf("re-checkpointed cell failed: code=%q err=%q", done3.ErrorCode, done3.Error)
+	}
+	var got3 string
+	if err := json.Unmarshal(done3.Result, &got3); err != nil || got3 != "/updated/dir|/updated/dir|2|legacy-buffer|custom-fs|x/y" {
+		t.Fatalf("re-checkpointed bindings = %q (err=%v), want %q", got3, err, "/updated/dir|/updated/dir|2|legacy-buffer|custom-fs|x/y")
+	}
+
+	// Step 4: After cold restore, rebound path stays live and workspace.reset() uncovers all globals.
+	clean := startWorker(t, "test-legacy-upgrade", 4)
+	clean.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           clean.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done3.WorkspaceSnapshot,
+	}, nil)
+	done4, _ := clean.evalSimple(1, `
+		{
+			const before = path === globalThis.path && path.join('a', 'b') === 'a/b';
+			workspace.reset();
+			return JSON.stringify([before, fs === globalThis.fs, path === globalThis.path, process === globalThis.process, Buffer === globalThis.Buffer]);
+		}
+	`)
+	var got4 string
+	if !done4.OK || json.Unmarshal(done4.Result, &got4) != nil || got4 != `[true,true,true,true,true]` {
+		t.Fatalf("restored + reset check = (ok=%v res=%s err=%q), want [true,true,true,true,true]", done4.OK, string(done4.Result), done4.Error)
 	}
 }

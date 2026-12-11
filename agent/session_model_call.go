@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -226,8 +227,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	tPhaseStart = s.sclock().Now()
 
 	// Establish the in-flight-turn boundary (spec N4 exemption) for the
-	// paths that published no fold above — no strategy configured, or both
-	// fold attempts lost the race. Initialize round zero's boundary under
+	// paths that published no fold above — no strategy configured, the pass
+	// found nothing to install, or both fold attempts lost the race. Initialize
+	// round zero's boundary under
 	// the history lock before the notes refresh; the final snapshot below
 	// captures history and its boundary together. A winning fold already
 	// initialized the boundary atomically with publication. Round > 0 has
@@ -788,13 +790,32 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// publication claims exactly that generation, note generation
 			// included — even for an empty note. A FORCED operation is never
 			// captured here; only its round-tail dispatch claims it.
-			compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
+			compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
 			commit.captured = s.capturableAutomaticCompaction()
 			if err := s.strategy.ManageContext(compactionCtx, &historyTurns, sysLen, emitFn); err != nil {
 				s.emit(bareWarningDataFromError("context strategy error", err))
 			}
 			managedLen := len(historyTurns)
-			injectedTurns := foldInjectedCount()
+			injectedTurns, strategyReported := foldInjected()
+
+			// A pass that found nothing to fold publishes nothing. The resident
+			// history keeps the stubs the sweep installed — the memory the
+			// session holds between requests — and this round's request hydrates
+			// its own clone from them. Publication installs a rewrite and claims
+			// the compaction operation that staged it; with no staged
+			// EventContextCompaction (and no attention turn dropped or steering
+			// turn injected) there is neither a rewrite to install nor an
+			// operation to claim, so the only thing publishing would do is
+			// replace an unchanged history and advance historyRevision, which
+			// invalidates the request measurement and the estimate memo keyed on
+			// it. A strategy that rewrites history stages the event that marks it
+			// actual compaction, so an empty stage plus an unchanged length is
+			// exactly "nothing folded". A strategy that replaced turns in place
+			// (ooda's orientation banner) reports a zero net delta but still
+			// changed history, so its report alone forces a publication.
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && !strategyReported && managedLen == filteredPreLen {
+				return baselineSynced
+			}
 
 			// publishFoldTransaction commits publish + baseline + note claim
 			// + transcript entries + flush as one transaction (see its
@@ -2099,6 +2120,9 @@ func (s *Session) providerWebSearchEnabled(profile *provider.Profile) bool {
 	if !profile.SupportsWebSearch() {
 		return false
 	}
+	if s.isCodeModeOnlySurface() {
+		return false
+	}
 	if w := s.sandboxWrapper(); w != nil && !w.Policy().Network {
 		return sandbox.ProviderWebAllowedUnderNetOff(profile.ProviderID())
 	}
@@ -2136,8 +2160,9 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// advance. The result-tool contract is enforced in software instead —
 		// decideNoToolCalls steers bare text back, and a delegate that ends
 		// without communicating gets communicateNudge.
-		ToolChoice: &llm.ToolChoice{Mode: "auto"},
-		WebSearch:  s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
+		WebSearch:          s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		AuthoritativeTools: s.isCodeModeOnlySurface(),
 		AdapterTimeout: &llm.AdapterTimeout{
 			Connect:    10 * time.Second,
 			StreamRead: idleTimeout,
@@ -2331,6 +2356,11 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	s.roundIDForModelCall()
 	group := llm.NewAPIAttemptGroup(attempt.AttemptGroupID)
 	callCtx := llm.WithAPIAttemptGroup(ctx, group)
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(callCtx); budget != nil {
+			callCtx = codemode.WithRootBudget(callCtx, budget)
+		}
+	}
 	// Each callModel invocation is one retry group; the round's recorder keeps
 	// them all so settlement can see the largest partial the round produced,
 	// whichever group produced it. Groups are appended whole (never held by

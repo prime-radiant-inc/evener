@@ -33,11 +33,17 @@ import {
   validatePathListAdd,
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
+import {
+  browsablePathKind,
+  controllerLaunchFormPaths,
+  type LaunchFormPaths,
+  PathFieldWithPaths,
+} from "../../../../launchconfig/paths";
+import { StringListEditor } from "../../../../launchconfig/stringList";
 import type { CollectionAddResult, PathFieldKind } from "../../../../widgets";
 import { CollectionEditor, FormRow, Input, Switch } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./collectionFields.module.css";
-import { browsablePathKind, controllerLaunchFormPaths, type LaunchFormPaths, PathFieldWithPaths } from "./fields";
 import { SettingsModelCatalog } from "./SettingsModelCatalog";
 
 const CLASS = {
@@ -73,29 +79,19 @@ function StringListField({
   renderAddField,
   inheritedItems = [],
 }: StringListFieldProps) {
-  async function handleAdd(trimmed: string): Promise<CollectionAddResult> {
-    const outcome = await validateAdd(trimmed);
-    if (!outcome.ok) return { ok: false, error: outcome.error };
-    onChange([...items, outcome.value]);
-    if (explicitEmpty?.checked) explicitEmpty.onChange(false);
-    return { ok: true };
-  }
-
   return (
     <FormRow label={option.label} help={option.description || undefined}>
       <div className={CLASS.section}>
-        <CollectionEditor<string>
-          label={option.label}
+        <StringListEditor
+          option={option}
           items={items}
-          inheritedItems={inheritedItems}
-          getKey={(item) => item}
-          renderItem={(item) => item}
-          removeLabel={(item) => `Remove ${item}`}
-          onRemove={(item) => onChange(items.filter((i) => i !== item))}
-          emptyMessage={emptyMessage}
+          onChange={onChange}
           addPlaceholder={addPlaceholder}
-          onAdd={handleAdd}
+          emptyMessage={emptyMessage}
+          validateAdd={validateAdd}
+          explicitEmpty={explicitEmpty}
           renderAddField={renderAddField}
+          inheritedItems={inheritedItems}
         />
         {explicitEmpty && (
           <Switch checked={explicitEmpty.checked} onChange={explicitEmpty.onChange} label={explicitEmpty.label} />

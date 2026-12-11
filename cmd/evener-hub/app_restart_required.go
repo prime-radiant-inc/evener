@@ -41,7 +41,7 @@ func restartRequiredDaemon(ctx context.Context, cfg hubcore.WebConfig, ref, thre
 // the same publication use lookupDaemonOwnerIn with the snapshot they already
 // hold, so the two answers cannot come from different publications.
 func lookupDaemonOwner(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string, verifyCompatibleAncestry bool) (hubcore.LiveEntry, bool, error) {
-	return lookupDaemonOwnerIn(ctx, cfg, liveRosterView(cfg.Roster), ref, threadID, verifyCompatibleAncestry)
+	return lookupDaemonOwnerIn(ctx, cfg, hubThreadFactsFor(ctx, cfg).viewOf(), ref, threadID, verifyCompatibleAncestry)
 }
 
 // lookupDaemonOwnerIn is lookupDaemonOwner with every roster question answered
@@ -212,12 +212,12 @@ func unindexedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string)
 		if err != nil {
 			return hubcore.PastEntry{}, false, err
 		}
-		if found.ID != "" {
+		if found.Row().ID != "" {
 			return hubcore.PastEntry{}, false, fmt.Errorf("session %s has ambiguous project ownership", threadID)
 		}
-		found = hubcore.PastEntry{ID: threadID, Meta: meta, StateDir: dir}
+		found = hubcore.NewPastEntryFromMeta(meta, dir)
 	}
-	return found, found.ID != "", nil
+	return found, found.Row().ID != "", nil
 }
 
 // rosterView answers the ownership questions an ancestry walk asks, either
@@ -240,7 +240,10 @@ type rosterView struct {
 	// bySession is that publication's session-keyed view, what Find answers
 	// from. Live may hold several entries naming one session; this holds the
 	// one Find would return, so both answers come from the same publication.
-	bySession    map[string]hubcore.LiveEntry
+	bySession map[string]hubcore.LiveEntry
+	// byRef is the publication's workspace-ref index, keyed the way
+	// liveForThread keys its fallback scan. A nil index keeps that scan.
+	byRef        map[string]hubcore.LiveEntry
 	fromSnapshot bool
 }
 
@@ -319,6 +322,10 @@ func (v rosterView) liveForThread(threadID string) (hubcore.LiveEntry, bool) {
 		return entry, true
 	}
 	workspaceRef := localAppRef(threadID)
+	if v.byRef != nil {
+		entry, ok := v.byRef[workspaceRef]
+		return entry, ok
+	}
 	for _, entry := range v.snapshot.Live {
 		if !entry.Crashed && localSpawnWorkspaceRef(entry.Entry) == workspaceRef {
 			return entry, true

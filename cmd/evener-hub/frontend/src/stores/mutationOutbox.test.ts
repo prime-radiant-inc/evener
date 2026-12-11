@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import type { ComposerMention, InputItem } from "@evener/appwire-client";
+import type { MutationOutboxRecord, MutationOutboxStorage } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -1379,5 +1380,169 @@ describe("MutationOutbox discovery", () => {
     ]);
     expect((await storage.getOutbox(first.clientMutationId))?.state).toBe("blockedUnknown");
     expect(await storage.listOutbox()).toHaveLength(2);
+  });
+
+  // Discovery's recurring cost is the storage scan behind the interval, so a
+  // port whose scan is a counted promise measures exactly the work the timer
+  // spends while the outbox is empty.
+  function countingDiscoveryStorage(list: () => string[]) {
+    let scans = 0;
+    const record = (targetRef: string) =>
+      ({ clientMutationId: "mutation-discovery", targetRef }) as MutationOutboxRecord;
+    const storage = {
+      listTargetRefs: async () => {
+        scans += 1;
+        return list();
+      },
+      enqueueIntent: async (pending: MutationIntent) => record(pending.targetRef),
+      enqueueInterruptAndCancel: async (pending: MutationIntent) => record(pending.targetRef),
+    } as unknown as MutationOutboxStorage;
+    return { storage, scans: () => scans };
+  }
+
+  const flushDiscovery = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  function recordingOutbox(storage: MutationOutboxStorage) {
+    const intervals: Array<() => void> = [];
+    const discoveries: Array<{ targets: string[]; reason: string }> = [];
+    const lifecycleWindow = new EventTarget();
+    const outbox = new MutationOutbox(storage, {
+      getClient: () => READY_CLIENT,
+      onDiscover: (targets, reason) => {
+        discoveries.push({ targets, reason });
+      },
+      lifecycleWindow,
+      setInterval(callback) {
+        intervals.push(callback);
+        return intervals.length;
+      },
+      clearInterval() {},
+    });
+    return { outbox, intervals, discoveries, lifecycleWindow };
+  }
+
+  // Thirty ticks are one idle minute at the two-second base interval. The
+  // pre-backoff outbox reads storage on every one of them.
+  test("an idle interval backs off its storage scans instead of reading every two seconds", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => []);
+    const { outbox, intervals } = recordingOutbox(storage);
+    await outbox.start();
+    await discovered(() => scans() === 1);
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    await outbox.stop();
+    // 2s, 4s, 8s, 16s, 32s, 60s: five scans plus startup, not thirty.
+    expect(scans()).toBeLessThanOrEqual(6);
+  });
+
+  test("an outbox with waiting work keeps the two-second scan cadence", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => [TARGET]);
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
+    await outbox.start();
+    await discovered(() => discoveries.length >= 1);
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await discovered(() => discoveries.length >= tick + 2);
+    }
+    await outbox.stop();
+    expect(scans()).toBe(31);
+  });
+
+  // The interval scan's two answers - which refs to name, and whether any row
+  // can still move - ride one read pair. A tick that read the stores again to
+  // classify the same rows would double the IndexedDB work the backoff exists
+  // to cut, which is the whole point of the change.
+  test("an interval scan reads each outbox store once", async () => {
+    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
+    await storage.enqueueIntent(intent("waiting work"));
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
+    const listOutbox = vi.spyOn(storage, "listOutbox");
+    const listOptimistic = vi.spyOn(storage, "listOptimistic");
+    await outbox.start();
+    // The startup scan's own reads must land before the spies are cleared, or
+    // they satisfy the interval assertion on the startup scan's behalf.
+    await discovered(() => discoveries.length >= 1);
+    listOutbox.mockClear();
+    listOptimistic.mockClear();
+    intervals[0]?.();
+    await discovered(() => discoveries.length >= 2);
+    await outbox.stop();
+    expect(listOutbox).toHaveBeenCalledTimes(1);
+    expect(listOptimistic).toHaveBeenCalledTimes(1);
+  });
+
+  // A Stop leaves the queued row canceled and retained for Retry, and that row
+  // can only move on an explicit Retry. Counting it as waiting work would hold
+  // the scan at the two-second cadence for as long as the strip is offered -
+  // exactly the idle read this backoff removes.
+  test("a Stop-canceled row kept for Retry does not hold the two-second cadence", async () => {
+    class CountingStorage extends MutationOutboxIndexedDB {
+      scans = 0;
+      override async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
+        this.scans += 1;
+        return super.scanTargetRefs();
+      }
+    }
+    const storage = new CountingStorage({ indexedDB, databaseName, createMutationId: idSequence() });
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
+    await outbox.start();
+    await discovered(() => discoveries.length >= 1);
+    await outbox.enqueueIntent(intent("queued before the stop"));
+    const interrupt = await outbox.enqueueInterruptAndCancel({
+      ...intent("stop the turn"),
+      method: "turn/interrupt",
+      payload: { ref: TARGET },
+      optimisticDisplay: { method: "turn/interrupt" },
+    });
+    // The Stop's own record settles; only the canceled queue row remains.
+    await storage.settleReceipt(interrupt.clientMutationId, "pending");
+    await flushDiscovery();
+    expect((await storage.listOutbox(TARGET)).map((record) => record.state)).toEqual(["canceled"]);
+    // The ref stays discoverable (a later pass still names its canceled row)
+    // while the store reports that nothing can move without a Retry.
+    await expect(storage.listTargetRefs()).resolves.toEqual([TARGET]);
+    await expect(storage.scanTargetRefs()).resolves.toEqual({ targetRefs: [TARGET], hasWaitingWork: false });
+    const scansAfterStop = storage.scans;
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    await outbox.stop();
+    // 2s, 4s, 8s, 16s: four scans in an idle minute, not thirty.
+    expect(storage.scans - scansAfterStop).toBeLessThanOrEqual(5);
+  });
+
+  // Reset-on-activity is load-bearing twice over: a lifecycle wake returns the
+  // timer to its base cadence, and a newly committed mutation discovers on its
+  // own path rather than waiting out an idle backoff.
+  test("activity resets the idle backoff and an enqueue flushes without a scan tick", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => []);
+    const { outbox, intervals, discoveries, lifecycleWindow } = recordingOutbox(storage);
+    await outbox.start();
+    await discovered(() => discoveries.length >= 1);
+    // Eight idle ticks leave the timer partway through a backed-off wait (period
+    // 16, seven ticks still to go), so only a reset makes the next tick scan.
+    for (let tick = 0; tick < 8; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    lifecycleWindow.dispatchEvent(new Event("focus"));
+    await discovered(() => discoveries.some(({ reason }) => reason === "focus"));
+    const scansAfterFocus = scans();
+    intervals[0]?.();
+    await discovered(() => scans() === scansAfterFocus + 1);
+
+    const scansAtEnqueue = scans();
+    await outbox.enqueueIntent(intent("after a long idle"));
+    await discovered(() => discoveries.some(({ reason }) => reason === "enqueue"));
+    expect(discoveries.find(({ reason }) => reason === "enqueue")?.targets).toEqual([TARGET]);
+    expect(scans()).toBe(scansAtEnqueue);
+    // The commit itself is activity: the timer returns to its base cadence
+    // rather than waiting out the idle backoff's remaining ticks.
+    intervals[0]?.();
+    await discovered(() => scans() === scansAtEnqueue + 1);
+    await outbox.stop();
   });
 });

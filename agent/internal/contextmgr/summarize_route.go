@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -162,9 +163,10 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		return accept(resp)
 	}
 	req := llm.Request{
-		Messages:       []llm.Message{llm.User(prompt)},
-		AdapterTimeout: cm.AdapterTimeout,
-		RequireNoTools: true,
+		Messages:           []llm.Message{llm.User(prompt)},
+		AdapterTimeout:     cm.AdapterTimeout,
+		RequireNoTools:     true,
+		DisablePromptCache: true,
 	}
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 
@@ -229,8 +231,14 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// rung ends without a success.
 	cheapRejected := false
 	for {
+		if budgetErr := codemode.CheckRootBudgetTokens(callCtx); budgetErr != nil {
+			apiErr = budgetErr
+			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
+			break
+		}
 		var previous []cheapmodel.AttemptFailure
 		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, req)
+		codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
 		if ranSessionModel {
 			recordSample(sessionRoute, "session", resp, apiErr, previous)
 		} else {
@@ -243,13 +251,19 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 			break
 		}
 	}
-	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil &&
+	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil && !errors.Is(apiErr, codemode.ErrBudgetExceeded) &&
 		(rejected != nil || apiErr != nil && (shouldFallbackSummarizationModel(ctx, apiErr) || cheapRejected)) {
 		// More than one route means the second is the session model, distinct
 		// from the configured cheap one; the caller ran only the cheap one.
 		for {
 			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
+			if budgetErr := codemode.CheckRootBudgetTokens(callCtx); budgetErr != nil {
+				apiErr = budgetErr
+				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)
+				break
+			}
 			resp, apiErr = cm.client.Complete(callCtx, req)
+			codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
 			recordSample(sessionRoute, "session", resp, apiErr, nil)
 			if !resample(route, rejected) {
 				break

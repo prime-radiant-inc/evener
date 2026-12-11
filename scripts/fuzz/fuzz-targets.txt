@@ -33,6 +33,7 @@ native:.:./internal/acpbridge:FuzzACPJournalOwnership
 native:.:./internal/acpclient:FuzzPromptPipeWrite
 native:.:./internal/acpinstall:FuzzReceiptDecode
 native:.:./internal/acpprofile:FuzzRegistryDiscovery
+native:.:./internal/reviewmcp:FuzzAnswerDecode
 native:.:./internal/appitempaging:FuzzCursorCodec
 native:.:./internal/apphistory:FuzzHistoryContentCursor
 native:.:./internal/transcriptindex:FuzzReadMeta
@@ -58,6 +59,7 @@ native:agent:./internal/delegatestore:FuzzStoreReplay
 native:agent:./internal/delegatestore:FuzzReadEvents
 native:agent:./codemodewire:FuzzFrameCodecRoundTrip
 native:agent:./internal/codemode:FuzzWorkspaceStoreDecode
+native:agent:./internal/singlecall:FuzzValidateResponseJSON
 native:agent:.:FuzzDelegateControllerTransitions
 native:agent:.:FuzzDelegateConversationTransitions
 native:agent:.:FuzzDelegateRestartEquivalence
@@ -419,6 +421,7 @@ native:agent:.:FuzzFc2ToolStartDescription
 native:agent:./execenv:FuzzFc2BuildRipgrepArgs
 native:agent:./execenv:FuzzFc2ResolveGrepDir
 native:agent:./execenv:FuzzRgCapture
+native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile
 rapid:agent:.:TestJobsFc2DescendantMergeSeqFuzz
 native:agent:.:FuzzMcClassifyModelError

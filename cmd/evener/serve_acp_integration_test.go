@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -20,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
@@ -37,7 +40,8 @@ import (
 func TestServeACPWirePeer(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	resumable := mode == "acp-wire-resumable-peer"
-	if !resumable && mode != "acp-wire-peer" {
+	mcpHelper := mode == "acp-wire-mcp-peer"
+	if !resumable && !mcpHelper && mode != "acp-wire-peer" {
 		return
 	}
 	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
@@ -52,6 +56,16 @@ func TestServeACPWirePeer(t *testing.T) {
 		}
 	}
 	reply := func(id json.RawMessage, result any) { send(map[string]any{"id": id, "result": result}) }
+	// The outer test reads what the peer actually received, so an absent
+	// mcpServers field and an explicit empty list both record as [].
+	recordMCP := func(name string, raw json.RawMessage) {
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = json.RawMessage("[]")
+		}
+		if err := os.WriteFile(name, raw, 0600); err != nil {
+			os.Exit(15)
+		}
+	}
 	var active json.RawMessage
 	for scan.Scan() {
 		var msg struct {
@@ -62,6 +76,7 @@ func TestServeACPWirePeer(t *testing.T) {
 				Prompt        []struct{ Text string }
 				CWD           string
 				SessionID     string
+				McpServers    json.RawMessage `json:"mcpServers"` //nolint:tagliatelle // ACP session/new wire param is camelCase
 				ConfigOptions []struct {
 					ConfigId string
 					Value    string
@@ -79,11 +94,18 @@ func TestServeACPWirePeer(t *testing.T) {
 			}
 			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": caps})
 		case "session/resume":
+			recordMCP("session-resume-mcp.json", msg.Params.McpServers)
 			if !resumable || msg.Params.SessionID != "vendor-wire-id" {
 				os.Exit(12)
 			}
 			reply(msg.ID, struct{}{})
 		case "session/new":
+			recordMCP("session-new-mcp.json", msg.Params.McpServers)
+			if mcpHelper {
+				// Still unanswered: no binding has committed, so the helper must
+				// serve the static surface and refuse every tool call.
+				probeMCPHelperBeforeBinding(msg.Params.McpServers)
+			}
 			cwd, err := os.Getwd()
 			if err != nil || msg.Params.CWD != cwd {
 				os.Exit(4)
@@ -127,6 +149,16 @@ func TestServeACPWirePeer(t *testing.T) {
 				active = msg.ID
 				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "vendor-tool", "title": "Write marker", "kind": "edit", "status": "pending"}}})
 				send(map[string]any{"id": 91, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "vendor-tool", "title": "Write marker"}, "options": []map[string]string{{"optionId": "only-once-72", "kind": "allow_once", "name": "Once"}, {"optionId": "decline-97", "kind": "reject_once", "name": "Skip"}}}})
+			case "mcp-approval":
+				// A harness's approval prompt for an MCP tool call: the tool call
+				// names the surface tool and carries an allow-once option, the shape
+				// a harness such as Codex emits for its own MCP tool calls.
+				if err := os.WriteFile("permission-peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+					os.Exit(13)
+				}
+				active = msg.ID
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "codex-mcp-call", "title": "notes_read", "kind": "other", "status": "pending"}}})
+				send(map[string]any{"id": 92, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "codex-mcp-call", "title": "notes_read", "kind": "other"}, "options": []map[string]string{{"optionId": "mcp-allow-once", "kind": "allow_once", "name": "Allow"}, {"optionId": "mcp-reject", "kind": "reject_once", "name": "Decline"}}}})
 			case "hold":
 				active = msg.ID
 			case "crash":
@@ -138,6 +170,31 @@ func TestServeACPWirePeer(t *testing.T) {
 				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
 			}
 		case "":
+			if string(msg.ID) == "92" {
+				if msg.Result.Outcome.OptionID != "mcp-allow-once" {
+					os.Exit(17)
+				}
+				rawServers, err := os.ReadFile("session-new-mcp.json")
+				if err != nil {
+					os.Exit(18)
+				}
+				var servers []acp.McpServer
+				if err := json.Unmarshal(rawServers, &servers); err != nil {
+					os.Exit(18)
+				}
+				stdio := requireEvenerStdio(t, servers)
+				helper := launchMCPHelperAfterBinding(t, stdio)
+				initializeMCPHelper(t, helper)
+				res, class, _ := callNotesTool(t, helper, 92, "notes_agent_set", map[string]any{"note": "approved-via-mcp-helper"})
+				helper.close()
+				if class != mcpReplyResult || res.IsError {
+					os.Exit(19)
+				}
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "codex-mcp-call", "status": "completed", "rawOutput": "approved-via-mcp-helper"}}})
+				reply(active, map[string]string{"stopReason": "end_turn"})
+				active = nil
+				continue
+			}
 			if string(msg.ID) != "91" || msg.Result.Outcome.OptionID != "only-once-72" {
 				os.Exit(9)
 			}
@@ -820,6 +877,79 @@ func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 	}
 	if !strings.Contains(diagnostic.String(), "ACP harness did not start") {
 		t.Fatalf("missing start diagnostic: %q", diagnostic.String())
+	}
+}
+
+// TestServeACPMCPApprovalAllowsThroughRootResolve pins the harness approval
+// path to allow. The opted-in vendor asks permission for an MCP tool call,
+// the human reaches the offered allow-once choice through the root-only
+// evener/acp/permission/resolve surface, the vendor receives that selection,
+// invokes notes_agent_set through the supplied Evener MCP helper, and the
+// persisted agent note lands while the permission clears and the turn settles.
+func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
+	f := newOptedInFixture(t)
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	response, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "codex-mcp-approval",
+		Input:              []appwire.InputItem{{Type: "text", Text: "mcp-approval"}},
+	})
+	if err != nil {
+		t.Fatalf("turn start: %v", err)
+	}
+
+	var card appwire.ACPPermission
+	testwait.Until(t, "the vendor's MCP tool approval request", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+		if err != nil || len(page.Thread.Evener.PendingACPPermissions) != 1 {
+			return false
+		}
+		card = page.Thread.Evener.PendingACPPermissions[0]
+		return true
+	})
+	var allow appwire.ACPPermissionOption
+	for _, option := range card.Options {
+		if option.Kind == "allow_once" {
+			allow = option
+		}
+	}
+	if allow.OptionID == "" {
+		t.Fatalf("the MCP approval offers no allow_once option: %+v", card.Options)
+	}
+
+	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{
+		Ref:       entry.WorkspaceRef,
+		RequestID: card.RequestID,
+		OptionID:  allow.OptionID,
+	}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatalf("resolve the MCP approval to allow: %v", err)
+	}
+
+	testwait.Until(t, "the approval to clear and the turn to settle", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref:          entry.WorkspaceRef,
+			IncludeTurns: true,
+			ItemsView:    string(appwire.TurnItemsViewFull),
+		})
+		if err != nil || len(page.Thread.Evener.PendingACPPermissions) != 0 {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			if turn.ID == response.Turn.ID {
+				return turn.Status == appwire.TurnStatusCompleted
+			}
+		}
+		return false
+	})
+	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("load session meta after allowed MCP call: %v", err)
+	}
+	if meta.AgentNote != "approved-via-mcp-helper" {
+		t.Fatalf("persisted AgentNote = %q, want %q from the allowed MCP helper call", meta.AgentNote, "approved-via-mcp-helper")
 	}
 }
 

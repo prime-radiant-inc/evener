@@ -1811,3 +1811,88 @@ func TestConvertToATIF_UnknownTurnKind(t *testing.T) {
 		t.Errorf("FinalMetrics.TotalSteps = %d, want 1", traj.FinalMetrics.TotalSteps)
 	}
 }
+
+func TestConvertToATIF_CountsToolResultsSubLMUsageAndCodeCalls(t *testing.T) {
+	header := transcript.Header{SessionID: "sess-sublm", Model: "gpt-5.5"}
+	cr := 10
+	cw := 5
+	entries := []transcript.Entry{
+		{Kind: "entry", Seq: 0, Turn: schema.Turn{
+			Kind:      schema.TurnAssistant,
+			Model:     "gpt-5.5",
+			Timestamp: time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC),
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:        "rc-1",
+						Name:      "run_code",
+						Type:      "function",
+						Arguments: json.RawMessage(`{"code":"return await llm.query('hi');"}`),
+					},
+				}},
+			},
+			Usage: llm.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
+		}},
+		{Kind: "entry", Seq: 1, Turn: schema.Turn{
+			Kind:      schema.TurnToolResults,
+			Timestamp: time.Date(2026, 3, 1, 10, 0, 1, 0, time.UTC),
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID: "rc-1",
+						Name:       "run_code",
+						Content:    `"hello"`,
+					},
+				}},
+			},
+			CodeCalls: schema.NewCodeCalls([]schema.CodeCallEvidence{{
+				OuterCallID: "rc-1",
+				CellID:      "cell-1",
+				Status:      "completed",
+				LLMCalls: []schema.CodeLLMCallRecord{{
+					QueryID:          "q-1",
+					ActualRoute:      "openai/gpt-mini",
+					InputTokens:      60,
+					OutputTokens:     15,
+					CacheReadTokens:  cr,
+					CacheWriteTokens: cw,
+					TotalTokens:      90,
+					Status:           "ok",
+				}},
+			}}),
+			Usage: llm.Usage{
+				InputTokens:      60,
+				OutputTokens:     15,
+				CacheReadTokens:  &cr,
+				CacheWriteTokens: &cw,
+				TotalTokens:      90,
+			},
+		}},
+	}
+
+	traj := Convert(header, entries, Options{})
+	if len(traj.Steps) != 1 {
+		t.Fatalf("len(Steps) = %d, want 1", len(traj.Steps))
+	}
+	step := traj.Steps[0]
+	if traj.Agent.ModelName != "gpt-5.5" || step.ModelName != "" {
+		t.Fatalf("model identity altered: agent=%q step=%q, want agent=gpt-5.5 step=\"\"", traj.Agent.ModelName, step.ModelName)
+	}
+	if step.Metrics == nil {
+		t.Fatal("step.Metrics = nil")
+	}
+	// PromptTokens = 100 (assistant) + 60 (sublm input) + 10 (cache read) + 5 (cache write) = 175
+	if step.Metrics.PromptTokens != 175 || step.Metrics.CompletionTokens != 35 || step.Metrics.CachedTokens != 10 {
+		t.Fatalf("step.Metrics = %+v, want prompt=175 completion=35 cached=10", step.Metrics)
+	}
+	if traj.FinalMetrics.TotalPromptTokens != 175 || traj.FinalMetrics.TotalCompletionTokens != 35 || traj.FinalMetrics.TotalCachedTokens != 10 {
+		t.Fatalf("FinalMetrics = %+v, want prompt=175 completion=35 cached=10", traj.FinalMetrics)
+	}
+	if got := traj.FinalMetrics.Extra["cache_miss_tokens"]; got != 160 {
+		t.Fatalf("cache_miss_tokens = %#v, want 160", got)
+	}
+}

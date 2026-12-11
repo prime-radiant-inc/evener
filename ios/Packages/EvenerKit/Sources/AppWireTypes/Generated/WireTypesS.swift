@@ -18,6 +18,8 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
     public var command: String
     public var outputSoFar: String
     public var partiallyRan: Bool
+    public var outerCallId: String
+    public var innerCallId: String
 
     public init(
         threadId: String = "",
@@ -30,7 +32,9 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
         requestedPath: String = "",
         command: String = "",
         outputSoFar: String = "",
-        partiallyRan: Bool = false
+        partiallyRan: Bool = false,
+        outerCallId: String = "",
+        innerCallId: String = ""
     ) {
         self.threadId = threadId
         self.ref = ref
@@ -43,6 +47,8 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
         self.command = command
         self.outputSoFar = outputSoFar
         self.partiallyRan = partiallyRan
+        self.outerCallId = outerCallId
+        self.innerCallId = innerCallId
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -57,6 +63,8 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
         case command
         case outputSoFar
         case partiallyRan
+        case outerCallId
+        case innerCallId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -76,6 +84,8 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
         self.command = try container.decodeIfPresent(String.self, forKey: .command) ?? ""
         self.outputSoFar = try container.decodeIfPresent(String.self, forKey: .outputSoFar) ?? ""
         self.partiallyRan = try container.decodeIfPresent(Bool.self, forKey: .partiallyRan) ?? false
+        self.outerCallId = try container.decodeIfPresent(String.self, forKey: .outerCallId) ?? ""
+        self.innerCallId = try container.decodeIfPresent(String.self, forKey: .innerCallId) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -98,6 +108,12 @@ public struct SandboxEscalationRequested: Codable, Hashable, Sendable {
         }
         if self.partiallyRan {
             try container.encode(self.partiallyRan, forKey: .partiallyRan)
+        }
+        if !self.outerCallId.isEmpty {
+            try container.encode(self.outerCallId, forKey: .outerCallId)
+        }
+        if !self.innerCallId.isEmpty {
+            try container.encode(self.innerCallId, forKey: .innerCallId)
         }
     }
 }

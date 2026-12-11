@@ -332,9 +332,18 @@ export function skillName(step: Pick<ToolStep, "argumentsJSON">): string {
   return str(args, "skill_name") ?? str(args, "name") ?? "";
 }
 
-/** "Activated skill: systematic-debugging", or "Activated a skill". */
+/** The companion doc a use_skill step read, when it names one. */
+function skillDocPath(step: Pick<ToolStep, "argumentsJSON">): string {
+  return (str(parseArgs(step.argumentsJSON), "doc") ?? "").trim();
+}
+
+/** "Read skill doc: using-code-mode/references/api-reference.md" for a doc
+ * read, "Activated skill: systematic-debugging" for an activation, or
+ * "Activated a skill" when it names none. */
 function useSkillWords(step: ToolStep): StepWords {
   const name = skillName(step);
+  const doc = skillDocPath(step);
+  if (doc) return { verb: "Read skill doc:", target: name ? `${name}/${doc}` : doc };
   return name ? { verb: "Activated skill:", target: name } : { verb: "Activated a skill" };
 }
 
@@ -463,6 +472,8 @@ function progressFor(
     }
     case "skill": {
       const skill = skillName(step);
+      const doc = skillDocPath(step);
+      if (doc) return `Reading skill doc: ${skill ? `${skill}/${doc}` : doc}`;
       return skill ? `Activating skill: ${skill}` : "Activating a skill";
     }
     case "tasks":

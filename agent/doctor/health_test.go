@@ -36,6 +36,59 @@ func TestTranscriptHealthPairsToolResultsOnce(t *testing.T) {
 	}
 }
 
+func TestTranscriptHealth_CodeNestedCallsStaySeparateFromProviderCalls(t *testing.T) {
+	t.Parallel()
+
+	runCall := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		healthToolCall("c_run", "run_code", `{"code":"return 1"}`),
+	}})
+	runRes := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+		healthToolResult("c_run", "run_code", "ok", false),
+	}})
+	runRes.CodeCalls = schema.NewCodeCalls([]schema.CodeCallEvidence{{
+		OuterCallID:   "c_run",
+		ResultOrdinal: 0,
+		ToolCalls: []schema.CodeToolCallRecord{
+			{CallID: "in_1", Tool: "read_file", OK: true},
+			{CallID: "in_2", Tool: "read_file", OK: true},
+			{CallID: "in_3", Tool: "grep_search", OK: true},
+		},
+		LLMCalls: []schema.CodeLLMCallRecord{{QueryID: "q_1"}},
+	}})
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("go")}}),
+		runCall,
+		runRes,
+		// A compaction fold copy of the result must not double-count its
+		// nested calls, matching how provider ToolCalls are counted.
+		foldCopy(runRes, 2),
+	}
+
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	writeRichSession(t, bucket, sidA, turns, nil, schema.SessionMeta{})
+
+	h, err := TranscriptHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatalf("TranscriptHealth: %v", err)
+	}
+	if h.ToolCalls["run_code"] != 1 {
+		t.Errorf("ToolCalls[run_code] = %d, want 1 provider call", h.ToolCalls["run_code"])
+	}
+	if h.ToolCalls["read_file"] != 0 {
+		t.Errorf("ToolCalls[read_file] = %d, nested calls must not inflate provider counts", h.ToolCalls["read_file"])
+	}
+	if h.CodeNestedToolCalls["read_file"] != 2 {
+		t.Errorf("CodeNestedToolCalls[read_file] = %d, want 2", h.CodeNestedToolCalls["read_file"])
+	}
+	if h.CodeNestedToolCalls["grep"] != 1 {
+		t.Errorf("CodeNestedToolCalls[grep] = %d, want 1", h.CodeNestedToolCalls["grep"])
+	}
+	if h.CodeNestedLLMCalls != 1 {
+		t.Errorf("CodeNestedLLMCalls = %d, want 1", h.CodeNestedLLMCalls)
+	}
+}
+
 // healthToolCall and healthToolResult build tool call/result parts with an
 // explicit, caller-chosen id — unlike transcript_test.go's toolCall/
 // toolResult (which derive a fixed "tc-"+name id), a health fixture needs

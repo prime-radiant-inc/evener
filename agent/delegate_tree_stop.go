@@ -12,6 +12,16 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
+// errDelegateGenerationMismatch is returned by StopSubtreeGeneration when the
+// target delegate has advanced past the caller's expected generation.
+var errDelegateGenerationMismatch = errors.New("delegate generation mismatch")
+
+// errDelegateStopCoveredByAncestor reports a generation-fenced stop whose
+// target is already a member of an in-flight ancestor subtree stop. The
+// ancestor's stop owns the target's cancellation, so waiting on it from
+// inside that subtree would wait for the waiter.
+var errDelegateStopCoveredByAncestor = errors.New("delegate already covered by ancestor subtree stop")
+
 type delegateStopState struct {
 	requestSeq        uint64
 	targetID          string
@@ -146,27 +156,201 @@ func (c *delegateTreeController) StopSubtreeAndDrive(ctx context.Context, actor 
 	}
 	stop := c.stop
 	root := c.rootRuntime
-	startDriver := false
-	if stop != nil && stop.driver == nil {
-		stop.driver = newDelegateStopDriver()
-		c.stopDriver = stop.driver
-		startDriver = true
-	} else if stop != nil && stop.driver.err != nil {
-		select {
-		case <-stop.driver.done:
-			stop.driver = newDelegateStopDriver()
-			c.stopDriver = stop.driver
-			startDriver = true
-		default:
-		}
-	}
-	driver := stop.driver
+	driver, startDriver := c.ensureStopDriverLocked(stop)
 	c.mu.Unlock()
 	if startDriver {
 		handedOff = true
 		go c.runStopReconcileDriver(stop, driver, root, retirementRelease)
 	}
 	return result, cancelPlan, plans, nil
+}
+
+func (c *delegateTreeController) ensureStopDriverLocked(stop *delegateStopState) (*delegateStopDriver, bool) {
+	if stop == nil {
+		return nil, false
+	}
+	if stop.driver == nil {
+		stop.driver = newDelegateStopDriver()
+		c.stopDriver = stop.driver
+		return stop.driver, true
+	}
+	if stop.driver.err != nil {
+		select {
+		case <-stop.driver.done:
+			stop.driver = newDelegateStopDriver()
+			c.stopDriver = stop.driver
+			return stop.driver, true
+		default:
+		}
+	}
+	return stop.driver, false
+}
+
+// StopSubtreeGeneration performs a generation-fenced compare-and-stop on
+// targetID, serialized across the controller's single c.stop / c.stopDriver
+// slot. Unlike StopSubtreeAndDrive, it waits for any in-flight stop or stop
+// driver on another target to finish rather than returning errDelegateTargetBusy,
+// and refuses with errDelegateGenerationMismatch if targetID has already
+// advanced to a different generation (for example after delegate_send
+// reactivation).
+func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, actor delegateActor, targetID string, expectedGen uint64) (delegateStopResult, delegateCancelPlan, delegateMutationPlans, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	retirementRelease, retirementErr := c.beginRetirementMutation()
+	if retirementErr != nil {
+		return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, retirementErr
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			retirementRelease()
+		}
+	}()
+
+	for {
+		c.mu.Lock()
+		if c.closing {
+			c.mu.Unlock()
+			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateTargetBusy
+		}
+		if c.stop != nil {
+			if c.stop.targetID == targetID {
+				agg := c.durable[targetID]
+				if agg == nil || agg.Generation != expectedGen {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
+				}
+				if err := c.authorizeMutationLocked(actor, targetID); err != nil {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
+				}
+				result := c.stopResultLocked(c.stop)
+				cancelPlan := c.cancelPlanForStopLocked(c.stop)
+				c.mu.Unlock()
+				return result, cancelPlan, delegateMutationPlans{}, nil
+			}
+			if c.stopCoversLocked(targetID) {
+				if err := c.authorizeMutationLocked(actor, targetID); err != nil {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
+				}
+				agg := c.durable[targetID]
+				if agg == nil || agg.Generation != expectedGen {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
+				}
+				c.mu.Unlock()
+				return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateStopCoveredByAncestor
+			}
+			doneCh := c.stop.done
+			c.mu.Unlock()
+			select {
+			case <-doneCh:
+				continue
+			case <-ctx.Done():
+				return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, ctx.Err()
+			}
+		}
+		if c.stopDriver != nil {
+			select {
+			case <-c.stopDriver.done:
+			default:
+				driverDone := c.stopDriver.done
+				c.mu.Unlock()
+				select {
+				case <-driverDone:
+					continue
+				case <-ctx.Done():
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, ctx.Err()
+				}
+			}
+		}
+		if err := c.authorizeMutationLocked(actor, targetID); err != nil {
+			c.mu.Unlock()
+			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
+		}
+		agg := c.durable[targetID]
+		if agg == nil || agg.Generation != expectedGen {
+			c.mu.Unlock()
+			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
+		}
+		for _, rec := range c.reservations {
+			if rec != nil && rec.delegateID == targetID && rec.generation != expectedGen {
+				c.mu.Unlock()
+				return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
+			}
+		}
+		if c.rootRuntime == nil {
+			c.mu.Unlock()
+			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errors.New("delegate root runtime is unavailable")
+		}
+		result, cancelPlan, plans, err := c.stopSubtreeLocked(actor, targetID, false)
+		if err != nil {
+			c.mu.Unlock()
+			return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
+		}
+		stop := c.stop
+		root := c.rootRuntime
+		driver, startDriver := c.ensureStopDriverLocked(stop)
+		c.mu.Unlock()
+		if startDriver {
+			handedOff = true
+			go c.runStopReconcileDriver(stop, driver, root, retirementRelease)
+		}
+		return result, cancelPlan, plans, nil
+	}
+}
+
+// waitFinalizationQuiesced blocks until any finalizing tail fence for
+// delegateID has reported ReportFinalizationQuiesced, or ctx cancels.
+func (c *delegateTreeController) waitFinalizationQuiesced(ctx context.Context, delegateID string) error {
+	if c == nil || delegateID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		c.mu.Lock()
+		fin := c.finalizingLocked(delegateID)
+		var released <-chan struct{}
+		if fin != nil {
+			released = fin.released
+		}
+		c.mu.Unlock()
+		if released == nil {
+			return nil
+		}
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// waitStopDriverSettled waits for the active stop reconcile driver (if any) to
+// exit cleanly, bounded by ctx.
+func (c *delegateTreeController) waitStopDriverSettled(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	driver := c.stopDriver
+	c.mu.Unlock()
+	if driver == nil {
+		return nil
+	}
+	select {
+	case <-driver.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *delegateTreeController) attentionStartBlockerLocked(targetID string) <-chan struct{} {

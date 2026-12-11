@@ -22,6 +22,33 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+const (
+	// ToolModeHybrid advertises direct tools plus run_code in full upfront
+	// and partitions MCP tools into run_code.
+	ToolModeHybrid = "hybrid"
+	// ToolModeCodeModeOnly advertises run_code in full plus direct control/lifecycle
+	// tools, keeping all other authorized tools callable via tools.* inside run_code.
+	ToolModeCodeModeOnly = "code_mode_only"
+	// ToolModeDirect advertises direct tools only and omits run_code.
+	ToolModeDirect = "direct"
+)
+
+// NormalizeToolMode validates and canonicalizes a configured tool mode.
+// Empty input normalizes to ToolModeHybrid.
+func NormalizeToolMode(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch trimmed {
+	case "", ToolModeHybrid:
+		return ToolModeHybrid, nil
+	case ToolModeCodeModeOnly:
+		return ToolModeCodeModeOnly, nil
+	case ToolModeDirect:
+		return ToolModeDirect, nil
+	default:
+		return "", fmt.Errorf("invalid tool mode %q (valid: %s, %s, %s)", raw, ToolModeHybrid, ToolModeCodeModeOnly, ToolModeDirect)
+	}
+}
+
 // SessionConfig holds the configuration options for an agent session,
 // covering tool-round and turn limits, command timeouts, prompt composition,
 // context-management strategy, sub-agent behavior, LLM retry and fallback
@@ -57,6 +84,8 @@ type SessionConfig struct {
 	// by the parent runtime so children share CPU/worker limits without owning
 	// pool-wide teardown.
 	codeWorkerPoolInherited bool
+	rootCodeBudget          *codemode.RootCodeBudget
+	rootCodeBudgetInherited bool
 
 	// MemoryStateRoot is the owning runtime host's binding, never persisted.
 	// An empty state root leaves library sessions without memory access.
@@ -334,8 +363,11 @@ type SessionConfig struct {
 	// restricted, or unavailable tool ceilings.
 	PreloadTools []string `json:"preload_tools,omitempty"`
 
-	// CodeMode enables persistent sandboxed run_code workspace execution.
-	CodeMode bool `json:"code_mode,omitempty"`
+	// CodeMode, ToolMode, and CodeLLMModel configure persistent sandboxed
+	// run_code workspace execution, tool advertisement, and sub-LM routing.
+	CodeMode     bool   `json:"code_mode,omitempty"`
+	ToolMode     string `json:"tool_mode,omitempty"`
+	CodeLLMModel string `json:"code_llm_model,omitempty"`
 	// CodeWorkerCommand overrides the _code-worker subprocess argv for library
 	// callers and tests. Engine-only, never persisted.
 	CodeWorkerCommand []string `json:"-"`
@@ -643,6 +675,8 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		VisionModel:                 c.VisionModel,
 		PreloadTools:                c.PreloadTools,
 		CodeMode:                    c.CodeMode,
+		ToolMode:                    c.ToolMode,
+		CodeLLMModel:                c.CodeLLMModel,
 	}
 }
 
@@ -693,6 +727,8 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		VisionModel:                 s.VisionModel,
 		PreloadTools:                s.PreloadTools,
 		CodeMode:                    s.CodeMode,
+		ToolMode:                    s.ToolMode,
+		CodeLLMModel:                s.CodeLLMModel,
 	}
 }
 

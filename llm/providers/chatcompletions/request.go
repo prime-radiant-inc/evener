@@ -167,12 +167,14 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	for k, v := range options {
-		if reasoningOff && isReasoningControlKey(k) {
+		if (reasoningOff && isReasoningControlKey(k)) ||
+			(req.AuthoritativeTools && k == "tools") ||
+			(req.AuthoritativeTools && !req.WebSearch && k == "web_search_options") {
 			continue
 		}
 		body[k] = v
 	}
-	if registry.StringValue(caps.CacheControl) == "anthropic" {
+	if !req.DisablePromptCache && registry.StringValue(caps.CacheControl) == "anthropic" {
 		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL), durableWireEnd, hasUncached)
 	}
 	reconcileOutputField(body, maxTokensField(caps), req.MaxTokens, caps.MaxOutputTokens)

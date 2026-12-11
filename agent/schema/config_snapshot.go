@@ -53,6 +53,8 @@ type ConfigSnapshot struct {
 	VisionModel                 string   `json:"vision_model,omitempty"`                  // vision side-channel routing: "" | "off" | "model" | "provider/model"
 	PreloadTools                []string `json:"preload_tools,omitempty"`                 // extra canonical or provider-visible tool names preloaded in full at session start
 	CodeMode                    bool     `json:"code_mode,omitempty"`                     // code-mode workspace execution enabled
+	ToolMode                    string   `json:"tool_mode,omitempty"`                     // tool advertisement mode for code-mode sessions
+	CodeLLMModel                string   `json:"code_llm_model,omitempty"`                // optional default route for code-mode sub-LM calls
 }
 
 // Clone returns an independently mutable copy of the persisted configuration.

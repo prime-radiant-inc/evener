@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -682,6 +683,39 @@ func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, id
 		}
 	}
 	return receipts
+}
+
+// MergeMutationReceipts answers the requested ids from both stores of an ACP
+// root: acp.json for the turns it dispatched and the native snapshot for the
+// headless human surfaces. The requested order is preserved, including a
+// repeated id, because the readers already answer in that order. A native
+// receipt wins when both stores journal the same id: the native snapshot is the
+// strict-validated authority for human surfaces, and a client that reused one
+// id across methods gets the receipt whose projection the surface actually
+// reflects.
+func MergeMutationReceipts(ids []string, acpReceipts, nativeReceipts []appwire.MutationReceipt) []appwire.MutationReceipt {
+	acp := make(map[string]appwire.MutationReceipt, len(acpReceipts))
+	for _, receipt := range acpReceipts {
+		acp[receipt.ClientMutationID] = receipt
+	}
+	native := make(map[string]appwire.MutationReceipt, len(nativeReceipts))
+	for _, receipt := range nativeReceipts {
+		native[receipt.ClientMutationID] = receipt
+	}
+	merged := make([]appwire.MutationReceipt, 0, len(acpReceipts)+len(nativeReceipts))
+	for _, id := range ids {
+		if receipt, ok := native[id]; ok {
+			merged = append(merged, receipt)
+			continue
+		}
+		if receipt, ok := acp[id]; ok {
+			merged = append(merged, receipt)
+		}
+	}
+	if len(merged) == 0 {
+		return []appwire.MutationReceipt{}
+	}
+	return merged
 }
 
 // consumedMutationIDsFromResult recovers receipt.consumedClientMutationIds from
@@ -2673,4 +2707,229 @@ func cloneClientMutationInput(src []appwire.InputItem) []appwire.InputItem {
 		}
 	}
 	return dst
+}
+
+// humanNoteValue normalizes a requested human note and reports whether it
+// differs from the committed value.
+func humanNoteValue(snapshot *clientMutationSnapshot, note string) (stored string, changed bool) {
+	current := ""
+	if snapshot.HumanNote != nil {
+		current = *snapshot.HumanNote
+	}
+	stored = normalizeWhiteboard(note)
+	return stored, stored != current
+}
+
+// applyHumanNoteCommit stores the canonical note and returns the projection its
+// receipt reports. A steering-free store (a headless ACP worker) has no loop to
+// consume a note notification, so a changed note is already reflected. A
+// steering store arms the native notification and reports pending, which is
+// what the native daemon's clients render as a queued edit.
+func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed, noSteering bool) appwire.MutationProjectionState {
+	projection := appwire.MutationProjectionRemoved
+	if changed {
+		if noSteering {
+			projection = appwire.MutationProjectionReflected
+		} else {
+			reserveClientMutationTurnID(snapshot, record)
+			record.SteeringKind = events.SteeringKindHumanNote
+			// The note's lines indent under the prefix as the notes block
+			// indents them; clients that show the note strip that indent.
+			var text string
+			if stored == "" {
+				text = humanNoteSteerPrefix + " (whiteboard cleared)"
+			} else {
+				text = formatNotesField(humanNoteSteerPrefix, stored)
+			}
+			addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
+			projection = acceptedClientMutationProjection(record.Method)
+		}
+	}
+	snapshot.HumanNote = &stored
+	return projection
+}
+
+// HeadlessClientMutationConfig configures a headless client-mutation store.
+type HeadlessClientMutationConfig struct {
+	// NoSteering records a changed human note as reflected instead of arming
+	// the native steering notification. The ACP worker has no steering loop to
+	// consume one.
+	NoSteering bool
+	// UpdateMeta persists URL removals into session metadata before the removal
+	// receipt is marked reflected. Human notes live directly in the canonical
+	// client-mutation journal and do not touch session metadata. Nil skips the
+	// metadata projection.
+	UpdateMeta func(mutate func(*schema.SessionMeta)) error
+}
+
+// HeadlessClientMutationStore runs the notes and urls client mutations for an
+// owner with no native Session (an ACP worker), over the same durable journal
+// and strict snapshot validation the native daemon uses. It is safe for
+// concurrent callers.
+type HeadlessClientMutationStore struct {
+	mu    sync.Mutex
+	store *clientMutationStore
+	cfg   HeadlessClientMutationConfig
+}
+
+// NewHeadlessClientMutationStore loads the session's existing snapshot, or
+// starts an empty one, and prepares the headless wrapper around it.
+func NewHeadlessClientMutationStore(stateDir, sessionID string, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, error) {
+	if err := schema.ValidateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	store, err := newClientMutationStore(stateDir, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &HeadlessClientMutationStore{store: store, cfg: cfg}, nil
+}
+
+// SetHumanNote atomically commits a human-note whiteboard mutation the way the
+// native daemon does: canonical normalization, a journaled retry-safe payload,
+// and a reflected receipt in the same commit. The client-mutation journal is
+// the canonical authority for the human note.
+func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+	clientMutationID = strings.TrimSpace(clientMutationID)
+	if clientMutationID == "" {
+		return appwire.NotesHumanSetResponse{}, appwire.InvalidParams("clientMutationId is required")
+	}
+	request, err := newClientMutationRequest(clientMutationMethodNotesHumanSet, clientMutationID, struct{ Note string }{Note: note})
+	if err != nil {
+		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lookup, err := s.store.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+		stored, changed := humanNoteValue(snapshot, note)
+		if changed && snapshot.InterruptFence != nil {
+			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			return nil
+		}
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed, s.cfg.NoSteering)
+		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.store.sessionID, *record, appwire.MutationDispositionApplied, projection)}
+		result, err := json.Marshal(response)
+		if err != nil {
+			return err
+		}
+		applyClientMutationRecord(record, result, projection)
+		return nil
+	})
+	if err != nil {
+		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
+	}
+	return replayNotesHumanSetResponse(s.store.sessionID, clientMutationID, lookup)
+}
+
+// RemoveSessionURL commits the removal of one URL entry. It reserves an
+// in-flight journal entry after verifying the id exists in fresh metadata,
+// applies the metadata removal before marking the receipt reflected, and
+// leaves the reservation in flight until retried if either persistence step
+// fails. A retry of that reservation accepts an already-absent entry, while a
+// fresh request for an unknown id fails without journaling.
+func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id string) (bool, error) {
+	clientMutationID = strings.TrimSpace(clientMutationID)
+	if clientMutationID == "" {
+		return false, appwire.InvalidParams("clientMutationId is required")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, appwire.InvalidParams("id is required")
+	}
+	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, clientMutationID, struct{ ID string }{ID: id})
+	if err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The id is caller-supplied and this message is printed by terminals, so
+	// quote it: %q escapes any control sequence. A fresh mutation whose id is
+	// absent is refused BEFORE the journal write; a replayed mutation never
+	// reaches here (reservePrepared answers a settled record first), which is
+	// what keeps a retry of a successful removal a replay rather than an
+	// unknown-id error.
+	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
+	lookup, err := s.store.reservePrepared(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
+		urls, verifiable, err := s.sessionURLs()
+		if err != nil {
+			return err
+		}
+		// A nil metadata seam cannot say the id is absent, so it cannot refuse
+		// the removal either; the journaled removal stands on its own.
+		if !verifiable {
+			return nil
+		}
+		found := slices.ContainsFunc(urls, func(entry schema.SessionURL) bool { return entry.ID == id })
+		if !found {
+			return unknown
+		}
+		return nil
+	})
+	if err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	switch {
+	case lookup.Record.OperationState == clientMutationOperationRejected:
+		return false, clientMutationRejectionError(lookup.Record)
+	case lookup.Disposition == clientMutationDispositionReplayed:
+		var recorded appwire.UrlsRemoveResponse
+		if err := replayClientMutationResult(lookup.Record, &recorded); err != nil {
+			return false, NormalizeClientMutationError(clientMutationID, err)
+		}
+		return true, nil
+	}
+	if lookup.Lease == nil {
+		return false, appwire.InternalError("notes mutation owner is missing")
+	}
+	if s.cfg.UpdateMeta != nil {
+		// Apply the metadata removal BEFORE marking the receipt reflected so
+		// mutation/status never sees a reflected receipt for a removal that
+		// has not yet landed. Computing against fresh metadata under UpdateMeta
+		// preserves any concurrent URL additions.
+		missing := false
+		err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
+			if !ApplySessionURLRemove(&meta.SessionURLs, id) {
+				missing = true
+			}
+		})
+		if err != nil {
+			lookup.Lease.Release()
+			return false, NormalizeClientMutationError(clientMutationID, err)
+		}
+		if missing && lookup.Record.AttemptGeneration == 1 {
+			if err := s.store.update(lookup.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+				rejectClientMutation(record, unknown)
+				return nil
+			}); err != nil {
+				return false, NormalizeClientMutationError(clientMutationID, err)
+			}
+			return false, unknown
+		}
+	}
+	if err := s.store.update(lookup.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
+		if err != nil {
+			return err
+		}
+		applyClientMutationRecord(record, result, appwire.MutationProjectionReflected)
+		return nil
+	}); err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	return true, nil
+}
+
+// sessionURLs reports the URL list held by session metadata as of now. The
+// mutate step changes nothing, so UpdateMeta performs no write; verifiable is
+// false when no metadata seam is configured and the list is unknowable.
+func (s *HeadlessClientMutationStore) sessionURLs() (urls []schema.SessionURL, verifiable bool, err error) {
+	if s.cfg.UpdateMeta == nil {
+		return nil, false, nil
+	}
+	if err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
+		urls = slices.Clone(meta.SessionURLs)
+	}); err != nil {
+		return nil, true, err
+	}
+	return urls, true, nil
 }

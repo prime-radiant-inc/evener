@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -69,10 +68,14 @@ func hubThreadList(ctx context.Context, cfg hubcore.WebConfig, sources *appsourc
 	return hubThreadListWithSourceTimeout(ctx, cfg, sources, params, threadListSourceTimeout)
 }
 
-func hubThreadListWithSourceStates(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams) (appwire.ThreadListResponse, map[string]appwire.SessionSourceState, error) {
+// hubThreadListForDiscovery collects the whole discovery roster without
+// filling saved rows' detail: discovery orders and pages the roster itself, so
+// it must not decode a meta.json per saved session. The returned id set names
+// the rows whose detail the caller owes the page it finally returns.
+func hubThreadListForDiscovery(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams) (appwire.ThreadListResponse, map[string]appwire.SessionSourceState, map[string]bool, *hubThreadFacts, error) {
 	states := make(map[string]appwire.SessionSourceState)
-	response, err := hubThreadListWithSourceTimeoutAndStates(ctx, cfg, sources, params, threadListSourceTimeout, states)
-	return response, states, err
+	response, pending, facts, err := hubThreadListCore(ctx, cfg, sources, params, threadListSourceTimeout, states, false)
+	return response, states, pending, facts, err
 }
 
 // hubThreadListWithSourceTimeout fans one list out across every allowed source.
@@ -84,8 +87,33 @@ func hubThreadListWithSourceTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 }
 
 func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState) (appwire.ThreadListResponse, error) {
+	response, _, _, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
+	return response, err
+}
+
+// stampLocalThreadRoots resolves the hub-owned artifact and scratch directories
+// for a returned page's local-source rows. It runs after paging: a retained
+// row's roots read its saved metadata, so resolving a row the page omits would
+// decode meta.json for a session the caller never sees. Past-entry skeletons
+// resolve their roots with the detail fill, and a remote row keeps its serving
+// host's answer.
+func stampLocalThreadRoots(ctx context.Context, cfg hubcore.WebConfig, threads []appwire.Thread, pastPending map[string]bool) {
+	for n := range threads {
+		if pastPending[threadListSourceKey(appwire.LocalSourceID, threads[n].ID)] {
+			continue
+		}
+		if ref, err := appwire.ParseRef(threads[n].Evener.Ref); err == nil && ref.SourceID != appwire.LocalSourceID && ref.SourceID == threads[n].Source {
+			continue
+		}
+		threads[n].Evener.ArtifactsDir = sessionArtifactsRoot(ctx, cfg, threads[n].Evener.Ref)
+		threads[n].Evener.ScratchDir = sessionScratchRoot(ctx, cfg, threads[n].Evener.Ref)
+	}
+}
+
+func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState, fillDetail bool) (appwire.ThreadListResponse, map[string]bool, *hubThreadFacts, error) {
 	threads := make([]appwire.Thread, 0)
 	liveIDs := map[string]struct{}{}
+	pastPending := map[string]bool{}
 	allSources := sources.All()
 	remoteHosts := remoteHostNames(cfg)
 	explicit := len(params.SourceIDs) > 0
@@ -189,19 +217,26 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 		case result := <-results:
 			listed = append(listed, result)
 		case <-ctx.Done():
-			return appwire.ThreadListResponse{}, ctx.Err()
+			return appwire.ThreadListResponse{}, nil, nil, ctx.Err()
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return appwire.ThreadListResponse{}, err
+		return appwire.ThreadListResponse{}, nil, nil, err
 	}
 	slices.SortFunc(listed, func(a, b sourceResult) int { return a.index - b.index })
+	// One roster publication answers every row this request stamps. Reading the
+	// roster per row would make the request O(rows×roster); the facts resolve
+	// the request's answers once and every row looks them up. This is a new
+	// variable, not a reassignment of ctx: the source workers spawned above may
+	// still read ctx, and writing the captured interface races them.
+	facts := requestThreadFacts(cfg)
+	rowCtx := withHubThreadFacts(ctx, facts)
 	for _, result := range listed {
 		source := allSources[result.index]
 		resp, err := result.resp, result.err
 		if err != nil {
 			if sourceExplicitlyRequestedForList(source.ID(), params) {
-				return appwire.ThreadListResponse{}, err
+				return appwire.ThreadListResponse{}, nil, nil, err
 			}
 			if states != nil {
 				states[source.ID()] = appwire.SessionSourceAttemptedFailed
@@ -219,13 +254,16 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 				}
 			}
 			var err error
-			thread, err = mergePastMetadataForList(ctx, cfg, source.ID(), thread)
+			thread, err = mergePastMetadataForList(rowCtx, cfg, source.ID(), thread)
 			if err != nil {
-				return appwire.ThreadListResponse{}, err
+				return appwire.ThreadListResponse{}, nil, nil, err
 			}
-			thread = applyHubCapabilities(cfg, thread)
+			// Capabilities and thread kind are resident-only and stamped for a row
+			// that survives the filters. The artifact and scratch roots read saved
+			// metadata, so they resolve after paging in stampLocalThreadRoots for
+			// the page the caller actually receives.
 			if appThreadMatches(thread, params) {
-				threads = append(threads, thread)
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
 			}
 		}
 	}
@@ -235,16 +273,19 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 			limit = 100
 		}
 		for _, entry := range cfg.Past.Search(params.SearchTerm, limit, 0) {
-			if _, ok := liveIDs[threadListSourceKey("local", entry.ID)]; ok {
+			if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
 				continue
 			}
-			thread, err := pastEntryThreadForList(ctx, cfg, entry)
+			// The filters and both list orders read only resident row fields, so
+			// the whole roster is projected without a detail load here; the page
+			// that survives paging gets its detail filled below.
+			thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return appwire.ThreadListResponse{}, ctxErr
+					return appwire.ThreadListResponse{}, nil, nil, ctxErr
 				}
 				if _, unresolved := errors.AsType[listOwnershipError](err); !unresolved {
-					return appwire.ThreadListResponse{}, err
+					return appwire.ThreadListResponse{}, nil, nil, err
 				}
 				// One row whose daemon ancestry no longer resolves must not lose
 				// the page: a saved delegate whose parent was deleted reads as a
@@ -253,17 +294,69 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 			}
 			if appThreadMatches(thread, params) {
 				threads = append(threads, thread)
+				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
 			}
 		}
 	}
-	sort.SliceStable(threads, func(i, j int) bool {
-		return hubcore.AppwireThreadLess(threads[i], threads[j])
-	})
+	slices.SortStableFunc(threads, hubcore.AppwireThreadCompare)
 	if params.Limit > 0 && len(threads) > params.Limit {
 		threads = threads[:params.Limit]
 	}
+	if fillDetail {
+		if err := fillPastThreadDetails(rowCtx, cfg, threads, pastPending); err != nil {
+			return appwire.ThreadListResponse{}, nil, nil, err
+		}
+	}
 	annotateThreadProjects(threads, threadProjectResolver(cfg))
-	return appwire.ThreadListResponse{Data: threads}, nil
+	if fillDetail {
+		stampLocalThreadRoots(rowCtx, cfg, threads, pastPending)
+	}
+	return appwire.ThreadListResponse{Data: threads}, pastPending, facts, nil
+}
+
+// fillPastThreadDetails replaces each saved row on a returned page with its full
+// summary, loading one meta.json per row the page carries. pending names the
+// rows the caller projected as skeletons, keyed by their local source ref: a
+// live row that merged past metadata, and a row another source labels with the
+// same id, are not in it and keep their own fields. A degraded ownership row
+// keeps its filled projection but advertises only the read-only capabilities.
+func fillPastThreadDetails(ctx context.Context, cfg hubcore.WebConfig, threads []appwire.Thread, pending map[string]bool) error {
+	if cfg.Past == nil || len(pending) == 0 {
+		return nil
+	}
+	for n := range threads {
+		if threadListSourceID(appwire.LocalSourceID, threads[n]) != appwire.LocalSourceID {
+			continue
+		}
+		if !pending[threadListSourceKey(appwire.LocalSourceID, threads[n].ID)] {
+			continue
+		}
+		entry, ok := cfg.Past.FindIndexed(threads[n].ID)
+		if !ok {
+			continue
+		}
+		filled, err := pastEntryThreadForList(ctx, cfg, entry)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if _, unresolved := errors.AsType[listOwnershipError](err); unresolved {
+				filled.Evener.Capabilities = readablePastCapabilities()
+				threads[n] = filled
+				continue
+			}
+			// A meta.json that vanished or cannot be decoded degrades this row to
+			// the skeleton the roster already ordered: one unreadable file must
+			// not cost the caller every other row on the page. The artifacts root
+			// and the client-mutation note resolve without the metadata, so they
+			// survive.
+			threads[n] = stampSavedArtifactsDir(ctx, cfg, entry, threads[n])
+			threads[n] = stampPastHumanNote(entry, threads[n])
+			continue
+		}
+		threads[n] = filled
+	}
+	return nil
 }
 
 // annotateThreadProjects carries the hub's canonical project identity across
@@ -441,7 +534,9 @@ func remoteSourceAttached(cfg hubcore.WebConfig, remoteHosts map[string]struct{}
 }
 
 // mergePastMetadataForList enriches live with its past-persisted metadata.
-// The returned error is non-nil ONLY for ctx cancellation/deadline: every
+// The fields merged are the resident row's, so a live row on an indexed
+// session costs no meta.json decode, even when a later filter drops it. The
+// returned error is non-nil ONLY for ctx cancellation/deadline: every
 // OTHER failure reading past data (no matching entry, a corrupt journal, …)
 // still degrades to the unenriched live thread — only cancellation must
 // stop the caller's sweep instead of being treated the same way.
@@ -464,7 +559,11 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		var err error
 		entry, ok, err = unindexedEntry(ctx, cfg, live.SessionID)
 		if err != nil {
+			// No single entry names this owner, so the live row's own
+			// answer is the only per-thread state left to keep.
+			sharedNotes := archiveSharedNotes(live.Evener.Capabilities.SharedNotes, false)
 			requireArchiveResume(&live)
+			live.Evener.Capabilities.SharedNotes = sharedNotes
 			return live, ctx.Err()
 		}
 	}
@@ -534,13 +633,14 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		live.Evener.Harness = harness
 		// An unprobed roster row approximates native controls. Only the
 		// owner's negotiated answer authorizes mutations for an ACP row.
-		var probed bool
-		if cfg.Roster != nil {
-			owner, ok := cfg.Roster.Find(live.SessionID)
-			probed = ok && owner.CapabilitiesKnown && !owner.Crashed
-		}
+		// The row's own publication answers whether its owner negotiated
+		// capabilities; asking the live roster could authorize mutations from a
+		// publication the rest of the row did not come from.
+		owner, ok := hubThreadFactsFor(ctx, cfg).find(live.SessionID)
+		probed := ok && owner.CapabilitiesKnown && !owner.Crashed
 		if !probed {
 			requireArchiveResume(&live)
+			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Row().MCPToolsEnabled, false)
 		}
 	}
 	if live.Evener.ForkLabel == "" {

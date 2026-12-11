@@ -58,6 +58,9 @@ type WebServer struct {
 	// remoteFetchGeneration invalidates synchronous no-cache tree memoization.
 	// Authority metadata itself stays request-owned in navigationSnapshot.
 	remoteFetchGeneration atomic.Uint64
+	// navigationMetas shares the capture's metas projection across captures
+	// whose past index and remote fetch generations have not moved.
+	navigationMetas navigationMetasCache
 	// liveModels caches raw live /models listings for this server; per-server
 	// so another WebServer (different provider config) never shares entries.
 	liveModels *modelsCache

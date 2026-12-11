@@ -281,7 +281,7 @@ func TestHubRPCRetainedReadKeepsCapturedCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current, ok := past.Find(id); !ok || current.Meta.EnvInfo.WorkingDir != newWorkingDir {
+	if current, ok := past.Find(id); !ok || current.Row().WorkingDir != newWorkingDir {
 		t.Fatalf("rebuild did not replace indexed candidate: %+v", current)
 	}
 	if response.Thread.CWD != oldWorkingDir || len(response.Thread.Turns) != 2 {

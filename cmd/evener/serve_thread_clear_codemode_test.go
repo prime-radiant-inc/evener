@@ -30,6 +30,8 @@ func TestThreadClear_PreservesPredecessorWorkspaceAndCopiesCodeModeConfig(t *tes
 
 	deps.newSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
 		cfg.CodeMode = true
+		cfg.ToolMode = agent.ToolModeCodeModeOnly
+		cfg.CodeLLMModel = "openai/gpt-mini"
 		stateDir = cfg.StateDir
 		sess, err := origNewSession(client, profile, env, cfg)
 		if err != nil {
@@ -81,8 +83,8 @@ func TestThreadClear_PreservesPredecessorWorkspaceAndCopiesCodeModeConfig(t *tes
 		t.Fatalf("clear session IDs old=%q new=%q, want distinct non-empty IDs", obs.oldSessionID, obs.newSessionID)
 	}
 
-	if !newMeta.Config.CodeMode {
-		t.Fatalf("cleared session config CodeMode = false, want true")
+	if !newMeta.Config.CodeMode || newMeta.Config.ToolMode != agent.ToolModeCodeModeOnly || newMeta.Config.CodeLLMModel != "openai/gpt-mini" {
+		t.Fatalf("cleared session config = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (true, code_mode_only, openai/gpt-mini)", newMeta.Config.CodeMode, newMeta.Config.ToolMode, newMeta.Config.CodeLLMModel)
 	}
 
 	newHeadPath := filepath.Join(schema.SessionWorkDir(stateDir, obs.newSessionID), "code_workspace", "head.json")
@@ -109,7 +111,7 @@ func TestThreadClear_PreservesPredecessorWorkspaceAndCopiesCodeModeConfig(t *tes
 	if err != nil {
 		t.Fatalf("LoadSessionMeta(predecessor): %v", err)
 	}
-	if !oldMeta.Config.CodeMode {
+	if !oldMeta.Config.CodeMode || oldMeta.Config.ToolMode != agent.ToolModeCodeModeOnly || oldMeta.Config.CodeLLMModel != "openai/gpt-mini" {
 		t.Fatalf("predecessor persisted config altered: %+v", oldMeta.Config)
 	}
 }

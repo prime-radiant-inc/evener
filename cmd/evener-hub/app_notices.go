@@ -1,13 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -54,8 +54,8 @@ type hubNotices struct {
 	flights singleflight.Group
 	last    []appwire.HubNotice
 
-	commitMu    sync.Mutex
-	onCommitted func(noticeCommitted)
+	commitMu sync.Mutex
+	hook     hubcore.CommitHook[noticeCommitted]
 
 	// pluginGate holds the plugin leg's last answer and the identity it was
 	// derived under. Derives run one at a time (see read), so the gate needs
@@ -82,16 +82,12 @@ func (n *hubNotices) OnCommitted(fn func(noticeCommitted)) {
 	}
 	n.commitMu.Lock()
 	defer n.commitMu.Unlock()
-	n.onCommitted = fn
+	n.hook.OnCommitted(fn)
 }
 
 func (n *hubNotices) committed(change noticeCommitted) {
 	n.commitMu.Lock()
-	onCommitted := n.onCommitted
-	n.commitMu.Unlock()
-	if onCommitted != nil {
-		onCommitted(change)
-	}
+	n.hook.FireOutside(true, n.commitMu.Unlock, change)
 }
 
 // pluginGate caches the plugin leg's answer under the identity it was
@@ -301,7 +297,7 @@ func (n *hubNotices) signInNotices() ([]appwire.HubNotice, error) {
 			AffectedSessions: sessions[provider.Provider],
 		})
 	}
-	sort.Slice(notices, func(i, j int) bool { return notices[i].Subject < notices[j].Subject })
+	slices.SortFunc(notices, func(a, b appwire.HubNotice) int { return cmp.Compare(a.Subject, b.Subject) })
 	return notices, nil
 }
 

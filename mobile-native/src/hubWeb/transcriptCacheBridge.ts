@@ -2,6 +2,7 @@ import {
 	TRANSCRIPT_CACHE_MAX_CHUNK_BYTES,
 	chunkFrames,
 	chunkKey,
+	isRecord,
 	utf8Length,
 	type CachedItemBody,
 	type CachedSessionOutline,
@@ -76,10 +77,6 @@ interface ReplyEnvelope {
 	readonly ok: boolean;
 	readonly result?: unknown;
 	readonly error?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requiredString(value: unknown, name: string): string {

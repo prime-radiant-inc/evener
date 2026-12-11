@@ -1,13 +1,14 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	// then resume in the wrong place.
 	listParams := params
 	listParams.Limit = discoveryRosterLimit
-	threads, sourceStates, err := hubThreadListWithSourceStates(ctx, o.cfg, o.sources, listParams)
+	threads, sourceStates, pastPending, facts, err := hubThreadListForDiscovery(ctx, o.cfg, o.sources, listParams)
 	if err != nil {
 		return appwire.SessionDiscovery{}, err
 	}
@@ -57,9 +58,6 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		}
 	}
 	o.rosterBroker().enrichDiscovery(threads.Data)
-	if params.StatusOnly {
-		trimDiscoveryRows(threads.Data)
-	}
 	threads.Data = sortDiscoveryThreads(threads.Data)
 	if params.Cursor != "" {
 		key, err := decodeDiscoveryCursor(params.Cursor)
@@ -76,6 +74,28 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	if more {
 		threads.Data = threads.Data[:pageLimit]
 		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
+	}
+	// The list pipeline deliberately leaves local roots unresolved: discovery
+	// owns its page boundary, so only the rows this read returns read their
+	// saved metadata for the artifact and scratch directories.
+	// The page answers from the publication the list core captured after
+	// collecting the sources, so a delegate the local source saw listing this
+	// request is stamped from the same roster the core saw it in.
+	pageCtx := withHubThreadFacts(ctx, facts)
+	stampLocalThreadRoots(pageCtx, o.cfg, threads.Data, pastPending)
+	// Detail is owed only to the page that survives paging: the roster was
+	// ordered on resident rows, so one meta.json per returned row is the whole
+	// disk cost of a discovery read.
+	if err := fillPastThreadDetails(pageCtx, o.cfg, threads.Data, pastPending); err != nil {
+		return appwire.SessionDiscovery{}, err
+	}
+	// The page fill replaces a skeleton with the summary read from meta.json,
+	// which does not carry the canonical project identity the roster annotates
+	// before paging. Re-annotate the returned page so discovery answers the same
+	// project fields as thread/list for the same saved session.
+	annotateThreadProjects(threads.Data, threadProjectResolver(o.cfg))
+	if params.StatusOnly {
+		trimDiscoveryRows(threads.Data)
 	}
 	discovery := appwire.SessionDiscovery{Threads: threads, Sources: []appwire.SessionSource{{ID: "local", State: sourceStates["local"]}}, BuiltAt: builtAt}
 	seen := map[string]bool{"local": true}
@@ -146,11 +166,11 @@ func decodeDiscoveryCursor(cursor string) (discoveryCursor, error) {
 // names a fixed position; update time does change and would reshuffle rows
 // under a paging reader.
 func sortDiscoveryThreads(rows []appwire.Thread) []appwire.Thread {
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].CreatedAt != rows[j].CreatedAt {
-			return rows[i].CreatedAt > rows[j].CreatedAt
+	slices.SortStableFunc(rows, func(a, b appwire.Thread) int {
+		if c := cmp.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
+			return c
 		}
-		return discoveryThreadRef(rows[i]) < discoveryThreadRef(rows[j])
+		return cmp.Compare(discoveryThreadRef(a), discoveryThreadRef(b))
 	})
 	return rows
 }

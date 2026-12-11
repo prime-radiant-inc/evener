@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	// workspaceDirName is the subdirectory under a session's work directory
+	// WorkspaceDirName is the subdirectory under a session's work directory
 	// that stores generation snapshots, head.json, and content-addressed blobs.
-	workspaceDirName = "code_workspace"
+	WorkspaceDirName = "code_workspace"
 
 	// MaxBlobBytes caps both a single blob stream and cumulative per-session
 	// spilled blob storage (64 MiB).
@@ -113,7 +113,7 @@ func NewWorkspaceStore(sessionDir string) *WorkspaceStore {
 		}
 	}
 	return &WorkspaceStore{
-		root: filepath.Join(trimmed, workspaceDirName),
+		root: filepath.Join(trimmed, WorkspaceDirName),
 	}
 }
 
@@ -314,7 +314,14 @@ func (w *WorkspaceStore) ReadBlob(sha256Hex string) ([]byte, error) {
 		return verifyBlobDigest(sha256Hex, append([]byte(nil), data...))
 	}
 
-	data, err := confinedReadRegularFile(w.root, []string{"blobs"}, sha256Hex, MaxBlobBytes)
+	return readBlobDisk(w.root, sha256Hex)
+}
+
+func readBlobDisk(root, sha256Hex string) ([]byte, error) {
+	if err := validateBlobHash(sha256Hex); err != nil {
+		return nil, err
+	}
+	data, err := confinedReadRegularFile(root, []string{"blobs"}, sha256Hex, MaxBlobBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s", ErrBlobNotFound, sha256Hex)
@@ -746,6 +753,33 @@ func (w *WorkspaceStore) loadGenerationWithBlobs(genID string) ([]byte, []string
 	return rec.snapshotBytes(), append([]string(nil), rec.BlobHashes...), nil
 }
 
+// GenerationHasBindings reports whether the stored generation genID carries at
+// least one persisted binding or blob (as opposed to an empty initial snapshot).
+// ok is false when genID cannot be loaded.
+func (w *WorkspaceStore) GenerationHasBindings(genID string) (hasBindings bool, ok bool) {
+	snap, blobs, err := w.loadGenerationWithBlobs(genID)
+	if err != nil {
+		return false, false
+	}
+	if len(blobs) > 0 {
+		return true, true
+	}
+	trimmed := bytes.TrimSpace(snap)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+		return false, true
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &envelope); err == nil {
+		if rawBindings, exists := envelope["bindings"]; exists {
+			var bindings []json.RawMessage
+			if err := json.Unmarshal(rawBindings, &bindings); err == nil {
+				return len(bindings) > 0, true
+			}
+		}
+	}
+	return true, true
+}
+
 // LoadHead reads the durable head.json and its referenced generation snapshot.
 // An absent head.json (empty workspace) returns ("", nil, nil), distinct from
 // ErrPrunedGeneration when head.json names a missing generation file.
@@ -790,6 +824,70 @@ func (w *WorkspaceStore) LoadHead() (string, []byte, error) {
 		return "", nil, err
 	}
 	return head.GenID, snap, nil
+}
+
+// CopyGeneration copies one generation and every blob it references from
+// srcSessionDir/code_workspace/ into dstSessionDir/code_workspace/ under shared
+// (source) and exclusive (destination) .gc.lock advisory locks. If the
+// generation or any referenced blob is missing from the source, it returns a
+// typed ErrPrunedGeneration error distinct from an empty workspace.
+func CopyGeneration(srcSessionDir, dstSessionDir, genID string) error {
+	if err := validateGenerationID(genID); err != nil {
+		return err
+	}
+	srcTrimmed := strings.TrimSpace(srcSessionDir)
+	dstTrimmed := strings.TrimSpace(dstSessionDir)
+	if srcTrimmed == "" || dstTrimmed == "" {
+		return errors.New("codemode: copy generation requires non-empty session directories")
+	}
+
+	srcRoot := filepath.Join(srcTrimmed, WorkspaceDirName)
+	dstRoot := filepath.Join(dstTrimmed, WorkspaceDirName)
+	if filepath.Clean(srcRoot) == filepath.Clean(dstRoot) {
+		return nil
+	}
+
+	unlockSrc, err := lockWorkspaceGC(srcRoot, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %s", ErrPrunedGeneration, genID)
+		}
+		return err
+	}
+	defer unlockSrc()
+
+	rawGen, err := confinedReadRegularFile(srcRoot, []string{"generations"}, genID+".json", maxGenerationFileBytes)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %s", ErrPrunedGeneration, genID)
+		}
+		return err
+	}
+	var rec generationRecord
+	if err := json.Unmarshal(rawGen, &rec); err != nil {
+		return fmt.Errorf("codemode: decode source generation %s: %w", genID, err)
+	}
+
+	unlockDst, err := lockWorkspaceGC(dstRoot, true)
+	if err != nil {
+		return err
+	}
+	defer unlockDst()
+
+	for _, hash := range rec.BlobHashes {
+		blobData, err := readBlobDisk(srcRoot, hash)
+		if err != nil {
+			if errors.Is(err, ErrBlobNotFound) {
+				return fmt.Errorf("%w: generation %s missing blob %s", ErrPrunedGeneration, genID, hash)
+			}
+			return err
+		}
+		if err := confinedWriteRegularFileAtomic(dstRoot, []string{"blobs"}, hash, blobData); err != nil {
+			return err
+		}
+	}
+
+	return confinedWriteRegularFileAtomic(dstRoot, []string{"generations"}, genID+".json", rawGen)
 }
 
 func newGenerationRecord(genID string, snapshot []byte, blobHashes []string) generationRecord {

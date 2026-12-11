@@ -175,11 +175,22 @@ func navigationScalingFixtureWithWorkingDir(tb testing.TB, daemons, pastSessions
 	}
 	past := hubcore.NewPastIndex("")
 	past.SeedForTest(metas)
-	return NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: past, Roster: roster})
+	// A hub always builds with its published remote cache (buildWeb wires the
+	// runtime's), and the capture keys its shared metas projection on that
+	// cache's generation, so the fixture carries one too.
+	return NewWebServer(hubcore.WebConfig{
+		HubAddr:           "127.0.0.1:9180",
+		Past:              past,
+		Roster:            roster,
+		RemoteThreadCache: &hubcore.RemoteThreadCache{},
+	})
 }
 
 func BenchmarkNavigationSnapshotInputs(b *testing.B) {
 	web := navigationScalingFixture(b, 150, 5000)
+	// One warm capture fills the shared metas projection, so the measurement
+	// is the unchanged-generation cost a running hub pays per tick.
+	web.navigationSnapshotInputs(b.Context())
 	b.ResetTimer()
 	for range b.N {
 		web.navigationSnapshotInputs(b.Context())
@@ -201,6 +212,7 @@ func BenchmarkNavigationSnapshotInputsExistingDirectories(b *testing.B) {
 	web := navigationScalingFixtureWithWorkingDir(b, 150, 5000, func(i int) string {
 		return dirs[i%len(dirs)]
 	})
+	web.navigationSnapshotInputs(b.Context())
 	b.ResetTimer()
 	for range b.N {
 		web.navigationSnapshotInputs(b.Context())
@@ -210,6 +222,11 @@ func BenchmarkNavigationSnapshotInputsExistingDirectories(b *testing.B) {
 func BenchmarkNavigationCapture(b *testing.B) {
 	web := navigationScalingFixture(b, 150, 5000)
 	source := webNavigationSource{web: web}
+	// Warm the capture's shared metas projection: a running hub rebuilds the
+	// tree every tick, but only reprojects the rows when their generations move.
+	if _, err := source.Capture(b.Context(), "generation", time.Now()); err != nil {
+		b.Fatal(err)
+	}
 	b.ResetTimer()
 	for range b.N {
 		if _, err := source.Capture(b.Context(), "generation", time.Now()); err != nil {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +23,7 @@ func archivedRows(prefix string, n int, updated func(i int) time.Time, title fun
 	for i := range rows {
 		rows[i] = hubcore.TreeNode{ID: fmt.Sprintf("%s-%03d", prefix, i), Title: title(i), Kind: "session", State: "ended", UpdatedAt: updated(i), CreatedAt: updated(i)}
 	}
-	sort.SliceStable(rows, func(a, b int) bool { return hubcore.ProjectTreeNodeLess(rows[a], rows[b]) })
+	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
 	return rows
 }
 
@@ -128,7 +127,7 @@ func TestArchivedTiersAreInSessionOrder(t *testing.T) {
 		if len(rows) != 79 {
 			t.Fatalf("project %s has %d archived rows, want 79 (70 built + 9 merged)", project.Key, len(rows))
 		}
-		if !sort.SliceIsSorted(rows, func(a, b int) bool { return hubcore.ProjectTreeNodeLess(rows[a], rows[b]) }) {
+		if !slices.IsSortedFunc(rows, hubcore.ProjectTreeNodeCompare) {
 			t.Fatalf("project %s archived tier is not in project session order", project.Key)
 		}
 	}
@@ -136,19 +135,7 @@ func TestArchivedTiersAreInSessionOrder(t *testing.T) {
 
 func dispatchArchivedList(t *testing.T, server *appserver.Server, params appwire.ArchivedListParams) (appwire.ArchivedListResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal params: %v", err)
-	}
-	result, err := server.Router().Dispatch(context.Background(), appwire.Request{ID: appwire.NewIntID(1), Method: appwire.MethodEvenerArchivedList, Params: raw})
-	if err != nil {
-		return appwire.ArchivedListResponse{}, err
-	}
-	response, ok := result.(appwire.ArchivedListResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.ArchivedListResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.ArchivedListResponse](context.Background(), t, server.Router(), appwire.MethodEvenerArchivedList, params)
 }
 
 // archivedListServer serves evener/archived/list over a test navigation source

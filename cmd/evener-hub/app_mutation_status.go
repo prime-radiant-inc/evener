@@ -64,15 +64,13 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	}
 	if entry, ok := savedEntryForRead(ctx, cfg, readParams); ok {
 		var receipts []appwire.MutationReceipt
-		var err error
 		if entry.StateDir != "" {
-			receipts, err = acpbridge.ReadMutationStatus(entry.StateDir, entry.Row().Meta(), params.ClientMutationIDs)
-		}
-		if err == nil && receipts == nil {
-			receipts, err = agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Row().ID, params.ClientMutationIDs)
-		}
-		if err != nil {
-			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
+			acpReceipts, acpErr := acpbridge.ReadMutationStatus(entry.StateDir, entry.Row().Meta(), params.ClientMutationIDs)
+			nativeReceipts, nativeErr := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Row().ID, params.ClientMutationIDs)
+			receipts = agent.MergeMutationReceipts(params.ClientMutationIDs, acpReceipts, nativeReceipts)
+			if readErr := errors.Join(acpErr, nativeErr); readErr != nil && !allMutationIDsResolved(params.ClientMutationIDs, receipts) {
+				return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + readErr.Error())
+			}
 		}
 		if receipts == nil {
 			receipts = []appwire.MutationReceipt{}
@@ -113,4 +111,20 @@ func resolveMutationStatusTarget(cfg hubcore.WebConfig, threadID string) (string
 		}
 		current = target
 	}
+}
+
+func allMutationIDsResolved(requested []string, receipts []appwire.MutationReceipt) bool {
+	if len(requested) == 0 {
+		return false
+	}
+	found := make(map[string]struct{}, len(receipts))
+	for _, receipt := range receipts {
+		found[receipt.ClientMutationID] = struct{}{}
+	}
+	for _, id := range requested {
+		if _, ok := found[id]; !ok {
+			return false
+		}
+	}
+	return true
 }

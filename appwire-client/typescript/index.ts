@@ -1119,6 +1119,7 @@ export type {
   CurrentTranscriptFields,
   CurrentTranscriptState,
 } from "./transcriptValidators";
+export { isRecord } from "./transcriptValidators";
 export type { WebSocketLike } from "./transport";
 export { rpcURLFromLocation } from "./transport";
 export {

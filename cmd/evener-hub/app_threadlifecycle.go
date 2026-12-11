@@ -40,7 +40,7 @@ var (
 	hubResolveLaunch   = launchconfig.Resolve
 	hubParseModelRef   = cmdutil.ParseModelRef
 	hubRosterRefresh   = func(ctx context.Context, r *hubcore.Roster) error { return r.RefreshAndWait(ctx) }
-	hubRosterList      = func(r *hubcore.Roster) []hubcore.LiveEntry { return r.List() }
+	hubRosterList      = func(r *hubcore.Roster) []hubcore.LiveEntry { return r.Listing() }
 	// rosterOwnershipSnapshot reads ownership error, unconfirmed claims, live
 	// entries and the per-PID projection from ONE roster publication. A caller
 	// deciding whether a daemon owns a thread — "did the roster establish

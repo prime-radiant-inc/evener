@@ -184,6 +184,42 @@ test("a status frame askPending updates runtime before the registry listener", a
   expect(store.getSnapshot().runtime?.askPending).toBe(true);
 });
 
+// Every holder of the shared snapshot re-renders with it, so a status frame
+// that carries no change must not mint one: the runtime object and the
+// snapshot both keep their identity, and no subscriber wakes.
+test("a status frame with unchanged content keeps the runtime identity and wakes no subscriber", async () => {
+  const client = runtimeClient();
+  const store = owner(client);
+  store.start();
+  await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
+  const before = store.getSnapshot();
+  const runtime = before.runtime;
+  let wakes = 0;
+  const unsubscribe = store.subscribe(() => {
+    wakes += 1;
+  });
+  try {
+    client.emitNotification({
+      method: "thread/status/changed",
+      params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
+    });
+    expect(store.getSnapshot().runtime).toBe(runtime);
+    expect(store.getSnapshot()).toBe(before);
+    expect(wakes).toBe(0);
+
+    // A frame that does change the status still republishes.
+    client.emitNotification({
+      method: "thread/status/changed",
+      params: { ref: activityRef, threadId: "wire-root", status: { type: "active" } },
+    });
+    expect(store.getSnapshot()).not.toBe(before);
+    expect(store.getSnapshot().runtime?.status).toEqual({ type: "active" });
+    expect(wakes).toBe(1);
+  } finally {
+    unsubscribe();
+  }
+});
+
 test("a status frame awaitingAnswer updates runtime before the registry listener and survives activity refreshes", async () => {
   const client = runtimeClient();
   const store = owner(client);

@@ -38,6 +38,11 @@ type toolDeps struct {
 	// parent (Session.postDelegateUpdate); it returns nil for a root.
 	postDelegateUpdate func(ctx context.Context, message string) *delegateUpdateDelivery
 
+	// inlineDelegateProgress reports whether the running generation is
+	// InlineOnly and forwards concise progress telemetry to the owning cell
+	// without queueing a parent L1 PacketUpdate.
+	inlineDelegateProgress func(ctx context.Context, message string) bool
+
 	// steering queue access for the communicate handler.
 	steer               func(msg, kind string) error
 	steerTaskCompletion func(msg string, blockingDelegateIDs []string) error
@@ -170,6 +175,11 @@ type toolDeps struct {
 	// resolution, current policy, shared loading/rendering, and the typed
 	// pending identity for the delivery pipeline.
 	skillActivate func(ctx context.Context, skillName, toolCallID string) (any, error)
+
+	// skillLoadDoc runs one use_skill companion-doc invocation through the same
+	// resolution and policy checks, reading bundled content from the embedded
+	// tree or a filesystem doc through read_file.
+	skillLoadDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
 
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
@@ -335,6 +345,7 @@ func newToolDeps(s *Session) *toolDeps {
 		emit:                   s.emit,
 		deliverCommunicate:     s.deliverCommunicate,
 		postDelegateUpdate:     s.postDelegateUpdate,
+		inlineDelegateProgress: s.forwardInlineDelegateProgress,
 		steer:                  s.steerKind,
 		steerTaskCompletion:    s.steerTaskCompletion,
 		drainSteering:          s.drainSteeringForCommunicate,
@@ -414,6 +425,7 @@ func newToolDeps(s *Session) *toolDeps {
 			return descriptor.Meta, ok
 		},
 		skillActivate:         s.skillToolActivate,
+		skillLoadDoc:          s.skillToolLoadDoc,
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,

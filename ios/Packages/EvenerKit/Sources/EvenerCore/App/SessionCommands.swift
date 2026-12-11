@@ -134,6 +134,12 @@ extension SessionScope {
         }
     }
 
+    public func rename(_ name: String) async throws {
+        try await BoardOrganization(session: context.session).rename(ref, name: name)
+        // A stopped session's rename updates navigation without a thread event.
+        thread.requestRead()
+    }
+
     public func setModel(_ model: ModelDescriptor) async throws {
         if let unavailableModelHost { throw unavailableModelHost }
         guard supports(.model) else { throw ComposerSubmitError.unavailable }

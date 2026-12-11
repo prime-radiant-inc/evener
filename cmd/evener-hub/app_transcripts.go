@@ -125,7 +125,14 @@ func hubTranscriptRoot(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	if !ok {
 		return appwire.Thread{}, err
 	}
-	thread, pastErr := pastEntryThread(ctx, cfg, entry, false)
+	meta, metaErr := entry.MetaFor()
+	if metaErr != nil {
+		// The picker's root is a resident row fact, so an unreadable metadata
+		// file must not drop the session's targets; only the metadata-derived
+		// fields the skeleton lacks are omitted.
+		return pastEntryThreadSkeleton(ctx, cfg, entry)
+	}
+	thread, pastErr := pastEntryThread(ctx, cfg, entry, meta, false)
 	if pastErr != nil {
 		return appwire.Thread{}, pastErr
 	}

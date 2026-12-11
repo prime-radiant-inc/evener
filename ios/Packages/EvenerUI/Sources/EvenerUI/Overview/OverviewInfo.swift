@@ -3,85 +3,70 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// What the session is for and what it runs with: the goal, how full its
-/// context is, where it works, and its model. Paths and names copy on a
-/// long press. Each fact the session does not have is left out.
-struct OverviewAbout: View {
+/// The inspected session's choices, commands, and workspace facts.
+struct OverviewInfo: View {
     @Environment(AppModel.self) private var app
-    let model: ThreadModel
     let scope: SessionScope
-    @State private var editingGoal = false
+    let hub: HubScope
+    let allowsArchive: Bool
+    let boardRow: NavigationSessionSummary?
+
+    @State private var location: NavigationSessionLocation?
+    @State private var pinID: String?
+    @State private var locationError: String?
+    @State private var showsTechnical = false
     @State private var checkout: (request: SessionRepositoryRequest, response: GitHeadResponse)?
-    /// The machine the session runs on, by the name the person knows it.
-    let host: String?
 
     var body: some View {
+        let row = scope.boardRow?.summary ?? location?.session ?? (boardRow?.ref == scope.ref ? boardRow : nil)
+        SessionInfoFields(scope: scope, hub: hub, row: row, pinID: $pinID)
+            .task(id: hub.reach) { await loadLocation() }
+        if let locationError {
+            Text(verbatim: locationError).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+        }
+        SessionInfoActions(scope: scope, hub: hub, row: row, allowsArchive: allowsArchive)
+        if let model = scope.thread.model {
+            workspace(model, host: row.flatMap { LaunchHost.isLocal($0.hostId) ? app.hubName : $0.hostId })
+            OverviewDisclosure(isExpanded: $showsTechnical) { Text("Technical details") }
+                .accessibilityIdentifier("overview.info.technical")
+            if showsTechnical { technical(model) }
+        }
+    }
+
+    private func workspace(_ model: ThreadModel, host: String?) -> some View {
         let request = scope.repositoryRequest
-        let location = model.gitLocation(checkout: checkout?.request == request ? checkout?.response : nil)
-        Section {
-            if let goal = model.goal, !goal.objective.isEmpty {
-                GoalRow(goal: goal)
-                    .overviewRow(textInset: Metrics.pageMargin)
-            }
-            if scope.supports(.goal) {
-                Button { editingGoal = true } label: {
-                    Label(model.goal?.objective.isEmpty == false ? "Edit goal" : "Set goal", systemImage: "flag")
-                }
-                .sheet(isPresented: $editingGoal) { SessionCommandSheet(command: .goal, scope: scope) }
-                .accessibilityIdentifier("overview.about.editGoal")
-            }
+        let git = model.gitLocation(checkout: checkout?.request == request ? checkout?.response : nil)
+        return Section {
             if model.contextWindow > 0 {
                 ContextMeter(
                     used: model.contextUsed, window: model.contextWindow, assumed: model.contextAssumed
                 )
                 .overviewRow(textInset: Metrics.pageMargin)
             }
+            Text("Workspace").font(.footnote.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
+                .padding(.horizontal, Metrics.pageMargin)
+                .overviewRow(textInset: Metrics.pageMargin)
+                .listRowSeparator(.hidden)
             FactRow(
                 label: LocalizedStringResource("Working directory", comment: "Overview: the session's working directory."),
-                value: model.cwd, monospaced: true, identifier: "overview.about.directory",
+                value: model.cwd, monospaced: true, identifier: "overview.info.directory",
                 open: FileWorkspace(model).map { workspace in { app.router.push(.files(workspace)) } })
             FactRow(
                 label: LocalizedStringResource("Host", comment: "Overview: the machine the session runs on."),
-                value: host, identifier: "overview.about.host")
-            if let repository = location.repository {
+                value: host, identifier: "overview.info.host")
+            if let repository = git.repository {
                 FactRow(label: "Repository", value: repository.name, monospaced: true,
-                        identifier: "overview.about.repository", link: repository.webURL)
+                        identifier: "overview.info.repository", link: repository.webURL)
             }
             FactRow(
                 label: LocalizedStringResource("Branch", comment: "Overview: the session's git branch."),
-                value: location.branch, monospaced: true, identifier: "overview.about.branch")
-            FactRow(
-                label: LocalizedStringResource("Model", comment: "Overview: the model the session runs."),
-                value: model.model, identifier: "overview.about.model")
-            FactRow(
-                label: LocalizedStringResource("Effort", comment: "Overview: the model's reasoning effort."),
-                value: model.reasoningEffort ?? model.defaultReasoningEffort, identifier: "overview.about.effort")
-            if let usage = model.usage {
-                FactRow(label: "Input tokens", value: usage.inputTokens.formatted(), identifier: "overview.about.input")
-                FactRow(label: "Output tokens", value: usage.outputTokens.formatted(), identifier: "overview.about.output")
-                if usage.cacheReadTokens > 0 {
-                    FactRow(label: "Cached tokens read", value: usage.cacheReadTokens.formatted(), identifier: "overview.about.cached")
-                }
-            }
-            FactRow(label: "Estimated cost", value: model.cost, identifier: "overview.about.cost")
-            if let access = model.access {
-                FactRow(label: "Sandbox", value: access.sandbox, identifier: "overview.about.sandbox")
-                FactRow(label: "Network", value: access.network ? String(localized: "Allowed") : String(localized: "Restricted"),
-                        identifier: "overview.about.network")
-            }
-            if let plugins = model.diagnostics?.plugins, !plugins.isEmpty {
-                FactRow(label: "Plugins", value: plugins.joined(separator: ", "), identifier: "overview.about.plugins")
-            }
-            if let failures = model.failedToolCalls, failures > 0 {
-                FactRow(label: "Failed tool calls", value: failures.formatted(), identifier: "overview.about.failures")
-            }
-            FactRow(label: "Session ID", value: model.imageSessionId, monospaced: true, identifier: "overview.about.sessionID")
-            if let url = app.hub?.conversationURL(for: scope.ref) {
+                value: git.branch, monospaced: true, identifier: "overview.info.branch")
+            if let url = hub.conversationURL(for: scope.ref) {
                 ShareLink(item: url) {
                     Label("Share web link", systemImage: "square.and.arrow.up")
                 }
                 .overviewRow(textInset: Metrics.pageMargin)
-                .accessibilityIdentifier("overview.about.share")
+                .accessibilityIdentifier("overview.info.share")
             }
         }
         .task(id: request) {
@@ -89,42 +74,38 @@ struct OverviewAbout: View {
             checkout = (request, response)
         }
     }
-}
-
-/// The goal the session works toward, in the agent's serif, with a word
-/// only once it is met or blocked.
-private struct GoalRow: View {
-    let goal: GoalState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Goal", comment: "Overview: label over the session's goal.")
-                if let status {
-                    Text(verbatim: "·")
-                    status
-                }
+    @ViewBuilder private func technical(_ model: ThreadModel) -> some View {
+        if let usage = model.usage {
+            FactRow(label: "Input tokens", value: usage.inputTokens.formatted(), identifier: "overview.info.input")
+            FactRow(label: "Output tokens", value: usage.outputTokens.formatted(), identifier: "overview.info.output")
+            if usage.cacheReadTokens > 0 {
+                FactRow(label: "Cached tokens read", value: usage.cacheReadTokens.formatted(), identifier: "overview.info.cached")
             }
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
-            Text(verbatim: goal.objective)
-                .textStyle(.prose)
-                .foregroundStyle(Theme.ink)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Metrics.pageMargin)
-        .inspectorRowPadding()
-        .accessibilityElement(children: .combine)
-        .copiesOnLongPress(goal.objective)
-        .accessibilityIdentifier("overview.about.goal")
+        FactRow(label: "Estimated cost", value: model.cost, identifier: "overview.info.cost")
+        if let access = model.access {
+            FactRow(label: "Sandbox", value: access.sandbox, identifier: "overview.info.sandbox")
+            FactRow(label: "Network", value: access.network ? String(localized: "Allowed") : String(localized: "Restricted"),
+                    identifier: "overview.info.network")
+        }
+        if let plugins = model.diagnostics?.plugins, !plugins.isEmpty {
+            FactRow(label: "Plugins", value: plugins.joined(separator: ", "), identifier: "overview.info.plugins")
+        }
+        if let failures = model.failedToolCalls, failures > 0 {
+            FactRow(label: "Failed tool calls", value: failures.formatted(), identifier: "overview.info.failures")
+        }
+        FactRow(label: "Session ID", value: model.imageSessionId, monospaced: true, identifier: "overview.info.sessionID")
     }
 
-    private var status: Text? {
-        switch GoalStatus(rawValue: goal.status) {
-        case .complete: Text("Met", comment: "Overview: the session's goal has been met.")
-        case .blocked: Text("Blocked", comment: "Overview: the session's goal is blocked.")
-        default: nil
-        }
+    private func loadLocation() async {
+        guard hub.reach == .connected else { return }
+        do {
+            let fresh = try await hub.organization.location(scope.ref)
+            guard !Task.isCancelled else { return }
+            location = fresh
+            pinID = fresh.pinSectionId
+            locationError = nil
+        } catch { if !Task.isCancelled { locationError = error.localizedDescription } }
     }
 }
 
@@ -163,7 +144,7 @@ private struct ContextMeter: View {
         .padding(.horizontal, Metrics.pageMargin)
         .inspectorRowPadding()
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("overview.about.context")
+        .accessibilityIdentifier("overview.info.context")
     }
 
     private func numbers(fraction: Double) -> Text {

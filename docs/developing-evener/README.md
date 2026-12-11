@@ -53,6 +53,10 @@ Keep those references current when changing the behavior they describe.
   time is stuck rather than parallelizable.
 - **[performance-profiling.md](performance-profiling.md)** — tools for
   measuring and optimizing evener's per-round framework overhead.
+- **[memory-efficiency.md](memory-efficiency.md)** — how to bound retained
+  heap, peak memory, and allocation churn: cache and queue budgets, reference
+  versus payload retention, Go slice and conversion traps, web client
+  lifetimes, and the measurement and review checklists.
 - **[dev-checklist.md](dev-checklist.md)** — the manual checklist that runs
   against your own real dev hub and session history, not an isolated
   checkout; skip it when running the automated scenario sweep.

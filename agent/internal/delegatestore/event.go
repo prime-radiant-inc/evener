@@ -52,9 +52,12 @@ type DelegateCreated struct {
 }
 
 type RunStarted struct {
-	Generation uint64     `json:"generation"`
-	Trigger    RunTrigger `json:"trigger"`
-	StartedAt  time.Time  `json:"started_at"`
+	Generation  uint64     `json:"generation"`
+	Trigger     RunTrigger `json:"trigger"`
+	StartedAt   time.Time  `json:"started_at"`
+	InlineOnly  bool       `json:"inline_only,omitempty"`
+	OwnerCellID string     `json:"owner_cell_id,omitempty"`
+	OwnerCallID string     `json:"owner_call_id,omitempty"`
 }
 
 type TerminalPrepared struct {

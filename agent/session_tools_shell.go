@@ -404,6 +404,8 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	return nil
 }
 
+var errDetachedShellTimeout = errors.New(`invalid_request: timeout_ms cannot be combined with mode "detached" because detached processes outlive the session without a runtime timer; use mode "background" for a timed background command or omit timeout_ms to launch detached`)
+
 func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, error) {
 	mode, err := parseShellMode(args)
 	if err != nil {
@@ -423,6 +425,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
 		WorkingDir: stringArg(args, "cwd"),
 	}
+	if strings.IndexByte(parsed.Command, 0) >= 0 {
+		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
+	}
 	var ok bool
 	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
@@ -432,6 +437,25 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	if parsed.MaxRuntimeMS > 0 && parsed.MaxRuntimeMS < minShellMaxRuntimeMS {
 		parsed.MaxRuntimeMS = minShellMaxRuntimeMS
+	}
+	// Nested run_code tools.shell({ timeout_ms }) supplies an explicit per-command
+	// deadline via context so direct DefShell schema stays untouched. Give the
+	// foreground block window a small grace margin above MaxRuntimeMS so the
+	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
+	if outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string); outerCallID != "" {
+		parsed.NotifyOnKeptSync = true
+	}
+	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
+		if parsed.Mode == shellModeDetached {
+			return shellArgs{}, errDetachedShellTimeout
+		}
+		if parsed.MaxRuntimeMS == 0 || nestedMS < parsed.MaxRuntimeMS {
+			parsed.MaxRuntimeMS = nestedMS
+		}
+		if parsed.Mode == shellModeForeground {
+			parsed.WaitForRuntimeDeadline = true
+			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
+		}
 	}
 	return parsed, nil
 }
@@ -540,7 +564,13 @@ func runDetachedShell(ctx context.Context, env execenv.ExecutionEnvironment, s *
 	}
 	state := detachedShellToolResult{Type: "shell", Mode: string(shellModeDetached), Status: "started", PID: started.PID}
 	b, _ := json.Marshal(state)
-	return tool.StateResult{Output: string(b), State: state}, nil
+	sv := map[string]any{
+		"type":   state.Type,
+		"mode":   state.Mode,
+		"status": state.Status,
+		"pid":    state.PID,
+	}
+	return tool.StateResult{Output: string(b), State: state, StructuredValue: sv}, nil
 }
 
 // detachSupportedBy reports whether env can disown a command, through the
@@ -827,6 +857,7 @@ func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
 	}
 	if out.JobID != "" {
 		sv["job_id"] = out.JobID
+		sv["transcript_ref"] = "job:" + out.JobID
 	}
 	return sv
 }

@@ -712,6 +712,48 @@ func TestGrepRgKeepsACappedSlotMarkerOutOfTheRows(t *testing.T) {
 	}
 }
 
+// trackFramingReference is the byte-at-a-time framing walk that trackFraming's
+// bulk scanning replaced, kept verbatim as the reference the fuzz differential
+// holds the production tracker to. A "simplification" here would test the new
+// code against itself; this copy must stay exactly the loop it replaces.
+func trackFramingReference(c *rgCapture, p []byte) {
+	for _, b := range p {
+		switch c.frame {
+		case frameRecordStart:
+			c.unitHead = append(c.unitHead[:0], b)
+			switch {
+			case b == 0:
+				c.frame = framePayload // no path at all before this NUL
+			case !c.unitHeadIsPath():
+				c.frame = framePathless
+			default:
+				c.frame = framePath
+			}
+		case framePath:
+			if b == 0 {
+				// A files-only record is its path and NUL: the NUL ends it, so the
+				// state moves straight to the next record's start.
+				if c.filesOnly {
+					c.frame = frameRecordStart
+				} else {
+					c.frame = framePayload
+				}
+				continue
+			}
+			if len(c.unitHead) < len(c.prefix) {
+				c.unitHead = append(c.unitHead, b)
+				if !c.unitHeadIsPath() {
+					c.frame = framePathless
+				}
+			}
+		case framePayload, framePathless:
+			if b == '\n' {
+				c.frame = frameRecordStart
+			}
+		}
+	}
+}
+
 // FuzzRgCapture drives the capture with arbitrary bytes: whatever the stream and
 // the cap, the object stays inside its bound, its view accounts for every byte
 // it did not keep, and chunking the writes cannot change the view.
@@ -748,6 +790,26 @@ func FuzzRgCapture(f *testing.F) {
 			}
 			if got := c.view(false); !viewsEqual(got, view) {
 				t.Fatalf("chunking by %d changed the view:\n got  = %+v\n want = %+v", chunk, got, view)
+			}
+		}
+
+		// The framing tracker is the wire between the capture and the view, so
+		// its answer must not depend on how it walks the bytes: the production
+		// tracker must land on exactly the reference loop's state after every
+		// chunk, in both filesOnly framings.
+		for _, filesOnly := range []bool{false, true} {
+			for _, chunk := range []int{1, 5, 64} {
+				fast := newRgCapture("/base", filesOnly, 1<<10)
+				ref := newRgCapture("/base", filesOnly, 1<<10)
+				for i := 0; i < len(stream); i += chunk {
+					n := min(chunk, len(stream)-i)
+					fast.trackFraming(stream[i : i+n])
+					trackFramingReference(ref, stream[i:i+n])
+					if fast.frame != ref.frame || !bytes.Equal(fast.unitHead, ref.unitHead) {
+						t.Fatalf("trackFraming diverged from the reference after %d bytes (filesOnly=%v, chunk=%d): frame %v vs %v, unitHead %q vs %q",
+							i+n, filesOnly, chunk, fast.frame, ref.frame, fast.unitHead, ref.unitHead)
+					}
+				}
 			}
 		}
 	})

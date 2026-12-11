@@ -161,7 +161,13 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 		}
 		case "skill": {
 			const loaded = skillContext(text);
-			return loaded ? [{ kind: "markdown", title: loaded.name, markdown: loaded.instructions }] : rawOutput(text);
+			if (!loaded) return rawOutput(text);
+			const evidence: Evidence[] = [];
+			if (loaded.instructions !== "" || !loaded.notice) {
+				evidence.push({ kind: "markdown", title: loaded.name, markdown: loaded.instructions });
+			}
+			if (loaded.notice) evidence.push({ kind: "note", text: loaded.notice });
+			return evidence;
 		}
 		case "tasks": {
 			// No list, or one with no tasks in it: what the tool printed says more

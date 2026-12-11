@@ -16,6 +16,8 @@ import { isPlainObject, type NavigationSessionSummary } from "@evener/appwire-cl
 import { hubTime } from "@evener/appwire-client/state/navigation";
 import { useMemo, useSyncExternalStore } from "react";
 
+import { readStorageRaw, writeStorageJSON } from "./localStoragePort";
+
 const STORAGE_KEY = "evener.session.seen.v1";
 /** As on the phone: past this many browser marks the oldest go first. */
 const MARK_LIMIT = 500;
@@ -158,12 +160,7 @@ export class SessionReadProgress {
   }
 
   private deviceState(): DeviceState {
-    let raw: string | null = null;
-    try {
-      raw = globalThis.localStorage.getItem(STORAGE_KEY);
-    } catch {
-      raw = null; // private mode, disabled storage: behave as no marks
-    }
+    const raw = readStorageRaw(STORAGE_KEY);
     if (raw !== this.rawDevice) {
       this.rawDevice = raw;
       this.device = parseDevice(raw);
@@ -198,16 +195,10 @@ export class SessionReadProgress {
       entries.sort(([, a], [, b]) => (hubTime(b.through) ?? 0) - (hubTime(a.through) ?? 0));
       this.device = { ...this.device, sessions: Object.fromEntries(entries.slice(0, MARK_LIMIT)) };
     }
-    let encoded: string | null = null;
-    try {
-      encoded = JSON.stringify(this.device);
-      globalThis.localStorage.setItem(STORAGE_KEY, encoded);
-    } catch {
-      // Best-effort, like the transcript's own watermark: a full quota or
-      // private mode must not break the rail.
-      encoded = null;
-    }
-    this.rawDevice = encoded;
+    // Best-effort, like the transcript's own watermark: a full quota or
+    // private mode must not break the rail. The null on failure leaves the
+    // device cache invalidated, so the next read re-parses.
+    this.rawDevice = writeStorageJSON(STORAGE_KEY, this.device);
   }
 
   private changed(): void {

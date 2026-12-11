@@ -1,13 +1,14 @@
 package hubcore
 
 import (
+	"cmp"
 	"encoding/binary"
 	"hash"
 	"hash/fnv"
 	"io"
 	"math"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +29,11 @@ import (
 // AcceptedInputTurns decide dormancy; Model, LastMessage and LastTurnEndedAt are
 // row facts for an ended session; ObservedBy re-saves without moving UpdatedAt;
 // Manager is the role the row marks; JobTreeRootSessionID feeds the
-// restart-required ownership walk.
+// restart-required ownership walk; MCPToolsEnabled lets an archived navigation
+// row advertise the session's MCP surface tools.
 var shownMetaFields = []string{
 	"ID", "Name", "OriginalPrompt", "ForkLabel", "ParentSessionID", "IsSubagent",
-	"Origin", "Model", "Manager", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
+	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "JobTreeRootSessionID",
@@ -95,11 +97,14 @@ var shownMetaFieldIndexes = func() [][]int {
 // because a subagent's autosave moves it within the index. So a subagent
 // appearing or disappearing moves the fingerprint, and nothing else about a
 // subagent does.
-func rootFingerprint(rows []PastRow) uint64 {
+//
+// It folds the resident entries directly, so a publish hashes the index
+// without materializing a second whole-index row slice.
+func rootFingerprint(entries []PastEntry) uint64 {
 	roots := fnv.New64a()
 	var subagents uint64
-	for n := range rows {
-		r := &rows[n]
+	for n := range entries {
+		r := &entries[n].row
 		if r.IsSubagent {
 			h := fnv.New64a()
 			writeHashString(h, r.ID)
@@ -133,7 +138,7 @@ func writeHashString(h hash.Hash64, s string) {
 // same however it was built.
 func sortedMapKeys(m reflect.Value) []reflect.Value {
 	keys := m.MapKeys()
-	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+	slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
 	return keys
 }
 

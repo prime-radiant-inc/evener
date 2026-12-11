@@ -197,15 +197,25 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest      *appwire.SubagentTally
-	artifactStore             artifactStore
-	ownsArtifactStore         bool
-	codeWorkerPool            *codemode.WorkerPool
-	ownsCodeWorkerPool        bool
+	subagentTallyForTest *appwire.SubagentTally
+	artifactStore        artifactStore
+	ownsArtifactStore    bool
+	codeWorkerPool       *codemode.WorkerPool
+	ownsCodeWorkerPool   bool
+	rootCodeBudget       *codemode.RootCodeBudget
+	// outerToolResults is the bounded newest-last ring of settled outer tool
+	// calls retained for transparent artifacts.* access from code cells
+	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
+	// Both are guarded by mu.
+	outerToolResults          []outerToolResult
+	outerToolResultsBytes     int
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
+	codeEscalationMu          sync.Mutex
 	codeCellSeq               atomic.Uint64
+	codeAgents                codeAgentHost
+	hasMutated                atomic.Bool
 	client                    *llm.Client
 	cheap                     *cheapmodel.Caller
 	profile                   *provider.Profile
@@ -607,6 +617,13 @@ type Session struct {
 	persistedPairLogBase          int                // count of pair appends already pruned from persistedPairLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
 	newestPublishedFoldRevision   int                // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
 	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
+
+	// hydration memoizes the decoded payloads of recorded transcript lines by
+	// the immutable range that names them, for the turn that is running: the
+	// first request decodes each stub once, later rounds in the turn serve from
+	// the memo, and the sweep at a processed boundary resets it. Guarded by its
+	// own mu.
+	hydration transcriptHydration
 
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the
@@ -1571,10 +1588,6 @@ type Session struct {
 	// reads this to notice a list that changed while the reply streamed.
 	// Guarded by mu.
 	toolDefsGen int
-
-	// Per-session idempotent schema disclosure tracking for deferred tools.
-	// Guarded by mu.
-	disclosedToolSchemas map[string]bool
 
 	systemPromptOverride string
 	cachedSystemPrompt   string
@@ -4106,6 +4119,11 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 // the entry's usage can be priced from the entry alone, unless t already
 // names one.
 func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
+	// TurnToolResults carrying code-mode sub-LM usage leave Model empty so
+	// transcriptindex sums Usage without clobbering the span's model identity.
+	if t.Kind == schema.TurnToolResults && len(t.CodeCalls.Slice()) > 0 {
+		return t
+	}
 	if t.Model == "" {
 		if profile := s.currentProfile(); profile != nil {
 			t.Model = profile.Model()

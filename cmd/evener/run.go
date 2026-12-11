@@ -75,6 +75,8 @@ type runConfig struct {
 	askResponder                string        // --ask-responder command; non-empty makes the session interactive
 	codeMode                    bool          // --code-mode
 	codeModeExplicit            *bool         // non-nil when --code-mode was explicitly passed on CLI
+	toolMode                    string        // --tool-mode hybrid|code_mode_only|direct
+	codeLLMModel                string        // --code-llm-model
 
 	// Resume options.
 	resume       string // session ID to resume
@@ -478,7 +480,9 @@ func run(ctx context.Context, cfg runConfig) error {
 	if cfg.maxRetainedTerminal >= 0 {
 		baseSessionCfg.MaxRetainedTerminal = cfg.maxRetainedTerminal
 	}
-	applyCodeModeLaunchFlags(&baseSessionCfg, cfg.codeMode)
+	if err := applyCodeModeLaunchFlags(&baseSessionCfg, cfg.codeMode, cfg.toolMode, cfg.codeLLMModel); err != nil {
+		return err
+	}
 	if effort.Set {
 		baseSessionCfg.ReasoningEffort = effort.Value
 	}
@@ -518,6 +522,8 @@ func run(ctx context.Context, cfg runConfig) error {
 			CommitProvenance:            cfg.commitProvenance,
 			PreloadTools:                baseSessionCfg.PreloadTools,
 			CodeMode:                    cfg.codeModeExplicit,
+			ToolMode:                    baseSessionCfg.ToolMode,
+			CodeLLMModel:                baseSessionCfg.CodeLLMModel,
 			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			TurnEndsProcess:             baseSessionCfg.TurnEndsProcess,
 			// See RestoreSessionConfig.ExportATIFPath: the flag is json:"-" on

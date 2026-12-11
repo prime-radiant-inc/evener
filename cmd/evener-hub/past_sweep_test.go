@@ -207,8 +207,8 @@ func TestSweepSkipsFullPassWhenNothingChanged(t *testing.T) {
 		t.Fatalf("a changed tree did %d full passes, want exactly 1", got)
 	}
 	entry, ok := f.past.Lookup(f.sessionID)
-	if !ok || entry.Meta.Name != "Renamed by the client" {
-		t.Fatalf("the rename is not in the index: name=%q found=%v", entry.Meta.Name, ok)
+	if !ok || entry.Row().Name != "Renamed by the client" {
+		t.Fatalf("the rename is not in the index: name=%q found=%v", entry.Row().Name, ok)
 	}
 
 	// The gate may only stay closed when the rebuild that closed it actually
@@ -222,7 +222,7 @@ func TestSweepSkipsFullPassWhenNothingChanged(t *testing.T) {
 	idx := f.past
 	idx.SetBeforeRebuildSwapForTest(func() {
 		if entry, ok := idx.Lookup(f.sessionID); ok {
-			folded := entry.Meta
+			folded := entry.Row().Meta()
 			folded.UpdatedAt = folded.UpdatedAt.Add(time.Minute)
 			idx.UpdateMeta(f.sessionID, folded)
 		}
@@ -232,8 +232,8 @@ func TestSweepSkipsFullPassWhenNothingChanged(t *testing.T) {
 	if got := sweep.rebuildCount() - settled; got != 1 {
 		t.Fatalf("the aborted sweep ran %d rebuilds, want 1", got)
 	}
-	if entry, ok := f.past.Lookup(f.sessionID); !ok || entry.Meta.Name != "Renamed by the client" {
-		t.Fatalf("the aborted rebuild changed the index: name=%q found=%v", entry.Meta.Name, ok)
+	if entry, ok := f.past.Lookup(f.sessionID); !ok || entry.Row().Name != "Renamed by the client" {
+		t.Fatalf("the aborted rebuild changed the index: name=%q found=%v", entry.Row().Name, ok)
 	}
 
 	// The tick after an aborted rebuild owes it a re-scan even though nothing
@@ -250,8 +250,8 @@ func TestSweepSkipsFullPassWhenNothingChanged(t *testing.T) {
 	// paying for scans, and the rename the aborted rebuild missed is indexed.
 	idx.SetBeforeRebuildSwapForTest(nil)
 	sweep.tick(ctx)
-	if entry, ok := f.past.Lookup(f.sessionID); !ok || entry.Meta.Name != "Renamed while the rebuild was aborted" {
-		t.Fatalf("the rename the aborted rebuild missed is not in the index after a complete rebuild: name=%q found=%v", entry.Meta.Name, ok)
+	if entry, ok := f.past.Lookup(f.sessionID); !ok || entry.Row().Name != "Renamed while the rebuild was aborted" {
+		t.Fatalf("the rename the aborted rebuild missed is not in the index after a complete rebuild: name=%q found=%v", entry.Row().Name, ok)
 	}
 	settled = sweep.rebuildCount()
 	sweep.tick(ctx)
@@ -316,11 +316,11 @@ func TestSweepRebuildDoesNotWaitBehindASlowRefresh(t *testing.T) {
 	)
 	for {
 		entry, ok = f.past.Lookup(f.sessionID)
-		if ok && entry.Meta.Name == "Renamed while the refresh was stuck" {
+		if ok && entry.Row().Name == "Renamed while the refresh was stuck" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a tick's rebuild never published the rename while a refresh pass was held open; the refresh is blocking the past index: name=%q found=%v", entry.Meta.Name, ok)
+			t.Fatalf("a tick's rebuild never published the rename while a refresh pass was held open; the refresh is blocking the past index: name=%q found=%v", entry.Row().Name, ok)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

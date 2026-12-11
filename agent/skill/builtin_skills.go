@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1030,7 +1031,7 @@ func readDirBounded(fsys fs.FS, name string) ([]fs.DirEntry, error) {
 }
 
 func sortDirEntries(entries []fs.DirEntry) {
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(a.Name(), b.Name()) })
 }
 
 // entryIsDir reports whether entry names a real directory, resolving it from

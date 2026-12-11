@@ -4,9 +4,8 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The composer: the "+" menu, the glass capsule holding the draft's
-/// attachments and text, and the action at its trailing edge, which is
-/// whatever the send gate says it is.
+/// One glass capsule holds the "+" menu, the draft's attachments and text,
+/// and the trailing action chosen by the send gate.
 ///
 /// The draft is the store's. The field edits it in place, so every keystroke
 /// is saved and the draft is there again after a fold, a rotation, another
@@ -42,7 +41,7 @@ struct ComposerBar: View {
             } else {
                 ComposerNotice(scope: scope, problem: problem)
             }
-            HStack(alignment: .bottom, spacing: 8) {
+            ComposerCapsule {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
                         acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
                         preparing: preparing, stage: stage, pasteText: appendPastedText) { prefix in
@@ -52,22 +51,19 @@ struct ComposerBar: View {
                     catch { problem = .draftNotSaved }
                 }
                 .disabled(scope.composer.readIssue != nil)
-                ComposerCapsule {
-                    VStack(alignment: .leading, spacing: 8) {
-                        AttachmentChips(composer: scope.composer, preparing: preparing)
-                        ComposerField(scope: scope, preparing: preparing > 0, focused: $focused,
-                                      selection: $selection, problem: $problem, send: send)
-                    }
-                    .disabled(scope.composer.readIssue != nil)
-                } action: {
-                    ComposerActionButtons(scope: scope, preparing: preparing > 0, problem: $problem, send: send)
+            } field: {
+                VStack(alignment: .leading, spacing: 8) {
+                    AttachmentChips(composer: scope.composer, preparing: preparing)
+                    ComposerField(scope: scope, preparing: preparing > 0, focused: $focused,
+                                  selection: $selection, problem: $problem, send: send)
                 }
+                .disabled(scope.composer.readIssue != nil)
+            } action: {
+                ComposerActionButtons(scope: scope, preparing: preparing > 0, problem: $problem, send: send)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dock.composer")
         }
-        // The composer is the dock's first opaque content: the band above it
-        // is the floating triage button's, which the transcript flows under.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dock.composer")
         .sheet(item: $invoked) { command in
             SessionCommandSheet(command: command, scope: scope) {
                 if let invocationDraft, scope.composer.draft == invocationDraft {
@@ -243,7 +239,6 @@ struct AddMenu: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
         // A round control keeps its size at every text size, as the
         // design system's round buttons do; a long press shows it large.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

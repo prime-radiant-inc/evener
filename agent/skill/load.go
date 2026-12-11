@@ -5,8 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/internal/bundled"
 )
 
 // LoadedSkill is one validated source version of a discovered skill.
@@ -29,6 +34,15 @@ type SkillDocument struct {
 	Source        string `json:"source"`
 	BaseDirectory string `json:"base_directory"`
 	Instructions  string `json:"instructions"`
+}
+
+// SkillDocDocument is the data-safe representation rendered inside skill-doc.
+type SkillDocDocument struct {
+	Skill   string `json:"skill"`
+	Doc     string `json:"doc"`
+	Source  string `json:"source"`
+	Content string `json:"content"`
+	Notice  string `json:"notice,omitempty"`
 }
 
 // Load reads and validates the exact source recorded by d.
@@ -68,6 +82,7 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 		return LoadedSkill{}, diagnostics, fmt.Errorf("parsing skill frontmatter: %w", err)
 	}
 	current.CatalogName = d.CatalogName
+	current.Bundled = d.Bundled
 	digest := sha256.Sum256(data)
 	return LoadedSkill{
 		Descriptor: current,
@@ -89,4 +104,42 @@ func Render(s LoadedSkill) RenderedSkill {
 	content := "<skill-context>\n" + string(encoded) + "\n</skill-context>"
 	digest := sha256.Sum256([]byte(content))
 	return RenderedSkill{Content: content, Digest: hex.EncodeToString(digest[:])}
+}
+
+// RenderDoc encodes one companion document inside its typed envelope.
+func RenderDoc(doc SkillDocDocument) string {
+	encoded, _ := json.Marshal(doc)
+	return "<skill-doc>\n" + string(encoded) + "\n</skill-doc>"
+}
+
+// ReadBundledDoc reads one companion document from a bundled skill's embedded
+// tree. On a miss it lists the skill's other companion files.
+func ReadBundledDoc(d Descriptor, doc string) (content, source string, err error) {
+	dirName := filepath.Base(d.Meta.Dir)
+	if !fs.ValidPath(dirName) {
+		return "", "", fmt.Errorf("use_skill: bundled skill %q has no embedded companion directory", d.CatalogName)
+	}
+	if !fs.ValidPath(doc) || doc == "." || strings.EqualFold(doc, "SKILL.md") {
+		return "", "", fmt.Errorf("use_skill: invalid companion doc path %q", doc)
+	}
+	embeddedPath := path.Join(dirName, doc)
+	info, err := fs.Stat(bundled.Skills(), embeddedPath)
+	if err != nil || info.IsDir() {
+		var available []string
+		_ = fs.WalkDir(bundled.Skills(), dirName, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && !e.IsDir() && path.Base(p) != "SKILL.md" {
+				available = append(available, strings.TrimPrefix(p, dirName+"/"))
+			}
+			return nil
+		})
+		if len(available) == 0 {
+			return "", "", fmt.Errorf("use_skill: companion doc not found in bundled skill %q", d.CatalogName)
+		}
+		return "", "", fmt.Errorf("use_skill: companion doc not found in bundled skill %q; available: %s", d.CatalogName, strings.Join(available, ", "))
+	}
+	data, err := fs.ReadFile(bundled.Skills(), embeddedPath)
+	if err != nil {
+		return "", "", fmt.Errorf("use_skill: reading bundled companion doc %q: %w", doc, err)
+	}
+	return string(data), "bundled://" + embeddedPath, nil
 }

@@ -144,6 +144,10 @@ type ContentPart struct {
 	// build user-facing text (apptranscript.UserFacingTextForTurn) rely on it
 	// exclusively instead of matching the part's text shape.
 	Machinery bool `json:"machinery,omitempty"`
+
+	// SchemaDisclosureKeys is internal transcript metadata for complete
+	// deferred schemas carried by this part, including when its body is stubbed.
+	SchemaDisclosureKeys *[]string `json:"schema_disclosure_keys,omitempty"`
 }
 
 // ImageData holds an image content part, supplied either by URL or inline bytes.
@@ -665,12 +669,19 @@ type Request struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
 
 	WebSearch bool `json:"web_search,omitempty"`
+	// AuthoritativeTools makes req.Tools authoritative on the wire: provider
+	// Transport.Body["tools"] constants and ProviderOptions["<protocol>"]["tools"]
+	// replacements are ignored so callers (such as --tool-mode code_mode_only)
+	// keep their prepared tool catalog instead of having profile-pinned native
+	// tools replace it.
+	AuthoritativeTools bool `json:"authoritative_tools,omitempty"`
 	// RequireNoTools enforces that the final wire body carries no tool
 	// definitions, tool-choice controls, or native search fields before send.
 	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
 	UncachedTailMessages           int                   `json:"-"`
+	DisablePromptCache             bool                  `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`

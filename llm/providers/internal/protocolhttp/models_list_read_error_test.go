@@ -95,11 +95,12 @@ func TestModelsListRejectedBodyPreservesIdleAndCallerCancellation(t *testing.T) 
 				t.Errorf("listing rejected-body error=%v, want %v", err, wantErr)
 			}
 			llm.WaitForPriorAPIAttempts(ctx)
-			if len(sink.attempts) != 1 {
-				t.Fatalf("attempts=%d", len(sink.attempts))
+			records := sink.records()
+			if len(records) != 1 {
+				t.Fatalf("attempts=%d", len(records))
 			}
-			if sink.attempts[0].Outcome != wantOutcome {
-				t.Errorf("outcome=%s, want %s", sink.attempts[0].Outcome, wantOutcome)
+			if records[0].Outcome != wantOutcome {
+				t.Errorf("outcome=%s, want %s", records[0].Outcome, wantOutcome)
 			}
 			<-done
 		})
