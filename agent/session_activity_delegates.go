@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -29,7 +30,7 @@ func deriveSessionActivityDelegateKeys(state delegatestore.State) []sessionActiv
 			keys = append(keys, sessionActivityCreationKey(row.CreatedAt, id))
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].before(keys[j]) })
+	slices.SortFunc(keys, sessionActivityKey.compare)
 	return keys
 }
 

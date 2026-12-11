@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -121,10 +120,10 @@ func (s *Session) admitOwedDelegateAttentionStarts() error {
 		}
 	}
 	s.delegateController.mu.Lock()
-	sort.Slice(deferred, func(i, j int) bool {
-		left, right := deferred[i].started.lease.delegateID, deferred[j].started.lease.delegateID
+	slices.SortFunc(deferred, func(a, b deferredOwedDelegateAttentionStart) int {
+		left, right := a.started.lease.delegateID, b.started.lease.delegateID
 		leftDepth, rightDepth := s.delegateController.delegateDepthLocked(left), s.delegateController.delegateDepthLocked(right)
-		return leftDepth > rightDepth || leftDepth == rightDepth && left < right
+		return compareDelegateLeafFirst(leftDepth, left, rightDepth, right)
 	})
 	s.delegateController.mu.Unlock()
 	for i := range deferred {
