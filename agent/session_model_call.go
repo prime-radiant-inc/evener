@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -304,12 +306,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
 	inFlightFrom := s.turnHistoryBaseline
-	suppressedDocuments := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
+	suppressedMedia := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
 	for id := range s.rejectedToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
+		suppressedMedia[id] = struct{}{}
 	}
 	for id := range s.pendingToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
+		suppressedMedia[id] = struct{}{}
 	}
 	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
@@ -337,7 +339,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		InFlightFrom:   inFlightFrom,
 		ResultToolName: s.resultToolName(),
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
-			_, rejected := suppressedDocuments[tr.ToolCallID]
+			_, rejected := suppressedMedia[tr.ToolCallID]
 			return rejected
 		},
 		// A dropped document was rejected for delivery, not read successfully;
@@ -1649,9 +1651,10 @@ func (s *Session) takeRoundFallbackSource() (roundFallbackSource, bool) {
 	return source, set
 }
 
-// suppressRejectedToolResultDocuments records tool-call IDs whose document
-// payload the provider rejected, so request assembly omits those bytes from
-// every later request this session makes (#4465). The transcript keeps them.
+// suppressRejectedToolResultDocuments records tool-call IDs whose media payload
+// the provider rejected or Evener evicted to fit its per-request image cap, so
+// request assembly omits those bytes from every later request this session
+// makes (#4465, #8569). The transcript keeps them.
 func (s *Session) suppressRejectedToolResultDocuments(ids []string) {
 	if len(ids) == 0 {
 		return
@@ -1746,6 +1749,11 @@ func isUnsupportedImageRejection(err error) bool {
 		return false
 	}
 	haystack := sanitizedProviderErrorText(err)
+	// A per-request image-count cap is not a capability statement: the model
+	// does see images, it just cannot take this many at once (#8569).
+	if _, limited := imageCountLimitText(haystack); limited {
+		return false
+	}
 	containsAny := func(needles []string) bool {
 		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
 	}
@@ -1757,6 +1765,43 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
+}
+
+// imageCountLimitPattern matches a stated per-request image cap, either
+// "max 16 images"/"at most 16 images"/"limit of 16 images" or "images: 16".
+var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|no more than)(?:\s+(?:number|count|of|allowed|per|request))*\s*[:=]?\s*(\d+)\s+images?|images?\s*[:=]\s*(\d+))`)
+
+// imageCountLimitPhrases name a per-request image cap without a number.
+var imageCountLimitPhrases = []string{"too many images", "maximum number of images", "image limit exceeded", "exceeded the image limit", "exceeds the image limit"}
+
+// imageCountLimitText reports whether provider error text rejects a request for
+// carrying more images than the endpoint accepts, returning a stated cap.
+func imageCountLimitText(text string) (maxImages int, ok bool) {
+	if !strings.Contains(text, "image") {
+		return 0, false
+	}
+	if m := imageCountLimitPattern.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.Atoi(cmp.Or(m[1], m[2])); err == nil && n > 0 {
+			maxImages = n
+		}
+		return maxImages, true
+	}
+	return 0, slices.ContainsFunc(imageCountLimitPhrases, func(p string) bool { return strings.Contains(text, p) })
+}
+
+// imageCountLimit reports a provider 4xx rejecting a request for carrying too
+// many images, and the stated per-request cap when there is one.
+func imageCountLimit(err error) (int, bool) {
+	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
+		return 0, false
+	}
+	return imageCountLimitText(sanitizedProviderErrorText(err))
+}
+
+// isImageCountLimitRejection reports a provider 4xx rejecting too many images.
+func isImageCountLimitRejection(err error) bool {
+	_, ok := imageCountLimit(err)
+	return ok
 }
 
 type rejectedToolResultImage struct {
@@ -1852,6 +1897,61 @@ func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error,
 		return false, sideErr
 	}
 	return true, nil
+}
+
+// maxImageCapRecoveryRetries bounds same-round image-cap retries. Each retry
+// evicts at least one tool-result image and stops when none remain, so the
+// bound backs up a malformed rejection rather than defining termination.
+const maxImageCapRecoveryRetries = 64
+
+// requestImageCount counts the images a request carries: user image parts and
+// tool-result image payloads. Documents do not count toward an image cap.
+func requestImageCount(req llm.Request) int {
+	count := 0
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			switch p.Kind {
+			case llm.ContentImage:
+				if p.Image != nil {
+					count++
+				}
+			case llm.ContentToolResult:
+				if p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+					count++
+				}
+			}
+		}
+	}
+	return count
+}
+
+// recoverToolResultImageCap evicts the oldest tool-result image payloads when a
+// provider rejects a request for carrying more images than its per-request cap
+// (#8569). The results' text stays, the transcript keeps the bytes, and the
+// evicted IDs are suppressed for the rest of the session.
+func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
+	maxImages, ok := imageCountLimit(err)
+	if !ok {
+		return false
+	}
+	var toolIDs []string
+	for _, img := range toolResultImagesInRequest(req) {
+		if img.res.CallID != "" {
+			toolIDs = append(toolIDs, img.res.CallID)
+		}
+	}
+	if len(toolIDs) == 0 {
+		return false
+	}
+	drop := max(1, len(toolIDs)/2)
+	if maxImages > 0 {
+		// A stated cap leaves room for exactly maxImages images; evict at least
+		// one so a provider counting differently still makes progress.
+		drop = max(1, requestImageCount(req)-maxImages)
+	}
+	s.suppressRejectedToolResultDocuments(toolIDs[:min(drop, len(toolIDs))])
+	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
+	return true
 }
 
 // isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
@@ -2441,7 +2541,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// model_fallbacks: latching and retrying the primary stripped avoids falling
 	// back on every subsequent round while preserving fallback order for other
 	// failures.
-	if err != nil && isUnsupportedImageRejection(err) && len(toolResultImagesInRequest(req)) > 0 {
+	if err != nil && (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && len(toolResultImagesInRequest(req)) > 0 {
 		group.SettleResult(callCtx, err)
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
@@ -3270,8 +3370,9 @@ func (rs replayScope) stripToolResultMedia(msg llm.Message) llm.Message {
 			continue
 		}
 		tr := *p.ToolResult
+		droppedDocument := llm.IsDocumentMediaType(tr.ImageMediaType)
 		tr.ImageData, tr.ImageMediaType = nil, ""
-		if rs.annotateDroppedToolResult {
+		if rs.annotateDroppedToolResult && droppedDocument {
 			annotateSuppressedToolResult(&tr)
 		}
 		parts[i].ToolResult = &tr
@@ -3374,8 +3475,9 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 					if scope.omitsLegacyWebSearchTool(inFlight) && (tr.Name == "web_search" || pairedWebSearch) {
 						tr.Content = omittedWebSearchToolOutputText
 					}
-					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
-					if len(tr.ImageData) > 0 && (droppedDocument || scope.dropsMedia(tr.ImageMediaType)) {
+					suppressedMedia := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
+					droppedDocument := suppressedMedia && llm.IsDocumentMediaType(tr.ImageMediaType)
+					if len(tr.ImageData) > 0 && (suppressedMedia || scope.dropsMedia(tr.ImageMediaType)) {
 						// The target cannot see this payload (or the provider
 						// rejected its document bytes), so the bytes are dropped
 						// rather than sent and rejected (#4217, #4465). The text
