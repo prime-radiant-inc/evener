@@ -666,8 +666,9 @@ func flushLiveJobOutput(deps *toolDeps, jobID string) error {
 // what makes bytes appended since the last barrier visible to them. A job this
 // session does not run can still be live under a delegate descendant, so the
 // owner resolves through the direct-child lookup and then the live-subtree
-// lookup job_watch uses for nested jobs; a saved or out-of-process job has no
-// live owner and keeps the sidecar it has.
+// lookup job_watch uses for nested jobs; the job ID's encoded owner finds a
+// live ancestor or sibling holder (a delegate reading its root's job). A saved
+// or out-of-process job has no live owner and keeps the sidecar it has.
 func (s *Session) flushLiveJobOutput(jobID string) error {
 	owner := s.jobManager
 	run, _, err := owner.recordForRead(jobID)
@@ -676,11 +677,14 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 	}
 	if run == nil {
 		if owner, _ = s.ownerJobManagerFor(jobID); owner == nil {
-			resolved, _, _, _, ok := s.resolveDescendantJobOwner(jobID)
-			if !ok {
+			if resolved, _, _, _, ok := s.resolveDescendantJobOwner(jobID); ok {
+				owner = resolved
+			} else if holder := s.jobOwnerSession(jobID); holder != nil {
+				owner = holder.jobManager
+			}
+			if owner == nil {
 				return nil
 			}
-			owner = resolved
 		}
 		if run, _, err = owner.recordForRead(jobID); err != nil {
 			return err
@@ -690,6 +694,24 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 		return nil
 	}
 	return run.output.Flush()
+}
+
+// jobOwnerSession finds the live session a job ID's encoded owner names, when
+// that session is in this process's session tree. It covers reads in either
+// direction: a delegate reading its root's job, or a session reading another
+// live delegate's job. An unencoded ID or an owner outside the live tree names
+// no running store.
+func (s *Session) jobOwnerSession(jobID string) *Session {
+	encoded := encodedJobOwner(jobID)
+	if encoded == "" {
+		return nil
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.id == encoded {
+			return holder
+		}
+	}
+	return nil
 }
 
 func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {

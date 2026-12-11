@@ -376,3 +376,70 @@ func openTestJobJournal(t *testing.T, stateDir, sessionID string) *jobstore.Stor
 	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
+
+func TestFlushLiveJobOutputFlushesAnAncestorOwnersJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		stateDir := t.TempDir()
+		rootID := identifier.MustNewSessionID()
+		delegateID := identifier.MustNewSessionID()
+		jobID := identifier.MustNewJobID(rootID)
+
+		rootLogPath := filepath.Join(jobsDir(stateDir, rootID), "jobs", jobID+".log")
+		if err := os.MkdirAll(filepath.Dir(rootLogPath), 0o755); err != nil {
+			t.Fatalf("create root job output dir: %v", err)
+		}
+		store, err := jobstore.CreateOutput(rootLogPath, maxJobOutputRetentionBytes)
+		if err != nil {
+			t.Fatalf("create root output: %v", err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		seedRunningJobJournal(t, stateDir, rootID, jobID, rootLogPath, "")
+		if _, err := store.Append([]byte("root line\n")); err != nil {
+			t.Fatalf("append root output: %v", err)
+		}
+		published, _, err := jobstore.OutputFileStats(rootLogPath)
+		if err != nil {
+			t.Fatalf("read published root output stats: %v", err)
+		}
+		if published == store.Len() {
+			t.Fatalf("fixture: root append published at once (sidecar %d, live %d)", published, store.Len())
+		}
+
+		rootJM := &jobManager{
+			store: openTestJobJournal(t, stateDir, rootID),
+			running: map[string]*runningJob{
+				jobID: {
+					rec: &jobstore.JobRecord{
+						JobID:          jobID,
+						OwnerSessionID: rootID,
+						Type:           jobstore.JobShell,
+						Status:         jobstore.StatusRunning,
+					},
+					output: store,
+				},
+			},
+		}
+		root := &Session{id: rootID, jobManager: rootJM, subagents: newSubagentManager(0)}
+		delegate := &Session{
+			id:         delegateID,
+			jobManager: &jobManager{store: openTestJobJournal(t, stateDir, delegateID)},
+			subagents:  newSubagentManager(0),
+		}
+		delegate.delegateController = &delegateTreeController{
+			rootRuntime: root,
+			live:        map[string]*delegateLiveState{delegateID: {runtime: delegate}},
+		}
+
+		if err := delegate.flushLiveJobOutput(jobID); err != nil {
+			t.Fatalf("flush ancestor job output: %v", err)
+		}
+		got, _, err := jobstore.OutputFileStats(rootLogPath)
+		if err != nil {
+			t.Fatalf("read root output stats after flush: %v", err)
+		}
+		if got != store.Len() {
+			t.Fatalf("root sidecar total = %d, want live total %d", got, store.Len())
+		}
+	})
+}
