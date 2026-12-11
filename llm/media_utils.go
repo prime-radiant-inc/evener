@@ -63,6 +63,26 @@ func InferMimeTypeFromPath(path string) string {
 	return strings.TrimSpace(mt)
 }
 
+// ReadLocalImageSource reads the file named by a local-path image source and
+// returns its bytes with the part's claimed media type, trimmed, inferring the
+// type from the path when no claim survives trimming. It adds no default: a
+// blank type means the wire decides (Anthropic falls back to png; Google and
+// the Responses route derive the type from bytes or reject the part). The
+// providers' image builders share this resolution arm; each still validates
+// the bytes and type through its own wire's normalizer.
+func ReadLocalImageSource(url, claimedMediaType string) (data []byte, mediaType string, err error) {
+	path := ExpandTilde(url)
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	mediaType = strings.TrimSpace(claimedMediaType)
+	if mediaType == "" {
+		mediaType = InferMimeTypeFromPath(path)
+	}
+	return data, mediaType, nil
+}
+
 // IsImageFile returns true if the file path has a raster image extension.
 func IsImageFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))

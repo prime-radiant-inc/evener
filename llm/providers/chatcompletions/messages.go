@@ -409,6 +409,16 @@ func buildMultimodalParts(parts []llm.ContentPart, caps registry.Caps) ([]map[st
 				}
 				imgURL = llm.CachedDataURI(normalizedType, data)
 			}
+			if llm.IsLocalPath(imgURL) {
+				// The chat route reads no local files to inline them, and a bare
+				// path is not a URL the endpoint could fetch: the image names
+				// itself to the model instead, so a prompt about an image the
+				// model cannot see stays answerable. The "[image: " prefix is
+				// the same naming family the file-read tool renders image
+				// results under.
+				out = append(out, map[string]any{"type": "text", "text": "[image: " + strings.TrimSpace(imgURL) + "]"})
+				continue
+			}
 			if imgURL == "" {
 				continue
 			}

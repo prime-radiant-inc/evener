@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"strings"
 
 	"primeradiant.com/evener/invariant"
@@ -256,13 +255,9 @@ func anthropicImageBlock(p llm.ContentPart) (map[string]any, error) {
 				mt = "image/png"
 			}
 		} else {
-			path := llm.ExpandTilde(u)
-			b, err = os.ReadFile(path)
+			b, mt, err = llm.ReadLocalImageSource(u, mt)
 			if err != nil {
 				return nil, err
-			}
-			if mt == "" {
-				mt = llm.InferMimeTypeFromPath(path)
 			}
 			if mt == "" {
 				mt = "image/png"

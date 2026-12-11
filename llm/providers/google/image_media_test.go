@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/gif"
 	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/image/bmp"
@@ -131,6 +133,51 @@ func TestBuildBodyDerivesInlineMediaTypeFromBytes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A local-path image part rides the wire as inline bytes: the file is read,
+// and its media type comes from the part's claim or, when no claim survives
+// trimming, from the path. The fixture bytes are opaque so the mime_type on
+// the wire can only come from the path or the claim, never from the bytes.
+func TestBuildBodyInlinesALocalPathImage(t *testing.T) {
+	t.Parallel()
+	opaque := []byte("opaque image bytes")
+	onDiskPNG := filepath.Join(t.TempDir(), "photo.png")
+	if err := os.WriteFile(onDiskPNG, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		claimed string
+		want    string
+	}{
+		{name: "media type inferred from the path", claimed: "", want: "image/png"},
+		{name: "claimed media type wins over the path", claimed: "image/jpeg", want: "image/jpeg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := llm.Request{Model: "gemini-x", Messages: []llm.Message{
+				{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentImage, Image: &llm.ImageData{URL: onDiskPNG, MediaType: tc.claimed}}}},
+			}}
+			img := geminiBuild(t, req, protoRes(nil))["input"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+			if img["mime_type"] != tc.want {
+				t.Fatalf("mime_type = %v, want %q", img["mime_type"], tc.want)
+			}
+			if img["data"] != base64.StdEncoding.EncodeToString(opaque) {
+				t.Fatalf("local image bytes changed on the wire: %#v", img)
+			}
+		})
+	}
+
+	t.Run("an unreadable local file surfaces the read error", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.png")
+		req := llm.Request{Model: "gemini-x", Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentImage, Image: &llm.ImageData{URL: missing}}}},
+		}}
+		if _, err := (&Protocol{}).BuildBody(req, protoRes(nil)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("err = %v, want the raw read failure (os.ErrNotExist)", err)
+		}
+	})
 }
 
 func TestBuildBodyNormalizesUnsupportedToolResultImageMediaType(t *testing.T) {
