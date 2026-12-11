@@ -10,7 +10,7 @@ import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
 import { parseArgs, str } from "./toolCallText";
-import { isRecord } from "./transcriptValidators";
+import { liveCodeCallRaw } from "./toolEvidence";
 
 export { comparePositions } from "./model";
 export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
@@ -661,7 +661,7 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
 // item keeps its id and version.
 function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemModel {
   const source = settledWriteArguments(overlayItem);
-  const liveRaw = liveCodeCallRaw(item, overlayItem);
+  const liveRaw = liveCodeCallRaw({ toolName: item.toolName, raw: overlayItem.item.raw });
   return copyItemTextPresence(item, {
     ...item,
     ...(source === undefined ? {} : { argumentsJSON: source }),
@@ -671,17 +671,6 @@ function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemMode
     outputImages: outputImagesToItemImages(overlayItem.item.outputImages) ?? item.outputImages,
     overlayKey: overlayItem.key,
   });
-}
-
-// A running code cell's latest phase rides the overlay item's raw state: the
-// daemon merges it into code_call beside the appended activity line. Only that
-// call's display row takes it, and only when the raw really carries the
-// code-call envelope, so no other tool's recorded evidence is replaced by
-// live state that means nothing to it.
-function liveCodeCallRaw(item: ItemModel, overlayItem: OverlayItem): unknown {
-  if (item.toolName !== "run_code") return undefined;
-  const raw = overlayItem.item.raw;
-  return isRecord(raw) && isRecord(raw.code_call) ? raw : undefined;
 }
 
 // A settled successful write_file's overlay carries the literal source the hub

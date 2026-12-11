@@ -897,6 +897,7 @@ export {
   codeCallCounts,
   codeCallEvidence,
   codeCallSucceeded,
+  liveCodeCallRaw,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,

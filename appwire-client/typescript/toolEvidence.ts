@@ -377,6 +377,17 @@ export function codeCallEvidence(item: { raw?: unknown } | null | undefined): Co
   };
 }
 
+/** The live raw state a running code cell carries: only a run_code item's own
+ * object raw that really holds the code-call envelope, so no other tool's
+ * recorded evidence is replaced by live state that means nothing to it. */
+export function liveCodeCallRaw(
+  item: { toolName?: string; raw?: unknown } | null | undefined,
+): Record<string, unknown> | undefined {
+  if (item?.toolName !== "run_code") return undefined;
+  const raw = item.raw;
+  return isRecord(raw) && isRecord(raw.code_call) ? raw : undefined;
+}
+
 /** Whether a nested code call reports success. An absent status is unknown,
  * not failed. */
 export function codeCallSucceeded(status: string): boolean {
