@@ -21,9 +21,12 @@ ordered first. The hub owns the rule once:
 [`hubapi.NeedsAction`](../../hubapi/attention.go) decides the actionable
 conditions, and the hub's
 [`attentionLevel`](../../cmd/evener-hub/internal/hubcore/attention.go) adds
-the error level, so the needs-you tier and the summary derive from one shared
-answer, not two. The shared client states the same rule for the browser and
-the phone in
+the error and waiting levels, so the needs-you tier and the summary derive
+from one shared answer, not two. A session whose turn ended while it owns a
+wake source (a job it owns, a live child, or an armed watch will wake it)
+carries the waiting level: it wakes on its own and asks nothing of a person,
+so it never enters the tier. The shared client states the same rule for the
+browser and the phone in
 [`attentionNeedsYou`](../../appwire-client/typescript/sessionAttention.ts).
 See [navigation session status](session-activity.md#navigation-session-status)
 for the full attention-class precedence order.
@@ -109,14 +112,14 @@ order:
   adding to the chip. The two sections are read separately; while the
   needs-you section lists a session, its copy is the one the rail shows.
 - **Working** keeps the hub's Live order.
-- **Idle** is newest finished turn first.
+- **Idle** holds a resting row that owns a wake source above the rests done
+  for good, each newest finished turn first.
 
-The rail differs from the Board in two deliberate places
-([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
-A session the rail shows as working because a background job still runs — a
-resting one, or one whose warning blocks nothing — sits in Working, after the
-sessions mid-turn, so its band agrees with its indicator. And a
-row the hub lists in Live that the shared model places in no band (its host
+The rail keeps the shared model's classes without a promotion rule of its
+own, so a resting row that owns a wake source sits in Idle as a waiting rest.
+The rail differs from the Board in one deliberate place
+([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)):
+a row the hub lists in Live that the shared model places in no band (its host
 is offline, or it has not loaded) rests at the end of Idle instead of leaving
 Live, with its host and "offline" named on the row.
 
@@ -126,8 +129,10 @@ spans hosts and the row is away from this hub, or its host is offline.
 
 A Live row says why it is in its band only where the band's name and the
 row's indicator have not already said it: the kind of attention on a
-Needs-you row, and what a working row is waiting on or what the job it is
-running says it is for, falling back to that job's command. The words
+Needs-you row, what a working row is waiting on or what the job it is
+running says it is for (falling back to that job's command), and what will
+wake a waiting row: its running subagents, the running job's intent or
+command, or its armed watches, falling back to the state word. The words
 come from the shared
 [`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts);
 the rail prints its state word and leaves the sentence that only says to
