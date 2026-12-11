@@ -269,27 +269,37 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
-    /// The reminder about quiet shell jobs opens nothing, so its row is the
-    /// only place its job listing can be read: it shows every line.
-    func testANotificationThatOpensNothingShowsAllItSays() throws {
+    /// The reminder about quiet shell jobs goes nowhere and is the system
+    /// talking, so it folds like any notice: one line, its listing beneath
+    /// once opened.
+    func testTheRemindersListingFoldsLikeANotice() throws {
         launch("-demo", "-session", "long")
         let transcript = waitFor("transcript")
         // The failed job is just above the reminder.
         scrollBack(to: "transcript.go.job")
+        // The reminder's one button is its fold line, which goes nowhere.
+        let isNotice = { (row: XCUIElement) in
+            row.buttons.count == 1 && !row.buttons.firstMatch.identifier.hasPrefix("transcript.")
+        }
         var reminder: XCUIElement?
         for _ in 0..<8 where reminder == nil {
             waitUntilStill(transcript, "the transcript is at rest")
             reminder = onScreen(NSPredicate(format: "identifier == %@", "transcript.notification"))
-                .first { $0.buttons.count == 0 && $0.frame.maxY <= readableArea().maxY }
+                .first { isNotice($0) && $0.frame.maxY <= readableArea().maxY - 200 }
             if reminder == nil { drag(transcript, by: -160) }
         }
-        let row = try XCTUnwrap(reminder, "no notification without a destination is on screen")
-        let words = try XCTUnwrap(row.staticTexts.allElementsBoundByIndex.max { $0.label.count < $1.label.count })
-        let lines = words.label.components(separatedBy: "\n").count
-        XCTAssertGreaterThan(lines, 2)
-        // A line of the supporting style is more than 15 points tall.
-        XCTAssertGreaterThanOrEqual(words.frame.height, CGFloat(lines) * 15, "the reminder's words are cut short")
-        shot("notification-without-destination")
+        let row = try XCTUnwrap(reminder, "no notification folds as a notice")
+        let line = row.buttons.firstMatch
+        XCTAssertFalse(row.descendants(matching: .any)["transcript.opened"].exists, "the reminder opens unasked")
+        shot("notice-reminder-folded")
+        line.tap()
+        let opened = waitFor(row.descendants(matching: .any)["transcript.opened"].firstMatch)
+        // The line's target reaches a little below its words.
+        XCTAssertGreaterThan(opened.frame.minY, line.frame.midY, "the listing is not under its line")
+        XCTAssertGreaterThan(opened.frame.height, line.frame.height, "the listing is cut short")
+        shot("notice-reminder-open")
+        line.tap()
+        waitUntilGone(row.descendants(matching: .any)["transcript.opened"].firstMatch)
     }
 
     func testNotificationsKeepTheirTargetsAtTheLargestTextSize() {

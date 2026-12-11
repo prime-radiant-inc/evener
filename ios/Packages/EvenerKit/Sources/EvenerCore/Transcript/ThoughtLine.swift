@@ -1,9 +1,11 @@
 import Foundation
 
 /// The opening words of a thought, as its folded line shows them: its first
-/// paragraph with its Markdown read away. Nil when it has no words.
-public func thoughtOpening(_ source: String) -> String? {
-    thoughtText(source).split(whereSeparator: \.isNewline)
+/// paragraph with its Markdown read away. Nil when it has no words, or when
+/// it is open, since its body then shows them.
+public func thoughtOpening(_ source: String, isOpen: Bool = false) -> String? {
+    guard !isOpen else { return nil }
+    return thoughtText(source).split(whereSeparator: \.isNewline)
         .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
         .first { !$0.isEmpty }
 }

@@ -159,6 +159,9 @@ private struct JobProgress: View {
 private struct WatchRowView: View {
     let row: WatchRow
     var showsOutputRule = true
+    /// Whether a watch with a note names what it watches under it; not where
+    /// a row right after it already does.
+    var showsSubject = true
 
     var body: some View {
         MarkedRow {
@@ -179,7 +182,7 @@ private struct WatchRowView: View {
                         .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
                         .lineLimit(3)
                 }
-                if row.note != nil {
+                if row.note != nil, showsSubject {
                     subject
                         .textStyle(.supporting)
                         .foregroundStyle(Theme.inkSecondary)
@@ -286,7 +289,8 @@ private struct WatchDetailRows: View {
 
     var body: some View {
         Section {
-            WatchRowView(row: row, showsOutputRule: false)
+            // The job row names the job it watches, so the summary does not.
+            WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob)
                 .accessibilityIdentifier("overview.watch.summary")
             if watchesAJob {
                 WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)

@@ -249,7 +249,8 @@ opens its recorded results. **Full** includes recorded thinking. Failed calls
 stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
-estimated from its length; tap it to read the rest.
+estimated from its length; tap it to read the rest, and the line keeps
+only the word Thought and the count.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
@@ -259,7 +260,8 @@ shows up to four lines of its words and opens its transcript, a job shows
 its last line of output and opens its log, and a watch, named by its note,
 shows the line that matched and opens its details, where its rule and the
 job it watches are. A failure keeps its red mark, and a report with concerns
-its amber one and the concerns.
+its amber one and the concerns. A reminder from the system that goes
+nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch

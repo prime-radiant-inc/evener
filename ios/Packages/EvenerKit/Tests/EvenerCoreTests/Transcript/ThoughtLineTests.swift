@@ -12,6 +12,12 @@ import Testing
         #expect(thoughtOpening("\n\n  \n- first item\n- second") == "first item")
     }
 
+    @Test func anOpenThoughtsLineLeavesItsWordsToItsBody() {
+        let source = "Weighing the retry budget.\n\nMore."
+        #expect(thoughtOpening(source, isOpen: false) == "Weighing the retry budget.")
+        #expect(thoughtOpening(source, isOpen: true) == nil)
+    }
+
     @Test func aThoughtWithNoTextHasNoOpeningWords() {
         #expect(thoughtOpening("") == nil)
         #expect(thoughtOpening(" \n\n ") == nil)

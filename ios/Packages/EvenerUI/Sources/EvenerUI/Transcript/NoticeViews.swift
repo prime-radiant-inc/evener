@@ -27,7 +27,8 @@ struct NoticeView: View {
                     switch fragment {
                     case .notification(let notification):
                         NotificationRow(
-                            notification: notification, scope: scope, openDelegate: openDelegate, openJob: openJob)
+                            notification: notification, isOpen: isOpen, toggle: toggle, scope: scope,
+                            openDelegate: openDelegate, openJob: openJob)
                     case .text(let text):
                         SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .caption)
                     }
@@ -75,22 +76,7 @@ private struct FoldingCaption: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let folded = words.folded {
-                Button(action: toggle) {
-                    FoldLine(words: words.caption, isOpen: isOpen)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(words.caption)
-                .accessibilityValue(foldedValue(isOpen))
-                if isOpen {
-                    SessionMarkdownText(folded, style: .supporting)
-                        .font(.system(.footnote, design: .serif, weight: .regular))
-                        .lineHeight(.multiple(factor: 1.4))
-                        .foregroundStyle(Theme.inkSecondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 10)
-                        .accessibilityIdentifier("transcript.opened")
-                }
+                FoldedNotice(caption: words.caption, folded: folded, isOpen: isOpen, toggle: toggle)
             } else {
                 Caption(text: words.caption, target: words.target)
                 if let body = words.body {
@@ -106,6 +92,35 @@ private struct FoldingCaption: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transcript.row.notice")
+    }
+}
+
+/// A notice's fold line, with the text it folds opening beneath it.
+private struct FoldedNotice: View {
+    let caption: Text
+    let folded: String
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: toggle) {
+                FoldLine(words: caption, isOpen: isOpen)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(caption)
+            .accessibilityValue(foldedValue(isOpen))
+            if isOpen {
+                SessionMarkdownText(folded, style: .supporting)
+                    .font(.system(.footnote, design: .serif, weight: .regular))
+                    .lineHeight(.multiple(factor: 1.4))
+                    .foregroundStyle(Theme.inkSecondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
+                    .accessibilityIdentifier("transcript.opened")
+            }
+        }
     }
 }
 
@@ -149,6 +164,10 @@ struct WarningChip: View {
 /// watch to its details, which reach the job it watches.
 struct NotificationRow: View {
     let notification: SteeringNotification
+    /// The fold state of the notice it is in, which a row that is a notice
+    /// folds by.
+    let isOpen: Bool
+    let toggle: () -> Void
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
     let openJob: (String) -> Void
@@ -163,16 +182,20 @@ struct NotificationRow: View {
         let destination = destination
         let kind = destination?.kind ?? ownKind
         VStack(alignment: .leading, spacing: 0) {
-            DestinationRow(
-                kind: kind, event: words.event, name: facts.name, signal: words.signal,
-                identifier: identifier(kind), go: destination?.go
-            ) {
-                NotificationEvidence(evidence: facts.evidence, complete: destination == nil)
-                ForEach(facts.concerns, id: \.self) { concern in
-                    Text(verbatim: String(MarkdownLinks.inline(concern).characters))
-                        .textStyle(.aside)
-                        .foregroundStyle(Signal.needsYou.ink)
-                        .lineLimit(destination == nil ? nil : 2)
+            if facts.isNotice, case .words(let folded) = facts.evidence {
+                FoldedNotice(caption: words.event, folded: folded, isOpen: isOpen, toggle: toggle)
+            } else {
+                DestinationRow(
+                    kind: kind, event: words.event, name: facts.name, signal: words.signal,
+                    identifier: identifier(kind), go: destination?.go
+                ) {
+                    NotificationEvidence(evidence: facts.evidence, complete: destination == nil)
+                    ForEach(facts.concerns, id: \.self) { concern in
+                        Text(verbatim: String(MarkdownLinks.inline(concern).characters))
+                            .textStyle(.aside)
+                            .foregroundStyle(Signal.needsYou.ink)
+                            .lineLimit(destination == nil ? nil : 2)
+                    }
                 }
             }
         }

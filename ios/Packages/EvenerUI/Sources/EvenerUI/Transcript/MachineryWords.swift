@@ -111,13 +111,27 @@ struct StepWords: Equatable {
 
 enum MachineryWords {
     /// "Thought · 12s", or "Thought" when nobody timed it.
-    static func thought(duration: TimeInterval?) -> Text {
-        guard let duration, duration >= 1 else {
-            return Text("Thought", comment: "A folded line of agent reasoning with no known duration.")
+    /// A thought's line by the plain word: "Thought · ~300 tokens · 12s",
+    /// with what is known of its size and time.
+    static func thought(tokens: Int? = nil, duration: TimeInterval?) -> Text {
+        let word = Text("Thought", comment: "The line of agent reasoning, by the plain word.")
+        let timed = duration.flatMap { $0 >= 1 ? $0 : nil }
+        switch (tokens.flatMap { $0 > 0 ? $0 : nil }, timed) {
+        case (nil, nil):
+            return word
+        case (nil, let duration?):
+            return Text(
+                "\(word) · \(Self.duration(duration))",
+                comment: "A line of agent reasoning. The placeholder is how long it took, like 12s.")
+        case (let tokens?, nil):
+            return Text(
+                "\(word) · \(Self.tokens(tokens))",
+                comment: "A line of agent reasoning, then about how many tokens it is, like ~300 tokens.")
+        case (let tokens?, let duration?):
+            return Text(
+                "\(word) · \(Self.tokens(tokens)) · \(Self.duration(duration))",
+                comment: "A line of agent reasoning, about how many tokens it is, then how long it took, like 12s.")
         }
-        return Text(
-            "Thought · \(Self.duration(duration))",
-            comment: "A folded line of agent reasoning. The placeholder is how long it took, like 12s.")
     }
 
     /// A folded thought by its own opening words, in the agent's voice as a

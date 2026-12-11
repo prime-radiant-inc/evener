@@ -22,6 +22,10 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// What a report says may be wrong, which shows under its words in the
     /// attention ink.
     public var concerns: [String]
+    /// Whether the row is the system talking about a watch with nowhere to
+    /// go, like the reminder about quiet jobs: it folds like any notice,
+    /// its words beneath its line.
+    public var isNotice: Bool
 
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
@@ -32,6 +36,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
         let excerpt = plainOutput(notification.excerpt)
         evidence = nil
         concerns = notification.concerns
+        isNotice = false
         switch notification.source {
         case .delegate:
             name = notification.name ?? notification.description
@@ -60,6 +65,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
             // the row make sense; the job names it only when there is none.
             name = notification.watchNote ?? watchedJob
             evidence = Self.watchEvidence(notification, excerpt: excerpt)
+            if case .words = evidence, notification.watchId == nil, watchedJob == nil { isNotice = true }
         }
     }
 

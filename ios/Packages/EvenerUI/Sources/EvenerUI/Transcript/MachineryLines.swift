@@ -263,7 +263,7 @@ struct ThoughtLine: View, Equatable {
     }
 
     var body: some View {
-        let opening = thoughtOpening(text)
+        let opening = thoughtOpening(text, isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 line(opening).modifier(FoldLineTarget())
@@ -271,12 +271,12 @@ struct ThoughtLine: View, Equatable {
             .buttonStyle(.plain)
             .disabled(text.isEmpty)
             .accessibilityElement(children: .combine)
-            // The visible words are the thought's own, so VoiceOver says
-            // that it is a thought.
+            // Folded, the visible words are the thought's own, so VoiceOver
+            // says that it is a thought.
             .accessibilityLabel(opening.map {
                 MachineryWords.thoughtLabel(
                     opening: Self.cut($0, to: Self.cuts[0]), tokens: approximateTokenCount(text), duration: duration)
-            } ?? MachineryWords.thought(duration: duration))
+            } ?? MachineryWords.thought(tokens: approximateTokenCount(text), duration: duration))
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
                 OpenedThought(content: content)
@@ -288,8 +288,9 @@ struct ThoughtLine: View, Equatable {
     }
 
     /// The thought's opening words, its size and the chevron as one line
-    /// of text. Long opening words are cut short so the size stays on the
-    /// line; where even the shortest cut does not fit, the line wraps.
+    /// of text; open, the plain word stands for the words its body shows.
+    /// Long opening words are cut short so the size stays on the line;
+    /// where even the shortest cut does not fit, the line wraps.
     @ViewBuilder private func line(_ opening: String?) -> some View {
         if let opening {
             let tokens = approximateTokenCount(text)
@@ -308,7 +309,9 @@ struct ThoughtLine: View, Equatable {
                 FoldLine.text(words(Self.cuts[8]), isOpen: isOpen).fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            FoldLine.text(MachineryWords.thought(duration: duration), isOpen: isOpen, folds: !text.isEmpty)
+            FoldLine.text(
+                MachineryWords.thought(tokens: approximateTokenCount(text), duration: duration), isOpen: isOpen,
+                folds: !text.isEmpty)
         }
     }
 

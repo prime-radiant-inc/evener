@@ -176,6 +176,21 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             return
         }
         #expect(words.split(separator: "\n").count == 2)
+        // It goes nowhere and its words are the system's, so it folds as a notice.
+        #expect(facts.isNotice)
+    }
+
+    @Test func onlyTheSystemsWordsThatGoNowhereFoldAsANotice() throws {
+        // A watch's own words still go to its details.
+        let ended = try notification(
+            #"<job-notification job_id="job_1" event="watch" status="watch" reason="custom" watch_id="w">Job job_1 watch.</job-notification>"#)
+        #expect(!NotificationRowFacts(ended).isNotice)
+        // An agent's words and a job's output are never a notice.
+        let report = try notification(
+            #"<delegate-notification delegate_id="dlg_1" name="audit" status="completed">{"message":"Done."}</delegate-notification>"#)
+        #expect(!NotificationRowFacts(report).isNotice)
+        let tick = try notification(watchFire(reason: "progress_tick"))
+        #expect(!NotificationRowFacts(tick).isNotice)
     }
 
     @Test func aReportsConcernsShowBesideItsWords() throws {
