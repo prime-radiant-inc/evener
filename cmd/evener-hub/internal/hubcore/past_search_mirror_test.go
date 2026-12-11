@@ -190,23 +190,23 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "refresh")
 	writeMeta(t, project, schema.SessionMeta{
-		ID: id, OriginalPrompt: header + "first-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		ID: id, OriginalPrompt: header + "first-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.UpdateMeta(id, schema.SessionMeta{
-		ID: id, OriginalPrompt: header + "second-tail", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+		ID: id, OriginalPrompt: header + "second-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
-	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"second-tail" {
+	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"second-щвост" {
 		t.Fatal("UpdateMeta did not apply the rewritten prompt")
 	}
-	results, ok := idx.searchFTS("second-tail")
+	results, ok := idx.searchFTS("second-щвост")
 	if !ok || !containsEntryID(results, id) {
 		t.Fatalf("the mirror did not pick up the rewritten tail (ok=%v results=%d)", ok, len(results))
 	}
-	if results, ok := idx.searchFTS("first-tail"); ok && containsEntryID(results, id) {
+	if results, ok := idx.searchFTS("first-щвост"); ok && containsEntryID(results, id) {
 		t.Fatal("the mirror still answers text the rewrite removed")
 	}
 }
@@ -321,8 +321,33 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		if results := idx.Search("ui-flicker", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a hyphenated short and long term did not both match")
 		}
-		if results := idx.Search("ui lag", 10, 0); containsEntryID(results, id) {
+		if results := idx.Search("UI - flicker", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a standalone hyphen between words did not match")
+		}
+		// The missing term is Cyrillic, so a generated base62 session ID can
+		// never supply it and this assertion cannot depend on the ID.
+		if results := idx.Search("ui щщщ", 10, 0); containsEntryID(results, id) {
 			t.Fatal("a missing term still matched")
+		}
+	})
+
+	t.Run("mark-only query", func(t *testing.T) {
+		id := hubtest.SessionID(t)
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "emoji")
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, Name: "☀️ Solar notes", OriginalPrompt: "warm light",
+			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		if results := idx.Search("☀️", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("an emoji did not find the row it appears in")
+		}
+		if results := idx.Search("❤️‍🔥", 10, 0); containsEntryID(results, id) {
+			t.Fatal("a variation selector matched a different emoji")
 		}
 	})
 }
@@ -341,11 +366,11 @@ func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
-		ID: id, OriginalPrompt: "probe body first-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		ID: id, OriginalPrompt: "probe body first-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx.afterFindProbe = func() {
 		writeMeta(t, project, schema.SessionMeta{
-			ID: id, OriginalPrompt: "probe body second-tail",
+			ID: id, OriginalPrompt: "probe body second-щвост",
 			UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 		})
 	}
@@ -353,10 +378,10 @@ func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 	if _, ok := idx.Find(id); !ok {
 		t.Fatal("Find did not fold the probed session")
 	}
-	if got := ftsStoredPrompt(t, dbPath, id); got != "probe body first-tail" {
+	if got := ftsStoredPrompt(t, dbPath, id); got != "probe body first-щвост" {
 		t.Fatalf("mirror prompt = %q, want the text the fold installed", got)
 	}
-	if results := idx.Search("second-tail", 10, 0); containsEntryID(results, id) {
+	if results := idx.Search("second-щвост", 10, 0); containsEntryID(results, id) {
 		t.Fatal("the mirror answered text the installed row does not contain")
 	}
 }

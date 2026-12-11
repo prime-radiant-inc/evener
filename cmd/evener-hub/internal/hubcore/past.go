@@ -1402,9 +1402,22 @@ func SearchTokens(q string) []string {
 // Splitting at a mark would leave a Thai or Devanagari word as fragments too
 // short to reach the mirror.
 func pastSearchTokens(q string) []string {
-	return strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+	split := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
 		return !IsIndexWordRune(r) && !unicode.IsMark(r)
 	})
+	// A run of marks with no letter or digit to modify is not a word: the
+	// variation selector in "☀️" must not become a search term, or every emoji
+	// query would match every row that carries a selector.
+	words := split[:0]
+	for _, token := range split {
+		for _, r := range token {
+			if IsIndexWordRune(r) {
+				words = append(words, token)
+				break
+			}
+		}
+	}
+	return words
 }
 
 // pastSearchTerms splits folded query text into the terms a search requires.
@@ -1421,11 +1434,19 @@ func pastSearchTerms(folded string) []string {
 	}
 	terms := []string{}
 	for term := range strings.FieldsSeq(folded) {
-		if strings.ContainsRune(term, '/') || len(pastSearchTokens(term)) == 0 {
+		if strings.ContainsRune(term, '/') {
 			terms = append(terms, term)
 			continue
 		}
-		terms = append(terms, pastSearchTokens(term)...)
+		tokens := pastSearchTokens(term)
+		if len(tokens) == 0 {
+			// Standalone punctuation between words separates them; requiring
+			// it literally would make "UI - flicker" miss "UI rendering
+			// flicker". A punctuation-only query is handled above as one
+			// literal term, so this only drops internal separators.
+			continue
+		}
+		terms = append(terms, tokens...)
 	}
 	return terms
 }
