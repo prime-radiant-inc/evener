@@ -663,11 +663,26 @@ func flushLiveJobOutput(deps *toolDeps, jobID string) error {
 
 // flushLiveJobOutput publishes the output metadata of a job this process is
 // still running. Path readers clamp to the published window, so the publish is
-// what makes bytes appended since the last barrier visible to them.
+// what makes bytes appended since the last barrier visible to them. A job this
+// session does not run can still be live under a delegate descendant, so the
+// owner resolves the same way job_list and job_stop resolve it; a saved or
+// out-of-process job has no live owner and keeps the sidecar it has.
 func (s *Session) flushLiveJobOutput(jobID string) error {
-	run, _, err := s.jobManager.recordForRead(jobID)
-	if err != nil || run == nil || run.output == nil {
+	owner := s.jobManager
+	run, _, err := owner.recordForRead(jobID)
+	if err != nil {
 		return err
+	}
+	if run == nil {
+		if owner, _ = s.ownerJobManagerFor(jobID); owner == nil {
+			return nil
+		}
+		if run, _, err = owner.recordForRead(jobID); err != nil {
+			return err
+		}
+	}
+	if run == nil || run.output == nil {
+		return nil
 	}
 	return run.output.Flush()
 }
