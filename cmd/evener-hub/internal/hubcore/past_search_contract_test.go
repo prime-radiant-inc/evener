@@ -116,6 +116,32 @@ func TestFTSFoldsDiacritics(t *testing.T) {
 	}
 }
 
+// A query word shorter than a trigram stays with the resident fields, so their
+// comparison must fold Latin diacritics the way the mirror does: "re" has to
+// find "Réconciliation" in the title.
+func TestShortResidentQueryFoldsDiacritics(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "short-fold")
+	id := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if !containsEntryID(idx.Search("re", 10, 0), id) {
+		t.Error("Search did not fold the diacritic for a short query")
+	}
+	admitted := idx.SearchAdmitted("re", 10, func(PastEntry) bool { return true })
+	if !containsEntryID(admitted, id) {
+		t.Error("SearchAdmitted did not fold the diacritic for a short query")
+	}
+	if !idx.MatchIDs([]string{id}, "re")[id] {
+		t.Error("MatchIDs did not fold the diacritic for a short query")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as an escaped literal so prompt text beyond the title

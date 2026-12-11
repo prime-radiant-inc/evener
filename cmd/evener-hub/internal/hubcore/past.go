@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/afero"
+	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver for database/sql
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1547,17 +1548,19 @@ func pastFTSQuery(q string) string {
 
 // matches reports whether every word of a multi-word lowerQ appears in one of
 // the row's retained fields, in any order, the same AND the trigram query
-// applies to the mirror. Words split on the same punctuation the index uses, so
-// "UI, settings" is two words. A query that is a single run — a path, an id, a
-// hyphenated identifier — stays one substring, so the punctuation that
-// distinguishes "/work/a" from "/work/b" keeps its meaning.
+// applies to the mirror. Both the query and the fields are diacritic-folded, so
+// a short query keeps the mirror's folding. Words split on the same punctuation
+// the index uses, so "UI, settings" is two words. A query that is a single run
+// — a path, an id, a hyphenated identifier — stays one substring, so the
+// punctuation that distinguishes "/work/a" from "/work/b" keeps its meaning.
 func matches(row PastRow, lowerQ string) bool {
-	if len(strings.Fields(lowerQ)) <= 1 {
-		return residentTextContains(row, lowerQ)
+	q := searchFold(lowerQ)
+	if len(strings.Fields(q)) <= 1 {
+		return residentTextContains(row, q)
 	}
-	tokens := SearchTokens(lowerQ)
+	tokens := SearchTokens(q)
 	if len(tokens) == 0 {
-		return residentTextContains(row, lowerQ)
+		return residentTextContains(row, q)
 	}
 	for _, token := range tokens {
 		if !residentTextContains(row, token) {
@@ -1567,13 +1570,39 @@ func matches(row PastRow, lowerQ string) bool {
 	return true
 }
 
-// residentTextContains reports whether lowerText is a substring of any field
-// the resident row still carries.
-func residentTextContains(row PastRow, lowerText string) bool {
-	return strings.Contains(strings.ToLower(row.Name), lowerText) ||
-		strings.Contains(strings.ToLower(row.PromptPrefix), lowerText) ||
-		strings.Contains(strings.ToLower(row.ID), lowerText) ||
-		strings.Contains(strings.ToLower(row.WorkingDir), lowerText)
+// residentTextContains reports whether foldedText, already lowercased and
+// diacritic-folded, is a substring of any field the resident row still carries.
+func residentTextContains(row PastRow, foldedText string) bool {
+	return strings.Contains(searchFold(row.Name), foldedText) ||
+		strings.Contains(searchFold(row.PromptPrefix), foldedText) ||
+		strings.Contains(searchFold(row.ID), foldedText) ||
+		strings.Contains(searchFold(row.WorkingDir), foldedText)
+}
+
+// searchFold lowercases s and strips combining marks, matching the diacritic
+// folding the trigram mirror applies through remove_diacritics. The resident
+// fallback answers short queries the mirror cannot tokenize, so without it a
+// query such as "re" would stop finding a title saved as "Réconciliation".
+func searchFold(s string) string {
+	lower := strings.ToLower(s)
+	if isASCII(lower) {
+		return lower
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(lower))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // MatchIDs returns the subset of ids whose indexed entry matches q by the same
