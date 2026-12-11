@@ -111,13 +111,13 @@ export interface ToolRendererDescriptor {
   // today is job_watch, whose clear and terminal catch-up summaries ARE the
   // rendering.
   hasBody?(item: ItemModel): boolean;
-  // bodyTexts names every text the body paints beyond the error line: a
+  // bodyTexts is the complete text the body holds beyond the error line: a
   // descriptor's body formats the call's fields (and may render the result's
   // producer state) where the generic body showed the arguments. When present
-  // it replaces the default output text, so Find searches exactly what the
-  // body paints; an empty array marks a body that paints no output. Each text
-  // is painted whole: a body that folds or clips a text away must not declare
-  // it, and an open body needs no Find excerpt for a declared text.
+  // it replaces the default output text, so Find searches every retained word,
+  // even one the rendering bounds; an empty array marks a body with no
+  // searchable text. All of it mounts unless the descriptor names the mounted
+  // subset with bodyPreviewTexts, and only a mounted text needs no excerpt.
   bodyTexts?(item: ItemModel): readonly string[];
   // bodyPreviewTexts names the subset of bodyTexts a body mounts while it is
   // open, for a body that bounds a long text and reveals the rest on Find.
