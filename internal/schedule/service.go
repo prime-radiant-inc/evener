@@ -159,6 +159,10 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 		if err != nil {
 			return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
 		}
+		if effectiveIn.PreserveSandbox && existing.Sandbox == SandboxOff && def.Sandbox == SandboxOff &&
+			(def.Prompt != existing.Prompt || def.CWD != existing.CWD || def.Model != existing.Model || def.Effort != existing.Effort || def.Session != existing.Session) {
+			return Definition{}, fmt.Errorf("%w: cannot change prompt or launch settings on an unsandboxed job through the Manager; edit the job TOML file directly", ErrValidation)
+		}
 		return def, nil
 	})
 }
@@ -200,6 +204,7 @@ func (s *Service) updateDefinition(ctx context.Context, id string, explicitEnabl
 	if err := writeDefinitionFile(s.jobPath(id), def); err != nil {
 		return err
 	}
+	_ = os.Chtimes(s.jobPath(id), now, now)
 	if _, err := s.mutateJob(id, def.KeepRuns, applyEnabledTransition(existing.Enabled, def.Enabled, explicitEnable, now)); err != nil {
 		return err
 	}
@@ -212,7 +217,17 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := validateIDCall(ctx, id); err != nil {
 		return err
 	}
+	if s.loop != nil {
+		if err := s.loop.acquirePass(ctx); err != nil {
+			return err
+		}
+		defer s.loop.releasePass()
+	}
 	s.writeMu.Lock()
+	if _, err := s.loadState(); err != nil {
+		s.writeMu.Unlock()
+		return err
+	}
 	var keepRuns int
 	if def, loadErr := LoadDefinition(s.jobPath(id)); loadErr == nil {
 		keepRuns = def.KeepRuns
@@ -226,7 +241,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return notFoundOrErr(id, err)
 	}
 	if s.loop != nil {
-		if err := s.loop.cancelWithKeepRuns(ctx, id, keepRuns, true); err != nil {
+		if err := s.loop.cancelLockedWithKeepRunsAndDrop(ctx, id, keepRuns, true); err != nil {
 			return err
 		}
 	} else {

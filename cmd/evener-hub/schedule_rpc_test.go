@@ -597,4 +597,49 @@ func TestScheduleManagerSandboxBoundary(t *testing.T) {
 	if got.Definition.Sandbox != "" {
 		t.Fatalf("Sandbox after retarget to explicit ref = %q, want empty", got.Definition.Sandbox)
 	}
+
+	// Operator-authored unsandboxed job: Manager may update scheduling metadata
+	// only, never prompt/launch settings that would run unsandboxed.
+	unsandboxed, err := f.service.Create(ctx, schedule.JobInput{
+		Name: "Operator Unsandboxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "trusted prompt", Sandbox: schedule.SandboxOff,
+	})
+	if err != nil {
+		t.Fatalf("operator Create unsandboxed: %v", err)
+	}
+	unsandboxedID := unsandboxed.Definition.ID
+
+	// Changing prompt or cwd on an unsandboxed job must be refused.
+	for _, mutated := range []appwire.ScheduleJobInput{
+		{Name: "Operator Unsandboxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh, Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "hijacked prompt"},
+		{Name: "Operator Unsandboxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh, Model: "openai/gpt-5.2", CWD: "/tmp", Prompt: "trusted prompt"},
+	} {
+		_, err = handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+			Action: appwire.ScheduleActionUpdate,
+			ID:     unsandboxedID,
+			Job:    &mutated,
+		})
+		if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+			t.Fatalf("Manager workload update on unsandboxed job (%+v) = %v, want CodeInvalidParams", mutated, err)
+		}
+	}
+
+	// Editing scheduling metadata only on an unsandboxed job succeeds and preserves sandbox="off".
+	if _, err := handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+		Action: appwire.ScheduleActionUpdate,
+		ID:     unsandboxedID,
+		Job: &appwire.ScheduleJobInput{
+			Name: "Operator Unsandboxed Renamed", Cron: "0 11 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+			Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "trusted prompt",
+		},
+	}); err != nil {
+		t.Fatalf("Manager schedule-metadata update on unsandboxed job: %v", err)
+	}
+	got, err = f.service.Get(ctx, unsandboxedID)
+	if err != nil {
+		t.Fatalf("Get unsandboxed: %v", err)
+	}
+	if got.Definition.Sandbox != schedule.SandboxOff || got.Definition.Cron != "0 11 * * *" || got.Definition.Prompt != "trusted prompt" {
+		t.Fatalf("unsandboxed after metadata update = %+v", got.Definition)
+	}
 }

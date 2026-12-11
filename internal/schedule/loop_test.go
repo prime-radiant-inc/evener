@@ -126,9 +126,15 @@ func newHarness(t *testing.T, def Definition, js *JobState) *harness {
 	dir := t.TempDir()
 	store := NewStore(filepath.Join(dir, "state.json"))
 	ad := &fakeAdapter{now: baseNow, targets: map[string]Target{}}
-	if err := writeDefinitionFile(filepath.Join(dir, def.ID+".toml"), def); err != nil {
+	defPath := filepath.Join(dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, def); err != nil {
 		t.Fatalf("write definition: %v", err)
 	}
+	mtime := def.CreatedAt
+	if mtime.IsZero() {
+		mtime = baseNow.Add(-48 * time.Hour)
+	}
+	_ = os.Chtimes(defPath, mtime, mtime)
 	if js != nil {
 		st := emptyState()
 		st.Jobs[def.ID] = js
@@ -257,7 +263,7 @@ func TestTickMissesPastGrace(t *testing.T) {
 }
 
 func TestTickSettlesCompletedRun(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
 	mustTick(t, h)
 	js := h.state(t)
 	if js.ActiveRun != nil {
@@ -272,7 +278,7 @@ func TestTickSettlesCompletedRun(t *testing.T) {
 }
 
 func TestTickInterruptsPastMaxRun(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-46*time.Minute))})
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-46*time.Minute))})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
 	h.ad.pollFn = func(string, string, string) (RunStatus, error) {
 		return RunStatus{Status: appwire.TurnStatusInProgress}, nil
@@ -288,7 +294,7 @@ func TestTickInterruptsPastMaxRun(t *testing.T) {
 }
 
 func TestTickInterruptsWhenDaemonDead(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
 	h.ad.pollFn = func(string, string, string) (RunStatus, error) {
 		return RunStatus{Status: appwire.TurnStatusInProgress, DaemonDead: true, Error: "gone"}, nil
 	}
@@ -672,4 +678,22 @@ func TestTickSettlesActiveRunWhenDefinitionIsBroken(t *testing.T) {
 			t.Fatalf("state after broken-TOML timeout = %+v, want interrupted", got)
 		}
 	})
+}
+
+func TestHandEditedReenableDoesNotBackfillDisabledSlot(t *testing.T) {
+	def := testDef("reenabled")
+	def.Cron = "0 9 * * *"
+	def.Grace = 6 * time.Hour
+	// Previous run was yesterday; 09:00 today elapsed while disabled.
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-24 * time.Hour)})
+	// Operator hand-edited the TOML to enabled = true at 09:30 (30m before baseNow=10:00).
+	editTime := baseNow.Add(-30 * time.Minute)
+	if err := os.Chtimes(filepath.Join(h.dir, "reenabled.toml"), editTime, editTime); err != nil {
+		t.Fatal(err)
+	}
+
+	mustTick(t, h)
+	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("hand-edited re-enable backfilled disabled 09:00 slot: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
 }

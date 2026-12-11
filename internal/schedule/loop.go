@@ -245,11 +245,7 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 	return l.cancelLockedWithKeepRuns(ctx, def, js)
 }
 
-func (l *Loop) cancelWithKeepRuns(ctx context.Context, jobID string, keepRuns int, dropState bool) error {
-	if err := l.acquirePass(ctx); err != nil {
-		return err
-	}
-	defer l.releasePass()
+func (l *Loop) cancelLockedWithKeepRunsAndDrop(ctx context.Context, jobID string, keepRuns int, dropState bool) error {
 	st, roErr := l.store.Load()
 	if roErr != nil {
 		return roErr
@@ -384,14 +380,18 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 }
 
 func jobSlotAnchor(createdAt, fileMtime time.Time, js *JobState, fallback time.Time) time.Time {
+	var anchor time.Time
 	if js != nil && !js.LastSlot.IsZero() {
-		return js.LastSlot
+		anchor = js.LastSlot
 	}
-	if fileMtime.After(createdAt) {
-		createdAt = fileMtime
+	if fileMtime.After(anchor) {
+		anchor = fileMtime
 	}
-	if !createdAt.IsZero() {
-		return createdAt.UTC()
+	if createdAt.After(anchor) {
+		anchor = createdAt
+	}
+	if !anchor.IsZero() {
+		return anchor.UTC()
 	}
 	return fallback
 }

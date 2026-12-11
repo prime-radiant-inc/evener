@@ -447,3 +447,17 @@ func TestUpdateLoweringKeepRunsTrimsHistoryWithoutEnableTransition(t *testing.T)
 		t.Fatalf("state after trim = %+v, want PausedBy and LastSlot preserved", got)
 	}
 }
+
+func TestDeletePreservesDefinitionWhenStateIsReadOnly(t *testing.T) {
+	def := testDef("keep-me")
+	svc, h := newService(t, &def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	if err := os.WriteFile(filepath.Join(h.dir, "state.json"), []byte(`{"version":99,"jobs":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(context.Background(), "keep-me"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Delete on unsupported state = %v, want ErrReadOnly", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "keep-me.toml")); err != nil {
+		t.Fatalf("definition file removed before state check failed: %v", err)
+	}
+}
