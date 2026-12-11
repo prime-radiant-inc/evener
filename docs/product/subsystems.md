@@ -224,9 +224,18 @@ compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
 for inline catalog commands, skills and attachment markers. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
-URLs and text until the user adds them to a draft. Recent conversations share a
-100 MB on-device history budget. With outline support the online subscription
-revalidates the saved history. Reading, opening details and searching fetch
+URLs and text until the user adds them to a draft. Saved conversations share a
+100 MB on-device history budget. While the app is on screen and connected it
+keeps a saved copy of every Needs-you, Working and Recent session on the Board,
+opened or not, so any of them opens painted from the phone. Up to eight live
+sessions, most recently active first, keep a background subscription through
+the same shared lease their conversation joins, and their frames are written
+through to the saved copy a second after they arrive. Every other session is
+read once, unsubscribed, when it has no copy or its Board row moved since the
+copy was saved; a live session that comes to rest is saved, released and read
+once more. These reads never delay the open conversation's own and keep at most
+two in flight. With outline support each subscribing or refreshing read sends
+the held snapshot, so an unchanged conversation costs an empty answer. Reading, opening details and searching fetch
 omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
