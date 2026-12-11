@@ -203,7 +203,7 @@ struct NotesControllerTests {
         harness.instanceId = original.expectedInstanceId
         notes.sync()
         notes.sync()
-        try await settled("the retained note reached its original session", within: .seconds(2)) { notes.phase == .saved }
+        try await settled("the retained note reached its original session") { notes.phase == .saved }
         #expect(harness.hub.sent(.notesHumanSet) == [original, original])
         #expect(harness.drafts == nil)
 
@@ -241,9 +241,7 @@ struct NotesControllerTests {
         #expect(await saving.value.saved == false)
         #expect(notes.phase == .failed)
         try await wire.connect()
-        try await settled("the open note retried on the new connection", within: .seconds(3)) {
-            wire.socket?.sentFrames.contains { SentFrame($0)?.method == method } == true
-        }
+        // The open note retries on the new connection.
         let retry = await wire.next(method)
         #expect(try retry?.params(as: NotesHumanSetParams.self) == first)
         wire.reply(retry, NotesHumanSetResponse(note: first.note, receipt: MutationReceipt(clientMutationId: first.clientMutationId)))

@@ -23,12 +23,12 @@ struct TestSupportTests {
         #expect(flag.raised)
     }
 
-    @Test func eventuallyGivesUpAtItsBoundAndReportsTheWaitThatFailed() async {
+    @Test func eventuallyGivesUpAtItsBackstopAndReportsTheWaitThatFailed() async {
         let wait = "a flag nobody raises"
         let asked = SourceLocation(fileID: #fileID, filePath: #filePath, line: 4242, column: 7)
         await withKnownIssue {
             await eventually(
-                wait, within: .milliseconds(20), fileID: asked.fileID, filePath: asked.filePath, line: asked.line,
+                wait, backstop: .milliseconds(20), fileID: asked.fileID, filePath: asked.filePath, line: asked.line,
                 column: asked.column
             ) { false }
         } matching: { issue in
@@ -44,15 +44,22 @@ struct TestSupportTests {
         let flag = Unobserved()
         Task { flag.raised = true }
         await withKnownIssue {
-            await eventually(within: .milliseconds(20)) { flag.raised }
+            await eventually(backstop: .milliseconds(20)) { flag.raised }
         }
         #expect(flag.raised)
     }
 
-    @Test func eventuallyEndsWhenItsTaskIsCancelled() async {
-        let waiting = Task { await eventually(within: .seconds(3600)) { false } }
-        waiting.cancel()
-        await waiting.value
+    @Test func eventuallyEndsAndReportsTheWaitWhenItsTaskIsCancelled() async {
+        let wait = "a flag nobody raises"
+        await withKnownIssue {
+            // No backstop: as in a test with a time limit, only cancellation
+            // ends the wait.
+            let waiting = Task { await eventually(wait, backstop: nil) { false } }
+            waiting.cancel()
+            await waiting.value
+        } matching: { issue in
+            issue.comments.contains { $0.rawValue.contains(wait) }
+        }
     }
 
     // MARK: ManualClock

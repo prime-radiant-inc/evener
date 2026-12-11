@@ -414,9 +414,7 @@ struct TranscriptPresentationTests {
             .replacingOccurrences(of: "=", with: "")
         let wrapped = "window1.\(String(repeating: "A", count: 43)):\(relayedIncarnation)"
         wire.reply(hint, Kit.read([Kit.turn("target", 7, [body, following, boundary])], incarnation: wrapped))
-        try await settled("the relay's real newer boundary is requested", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == method }.count == 3
-        }
+        // The relay's real newer boundary is requested first.
         let unjoined = try #require(await wire.next(method))
         #expect(try unjoined.params(as: ThreadTurnsListParams.self).before == boundary.position)
         let unrelated = Kit.item("gap", 15)
@@ -596,11 +594,9 @@ struct TranscriptPresentationTests {
         #expect(try page.params(as: ThreadTurnsListParams.self).before == newer.position)
         let bodyMethod = WireMethod.evenerThreadHistoryItemsFetch.name
         wire.reply(page, Kit.page([Kit.turn("target", 3, [target])], bootGeneration: boot))
-        try await settled("the client asks for the complete boundary", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == bodyMethod }.count == 2
-        }
-        #expect(!presentation.blocks.contains { $0.position == newer.position })
+        // The client asks for the complete boundary.
         let body = try #require(await wire.next(bodyMethod))
+        #expect(!presentation.blocks.contains { $0.position == newer.position })
         #expect(try body.params(as: ThreadHistoryItemsFetchParams.self).positions == [try #require(newer.position)])
         wire.reply(body, ThreadHistoryItemsFetchResponse(items: [newer],
                    snapshot: SnapshotIdentity(incarnation: "inc_a", length: 100), bootGeneration: boot))
@@ -626,9 +622,7 @@ struct TranscriptPresentationTests {
         wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
                    Kit.read([Kit.turn("target", 3, [preview])], incarnation: turnWindowIncarnation))
 
-        try await settled("the client asks for the ordinary older page", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == pages }.count == 2
-        }
+        // The client asks for the ordinary older page.
         let older = try #require(await wire.next(pages))
         #expect(try older.params(as: ThreadTurnsListParams.self).cursor == "page-0")
         #expect(presentation.boardHitAnchor == nil)
@@ -693,7 +687,7 @@ struct TranscriptPresentationTests {
         _ = try #require(await wire.next(pageMethod))
         if anotherReader { pages.request("reader") }
         await wire.drop()
-        try await settled("the disconnected search returns to its downloaded matches", within: .seconds(2)) {
+        try await settled("the disconnected search returns to its downloaded matches") {
             !presentation.searchingEarlier && !pages.state.loading
         }
         #expect(pages.state.pending == anotherReader)
