@@ -8,7 +8,6 @@
 import {
 	capitalized,
 	clip,
-	codeCallCounts,
 	delegateSendEarlierLabel,
 	diffStats,
 	editBatchDiffText,
@@ -246,13 +245,12 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 				evidence.push({
 					kind: "code",
 					title: "Source",
-					text: clip(source, TOOL_BODY_MAX_CHARS),
+					text: source,
 					lines: lineCount(source),
 				});
-			const counts = codeCallCounts(detail.codeCall);
+			const counts = detail.words?.detail;
 			if (counts !== undefined) evidence.push({ kind: "note", text: counts });
-			if (text)
-				evidence.push({ kind: "code", title: "Output", text: clip(text, TOOL_BODY_MAX_CHARS), lines: lineCount(text) });
+			if (text) evidence.push({ kind: "code", title: "Output", text, lines: lineCount(text) });
 			return evidence;
 		}
 		case "mcp":

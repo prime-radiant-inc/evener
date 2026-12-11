@@ -148,3 +148,27 @@ test("renders source and output for a run_code item from before code-call eviden
   expect(screen.getByText(SOURCE_SENTINEL)).toBeTruthy();
   expect(screen.getByText(OUTPUT_SENTINEL)).toBeTruthy();
 });
+
+test("offers a body for an outlined run_code row whose body still must be fetched", () => {
+  const hasBody = toolRendererFor("run_code").hasBody;
+  expect(
+    hasBody?.({
+      id: "item_outline",
+      turnId: "turn_1",
+      type: "commandExecution",
+      text: "",
+      toolName: "run_code",
+      bodyOmitted: true,
+    }),
+  ).toBe(true);
+  // A fully loaded row with no source, evidence or output has nothing to open.
+  expect(
+    hasBody?.({
+      id: "item_empty",
+      turnId: "turn_1",
+      type: "commandExecution",
+      text: "",
+      toolName: "run_code",
+    }),
+  ).toBe(false);
+});

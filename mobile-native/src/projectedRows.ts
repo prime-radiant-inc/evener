@@ -38,7 +38,6 @@ import {
 	ACTION_SUMMARY_UNAVAILABLE,
 	type AskQuestionRef,
 	attentionWarningNotice,
-	codeCallEvidence,
 	configFingerprint,
 	APPROVAL_DECISION_EVENT_KIND,
 	ERROR_EVENT_KIND,
@@ -82,7 +81,6 @@ import {
 } from "@evener/appwire-client";
 import type {
 	AgentNoteBody,
-	CodeCallEvidence,
 	DelegateSendEarlierResponse,
 	ItemImage,
 	ItemModel,
@@ -192,10 +190,6 @@ export interface ActivityDetail {
 	// are none.
 	sendEarlierReplies?: readonly DelegateSendEarlierResponse[];
 	sendWaitIgnored?: string;
-	// A run_code cell's decoded nested-call evidence (the package's
-	// codeCallEvidence), read once here from the item's raw state. Absent for
-	// every other step and for a call from a daemon that didn't record one.
-	codeCall?: CodeCallEvidence;
 }
 
 // A task as a step's detail carries it: only what the checklist draws. The
@@ -722,7 +716,6 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 			: undefined;
 	const watchEvidence = it.toolName === "job_watch" ? jobWatchEvidence(it) : undefined;
 	const noteBody = it.toolName === "notes_agent_set" ? agentNoteBody(it) : undefined;
-	const codeCall = it.toolName === "run_code" ? codeCallEvidence(it) : undefined;
 	const send = toolFamily(it.toolName ?? "") === "message";
 	const sendReply = send ? delegateSendResponse(it) : undefined;
 	const sendEarlierReplies = send ? delegateSendEarlierResponses(it) : [];
@@ -745,7 +738,6 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 		...(tasks ? { tasks } : {}),
 		...(watchEvidence !== undefined ? { watchEvidence } : {}),
 		...(noteBody !== undefined ? { agentNote: noteBody } : {}),
-		...(codeCall !== undefined ? { codeCall } : {}),
 		...(sendReply !== undefined ? { sendReply } : {}),
 		...(sendEarlierReplies.length > 0 ? { sendEarlierReplies } : {}),
 		...(sendWaitIgnored !== undefined ? { sendWaitIgnored } : {}),

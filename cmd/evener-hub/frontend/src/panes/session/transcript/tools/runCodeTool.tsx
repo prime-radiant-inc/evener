@@ -194,6 +194,9 @@ registerToolRenderer({
   summary: runCodeSummary,
   body: RunCodeBody,
   hasBody(item) {
+    // An outlined row's body is still on the hub: the hydrator fetches it when
+    // the reader opens the card, so it must stay expandable.
+    if (item.bodyOmitted === true) return true;
     return (
       codeCallEvidence(item) !== undefined || str(parseArgs(item.argumentsJSON), "code") !== undefined || !!item.output
     );

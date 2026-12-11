@@ -1,4 +1,5 @@
 import type { ItemModel } from "@evener/appwire-client";
+import { toolStepWords } from "@evener/appwire-client";
 import { subagentWireStep } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { type ToolWireCall, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it } from "vitest";
@@ -850,18 +851,17 @@ describe("run_code step evidence", () => {
 		},
 	};
 
-	const runCode = (over: Partial<ItemModel> = {}) =>
-		stepEvidence({
-			label: "run_code",
-			detail: activityDetail({
-				id: "code",
-				turnId: "turn_1",
-				type: "commandExecution",
-				text: "",
-				toolName: "run_code",
-				...over,
-			}),
-		});
+	const runCode = (over: Partial<ItemModel> = {}) => {
+		const item: ItemModel = {
+			id: "code",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "run_code",
+			...over,
+		};
+		return stepEvidence({ label: "run_code", detail: { ...activityDetail(item), words: toolStepWords(item) } });
+	};
 
 	it("shows the cell's source, what its nested work did, and its output", () => {
 		const source = "const rows = await tools.grep('settle');\nreturn rows.length;";
@@ -881,5 +881,14 @@ describe("run_code step evidence", () => {
 
 	it("says nothing extra for a run_code item that carries no source, evidence or output", () => {
 		expect(runCode()).toEqual([]);
+	});
+
+	it("keeps the full retained source and output, and their true line counts", () => {
+		const retained = Array.from({ length: 100 }, (_, i) => `line ${i} ${"x".repeat(90)}`).join("\n");
+		expect(retained.length).toBeGreaterThan(8000);
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: retained }), output: retained })).toEqual([
+			{ kind: "code", title: "Source", text: retained, lines: 100 },
+			{ kind: "code", title: "Output", text: retained, lines: 100 },
+		]);
 	});
 });
