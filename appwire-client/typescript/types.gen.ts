@@ -2818,22 +2818,6 @@ export interface LaunchConfigLayer {
   cpuProfile?: string;
   exportATIFPath?: string;
   exportATIFProviderHandles?: string;
-  /**
-   * Container launch fields (design §9): a layer that names any of them
-   * launches the session inside an execution-environment container.
-   */
-  containerRuntime?: string;
-  containerImage?: string;
-  containerRepo?: string;
-  containerRef?: string;
-  containerMount?: string;
-  containerAuthMode?: string;
-  containerAllowedRepos?: string[];
-  containerEnv?: Record<string, string>;
-  containerSSHAgent?: boolean;
-  containerMemoryMB?: number;
-  containerCPUs?: number;
-  noHostExtensions?: boolean;
 }
 
 export interface LaunchConfigResolveParams {

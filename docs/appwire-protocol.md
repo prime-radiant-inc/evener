@@ -2979,18 +2979,6 @@ Underlying Go kind: `struct` (no struct fields).
 | `cpuProfile` | string | yes |  |
 | `exportATIFPath` | string | yes |  |
 | `exportATIFProviderHandles` | string | yes |  |
-| `containerRuntime` | string | yes |  |
-| `containerImage` | string | yes |  |
-| `containerRepo` | string | yes |  |
-| `containerRef` | string | yes |  |
-| `containerMount` | string | yes |  |
-| `containerAuthMode` | string | yes |  |
-| `containerAllowedRepos` | \*[]string | yes |  |
-| `containerEnv` | map[string]string | yes |  |
-| `containerSSHAgent` | \*bool | yes |  |
-| `containerMemoryMB` | \*int | yes |  |
-| `containerCPUs` | \*int | yes |  |
-| `noHostExtensions` | \*bool | yes |  |
 
 
 ### `LaunchConfigResolveParams`
