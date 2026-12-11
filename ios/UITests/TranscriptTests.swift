@@ -321,7 +321,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// Reads the notification rows a few steps down from `first`, keeping
-    /// each once the whole row is on screen, and saves each step as
+    /// each once its first line is on screen, and saves each step as
     /// `<name>-<step>.png`. Prints every row's height.
     private func readNotifications(_ name: String, from first: XCUIElement) -> [NotificationRow] {
         let transcript = waitFor("transcript")
@@ -342,7 +342,9 @@ final class TranscriptTests: EvenerUITestCase {
                 // A row that goes somewhere is one button; one that goes
                 // nowhere has none and is not read here.
                 let buttons = row.buttons.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
-                guard let target = buttons.first, target.frame.maxY <= area.maxY else { continue }
+                // A row is read once its first line is on screen; its frame
+                // is whole however much of it is below.
+                guard let target = buttons.first, target.frame.minY + 44 <= area.maxY else { continue }
                 let key = target.label
                 guard seen[key] == nil else { continue }
                 let title = row.staticTexts.firstMatch
@@ -680,14 +682,14 @@ final class TranscriptTests: EvenerUITestCase {
         let openedTop = opened.frame.minY
         let openUnderLine = { self.onScreen("transcript.opened").map { abs($0.frame.minY - openedTop) < 2 } ?? false }
         let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: line.midX, dy: line.midY))
-        // VoiceOver hears whether it is folded, since the words no longer say.
-        let openValue = thought.buttons.firstMatch.value as? String
-        XCTAssertNotNil(openValue)
+        // The line's words are the thought's own, so VoiceOver hears from
+        // its value whether it is folded.
+        let openValue = try XCTUnwrap(thought.buttons.firstMatch.value as? String)
         fold.tap()
         waitUntil("the thought folds") { !openUnderLine() }
-        let foldedLine = onScreen(NSPredicate(format: "identifier == %@", "transcript.row.thought"))
-            .compactMap { $0.buttons.firstMatch }.first { abs($0.frame.midY - line.midY) < 2 }
-        XCTAssertNotEqual(foldedLine?.value as? String, openValue, "the line does not say it is folded")
+        let foldedLine = try XCTUnwrap(onScreen(NSPredicate(format: "identifier == %@", "transcript.row.thought"))
+            .map { $0.buttons.firstMatch }.first { abs($0.frame.midY - line.midY) < 2 })
+        XCTAssertNotEqual(foldedLine.value as? String, openValue, "the line does not say it is folded")
         fold.tap()
         waitUntil("the thought opens again") { openUnderLine() }
     }

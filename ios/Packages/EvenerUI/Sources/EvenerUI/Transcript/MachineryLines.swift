@@ -208,14 +208,13 @@ struct ActionGroupLine: View {
 struct FoldLine: View {
     let words: Text
     let isOpen: Bool
-    var folds = true
 
     /// How far a machinery line's words stand in from the top and bottom of
     /// its tap target, which they fill only at the largest text sizes.
     static let inset: CGFloat = 6
 
     var body: some View {
-        Self.text(words, isOpen: isOpen, folds: folds)
+        Self.text(words, isOpen: isOpen)
             .fixedSize(horizontal: false, vertical: true)
             .modifier(FoldLineTarget())
     }
@@ -275,7 +274,8 @@ struct ThoughtLine: View, Equatable {
             // The visible words are the thought's own, so VoiceOver says
             // that it is a thought.
             .accessibilityLabel(opening.map {
-                MachineryWords.thoughtLabel(opening: $0, tokens: approximateTokenCount(text), duration: duration)
+                MachineryWords.thoughtLabel(
+                    opening: Self.cut($0, to: Self.cuts[0]), tokens: approximateTokenCount(text), duration: duration)
             } ?? MachineryWords.thought(duration: duration))
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {

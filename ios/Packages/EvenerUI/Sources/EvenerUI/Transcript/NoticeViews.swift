@@ -167,12 +167,12 @@ struct NotificationRow: View {
                 kind: kind, event: words.event, name: facts.name, signal: words.signal,
                 identifier: identifier(kind), go: destination?.go
             ) {
-                NotificationEvidence(evidence: facts.evidence)
+                NotificationEvidence(evidence: facts.evidence, complete: destination == nil)
                 ForEach(facts.concerns, id: \.self) { concern in
                     Text(verbatim: String(MarkdownLinks.inline(concern).characters))
                         .textStyle(.aside)
                         .foregroundStyle(Signal.needsYou.ink)
-                        .lineLimit(2)
+                        .lineLimit(destination == nil ? nil : 2)
                 }
             }
         }
@@ -234,7 +234,7 @@ struct NotificationRow: View {
             return (.job, { openJob(job) })
         case .watch, .watchSend, .observerCallback:
             if let id = notification.watchId {
-                return (.watch, { app.router.openWatch(id, receiverRef: scope.ref) })
+                return (.watch, { app.router.openWatch(id, receiverRef: scope.ref, watchedJob: watchedJob) })
             }
             return watchedJobLog.map { (.job, $0) }
         }
@@ -255,6 +255,8 @@ struct NotificationRow: View {
 /// output, an agent's own words, or what the system said.
 private struct NotificationEvidence: View {
     let evidence: NotificationRowFacts.Evidence?
+    /// Whether the row goes nowhere, so shows all it has.
+    let complete: Bool
 
     var body: some View {
         switch evidence {
@@ -266,11 +268,13 @@ private struct NotificationEvidence: View {
                 .truncationMode(.tail)
         case .report(let words):
             // The agent's voice, so New York; its rendered Markdown, read as
-            // plain words, since the whole row is one target.
-            Text(verbatim: String(MarkdownLinks.inline(String(words.prefix(1024))).characters))
+            // plain words, since the whole row is one target. A row that goes
+            // nowhere is the only place its words can be read, so it shows
+            // them all.
+            Text(verbatim: String(MarkdownLinks.inline(complete ? words : String(words.prefix(1024))).characters))
                 .textStyle(.aside)
                 .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(4)
+                .lineLimit(complete ? nil : 4)
         case .words(let words):
             Text(verbatim: words)
                 .textStyle(.supporting)

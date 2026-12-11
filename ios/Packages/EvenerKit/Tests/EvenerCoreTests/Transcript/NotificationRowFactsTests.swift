@@ -59,6 +59,51 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(line.count <= match.count + NotificationRowFacts.matchLeadIn + 1)
     }
 
+    @Test func aWatchDeliveryShowsWhatItDelivered() throws {
+        let send = try notification("""
+            <job-notification job_id="job_7" event="watch_send" trigger="output_match: PASS">
+            Watch frame
+            watch_id: watch_parent_7
+            trigger: output_match: PASS
+            note: Check the deployment.
+            event:
+              kind: communicate
+              message: CI finished.
+            excerpt:
+            test integration ... PASS
+            </job-notification>
+            """)
+        #expect(NotificationRowFacts(send).evidence == .report("CI finished."))
+        let tick = try notification(
+            #"<job-notification job_id="job_7" event="watch_send" trigger="progress_tick">Still running</job-notification>"#)
+        #expect(NotificationRowFacts(tick).evidence == .report("Still running"))
+    }
+
+    @Test func aWatchWhoseBodyIsItsContentShowsIt() throws {
+        let timer = try notification(
+            #"<job-notification job_id="" event="watch" status="watch" reason="after" watch_id="w">Timer fired after 300s.</job-notification>"#)
+        #expect(NotificationRowFacts(timer).evidence == .words("Timer fired after 300s."))
+        let ended = try notification(
+            #"<job-notification job_id="job_1" event="watch" status="watch" reason="watch ended: job finished" watch_id="w">Watch ended: watch ended: job finished</job-notification>"#)
+        #expect(NotificationRowFacts(ended).evidence == .words("Watch ended: watch ended: job finished"))
+        let custom = try notification(
+            #"<job-notification job_id="job_1" event="watch" status="watch" reason="custom" watch_id="w">Job job_1 watch.</job-notification>"#)
+        #expect(NotificationRowFacts(custom).evidence == .words("custom"))
+    }
+
+    @Test func aDelegateReportingThroughAJobFrameShowsItsWords() throws {
+        let excerpt = #"{"message":"hi","data":{"status":"completed"}}"#
+        let delegate = try notification(
+            "<job-notification job_id=\"j\" job_type=\"delegate\" status=\"completed\">Done.\nexcerpt:\n\(excerpt)</job-notification>")
+        #expect(NotificationRowFacts(delegate).evidence == .report("hi"))
+    }
+
+    @Test func anObserverCallbackShowsItsMessage() throws {
+        let callback = try notification(
+            "Observer callback:\nmessage: x\noutput: {\"message\":\"ok\",\"data\":{\"status\":\"completed\"}}")
+        #expect(NotificationRowFacts(callback).evidence == .report("ok"))
+    }
+
     @Test func anOutputMatchWithNoExcerptShowsTheMatchedText() throws {
         let facts = NotificationRowFacts(try notification(watchFire(reason: "output_match: --- FAIL: endpoint_07")))
         #expect(facts.evidence == .output("--- FAIL: endpoint_07"))

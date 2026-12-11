@@ -48,7 +48,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
             }
         case .job:
             name = notification.description ?? notification.intent ?? notification.jobId
-            evidence = excerpt.flatMap(lastLine).map(Evidence.output)
+            // A delegate's job frame carries its words; a shell job's, its output.
+            evidence = notification.message?.nonBlank.map { .report($0.trimmed) }
+                ?? excerpt.flatMap(lastLine).map(Evidence.output)
         case .watch, .watchSend, .observerCallback:
             var watchedJob: String?
             if let job = notification.jobId, job != "self" {
@@ -57,20 +59,26 @@ public struct NotificationRowFacts: Equatable, Sendable {
             // The note says why the agent is watching, which is what makes
             // the row make sense; the job names it only when there is none.
             name = notification.watchNote ?? watchedJob
-            switch notification.headline {
-            case .outputMatched:
-                let matched: String? =
-                    if case .outputMatched(let text, _) = notification.watchBody { text.flatMap(plainOutput) } else { nil }
-                evidence = matchedLine(matched, in: excerpt).map(Evidence.output)
-            case .longRunningJobs:
-                evidence = notification.prose?.nonBlank.map { .words($0.trimmed) }
-            case .watchEnded, .watchAutoCleared, .watchDeliveryFailed:
-                if case .teardown(let reason) = notification.watchBody { evidence = reason.nonBlank.map(Evidence.words) }
-                else if case .reason(let reason) = notification.watchBody { evidence = reason.nonBlank.map(Evidence.words) }
-            default:
-                evidence = excerpt.flatMap(lastLine).map(Evidence.output)
-            }
+            evidence = Self.watchEvidence(notification, excerpt: excerpt)
         }
+    }
+
+    /// What a watch delivered, else what the system said about it, else the
+    /// output that fired it.
+    private static func watchEvidence(_ notification: SteeringNotification, excerpt: String?) -> Evidence? {
+        // A delivery carries the words the agent or the watch sent.
+        if let message = notification.message?.nonBlank { return .report(message.trimmed) }
+        switch notification.watchBody {
+        case .outputMatched(let text, _):
+            return matchedLine(text.flatMap(plainOutput), in: excerpt).map(Evidence.output)
+        case .teardown(let reason), .reason(let reason):
+            return reason.nonBlank.map { .words($0.trimmed) }
+        case .prose, nil:
+            if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
+        case .eventTriggered, .progressTick:
+            break
+        }
+        return excerpt.flatMap(lastLine).map(Evidence.output)
     }
 
     /// The words Find reads in the row: its name, its evidence and its
