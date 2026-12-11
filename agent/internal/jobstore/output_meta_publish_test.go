@@ -236,6 +236,40 @@ func TestOutputTimerKeepsTheBarrierDeadline(t *testing.T) {
 	})
 }
 
+// A store discarded after a failed Close must not keep publishing in the
+// background: an abandoned timer would recreate a sidecar for a log its caller
+// already removed.
+func TestOutputFailedCloseStopsBackgroundPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "job.log")
+		fs := &closeFlushFailFS{Fs: afero.NewOsFs(), metaPath: outputMetaPath(path)}
+		store, err := openOutputFs(fs, path, 0)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		store.metaSyncInterval = time.Second
+		if _, err := store.Append([]byte("one")); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+
+		fs.fail = true
+		if err := store.Close(); err == nil {
+			t.Fatal("close reported success although its metadata barrier failed")
+		}
+		// The job manager discards an output it could not close, and the
+		// filesystem fault clears once space is available again.
+		fs.fail = false
+		if err := removeOutputArtifactsFs(fs, path); err != nil {
+			t.Fatalf("remove artifacts: %v", err)
+		}
+
+		time.Sleep(2 * time.Second)
+		if _, err := fs.Stat(outputMetaPath(path)); !os.IsNotExist(err) {
+			t.Fatalf("an abandoned store recreated its sidecar after removal: stat err = %v", err)
+		}
+	})
+}
+
 // A compaction replaces the log, so it publishes the retained window at once:
 // no append's tick has to elapse before readers can resolve the new retained
 // start.

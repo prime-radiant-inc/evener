@@ -100,6 +100,8 @@ type OutputStore struct {
 	// interval elapses, so a job that falls quiet still reaches readers
 	// outside this process.
 	metaTimer *time.Timer
+	// metaTimerCanceled makes a fired callback skip a store whose Close began.
+	metaTimerCanceled bool
 	// synced says the log's durable anchor describes every byte appended.
 	synced bool
 	closed bool
@@ -402,7 +404,7 @@ func (o *OutputStore) metaSyncWaitLocked() time.Duration {
 // the append that left it pending. Appends alone cannot bound a quiet job's
 // lag, so the timer publishes the last window even when nothing follows it.
 func (o *OutputStore) armMetaTimerLocked() {
-	if o.disableSync || o.synced || o.closed || o.metaTimer != nil {
+	if o.disableSync || o.synced || o.closed || o.metaTimerCanceled || o.metaTimer != nil {
 		return
 	}
 	o.metaTimer = time.AfterFunc(o.metaSyncWaitLocked(), o.publishMetaOnTimer)
@@ -415,7 +417,7 @@ func (o *OutputStore) publishMetaOnTimer() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.metaTimer = nil
-	if o.closed || o.synced {
+	if o.closed || o.synced || o.metaTimerCanceled {
 		return
 	}
 	// A barrier paid since this timer was armed moved the deadline; wait out
@@ -1770,14 +1772,15 @@ func (o *OutputStore) Close() error {
 	if o.closed {
 		return nil
 	}
+	o.metaTimerCanceled = true
+	if o.metaTimer != nil {
+		o.metaTimer.Stop()
+		o.metaTimer = nil
+	}
 	flushErr := o.flushLocked()
 	if flushErr != nil {
 		// The barrier is still owed, so the store stays open and retryable.
 		return flushErr
-	}
-	if o.metaTimer != nil {
-		o.metaTimer.Stop()
-		o.metaTimer = nil
 	}
 	o.closed = true
 	return o.f.Close()
