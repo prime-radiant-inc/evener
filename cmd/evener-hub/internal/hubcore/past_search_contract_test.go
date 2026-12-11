@@ -91,6 +91,31 @@ func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
 	}
 }
 
+// The mirror folds Latin diacritics the way the unicode61 tokenizer did, so a
+// saved title keeps its accent while a plain-ASCII search still finds it.
+func TestFTSFoldsDiacritics(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "diacritics")
+	id := "02wMz5Txv1C3Hut0M8GCeG"
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	results, ok := idx.searchFTS("reconciliation")
+	if !ok {
+		t.Fatal("FTS unavailable for a diacritic query")
+	}
+	if !containsEntryID(results, id) {
+		t.Fatalf("FTS did not fold the diacritic in %q (results: %d)", "Réconciliation", len(results))
+	}
+	if !containsEntryID(idx.Search("reconciliation", 10, 0), id) {
+		t.Error("Search did not fold the diacritic in a saved title")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as an escaped literal so prompt text beyond the title
@@ -249,11 +274,11 @@ func TestPastRowRetainsOnlyTheTitleProjectionOfThePrompt(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	titleBytes := len(truncateTitle(strings.TrimSpace(long)))
+	if _, ok := reflect.TypeFor[PastEntry]().FieldByName("prompt"); ok {
+		t.Fatal("PastEntry carries a prompt field: staged prompt text must travel beside the entry, never inside it")
+	}
 	retained := 0
 	for _, entry := range idx.All() {
-		if entry.prompt != "" {
-			t.Fatalf("a stored entry retained its decode-time prompt (%d bytes)", len(entry.prompt))
-		}
 		retained += len(entry.Row().PromptPrefix)
 	}
 	if limit := sessions * titleBytes; retained > limit {
@@ -343,5 +368,42 @@ id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED
 	results, ok := idx.searchFTS("thor")
 	if !ok || !containsEntryID(results, id) {
 		t.Fatalf("replaced mirror does not answer a substring query (ok=%v results=%d)", ok, len(results))
+	}
+}
+
+// A trigram mirror built before diacritic folding must be replaced as well: the
+// tokenizer clause changed, and keeping the old table would lose accented
+// titles to a plain-ASCII search.
+func TestFTSMirrorReplacesATrigramWithoutDiacriticFolding(t *testing.T) {
+	id := "02wMz5Txv1C3Hut0M8GCeH"
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "legacy-trigram")
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+
+	legacy, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy index: %v", err)
+	}
+	if _, err := legacy.Exec(`CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
+id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED, tokenize='trigram')`); err != nil {
+		t.Fatalf("create legacy mirror: %v", err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, ?, '', '', '', 0)`, id, "Réconciliation"); err != nil {
+		t.Fatalf("seed legacy mirror: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy index: %v", err)
+	}
+
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	results, ok := idx.searchFTS("reconciliation")
+	if !ok || !containsEntryID(results, id) {
+		t.Fatalf("unfolded trigram mirror was kept (ok=%v results=%d)", ok, len(results))
 	}
 }

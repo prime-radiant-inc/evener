@@ -29,27 +29,13 @@ import (
 type PastEntry struct {
 	row      PastRow
 	StateDir string // the project's state-dir root (parent of `sessions/`)
-	// prompt is the full OriginalPrompt a meta decode just read, carried only
-	// as far as the FTS write that mirrors it. NewPastEntryFromMeta sets it;
-	// the scan, fold, update and seed paths take it before storing the entry,
-	// so a stored entry never retains the prompt mass. Search reads the full
-	// text from the FTS mirror, and the row keeps only PromptPrefix.
-	prompt string
 }
 
 // NewPastEntryFromMeta builds an entry from a session's full metadata. A caller
 // that already holds a meta the index has not folded (a session found by an
 // unindexed disk probe) needs the same entry shape the index serves.
 func NewPastEntryFromMeta(meta schema.SessionMeta, stateDir string) PastEntry {
-	return PastEntry{row: rowFromMeta(meta), StateDir: stateDir, prompt: meta.OriginalPrompt}
-}
-
-// takePrompt returns the transient full prompt and clears it, so an entry
-// bound for the stored index keeps only its title projection.
-func (e *PastEntry) takePrompt() string {
-	p := e.prompt
-	e.prompt = ""
-	return p
+	return PastEntry{row: rowFromMeta(meta), StateDir: stateDir}
 }
 
 // PastIndex globs `<projectsRoot>/<project-id>/sessions/*.meta.json` style paths
@@ -409,7 +395,7 @@ var loadSessionMetaForRebuild = schema.LoadSessionMeta
 // the entries sorted per the Hub ordering contract, the by-id map, the
 // identities behind the decoded entries, the skip reasons for reportSkips, and
 // whether the scan reached every project (see RebuildCoveredTree). It also
-// returns, keyed by session id, the full prompt of every row it decoded: the
+// returns, keyed by session id, the full prompt of the row it serves: the
 // stored row keeps only the title projection, so the FTS publish needs the
 // decode's prompt to mirror the whole text, and this is the only decode that
 // pays for it.
@@ -421,7 +407,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 	byID := make(map[string]PastEntry)
 	identities := make(map[pastMetaKey]pastMetaIdentity)
 	skipped := make(map[string]string)
-	promptsByKey := make(map[pastMetaKey]string)
+	prompts := make(map[string]string)
 	covered := true
 	for _, project := range matches {
 		if err := identifier.ValidateProjectID(filepath.Base(project)); err != nil {
@@ -452,6 +438,9 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			key := pastMetaKey{project: project, id: file.ID}
 			if cached, ok := i.cachedMetaIdentity(key, file.Info); ok {
 				byID[file.ID] = cached
+				// The winning project's prompt was recorded below; this row
+				// serves the id now, so the earlier project's copy must not.
+				delete(prompts, file.ID)
 				identities[key] = pastMetaIdentity{entry: cached, info: file.Info}
 				indexed[file.ID] = true
 				continue
@@ -465,7 +454,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			}
 			byID[file.ID] = entry
 			indexed[file.ID] = true
-			promptsByKey[key] = prompt
+			prompts[file.ID] = prompt
 			if identity != nil {
 				identities[key] = pastMetaIdentity{entry: entry, info: identity}
 			}
@@ -488,15 +477,6 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 		all = append(all, pe)
 	}
 	sortPastEntries(all)
-	// Key the decoded prompts by the id the index actually serves: one id can
-	// persist under several projects, and only the winning project's prompt may
-	// reach the mirror.
-	prompts := make(map[string]string, len(promptsByKey))
-	for key, prompt := range promptsByKey {
-		if winner, ok := byID[key.id]; ok && winner.StateDir == key.project {
-			prompts[key.id] = prompt
-		}
-	}
 	return all, byID, identities, skipped, covered, prompts, nil
 }
 
@@ -518,20 +498,19 @@ func (i *PastIndex) cachedMetaIdentity(key pastMetaKey, listed os.FileInfo) (Pas
 // post-read stat no longer matches the listing): the entry still serves this
 // rebuild, but it is not memoized, so the next rebuild re-reads it instead of
 // pinning bytes that did not hold still. prompt is the decode's full
-// OriginalPrompt, taken off the entry so neither the index nor its identity
-// cache retains it.
+// OriginalPrompt, returned alongside the entry so neither the index nor its
+// identity cache retains it.
 func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, decoded bool, prompt string) {
 	meta, err := loadSessionMetaForRebuild(project, id)
 	if err != nil {
 		return PastEntry{}, nil, false, ""
 	}
 	entry = NewPastEntryFromMeta(meta, project)
-	prompt = entry.takePrompt()
 	after, err := statSessionMeta(i.fs, project, id)
 	if err != nil || !sameStat(listed, after) {
-		return entry, nil, true, prompt
+		return entry, nil, true, meta.OriginalPrompt
 	}
-	return entry, after, true, prompt
+	return entry, after, true, meta.OriginalPrompt
 }
 
 // statSessionMeta stats a meta path with the listing's Lstat semantics, so a
@@ -698,7 +677,6 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 		return false
 	}
 	pe := NewPastEntryFromMeta(meta, old.StateDir)
-	prompt := pe.takePrompt()
 	i.byID[id] = pe
 	fresh := make([]PastEntry, 0, len(i.all))
 	for _, e := range i.all {
@@ -713,7 +691,7 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(all, map[string]string{id: prompt}, gen)
+	return i.publishAndSignal(all, map[string]string{id: meta.OriginalPrompt}, gen)
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -998,16 +976,18 @@ original_prompt,
 working_dir,
 state_dir UNINDEXED,
 sort_rank UNINDEXED,
-tokenize='trigram'
+tokenize='trigram remove_diacritics 1'
 )`
 
 // dropForeignFTSTokenizer drops a mirror built with any other tokenizer.
 // SQLite keeps a virtual table's tokenizer in the table's schema, so changing
 // createPastSessionsFTS alone would leave an existing install on the old
-// token-prefix contract forever. Dropping is safe whenever the table's DDL is
-// not the one above: the next write is a full rebuild from the scan's prompts
-// (the in-memory baseline starts empty on every process, so no delta can reach
-// a table this function dropped).
+// token-prefix contract forever. The match names the whole tokenizer setting,
+// not just trigram, so a mirror built before diacritic folding is replaced
+// too. Dropping is safe whenever the table's DDL is not the one above: the
+// next write is a full rebuild from the scan's prompts (the in-memory baseline
+// starts empty on every process, so no delta can reach a table this function
+// dropped).
 func dropForeignFTSTokenizer(db *sql.DB) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'past_sessions_fts'`).Scan(&ddl) //nolint:noctx
@@ -1017,7 +997,7 @@ func dropForeignFTSTokenizer(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(ddl, "tokenize='trigram'") {
+	if strings.Contains(ddl, "trigram remove_diacritics 1") {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE past_sessions_fts`) //nolint:noctx
@@ -1698,7 +1678,6 @@ func (i *PastIndex) SeedForTest(metas []schema.SessionMeta) {
 	i.gen++
 	for _, m := range metas {
 		pe := NewPastEntryFromMeta(m, "")
-		pe.takePrompt()
 		i.all = append(i.all, pe)
 		i.byID[m.ID] = pe
 	}
@@ -1854,7 +1833,7 @@ func (i *PastIndex) ConfirmAbsent(sessionID string) bool {
 	if identifier.ValidateSessionID(sessionID) != nil || i.stateGlob == "" {
 		return false
 	}
-	_, found, determinate := i.probeOne(sessionID)
+	_, _, found, determinate := i.probeOne(sessionID)
 	return !found && determinate
 }
 
@@ -1881,7 +1860,7 @@ func (i *PastIndex) Find(sessionID string) (PastEntry, bool) {
 		probeRebuildGen := i.rebuildGen
 		probeIDGen := i.idGen[sessionID]
 		i.mu.RUnlock()
-		entry, found, determinate := i.probeOne(sessionID)
+		entry, prompt, found, determinate := i.probeOne(sessionID)
 		if !found {
 			if !determinate {
 				// An indeterminate miss (corrupt meta, unlistable dir) is not
@@ -1908,7 +1887,7 @@ func (i *PastIndex) Find(sessionID string) (PastEntry, bool) {
 		if i.afterFindProbe != nil {
 			i.afterFindProbe()
 		}
-		if !i.foldOne(entry, probeRebuildGen, probeIDGen) {
+		if !i.foldOne(entry, prompt, probeRebuildGen, probeIDGen) {
 			// A Rebuild swapped in a new index during the probe; its view is newer
 			// than ours, so re-probe against it rather than guess deletion vs
 			// creation.
@@ -2026,10 +2005,13 @@ func globBaseDir(pattern string) string {
 // skipped) — the same paths Rebuild skips and reports. Find may evict a cached
 // row on the former but must not on the latter, so a transient read error cannot
 // drop a valid session.
-func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
+// probeOne reads the session's meta from every project that holds it and
+// returns the last project's entry (the row the index serves) along with that
+// meta's full OriginalPrompt, which only the mirrored FTS column retains.
+func (i *PastIndex) probeOne(sessionID string) (PastEntry, string, bool, bool) {
 	matches, err := filepath.Glob(i.stateGlob)
 	if err != nil {
-		return PastEntry{}, false, false
+		return PastEntry{}, "", false, false
 	}
 	determinate := true
 	// filepath.Glob swallows directory read errors and returns no matches, which
@@ -2044,6 +2026,7 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
 		}
 	}
 	var found PastEntry
+	var prompt string
 	for _, project := range matches {
 		if identifier.ValidateProjectID(filepath.Base(project)) != nil {
 			determinate = false
@@ -2070,8 +2053,9 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
 			continue
 		}
 		found = NewPastEntryFromMeta(meta, project)
+		prompt = meta.OriginalPrompt
 	}
-	return found, found.row.ID != "", determinate
+	return found, prompt, found.row.ID != "", determinate
 }
 
 // foldOne inserts a probed entry into the in-memory index with the same
@@ -2090,7 +2074,7 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
 // re-probes the disk. Checking both under this same lock keeps the decision
 // atomic with the insert. Returns true when the entry was folded or an
 // at-least-as-fresh indexed row was kept.
-func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64) bool {
+func (i *PastIndex) foldOne(entry PastEntry, prompt string, probeRebuildGen, probeIDGen uint64) bool {
 	i.mu.Lock()
 	if i.rebuildGen != probeRebuildGen || i.idGen[entry.row.ID] != probeIDGen {
 		i.mu.Unlock()
@@ -2105,7 +2089,6 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 		i.mu.Unlock()
 		return true
 	}
-	prompt := entry.takePrompt()
 	i.byID[entry.row.ID] = entry
 	fresh := make([]PastEntry, 0, len(i.all)+1)
 	for _, e := range i.all {
