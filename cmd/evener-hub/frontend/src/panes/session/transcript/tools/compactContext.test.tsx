@@ -354,6 +354,10 @@ test("hasBody is false exactly when the body would render nothing", () => {
     ),
   ).toBe(true);
   expect(d.hasBody?.(item({ argumentsJSON: JSON.stringify({ note_to_self: "", mystery: "x" }) }))).toBe(true);
+  // A durable outline row withholds the body but still points at it.
+  expect(d.hasBody?.(item({ bodyOmitted: true, bodyBytes: 38 }))).toBe(true);
+  // A truly bodyless compaction keeps offering no body after normalization.
+  expect(d.hasBody?.(item({ argumentsJSON: "", output: "", bodyOmitted: false }))).toBe(false);
 });
 
 test("a live call renders the request fields before any output exists", () => {

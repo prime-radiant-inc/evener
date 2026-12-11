@@ -921,6 +921,7 @@ export {
   readFileSummary,
   shellCommand,
   shellSummary,
+  skillDocPath,
   skillName,
   stripRedundantCd,
   type ToolFamily,

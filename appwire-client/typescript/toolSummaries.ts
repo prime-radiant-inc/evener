@@ -26,6 +26,7 @@ import {
   BINARY_PAYLOAD_HEADER,
   composeStepWords,
   diffResultText,
+  outlineTargetOf,
   quotedSearchPattern,
   readLineRange,
   type StepWords,
@@ -345,7 +346,7 @@ export function skillName(step: Pick<ToolStep, "argumentsJSON">): string {
 }
 
 /** The companion doc a use_skill step read, when it names one. */
-function skillDocPath(step: Pick<ToolStep, "argumentsJSON">): string {
+export function skillDocPath(step: Pick<ToolStep, "argumentsJSON">): string {
   return (str(parseArgs(step.argumentsJSON), "doc") ?? "").trim();
 }
 
@@ -353,8 +354,11 @@ function skillDocPath(step: Pick<ToolStep, "argumentsJSON">): string {
  * read, "Activated skill: systematic-debugging" for an activation, or
  * "Activated a skill" when it names none. */
 function useSkillWords(step: ToolStep): StepWords {
-  const name = skillName(step);
-  const doc = skillDocPath(step);
+  // A durable outline keeps the target where it stripped the short arguments;
+  // the companion doc rides summaryDetail so the words keep their distinction.
+  const stripped = !step.argumentsJSON;
+  const name = skillName(step) || (stripped ? (outlineTargetOf(step) ?? "") : "");
+  const doc = skillDocPath(step) || (stripped ? (step.outlineMeta?.summaryDetail ?? "") : "");
   if (doc) return { verb: "Read skill doc:", target: name ? `${name}/${doc}` : doc };
   return name ? { verb: "Activated skill:", target: name } : { verb: "Activated a skill" };
 }
