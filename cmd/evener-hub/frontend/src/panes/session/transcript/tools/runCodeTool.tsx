@@ -18,6 +18,7 @@ import {
   TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
+  toolStepProgress,
   toolStepSummary,
   words,
 } from "@evener/appwire-client";
@@ -242,7 +243,7 @@ registerToolRenderer({
   // A code cell can change the workspace; keep its card visible rather than
   // folding it into a run of reads.
   fold: "never",
-  summary: toolStepSummary,
+  summary: (item, ctx) => (item.status === "inProgress" ? toolStepProgress(item, ctx) : toolStepSummary(item, ctx)),
   body: RunCodeBody,
   bodyTexts: runCodeBodyTexts,
   hasBody(item) {

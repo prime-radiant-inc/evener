@@ -1,4 +1,10 @@
-import { findNeedle, type ItemModel, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import {
+  findNeedle,
+  type ItemModel,
+  TOOL_BODY_MAX_CHARS,
+  toolStepProgress,
+  toolStepSummary,
+} from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { resetFindRevealForTests, revealForFind } from "../../find/findReveal";
@@ -55,6 +61,22 @@ test("summarizes a run_code step with its stated intent and decoded counts", () 
       raw: CODE_CALL,
     }),
   ).toBe("Ran code: Inspect the settle path · 10 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+});
+
+test("reads a running code step's phase from the shared progress form and a settled step's from the summary form", () => {
+  const summary = toolRendererFor("run_code").summary;
+  const item: ItemModel = {
+    id: "item_1",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    description: "Inspect the settle path",
+    raw: CODE_CALL,
+    status: "inProgress",
+  };
+  expect(summary(item)).toBe(toolStepProgress(item));
+  expect(summary({ ...item, status: "completed" })).toBe(toolStepSummary(item));
 });
 
 test("draws the source behind its own disclosure and the counts above it", () => {

@@ -667,7 +667,9 @@ export function toolStepSummary(step: ToolStep, ctx?: ToolSummaryContext): strin
 }
 
 /** What a running step is doing, for any tool: "Reading agent/tree.go",
- * "Running go test ./...", "Using github: create issue". */
+ * "Running go test ./...", "Using github: create issue". Both clients read a
+ * live step through this one form: the phone's tray line and the web
+ * descriptor's summary while the item is still in progress. */
 export function toolStepProgress(
   step: Pick<ToolStep, "toolName" | "argumentsJSON" | "description" | "raw">,
   ctx?: ToolSummaryContext,

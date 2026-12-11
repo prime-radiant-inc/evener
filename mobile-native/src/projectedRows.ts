@@ -190,6 +190,11 @@ export interface ActivityDetail {
 	// are none.
 	sendEarlierReplies?: readonly DelegateSendEarlierResponse[];
 	sendWaitIgnored?: string;
+	// Whether a step keeps its words' detail beside a stated intent: a
+	// run_code step's counts name the nested work its intent alone does not,
+	// so its line appends them. Every other family drops the detail once an
+	// intent leads the line.
+	keepDetailWithIntent?: boolean;
 }
 
 // A task as a step's detail carries it: only what the checklist draws. The
@@ -742,6 +747,7 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 		...(sendEarlierReplies.length > 0 ? { sendEarlierReplies } : {}),
 		...(sendWaitIgnored !== undefined ? { sendWaitIgnored } : {}),
 		...(action !== undefined ? { action } : {}),
+		...(it.toolName === "run_code" ? { keepDetailWithIntent: true } : {}),
 	};
 }
 

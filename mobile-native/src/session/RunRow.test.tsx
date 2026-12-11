@@ -1,8 +1,8 @@
-import { composeStepWords, toolStepWords } from "@evener/appwire-client";
+import { composeStepWords, type ItemModel, toolStepWords } from "@evener/appwire-client";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { describe, expect, it, vi } from "vitest";
 import { render, textOf } from "../renderNative.testkit";
-import type { ActivityDetail } from "../projectedRows";
+import { type ActivityDetail, activityDetail } from "../projectedRows";
 import type { RunStep, TimelineRow } from "../timeline";
 import { stepEvidence } from "./evidence";
 import { RunRow } from "./RunRow";
@@ -185,6 +185,58 @@ describe("a step line's Menlo target", () => {
 		expect(menlo(tree.root)).toEqual(["cat a.go"]);
 		expect(
 			tree.root.findAll((node) => node.props.accessibilityLabel === "Show the new file, cat a.go, done").length,
+		).toBeGreaterThan(0);
+	});
+
+	// A run_code step keeps the counts its evidence carries beside the model's
+	// intent: the intent names the goal, the counts name the nested work.
+	it("appends a run_code step's counts to its intent line and label", () => {
+		const item: ItemModel = {
+			id: "rc",
+			turnId: "t1",
+			type: "commandExecution",
+			text: "",
+			toolName: "run_code",
+			description: "Inspect the settle path",
+			raw: {
+				code_call: {
+					tool_calls: [
+						{ tool: "read_file", ok: true },
+						{ tool: "grep", ok: true },
+					],
+				},
+			},
+		};
+		const words = toolStepWords(item, {});
+		const detail = { ...activityDetail(item), summary: composeStepWords(words), words };
+		expect(detail.keepDetailWithIntent).toBe(true);
+		expect(words.detail).toBeDefined();
+		const tree = drawn(detail, "run_code");
+		expect(texts(tree.root).map(textOf)).toContain(`Inspect the settle path · ${words.detail}`);
+		expect(
+			tree.root.findAll((node) => node.props.accessibilityLabel === `Inspect the settle path, ${words.detail}, done`)
+				.length,
+		).toBeGreaterThan(0);
+	});
+
+	// Every other family's intent already says what the step did; its detail
+	// would repeat the same work on the line.
+	it("keeps another family's detail off an intent line", () => {
+		const detail = {
+			description: "Run the tests",
+			summary: "Ran go test ./... · 3 packages",
+			words: { verb: "Ran", target: "go test ./...", detail: "3 packages" },
+		};
+		expect(
+			activityDetail({ id: "s", turnId: "t1", type: "commandExecution", text: "", toolName: "shell" })
+				.keepDetailWithIntent,
+		).toBeUndefined();
+		const tree = drawn(detail, "shell");
+		const all = texts(tree.root).map(textOf);
+		expect(all).toContain("Run the tests");
+		expect(all.join("\n")).not.toContain("3 packages");
+		expect(
+			tree.root.findAll((node) => node.props.accessibilityLabel === "Run the tests, go test ./..., done").length,
 		).toBeGreaterThan(0);
 	});
 
@@ -498,6 +550,7 @@ describe("a step's evidence", () => {
 			sendWaitIgnored: "delegate is already running",
 			action: "updated its note",
 			agentNote: { known: true, note: "Drain first.", output: "Agent note recorded." },
+			keepDetailWithIntent: true,
 		};
 		const full: Run = { kind: "run", id: "run:full", turnId: "t1", steps: [{ ...step("f", "job_watch", {}), detail }] };
 		render(<RunRow run={full} live={false} expanded onToggle={() => {}} hubId="hub-1" sessionRef="ref-full" />);

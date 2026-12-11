@@ -1012,16 +1012,39 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Status:      "started",
 	})))
 
-	// Phase and nested tool start append single-line deltas onto the running outer call.
-	dPhase := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+	// A phase publishes the appended line and the latest phase in the live
+	// item's raw state as one upsert, so a running step's progress line can
+	// read the phase the way it reads the settled evidence.
+	firstPhase := upserted(t, one(t, o.Event(events.New(events.CodeCallActivityData{
 		OuterCallID: "c_rc",
 		Kind:        "phase",
 		Phase:       "scan",
 		Intent:      "Scanning repository",
 		Status:      "started",
 	}))))
-	if dPhase.Field != appwire.OverlayDeltaOutput || dPhase.Delta == "" || !strings.HasSuffix(dPhase.Delta, "\n") {
-		t.Fatalf("phase delta = %+v, want non-empty newline-terminated output delta", dPhase)
+	if firstPhase.Item.Output == "" || !strings.HasSuffix(firstPhase.Item.Output, "\n") {
+		t.Fatalf("phase output = %q, want a non-empty newline-terminated line", firstPhase.Item.Output)
+	}
+	if got := codeCallPhase(t, firstPhase.Item.Raw); got != "scan" {
+		t.Fatalf("live phase = %q, want scan", got)
+	}
+
+	// A later phase replaces the live phase rather than accumulating history.
+	secondPhase := upserted(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "phase",
+		Phase:       "draft",
+		Intent:      "Drafting answer",
+		Status:      "started",
+	}))))
+	if secondPhase.Key != firstPhase.Key {
+		t.Fatalf("second phase key = %q, want %q", secondPhase.Key, firstPhase.Key)
+	}
+	if got := codeCallPhase(t, secondPhase.Item.Raw); got != "draft" {
+		t.Fatalf("live phase after replacement = %q, want draft", got)
+	}
+	if want := strings.Count(firstPhase.Item.Output, "\n") + 1; strings.Count(secondPhase.Item.Output, "\n") != want {
+		t.Fatalf("second phase output = %q, want the first line kept plus one new line", secondPhase.Item.Output)
 	}
 
 	dTool := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
@@ -1032,7 +1055,7 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Intent:      "Reading config",
 		Status:      "started",
 	}))))
-	if dTool.Field != appwire.OverlayDeltaOutput || dTool.Key != dPhase.Key || dTool.Delta == "" || !strings.HasSuffix(dTool.Delta, "\n") {
+	if dTool.Field != appwire.OverlayDeltaOutput || dTool.Key != firstPhase.Key || dTool.Delta == "" || !strings.HasSuffix(dTool.Delta, "\n") {
 		t.Fatalf("tool delta = %+v, want non-empty newline-terminated output delta on same key", dTool)
 	}
 
@@ -1041,7 +1064,7 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Kind:        "log",
 		Intent:      "Processed batch 1",
 	}))))
-	if dLog.Key != dPhase.Key || !strings.HasSuffix(dLog.Delta, "\n") {
+	if dLog.Key != firstPhase.Key || !strings.HasSuffix(dLog.Delta, "\n") {
 		t.Fatalf("log delta = %+v, want newline-terminated output delta on same key", dLog)
 	}
 
@@ -1052,7 +1075,7 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Status:      "error",
 		Error:       "exit status 1",
 	}))))
-	if dErr.Key != dPhase.Key || !strings.HasSuffix(dErr.Delta, "\n") {
+	if dErr.Key != firstPhase.Key || !strings.HasSuffix(dErr.Delta, "\n") {
 		t.Fatalf("error delta = %+v, want newline-terminated output delta on same key", dErr)
 	}
 
@@ -1063,7 +1086,7 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Status:         "completed",
 		LaunchedHandle: "job_123",
 	}))))
-	if dDone.Key != dPhase.Key || !strings.Contains(dDone.Delta, "job_123") || !strings.HasSuffix(dDone.Delta, "\n") {
+	if dDone.Key != firstPhase.Key || !strings.Contains(dDone.Delta, "job_123") || !strings.HasSuffix(dDone.Delta, "\n") {
 		t.Fatalf("completed handle delta = %+v, want handle line on same key", dDone)
 	}
 
@@ -1084,4 +1107,61 @@ func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
 		Intent:      "Late event",
 		Status:      "started",
 	})))
+}
+
+func TestWithLatestCodeCallPhaseMergesIntoLiveRaw(t *testing.T) {
+	t.Parallel()
+	raw := json.RawMessage(`{"ok":true,"code_call":{"outer_call_id":"c1","tool_calls":[{"tool":"read_file","ok":true}]}}`)
+	merged := withLatestCodeCallPhase(raw, "scan")
+	if got := codeCallPhase(t, merged); got != "scan" {
+		t.Fatalf("phase = %q, want scan", got)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(merged, &envelope); err != nil {
+		t.Fatalf("merged raw %s: %v", merged, err)
+	}
+	var ok bool
+	if err := json.Unmarshal(envelope["ok"], &ok); err != nil || !ok {
+		t.Fatalf("merged raw lost its sibling keys: %s", merged)
+	}
+	var code map[string]json.RawMessage
+	if err := json.Unmarshal(envelope["code_call"], &code); err != nil {
+		t.Fatalf("merged code_call %s: %v", merged, err)
+	}
+	if string(code["outer_call_id"]) != `"c1"` || len(code["tool_calls"]) == 0 {
+		t.Fatalf("merged raw lost the code_call's other fields: %s", merged)
+	}
+
+	// Latest phase only: a second phase replaces the first record.
+	replaced := withLatestCodeCallPhase(merged, "draft")
+	if got := codeCallPhase(t, replaced); got != "draft" {
+		t.Fatalf("replaced phase = %q, want draft", got)
+	}
+
+	// A raw state that is not a JSON object is preserved, not replaced.
+	malformed := json.RawMessage(`{not json`)
+	if got := withLatestCodeCallPhase(malformed, "scan"); string(got) != string(malformed) {
+		t.Fatalf("malformed raw rewritten: %s -> %s", malformed, got)
+	}
+
+	// A call that started without raw state still gets the evidence envelope.
+	if got := codeCallPhase(t, withLatestCodeCallPhase(nil, "scan")); got != "scan" {
+		t.Fatalf("fresh raw phase = %q, want scan", got)
+	}
+}
+
+// codeCallPhase reads the single live phase from an overlay item's raw state,
+// which carries the same code_call shape the settled evidence uses.
+func codeCallPhase(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var envelope struct {
+		CodeCall schema.CodeCallEvidence `json:"code_call"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("raw %s: %v", raw, err)
+	}
+	if len(envelope.CodeCall.Phases) != 1 {
+		t.Fatalf("raw %s: phases = %+v, want exactly one", raw, envelope.CodeCall.Phases)
+	}
+	return envelope.CodeCall.Phases[0].Phase
 }
