@@ -48,6 +48,9 @@ type SessionStartData struct {
 	CurrentWork             *CurrentWorkSeedData `json:"current_work,omitempty"`
 	TaskStoreOwnerSessionID string               `json:"task_store_owner_session_id,omitempty"`
 	LatestExecutionTurnID   string               `json:"latest_execution_turn_id,omitempty"`
+	// ACPHarness names the foreign ACP harness that owns this session. It is
+	// set only for a hosted ACP child, whose row is not a native profile.
+	ACPHarness string `json:"acp_harness,omitempty"`
 	// Sandbox and SandboxNet are the sandbox request the session started
 	// under, as its configuration persists it: the mode name (empty is off)
 	// and the network decision (nil is the default, on). A subagent's thread

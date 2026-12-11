@@ -70,8 +70,9 @@ public struct BoardOrganization {
         else { throw Failure.unavailable }
     }
 
-    public func deleteSession(_ ref: String) async throws -> [String] {
-        let result = try await session.call(.evenerSessionDelete, SessionDeleteParams(ref: ref))
+    public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> [String] {
+        let result = try await session.call(
+            .evenerSessionDelete, SessionDeleteParams(ref: ref, includeChildren: includeChildren))
         guard result.skipped.isEmpty, !result.deleted.isEmpty else { throw Failure.inUse }
         return result.deleted
     }

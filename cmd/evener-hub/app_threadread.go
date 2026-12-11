@@ -554,8 +554,12 @@ func pastEntryItemReadResponseOwned(
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
 	}
-	// The hub's saved index serves bounded turn reads without a daemon.
-	thread.Evener.Capabilities.WindowRead = true
+	// The hub's saved index serves bounded turn reads without a daemon. A
+	// delegated ACP child's transcript belongs to its owning root, so its saved
+	// row keeps the fixed saved-ACP set instead of claiming a hub window.
+	if !meta.IsSubagent || thread.Evener.Harness == "" {
+		thread.Evener.Capabilities.WindowRead = true
+	}
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -1402,6 +1406,9 @@ func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) ap
 	if live.Evener.Profile == "" {
 		live.Evener.Profile = past.Evener.Profile
 	}
+	if live.Evener.Harness == "" {
+		live.Evener.Harness = past.Evener.Harness
+	}
 	if live.Evener.ForkLabel == "" {
 		live.Evener.ForkLabel = past.Evener.ForkLabel
 	}
@@ -2133,7 +2140,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	applyArchiveHarnessIdentity(harness, markerErr, &thread)
 	thread = applyHubThreadFacts(ctx, cfg, thread)
 	if harness != "" || markerErr != nil {
-		requireArchiveResume(&thread)
+		requireArchiveResume(&thread, row.IsSubagent)
 	}
 	if statusErr != nil {
 		if !discoveryFailure {
@@ -2264,8 +2271,16 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread = applyHubThreadFacts(ctx, cfg, thread)
 	}
 	if harness != "" || markerErr != nil {
-		requireArchiveResume(&thread)
-		thread.Evener.Capabilities.SharedNotes = archiveSharedNotes(meta.MCPToolsEnabled, false)
+		// A child a live root still runs is that root's live alias, not an
+		// archive: its capabilities stay what the owner negotiates.
+		if archiveOwnedByLiveChild(cfg, meta.ID) {
+			thread.Evener.Capabilities = appwire.ThreadCapabilities{}
+			thread.Evener.ResumeRequired = false
+			thread.Evener.ResumeOnlyFoldable = false
+		} else {
+			requireArchiveResume(&thread, meta.IsSubagent)
+			thread.Evener.Capabilities.SharedNotes = archiveSharedNotes(meta.MCPToolsEnabled, false)
+		}
 	}
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build

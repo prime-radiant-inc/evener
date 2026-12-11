@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
@@ -94,6 +96,9 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 }
 
 func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string) (result error) {
+	if err := validateLaunchConfigRoot(); err != nil {
+		return err
+	}
 	cwd, err := filepath.Abs(cwd)
 	if err != nil {
 		return err
@@ -136,7 +141,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
 	}
-	optedIn := false
+	var surfaceEver, delegationEver bool
+	var admittedChildren []string
+	var delegateAllowlist []string
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
 		if err != nil {
@@ -157,8 +164,17 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if err != nil {
 				return nil, err
 			}
-			if profileID != "pi" && meta.MCPToolsEnabled {
-				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive, cwd, stateDir, id, tasks, w.emit)
+			// Pi suppresses the parent binding, children included.
+			surfaceEver = profileID != "pi" && meta.MCPToolsEnabled
+			delegationEver = profileID != "pi" && len(meta.MCPChildrenEnabled) > 0
+			delegateAllowlist = acpMCPChildrenIntersection(meta.MCPChildrenEnabled, profile.MCPChildren())
+			if surfaceEver || delegationEver {
+				surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{
+					surfaceEver:       surfaceEver,
+					surfaceRevoked:    surfaceEver && !profile.MCPToolsEnabled(),
+					delegationEver:    delegationEver,
+					delegationRevoked: delegationEver && len(delegateAllowlist) == 0,
+				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
 				if err != nil {
 					return nil, err
 				}
@@ -168,10 +184,13 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					return nil, err
 				}
 			}
-		} else if profile.MCPToolsEnabled() && profileID != "pi" {
+		} else if profileID != "pi" && (profile.MCPToolsEnabled() || len(profile.MCPChildren()) > 0) {
 			// Pi stores the opt-in but does not forward session servers on this pin.
-			optedIn = true
-			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive, cwd, stateDir, id, tasks, w.emit)
+			surfaceEver = profile.MCPToolsEnabled()
+			delegationEver = len(profile.MCPChildren()) > 0
+			admittedChildren = profile.MCPChildren()
+			delegateAllowlist = admittedChildren
+			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
 			if err != nil {
 				return nil, err
 			}
@@ -198,10 +217,6 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return nil, err
 		}
-		// The binding exists only once the vendor accepted session/new (or
-		// its supported resume); until then every tool call is a binding
-		// refusal.
-		surfaces.markCommitted()
 		// An unconfigured fresh launch learns the default options this
 		// installation advertises; a launch carrying explicit overrides skips
 		// the cache refresh so overridden currentValues never replace defaults
@@ -260,17 +275,61 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		// Persist the surfaces this binding started with, so a resume keeps
 		// them and a plain ACP start records neither.
-		if optedIn {
+		if surfaceEver || delegationEver {
 			meta, err := schema.LoadSessionMeta(stateDir, id)
 			if err != nil {
 				return err
 			}
-			meta.MCPToolsEnabled = true
-			meta.Config.MemoryProjectID = resolveMemoryProjectID(execenv.NewLocalExecutionEnvironment(cwd), deps.diagnosticOut())
+			meta.MCPToolsEnabled = surfaceEver
+			if delegationEver {
+				meta.MCPChildrenEnabled = admittedChildren
+			}
+			if surfaceEver {
+				meta.Config.MemoryProjectID = resolveMemoryProjectID(execenv.NewLocalExecutionEnvironment(cwd), deps.diagnosticOut())
+			}
 			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 				return err
 			}
 		}
+	}
+	if surfaces != nil && delegationEver {
+		// The controller is bound before the surface commits, beside the store
+		// the surface reads: a committed delegation call never finds it nil.
+		driver := newACPDelegateDriver(stateDir, cwd).bindWorker(w)
+		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
+			StateDir:       stateDir,
+			OwnerSessionID: id,
+			WorkingDir:     cwd,
+			Allowlist:      delegateAllowlist,
+			Driver:         driver,
+			OnTransition:   w.publishDelegateTransition,
+			OnError: func(err error) {
+				serveLogf(deps.serveDiag, id, "acp delegate: %v", err)
+			},
+		})
+		if controllerErr != nil {
+			return controllerErr
+		}
+		surfaces.bindDelegates(controller)
+		w.driver = driver
+		w.delegates.Store(controller)
+		// A restarted worker re-opens every child this journal holds, so a crash
+		// that lost a child's archive or left its run open repairs before the
+		// first call reaches it.
+		reconcileCtx, reconcileStop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		controller.Reconcile(reconcileCtx)
+		reconcileStop()
+		defer func() {
+			_ = controller.Close()
+			driver.closeAll()
+		}()
+	}
+	if child != nil {
+		// The binding exists only once the vendor accepted session/new (or its
+		// supported resume) and the store the surface reads is bound; until
+		// then every tool call is a binding refusal. A history-only resume has
+		// no child and never commits.
+		surfaces.markCommitted()
 	}
 	listener, err := deps.listen(ctx, "tcp", addr)
 	if err != nil {
@@ -278,8 +337,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
 	token := envvars.EVENERHubToken.Getenv()
-	mcpToolsEnabled := surfaces != nil
-	if !mcpToolsEnabled && resume != "" && profileID != "pi" {
+	mcpToolsEnabled := surfaceEver
+	mcpDelegationEnabled := delegationEver
+	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" && profileID != "pi" {
 		// A resumed root that opted in keeps its human-verb and task surfaces
 		// even when the harness could not be restored: the persisted opt-in
 		// outlives the profile that recorded it, and the verbs below serve
@@ -287,9 +347,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// stores, not through the harness.
 		if meta, err := schema.LoadSessionMeta(stateDir, id); err == nil {
 			mcpToolsEnabled = meta.MCPToolsEnabled
+			mcpDelegationEnabled = len(meta.MCPChildrenEnabled) > 0
 		}
 	}
-	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
+	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
 	defer srv.Close()
 	if mcpToolsEnabled {
 		// The worker has no native Session, so the shared-notes and task
@@ -371,6 +432,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	hooks := srv.TranscriptHistoryHooks(id)
 	w.store.SetHistoryHooks(hooks.Recorded, hooks.Published)
+	// A delegated child's transcript lives beside the root's, under the same
+	// state-dir convention every session/transcript lookup in this codebase
+	// uses; the child's history is projected from it from its first record on.
+	srv.SetDescendantTranscriptPathFunc(func(threadID string) string {
+		return schema.SessionTranscriptPath(stateDir, threadID)
+	})
 	srv.ReplaceAppIdentity(prepared.WithRecordedLength(w.store.RecordedLength()).WithBootGeneration(w.store.BootGeneration()), nil)
 	if resume != "" {
 		// ACP has no native session to sample, so seed the envelope from the
@@ -421,10 +488,48 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	w.srv.Store(srv)
 	w.child = child
+	// A resumed worker re-admits every child its journal holds; project each
+	// one's descendant row now so an idle child stays readable by its own ref
+	// and subscribable before a follow-up binds its vendor session.
+	if controller := w.delegates.Load(); controller != nil {
+		for _, child := range controller.Children() {
+			ref, err := appwire.ParseRef(child.ThreadRef)
+			if err != nil {
+				continue
+			}
+			w.publishChild(ref.ThreadID, events.New(events.SessionStartData{
+				WorkingDir: cwd,
+				ACPHarness: child.Harness,
+				Restored:   true,
+				State:      appwire.ThreadStatusIdle,
+			}))
+		}
+	}
 	srv.UpdateSessionInfo(id, "", "")
 	srv.SetWorkingDir(cwd)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
+	srv.SetPreShutdownFunc(func() {
+		// The fence lands before the reply, so every caller that observes the
+		// shutdown answer also observes refused admissions and closed children.
+		w.shuttingDown.Store(true)
+		w.intentional.Store(true)
+		if controller := w.delegates.Load(); controller != nil {
+			controller.BeginShutdown()
+			w.drainDelegates()
+		}
+	})
+	if mcpDelegationEnabled {
+		// The hosted children's reads are addressed through this root: the
+		// activity, delegate, job and watch collections all resolve here.
+		w.installActivityHooks(srv)
+		// The stop verbs are real only while a live controller is bound: a
+		// history-only resumed root has no harness session, so its stop route
+		// can only answer unknown-delegate and must not be advertised.
+		if w.delegates.Load() != nil {
+			w.installDelegateStops(srv)
+		}
+	}
 	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
 		receipts := w.store.MutationStatus(keys)
 		// The vendor turns live in acp.json and the headless human surfaces in
@@ -459,6 +564,22 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, w.close)
 }
 
+// validateLaunchConfigRoot refuses a relative EVENER_LAUNCH_CONFIG_ROOT before
+// the harness process starts. Unset means the default user config root and an
+// explicitly empty value means no user layer; a relative root would resolve
+// against this worker's working directory, letting a checkout choose the user
+// launch configuration.
+func validateLaunchConfigRoot() error {
+	root, ok := envvars.EVENERLaunchConfigRoot.LookupEnv()
+	if !ok || root == "" {
+		return nil
+	}
+	if !filepath.IsAbs(root) {
+		return fmt.Errorf("EVENER_LAUNCH_CONFIG_ROOT must be an absolute path, got %q", root)
+	}
+	return nil
+}
+
 // sessionURLEventData converts a persisted URL list into the event payload's
 // entries, shared by the resume seed and the human remove verb.
 func sessionURLEventData(urls []schema.SessionURL) []events.SessionURLData {
@@ -473,4 +594,16 @@ func sessionURLEventData(urls []schema.SessionURL) []events.SessionURLData {
 		})
 	}
 	return entries
+}
+
+// acpMCPChildrenIntersection returns the ids both allowlists name, preserving
+// the first list's order. It is the effective delegation allowlist.
+func acpMCPChildrenIntersection(a, b []string) []string {
+	out := []string{}
+	for _, id := range a {
+		if slices.Contains(b, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }

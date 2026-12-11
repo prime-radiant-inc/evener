@@ -12,9 +12,9 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -37,6 +37,7 @@ type hubHostProvisioner struct {
 	// configRoot is where the controller's launch.toml, AGENTS.md, mcp.json,
 	// skills, and commands live.
 	configRoot string
+	userRoot   string
 }
 
 // registerHostProvisionHandlers installs the controller-local provisioning
@@ -431,7 +432,7 @@ func (p *hubHostProvisioner) collectLocal(ctx context.Context) (planLocalState, 
 	} else if p.credsErr != nil {
 		warnings = append(warnings, fmt.Sprintf("credentials.toml: %v", p.credsErr))
 	}
-	state.userRoot, state.userRootErr = resolveUserFilesRootFor(p.configRoot)
+	state.userRoot, state.userRootErr = resolveUserFilesRootFor(p.userRoot, p.configRoot)
 	if state.userRootErr == "" {
 		servers, err := hostprovision.ReadGlobalMCPServers(state.userRoot)
 		if err != nil {

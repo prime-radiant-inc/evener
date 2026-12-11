@@ -90,7 +90,7 @@ func peer(mode string) int {
 				version++
 			}
 			caps := `{"loadSession":true}`
-			if mode == "resume" || mode == "reject:session/resume" {
+			if mode == "resume" || mode == "resume-new" || mode == "reject:session/resume" {
 				caps = `{"sessionCapabilities":{"resume":{}}}`
 			}
 			if mode == "options-gate" {

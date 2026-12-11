@@ -113,6 +113,12 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 			tasks = taskAggregate(data.CurrentWork.Tasks)
 			goal = goalState(data.CurrentWork.Goal)
 		}
+		// A hosted ACP child is owned by its harness, not a native profile:
+		// the two name different things and never share the row.
+		profile := data.Profile
+		if data.ACPHarness != "" {
+			profile = ""
+		}
 		out := []AppNotification{
 			p.notification(appwire.NotifyThreadStarted, appwire.ThreadStartedParams{
 				ThreadID: p.threadID,
@@ -126,7 +132,8 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 					Status:        appwire.ThreadStatus{Type: status},
 					Evener: appwire.EvenerThread{
 						Ref:                   p.ref,
-						Profile:               data.Profile,
+						Profile:               profile,
+						Harness:               data.ACPHarness,
 						Tasks:                 tasks,
 						Goal:                  goal,
 						LatestExecutionTurnID: data.LatestExecutionTurnID,

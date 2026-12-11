@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -11,12 +12,16 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
 )
 
 // agentsDocPath is the personal AGENTS.md under the user config root - the
 // same file agent.LoadInstructionDocs reads at session init.
 func agentsDocPath(configRoot string) string {
+	if configRoot == "" {
+		return ""
+	}
 	return filepath.Join(configRoot, agent.UserDocFile)
 }
 
@@ -30,11 +35,20 @@ func agentsDocPath(configRoot string) string {
 // omit --agents-doc and the settings handlers refuse, which is the rule
 // agent.personalDocPath already applies on the daemon side.
 func hubAgentsDocPath(cfg hubcore.WebConfig) string {
-	root := hubLaunchConfigRoot(cfg)
+	return agentsDocPath(hubUserConfigRoot(cfg))
+}
+
+func hubUserConfigRoot(cfg hubcore.WebConfig) string {
+	root := cmp.Or(cfg.UserConfigRoot, cfg.LaunchConfigRoot) // literal configs set only the latter
 	if root == "" {
+		// Not hubLaunchConfigRoot: EVENER_LAUNCH_CONFIG_ROOT="" suppresses
+		// only launch.toml, not the personal AGENTS.md.
+		root = userdirs.DefaultConfigRoot()
+	}
+	if root == "" || !filepath.IsAbs(root) {
 		return ""
 	}
-	return agentsDocPath(root)
+	return root
 }
 
 // errNoAgentsDocPath is what the settings handlers answer when no user config

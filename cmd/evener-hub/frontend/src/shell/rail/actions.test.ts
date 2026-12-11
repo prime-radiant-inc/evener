@@ -321,6 +321,20 @@ describe("deleteSession", () => {
     expect(client.calls).toEqual([{ method: "evener/session/delete", params: { ref: "local:abc" } }]);
   });
 
+  test("sends the explicit tree-delete flag only after the tree confirmation", async () => {
+    const client = new FakeClient();
+    client.on("evener/session/delete", () => ({
+      deleted: ["abc"],
+      skipped: [],
+      navigation: { generation_id: "generation-3", targets: [] },
+    }));
+
+    await deleteSession(client, "local:abc", { includeChildren: true });
+    expect(client.calls).toEqual([
+      { method: "evener/session/delete", params: { ref: "local:abc", includeChildren: true } },
+    ]);
+  });
+
   test("a refused delete (live or reserved target) resolves with the session in skipped, not an error", async () => {
     const client = new FakeClient();
     client.on("evener/session/delete", () => ({

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
@@ -109,6 +110,11 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		// delegate descriptor before that daemon can be classified as the owner.
 		child, ok, err := ownershipEntryIn(ctx, cfg, view, threadID)
 		if err != nil {
+			// Confirmed-absent metadata ends the walk; the roster found no daemon above.
+			if cfg.Past != nil && cfg.Past.ConfirmAbsent(threadID) {
+				reachedRoot = true
+				break
+			}
 			return hubcore.LiveEntry{}, false, fmt.Errorf("read session ownership for %s: %w", threadID, err)
 		}
 		if !ok {
@@ -174,6 +180,80 @@ func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterVie
 		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
 	}
 	return entry, ok, err
+}
+
+// sessionDaemonAbsent reports whether no daemon, unconfirmed claim, running
+// in-process child, or pending launch holds sessionID.
+func sessionDaemonAbsent(cfg hubcore.WebConfig, sessionID string) bool {
+	if cfg.Roster != nil {
+		if unconfirmedDaemonForThread(cfg.Roster, sessionID) {
+			return false
+		}
+		if _, live := liveDaemonForThread(cfg.Roster, sessionID); live {
+			return false
+		}
+		if cfg.Roster.IsSubagentActive(sessionID) {
+			return false
+		}
+	}
+	if cfg.ResumeLocks != nil && cfg.ResumeLocks.HasPendingLaunch(sessionID) {
+		return false
+	}
+	return true
+}
+
+// metaLessACPChildStateDir resolves a delegated ACP child that crashed before
+// writing its own metadata, answering the ownership walk's question without a
+// meta.json to read. The child's own artifacts locate its state directory, a
+// committed delegate journal in that directory must name the child, and both
+// the child and the ACP session that owns it must be verified absent. A live
+// owner could still spawn the child, so its absence is required even though the
+// child itself has never run.
+func metaLessACPChildStateDir(ctx context.Context, cfg hubcore.WebConfig, childID string) (string, bool, error) {
+	if cfg.Past == nil || !sessionDaemonAbsent(cfg, childID) {
+		return "", false, nil
+	}
+	projects, err := filepath.Glob(cfg.Past.StateGlob())
+	if err != nil {
+		return "", false, err
+	}
+	for _, stateDir := range projects {
+		found, err := sessionArtifactsPresent(stateDir, childID)
+		if err != nil {
+			return "", false, err
+		}
+		if !found {
+			continue
+		}
+		ownerID, ok, err := acpOwnerOfDelegate(ctx, cfg, stateDir, childID)
+		if err != nil {
+			return "", false, err
+		}
+		if !ok || !sessionDaemonAbsent(cfg, ownerID) {
+			continue
+		}
+		return stateDir, true, nil
+	}
+	return "", false, nil
+}
+
+// acpOwnerOfDelegate names the hosted ACP session whose committed delegate
+// journal in stateDir owns childID.
+func acpOwnerOfDelegate(ctx context.Context, cfg hubcore.WebConfig, stateDir, childID string) (string, bool, error) {
+	for _, entry := range cfg.Past.All() {
+		row := entry.Row()
+		if entry.StateDir != stateDir || row.ACPHarness == "" || row.IsSubagent {
+			continue
+		}
+		owned, err := agent.SessionOwnedDelegateIDs(ctx, stateDir, row.ID)
+		if err != nil {
+			return "", false, err
+		}
+		if slices.Contains(owned, childID) {
+			return row.ID, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func persistedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {

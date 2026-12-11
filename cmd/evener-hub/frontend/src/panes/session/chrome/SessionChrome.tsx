@@ -163,6 +163,7 @@ export function SessionChrome({
           session_id: fallbackSession.session_id,
           kind: fallbackSession.kind,
           failure: fallbackSession.failure,
+          deletes_children: fallbackSession.deletes_children,
           top_level: location?.top_level ?? eligibleFallback,
           tier: location?.tier,
           pin_section_id: location?.pin_section_id,
@@ -258,7 +259,9 @@ export function SessionChrome({
   };
   const deleteAction = async () => {
     try {
-      const result = await deleteSession(client, sessionRef);
+      const result = await deleteSession(client, sessionRef, {
+        includeChildren: Boolean(menuSession?.deletes_children),
+      });
       if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
       closePanesForDeletedSessions(result.deleted);
       if (result.skipped.length > 0) {

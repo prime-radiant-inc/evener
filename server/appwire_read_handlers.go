@@ -43,6 +43,15 @@ func (s *Server) registerAppWireHandlers() {
 			appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
 			appserver.HandleTyped(router, appwire.MethodEvenerTasksList, s.handleAppTasksList)
 		}
+		// Only a root started with a children allowlist hosts delegated
+		// children, so only it serves the stop verbs for them.
+		if s.mcpDelegationEnabled {
+			// The hosted children's reads are addressed through this root:
+			// activity, delegate, job and watch collections all resolve here.
+			s.registerSessionActivityHandlers()
+			appserver.HandleTyped(router, appwire.MethodEvenerDelegateStop, s.handleAppDelegateStop)
+			appserver.HandleTyped(router, appwire.MethodEvenerJobsStop, s.handleAppJobsStop)
+		}
 		return
 	}
 	s.registerSessionActivityHandlers()

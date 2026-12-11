@@ -574,7 +574,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 			// No single entry names this owner, so the live row's own
 			// answer is the only per-thread state left to keep.
 			sharedNotes := archiveSharedNotes(live.Evener.Capabilities.SharedNotes, false)
-			requireArchiveResume(&live)
+			requireArchiveResume(&live, false)
 			live.Evener.Capabilities.SharedNotes = sharedNotes
 			return live, ctx.Err()
 		}
@@ -647,11 +647,18 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		// owner's negotiated answer authorizes mutations for an ACP row.
 		// The row's own publication answers whether its owner negotiated
 		// capabilities; asking the live roster could authorize mutations from a
-		// publication the rest of the row did not come from.
-		owner, ok := hubThreadFactsFor(ctx, cfg).find(live.SessionID)
-		probed := ok && owner.CapabilitiesKnown && !owner.Crashed
+		// publication the rest of the row did not come from. A child the root
+		// still runs stays live and keeps the alias capabilities its owner
+		// already negotiates.
+		facts := hubThreadFactsFor(ctx, cfg)
+		var probed bool
+		if _, owned := facts.subagentOwner(live.SessionID); owned {
+			probed = true
+		} else if owner, ok := facts.find(live.SessionID); ok {
+			probed = owner.CapabilitiesKnown && !owner.Crashed
+		}
 		if !probed {
-			requireArchiveResume(&live)
+			requireArchiveResume(&live, entry.Row().IsSubagent)
 			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Row().MCPToolsEnabled, false)
 		}
 	}

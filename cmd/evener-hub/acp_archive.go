@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -65,10 +66,32 @@ func savedACPCapabilities() appwire.ThreadCapabilities {
 	return appwire.ThreadCapabilities{PageBefore: true}
 }
 
-func requireArchiveResume(thread *appwire.Thread) {
+// archiveOwnedByLiveChild reports whether a live root still runs this delegated
+// child. Such a row is the live alias its owner serves, not an archive whose
+// history needs a resume.
+func archiveOwnedByLiveChild(cfg hubcore.WebConfig, sessionID string) bool {
+	if cfg.Roster == nil || sessionID == "" {
+		return false
+	}
+	_, owned := cfg.Roster.SubagentOwner(sessionID)
+	return owned
+}
+
+func requireArchiveResume(thread *appwire.Thread, subagent bool) {
 	thread.Evener.Capabilities = savedACPCapabilities()
-	thread.Evener.ResumeRequired = true
+	// A delegated child has no vendor session of its own to restore: the hub
+	// serves its saved history and leaves resuming to the owning root.
+	thread.Evener.ResumeRequired = !subagent
 	thread.Evener.ResumeOnlyFoldable = false
+}
+
+// archiveResumeRefusal keeps a refusal the archive gate already typed; only an
+// untagged error is re-wrapped for the launch path that answers it.
+func archiveResumeRefusal(err error, wrap func(string) appwire.WireError) error {
+	if _, ok := errors.AsType[appwire.WireError](err); ok {
+		return err
+	}
+	return wrap(err.Error())
 }
 
 // An ACP archive remains a readable thread before the past index catches up.
@@ -96,6 +119,11 @@ func savedACPResume(ctx context.Context, cfg hubcore.WebConfig, id string) (hubc
 	profile, err := savedACPHarness(entry)
 	if profile == "" || err != nil {
 		return hubcore.ResumeRequest{}, err
+	}
+	if entry.Row().IsSubagent {
+		// The child's vendor session belongs to the root that spawned it, so
+		// no native launch can restore it.
+		return hubcore.ResumeRequest{}, appwire.InvalidParams("a delegated ACP child has no vendor session of its own; resume its owning root")
 	}
 	return hubcore.ResumeRequest{ACPHarness: profile, SessionID: id, StateDir: entry.StateDir, WorkingDir: entry.Row().WorkingDir}, nil
 }

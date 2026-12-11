@@ -71,6 +71,7 @@ func checkToEnv_AddsOnlyItsOwnControls(t *testing.T) {
 		"PATH": true, "FOO": true,
 		"EVENER_HUB_SPAWNED": true, "EVENER_RUN_DIR": true, "EVENER_STATE_DIR": true,
 		"EVENER_HUB_TOKEN": true, "EVENER_PROVIDERS_CONFIG": true, "EVENER_CREDENTIALS_CONFIG": true,
+		"EVENER_LAUNCH_CONFIG_ROOT": true,
 	}
 	for k := range got {
 		if !allowed[k] {

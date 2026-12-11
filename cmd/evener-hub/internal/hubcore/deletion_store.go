@@ -44,13 +44,16 @@ type DeletionTarget struct {
 // DeletionRecord is one irrevocable deletion generation. SessionOnly marks a
 // generation begun by individual session deletion: it fences the same stable
 // target as a project generation, but it is never resumed by (or merged into)
-// a project deletion, and DeletingProject ignores it.
+// a project deletion, and DeletingProject ignores it. RootThreadID names the
+// session whose delete discovered a SessionOnly tree's targets; it is empty
+// for a single-session record and for every project generation.
 type DeletionRecord struct {
 	ProjectID    string           `json:"project_id"`
 	Generation   uint64           `json:"generation"`
 	State        DeletionState    `json:"state"`
 	WholeProject bool             `json:"whole_project"`
 	SessionOnly  bool             `json:"session_only,omitempty"`
+	RootThreadID string           `json:"root_thread_id,omitempty"`
 	Targets      []DeletionTarget `json:"targets"`
 }
 
@@ -95,7 +98,7 @@ func (s *DeletionStore) Begin(projectID string, targets []DeletionTarget) (Delet
 // BeginProject durably fences targets and records whether they still
 // constitute the complete project deletion set.
 func (s *DeletionStore) BeginProject(projectID string, targets []DeletionTarget, wholeProject bool) (DeletionRecord, error) {
-	return s.begin(projectID, targets, false, wholeProject, func(record DeletionRecord, _ []DeletionTarget) bool {
+	return s.begin(projectID, targets, false, wholeProject, "", func(record DeletionRecord, _ []DeletionTarget) bool {
 		return !record.SessionOnly && record.State == DeletionStateDeleting
 	})
 }
@@ -106,9 +109,22 @@ func (s *DeletionStore) BeginProject(projectID string, targets []DeletionTarget,
 // generation, whose target set governs a different deletion, and it never
 // becomes the generation DeletingProject resumes.
 func (s *DeletionStore) BeginSession(projectID string, target DeletionTarget) (DeletionRecord, error) {
-	return s.begin(projectID, []DeletionTarget{target}, true, false, func(record DeletionRecord, normalized []DeletionTarget) bool {
+	return s.begin(projectID, []DeletionTarget{target}, true, false, "", func(record DeletionRecord, normalized []DeletionTarget) bool {
 		return record.SessionOnly && record.State == DeletionStateDeleting &&
 			len(record.Targets) == 1 && record.Targets[0] == normalized[0]
+	})
+}
+
+// BeginSessionTree durably fences one session's whole owned subtree. The root
+// names the session whose delete discovered the targets, so a retry of that
+// root reuses the in-progress generation even after the root's own metadata is
+// gone and the targets can no longer be rediscovered from the index.
+func (s *DeletionStore) BeginSessionTree(projectID, rootThreadID string, targets []DeletionTarget) (DeletionRecord, error) {
+	if err := identifier.ValidateSessionID(rootThreadID); err != nil {
+		return DeletionRecord{}, fmt.Errorf("invalid deletion root thread ID: %w", err)
+	}
+	return s.begin(projectID, targets, true, false, rootThreadID, func(record DeletionRecord, _ []DeletionTarget) bool {
+		return record.SessionOnly && record.State == DeletionStateDeleting && record.RootThreadID == rootThreadID
 	})
 }
 
@@ -119,6 +135,7 @@ func (s *DeletionStore) begin(
 	projectID string,
 	targets []DeletionTarget,
 	sessionOnly, wholeProject bool,
+	rootThreadID string,
 	reuse func(record DeletionRecord, normalized []DeletionTarget) bool,
 ) (DeletionRecord, error) {
 	if s == nil {
@@ -155,6 +172,7 @@ func (s *DeletionStore) begin(
 		State:        DeletionStateDeleting,
 		WholeProject: wholeProject,
 		SessionOnly:  sessionOnly,
+		RootThreadID: rootThreadID,
 		Targets:      normalized,
 	}
 	next := cloneDeletionSnapshot(s.state)
@@ -239,6 +257,31 @@ func (s *DeletionStore) DeletingProject(projectID string) (DeletionRecord, bool)
 	for _, record := range slices.Backward(s.state.Records) {
 		if record.ProjectID == projectID && !record.SessionOnly && record.State == DeletionStateDeleting {
 			return cloneDeletionRecord(record), true
+		}
+	}
+	return DeletionRecord{}, false
+}
+
+// DeletingSession returns the in-progress session-tree generation that governs
+// threadID, whether threadID is the root that began it or one of its targets.
+// A single-target session record is not a tree and is never returned.
+func (s *DeletionStore) DeletingSession(threadID string) (DeletionRecord, bool) {
+	if s == nil || threadID == "" {
+		return DeletionRecord{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, record := range slices.Backward(s.state.Records) {
+		if !record.SessionOnly || record.RootThreadID == "" || record.State != DeletionStateDeleting {
+			continue
+		}
+		if record.RootThreadID == threadID {
+			return cloneDeletionRecord(record), true
+		}
+		for _, target := range record.Targets {
+			if target.ThreadID == threadID {
+				return cloneDeletionRecord(record), true
+			}
 		}
 	}
 	return DeletionRecord{}, false
@@ -376,8 +419,16 @@ func validateDeletionSnapshot(state deletionSnapshot) error {
 		if len(record.Targets) == 0 {
 			return fmt.Errorf("deletion project %q has no targets", record.ProjectID)
 		}
-		if record.SessionOnly && (record.WholeProject || len(record.Targets) != 1) {
-			return fmt.Errorf("session deletion project %q must have one target and not be whole-project", record.ProjectID)
+		if record.SessionOnly && record.WholeProject {
+			return fmt.Errorf("session deletion project %q must not be whole-project", record.ProjectID)
+		}
+		if record.SessionOnly && len(record.Targets) > 1 && record.RootThreadID == "" {
+			return fmt.Errorf("multi-target session deletion project %q has no root thread", record.ProjectID)
+		}
+		if record.SessionOnly && record.RootThreadID != "" {
+			if err := identifier.ValidateSessionID(record.RootThreadID); err != nil {
+				return fmt.Errorf("invalid session deletion root thread %q: %w", record.RootThreadID, err)
+			}
 		}
 		key := fmt.Sprintf("%s/%d", record.ProjectID, record.Generation)
 		if _, ok := seen[key]; ok {

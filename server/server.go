@@ -216,9 +216,13 @@ type ServerConfig struct {
 	// a native session does, so the owner registers them and initialize
 	// advertises the task surface.
 	MCPToolsEnabled bool
-	HubToken        string
-	AllowedHost     string
-	StateDir        string
+	// MCPDelegationEnabled records that this root was started with a children
+	// allowlist. A delegation-enabled ACP root serves the delegate activity
+	// surface a native session does, independent of its surface tools.
+	MCPDelegationEnabled bool
+	HubToken             string
+	AllowedHost          string
+	StateDir             string
 	// Logf receives server-initiated diagnostics a peer cannot see from its
 	// side, such as connection eviction. Without it the serve daemon has no
 	// server-side log at all.
@@ -241,11 +245,12 @@ type taskPublicationCursor struct {
 
 // Server is the HTTP server that bridges an agent.Session to AppWire clients.
 type Server struct {
-	acpHarness      string
-	mcpToolsEnabled bool
-	mux             *http.ServeMux
-	appServer       *appserver.Server
-	appNotifier     *appserver.Notifier
+	acpHarness           string
+	mcpToolsEnabled      bool
+	mcpDelegationEnabled bool
+	mux                  *http.ServeMux
+	appServer            *appserver.Server
+	appNotifier          *appserver.Notifier
 
 	mu             sync.RWMutex
 	status         StatusInfo
@@ -341,22 +346,25 @@ type Server struct {
 	// outer clientMutationId travels with it so the session can journal the
 	// outer mutation (success replays after the entry is gone; a reused ID
 	// with a different entry id conflicts without mutating).
-	urlsRemoveFunc           func(outerID, id string) (bool, error)
-	compactFunc              func(context.Context) error
-	clearFunc                func(context.Context, appwire.ThreadClearParams) error
-	clearJournal             threadClearJournalFile
-	modelFunc                func(provider, model string) error
-	visionModelFunc          func(string) error
-	nameFunc                 func(string) error
-	reasoningEffortFunc      func(string) error
-	listModelsFunc           func(context.Context) ([]appwire.ModelDescriptor, error)
-	appSessionActivity       sessionActivityHooks
-	tasksFn                  func() ([]appwire.Task, error)
-	clientMutationStatusFn   func([]string) []appwire.MutationReceipt
-	jobsFn                   func(context.Context, appwire.JobsListParams) (any, error)
-	jobOutputFn              func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
-	jobGetFn                 func(jobID string) (data appwire.JobActivityJob, found bool, err error)
-	shutdownFunc             func()
+	urlsRemoveFunc         func(outerID, id string) (bool, error)
+	compactFunc            func(context.Context) error
+	clearFunc              func(context.Context, appwire.ThreadClearParams) error
+	clearJournal           threadClearJournalFile
+	modelFunc              func(provider, model string) error
+	visionModelFunc        func(string) error
+	nameFunc               func(string) error
+	reasoningEffortFunc    func(string) error
+	listModelsFunc         func(context.Context) ([]appwire.ModelDescriptor, error)
+	appSessionActivity     sessionActivityHooks
+	tasksFn                func() ([]appwire.Task, error)
+	clientMutationStatusFn func([]string) []appwire.MutationReceipt
+	jobsFn                 func(context.Context, appwire.JobsListParams) (any, error)
+	jobOutputFn            func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
+	jobGetFn               func(jobID string) (data appwire.JobActivityJob, found bool, err error)
+	shutdownFunc           func()
+	// preShutdownFunc runs synchronously, before the shutdown reply is written,
+	// to fence and drain the work the shutdown must not leave running.
+	preShutdownFunc          func()
 	daemonStatusFunc         func() appwire.DaemonLifecycle
 	daemonRetireFunc         func(context.Context, appwire.DaemonRetireParams) (appwire.DaemonRetireResponse, error)
 	daemonIdleTimeoutSetFunc func(context.Context, appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error)
@@ -429,9 +437,10 @@ func NewServer(cfg ServerConfig) *Server {
 	var runtime *Server
 	native := cfg.ACPHarness == ""
 	s := &Server{
-		acpHarness:      cfg.ACPHarness,
-		mcpToolsEnabled: cfg.MCPToolsEnabled,
-		mux:             http.NewServeMux(),
+		acpHarness:           cfg.ACPHarness,
+		mcpToolsEnabled:      cfg.MCPToolsEnabled,
+		mcpDelegationEnabled: cfg.MCPDelegationEnabled,
+		mux:                  http.NewServeMux(),
 		appServer: appserver.NewServer(appserver.ServerConfig{
 			ServerName: "evener-serve",
 			Version:    buildinfo.Version(),
@@ -740,6 +749,15 @@ func (s *Server) SetReasoningEffortFunc(fn func(string) error) {
 func (s *Server) SetShutdownFunc(fn func()) {
 	s.mu.Lock()
 	s.shutdownFunc = fn
+	s.mu.Unlock()
+}
+
+// SetPreShutdownFunc sets the hook thread/shutdown runs synchronously before it
+// answers: the work that must be fenced and drained while the transport still
+// serves the shutdown's own callers.
+func (s *Server) SetPreShutdownFunc(fn func()) {
+	s.mu.Lock()
+	s.preShutdownFunc = fn
 	s.mu.Unlock()
 }
 

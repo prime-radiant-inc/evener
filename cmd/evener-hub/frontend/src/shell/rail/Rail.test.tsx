@@ -3369,6 +3369,29 @@ describe("resource-backed Rail", () => {
     expect(client.calls).toContainEqual({ method: "evener/session/delete", params: { ref: "local:a" } });
     expect(applyNavigationMutation).toHaveBeenCalledTimes(2);
   });
+
+  test("a row that deletes its children sends the tree flag", async () => {
+    const row = summary({ title: "ACP root", state: "ended", live: false, deletes_children: true });
+    installState([sectionResource("live", [row])]);
+    navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+    const client = new FakeClient();
+    const params = vi.fn();
+    client.on("evener/session/delete", (sent) => {
+      params(sent);
+      return {
+        deleted: ["a"],
+        skipped: [],
+        navigation: { generation_id: "g1", targets: [] },
+      };
+    });
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+    fireEvent.click(screen.getByRole("button", { name: /actions for acp root/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(params).toHaveBeenCalledWith({ ref: "local:a", includeChildren: true }));
+  });
+
   test("force stop is reachable after initial thread hydration fails and preserves success on refresh failure", async () => {
     resetThreadsStoreForTests();
     const client = new FakeClient("ready");

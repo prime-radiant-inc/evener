@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 func FuzzSpawnMainHelpers(f *testing.F) {

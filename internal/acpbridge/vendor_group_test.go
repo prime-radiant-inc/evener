@@ -139,3 +139,83 @@ func TestReapVendorGroupEndsDescendantsAfterLeaderExit(t *testing.T) {
 	}
 	processGone(t, grandchild)
 }
+
+// A reap that cannot confirm the signaled group left the process table must
+// keep the claim: the strict preflight of a tree deletion has to see it and
+// refuse to unlink the session's files under a group that may still live.
+func TestReapVendorGroupKeepsClaimUntilExitIsConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	cmd := vendorGroupFixture(t, "sleep 300 & sleep 300")
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("no group identity")
+	}
+	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
+		t.Fatal(err)
+	}
+	claimPath := filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")
+	realProbe := vendorGroupProbe
+	t.Cleanup(func() { vendorGroupProbe = realProbe })
+
+	// The signal reached the group, but its members still answer the probe, so
+	// the reap cannot prove the group ended.
+	vendorGroupProbe = func(int) error { return nil }
+	if reaped := ReapVendorGroup(dir, "thread"); reaped != 1 {
+		t.Fatalf("reaped %d groups, want the signaled vendor", reaped)
+	}
+	if _, err := os.Stat(claimPath); err != nil {
+		t.Fatalf("reap spent the claim before the group's exit: %v", err)
+	}
+	// Reap the killed leader so the group id answers only the probe seam.
+	_, _ = cmd.Process.Wait()
+
+	// The strict preflight still sees the claim and refuses to clear it while
+	// the group's exit remains unconfirmed.
+	if err := ReapVendorGroupStrict(dir, "thread"); err == nil {
+		t.Fatal("strict reap accepted a group whose exit it cannot confirm")
+	}
+	if _, err := os.Stat(claimPath); err != nil {
+		t.Fatalf("unconfirmed strict reap spent the claim: %v", err)
+	}
+
+	// Once the group is gone, the spent claim is cleared.
+	vendorGroupProbe = func(int) error { return syscall.ESRCH }
+	if reaped := ReapVendorGroup(dir, "thread"); reaped != 0 {
+		t.Fatalf("reap of an exited group signaled %d groups", reaped)
+	}
+	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
+		t.Fatalf("claim survived a confirmed exit: %v", err)
+	}
+}
+
+// Retiring a claim must not spend it while any member of the group still
+// lives: the session close that precedes it waits only on the leader, not on
+// the descendants the leader left in its group.
+func TestRetireVendorGroupKeepsClaimWhileGroupMemberLives(t *testing.T) {
+	dir := t.TempDir()
+	cmd := vendorGroupFixture(t, "sleep 300 & sleep 300")
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("no group identity")
+	}
+	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
+		t.Fatal(err)
+	}
+	claimPath := filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")
+	RetireVendorGroup(dir, "thread")
+	if _, err := os.Stat(claimPath); err != nil {
+		t.Fatalf("retire spent the claim of a live group: %v", err)
+	}
+
+	// End the group, then confirm its exit through the probe seam so the test
+	// does not race a descendant leaving the process table.
+	realProbe := vendorGroupProbe
+	t.Cleanup(func() { vendorGroupProbe = realProbe })
+	procgroup.Kill(cmd.Process.Pid)
+	_, _ = cmd.Process.Wait()
+	vendorGroupProbe = func(int) error { return syscall.ESRCH }
+	RetireVendorGroup(dir, "thread")
+	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
+		t.Fatalf("retire kept the claim of an exited group: %v", err)
+	}
+}

@@ -3,10 +3,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,37 +45,7 @@ tools = true
 
 	// OpenCode reads its config from the fixture's redirected XDG dirs, so
 	// the provider and its credential live only in the throwaway home.
-	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "opencode")
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		t.Fatalf("create the fixture opencode config dir: %v", err)
-	}
-	providerConfig := `{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "lunaroute": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": { "baseURL": "https://gw.lunaroute.com/v1" },
-      "models": { "deepseek-4.1-flash": { "name": "DeepSeek 4.1 Flash" } }
-    }
-  },
-  "model": "lunaroute/deepseek-4.1-flash"
-}`
-	if err := os.WriteFile(filepath.Join(cfgDir, "opencode.json"), []byte(providerConfig), 0o600); err != nil {
-		t.Fatalf("write the fixture opencode config: %v", err)
-	}
-	dataDir := filepath.Join(os.Getenv("XDG_DATA_HOME"), "opencode")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatalf("create the fixture opencode data dir: %v", err)
-	}
-	auth, err := json.Marshal(map[string]any{
-		"lunaroute": map[string]any{"type": "api", "key": key},
-	})
-	if err != nil {
-		t.Fatalf("encode the fixture auth entry: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "auth.json"), auth, 0o600); err != nil {
-		t.Fatalf("write the fixture auth entry: %v", err)
-	}
+	writeLiveOpenCodeProvider(t, key)
 
 	client, entry, closeOwner := f.boot("--acp-harness", "opencode")
 	defer closeOwner()

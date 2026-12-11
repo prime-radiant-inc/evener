@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // childProviderConfig keeps a retained user layer available for exactly the

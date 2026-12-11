@@ -18,14 +18,15 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -114,6 +115,10 @@ type HubSpawner struct {
 	ProvidersConfigPath string                    // providers.toml the child reads as its user layer
 	CredentialsPath     string                    // credentials.toml the child resolves keys from
 	NoUserLayer         bool                      // the tri-state from EVENER_PROVIDERS_CONFIG: present and empty means no user layer (spec §10)
+	// LaunchConfigRoot and NoLaunchConfigUserLayer are the normalized paired
+	// tri-state forwarded to every child as EVENER_LAUNCH_CONFIG_ROOT.
+	LaunchConfigRoot        string
+	NoLaunchConfigUserLayer bool
 }
 
 type EvenerLaunchModelLister interface {
@@ -148,14 +153,16 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 	defer childConfig.cleanup()
 	parentEnv := os.Environ()
 	env := childConfig.environment(launchconfig.EnvInputs{
-		Resolved:            launchconfig.Resolved{},
-		RunDir:              h.RunDir,
-		StateDir:            stateDir,
-		HubToken:            h.HubToken,
-		ParentEnv:           parentEnv,
-		ProvidersConfigPath: childConfig.path,
-		NoUserLayer:         childConfig.noUserLayer,
-		CredentialsPath:     h.CredentialsPath,
+		Resolved:                launchconfig.Resolved{},
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		ParentEnv:               parentEnv,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	return listEvenerLaunchModelContractFn(ctx, h.EvenerBinary, env)
 }
@@ -187,14 +194,16 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 	defer childConfig.cleanup()
 	parentEnv := os.Environ()
 	env := childConfig.environment(launchconfig.EnvInputs{
-		Resolved:            launchconfig.Resolved{},
-		RunDir:              h.RunDir,
-		StateDir:            stateDir,
-		HubToken:            h.HubToken,
-		ParentEnv:           parentEnv,
-		ProvidersConfigPath: childConfig.path,
-		NoUserLayer:         childConfig.noUserLayer,
-		CredentialsPath:     h.CredentialsPath,
+		Resolved:                launchconfig.Resolved{},
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		ParentEnv:               parentEnv,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	return listEvenerLaunchModelContractFn(ctx, h.EvenerBinary, env)
 }
@@ -281,8 +290,12 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		if err != nil {
 			return rendezvous.Entry{}, err
 		}
+		children, err := h.acpChildProfiles(profile, profile.MCPChildren())
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
 		req.RunDir = h.RunDir
-		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
 		preExec = false
 		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
@@ -317,15 +330,17 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
-		Resolved:             req.Resolved,
-		ParentEnv:            parentEnv,
-		RunDir:               h.RunDir,
-		StateDir:             req.StateDir,
-		HubToken:             h.HubToken,
-		ProvidersConfigPath:  childConfig.path,
-		NoUserLayer:          childConfig.noUserLayer,
-		CredentialsPath:      h.CredentialsPath,
-		ProjectEnvExclusions: projectEnvExclusions,
+		Resolved:                req.Resolved,
+		ParentEnv:               parentEnv,
+		RunDir:                  h.RunDir,
+		StateDir:                req.StateDir,
+		HubToken:                h.HubToken,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		ProjectEnvExclusions:    projectEnvExclusions,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	if err := validateProviderCredentials(req.Provider, req.Resolved.Effective.Model, h.Registry); err != nil {
 		return rendezvous.Entry{}, err
@@ -342,13 +357,65 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
 }
 
-// Only the AppWire owner receives the hub token. The vendor process receives
-// the profile's filtered environment from that owner.
-func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, stateDir string) []string {
+// acpOwnerEnvironment is the environment of the evener serve owner of an ACP
+// session. Only that owner receives the hub token; the vendor process receives
+// the profile's filtered environment plus the declared env of the allowlisted
+// child harnesses from it.
+func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []acpprofile.Profile, stateDir string) []string {
 	return launchconfig.ToEnv(launchconfig.EnvInputs{
-		ParentEnv: profile.Environment(os.Environ()),
-		RunDir:    h.RunDir, StateDir: stateDir, HubToken: h.HubToken,
+		ParentEnv:               acpprofile.OwnerEnvironment(os.Environ(), profile, children),
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
+}
+
+// acpChildProfiles resolves the parent profile's allowlisted child harnesses.
+// An uninstalled or launch-blocked child contributes nothing and never fails
+// the parent's launch. Pi suppresses parent child binding on this pin.
+func (h *HubSpawner) acpChildProfiles(parent acpprofile.Profile, allowlist []string) ([]acpprofile.Profile, error) {
+	if parent.ID == "pi" || len(allowlist) == 0 {
+		return nil, nil
+	}
+	out := make([]acpprofile.Profile, 0, len(allowlist))
+	for _, id := range allowlist {
+		child, err := lookupACPProfile(id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, child)
+	}
+	return out, nil
+}
+
+// acpResumeChildren intersects the allowlist the session recorded as enabled
+// with the current profile's allowlist: a narrowed session meta and a profile
+// that has since revoked a child both drop it. A missing meta contributes no
+// enabled children rather than failing the resume of an already-started ACP
+// session.
+func (h *HubSpawner) acpResumeChildren(profile acpprofile.Profile, req hubcore.ResumeRequest) ([]acpprofile.Profile, error) {
+	if profile.ID == "pi" {
+		return nil, nil
+	}
+	var enabled []string
+	if req.StateDir != "" && req.SessionID != "" {
+		if meta, err := schema.LoadSessionMeta(req.StateDir, req.SessionID); err == nil {
+			enabled = meta.MCPChildrenEnabled
+		}
+	}
+	allow := profile.MCPChildren()
+	var ids []string
+	for _, id := range enabled {
+		if slices.Contains(allow, id) {
+			ids = append(ids, id)
+		}
+	}
+	return h.acpChildProfiles(profile, ids)
 }
 
 func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -360,8 +427,12 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		if err != nil {
 			return rendezvous.Entry{}, err
 		}
+		children, err := h.acpResumeChildren(profile, req)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
 		req.RunDir = h.RunDir
-		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
 		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
 	if req.StateDir == "" {
@@ -403,15 +474,17 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
-		Resolved:             req.Resolved,
-		ParentEnv:            parentEnv,
-		RunDir:               h.RunDir,
-		StateDir:             req.StateDir,
-		HubToken:             h.HubToken,
-		ProvidersConfigPath:  childConfig.path,
-		NoUserLayer:          childConfig.noUserLayer,
-		CredentialsPath:      h.CredentialsPath,
-		ProjectEnvExclusions: projectEnvExclusions,
+		Resolved:                req.Resolved,
+		ParentEnv:               parentEnv,
+		RunDir:                  h.RunDir,
+		StateDir:                req.StateDir,
+		HubToken:                h.HubToken,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		ProjectEnvExclusions:    projectEnvExclusions,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	if req.Provider != "" {
 		// The resume request carries the model the session persisted

@@ -24,6 +24,8 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
@@ -217,6 +219,11 @@ type hubRuntime struct {
 	providersConfigPath string
 	credentialsPath     string
 	noUserLayer         bool
+	launchConfigRoot    string
+	// noLaunchConfigUserLayer marks an explicitly empty
+	// EVENER_LAUNCH_CONFIG_ROOT: spawned sessions get a present-but-empty root
+	// so they apply no user layer.
+	noLaunchConfigUserLayer bool
 
 	// inputs is the shared source-revision counter used by NavigationService and
 	// the remaining memoized tree projection; bumping it makes the next read
@@ -478,6 +485,10 @@ func (r *hubRuntime) loadProviders() error {
 	r.providersConfigPath, r.noUserLayer = cmdutil.ProvidersConfigPath()
 	r.credentialsPath = cmdutil.CredentialsPath()
 	var err error
+	r.launchConfigRoot, r.noLaunchConfigUserLayer, err = r.hubLaunchConfigRoot()
+	if err != nil {
+		return err
+	}
 	r.credsStore, err = r.deps.loadCredentials(r.credentialsPath)
 	if err != nil {
 		r.logf("credentials store: %v", err)
@@ -496,16 +507,44 @@ func (r *hubRuntime) loadProviders() error {
 		r.logf("resolved evener at %s", resolvedEvenerBinary)
 	}
 	r.spawner = &HubSpawner{
-		Cfg:                 r.cfg,
-		EvenerBinary:        resolvedEvenerBinary,
-		RunDir:              r.runDir,
-		HubToken:            r.hubToken,
-		Registry:            r.hubReg,
-		ProvidersConfigPath: r.providersConfigPath,
-		CredentialsPath:     r.credentialsPath,
-		NoUserLayer:         r.noUserLayer,
+		Cfg:                     r.cfg,
+		EvenerBinary:            resolvedEvenerBinary,
+		RunDir:                  r.runDir,
+		HubToken:                r.hubToken,
+		Registry:                r.hubReg,
+		ProvidersConfigPath:     r.providersConfigPath,
+		CredentialsPath:         r.credentialsPath,
+		NoUserLayer:             r.noUserLayer,
+		LaunchConfigRoot:        r.launchConfigRoot,
+		NoLaunchConfigUserLayer: r.noLaunchConfigUserLayer,
 	}
 	return nil
+}
+
+// hubLaunchConfigRoot resolves EVENER_LAUNCH_CONFIG_ROOT once into the
+// paired values the hub forwards to every session it spawns: the resolved
+// absolute default when unset, no root plus the no-user-layer flag when unset
+// and unresolvable or explicitly empty, and the absolute value itself when one
+// is set. A relative value is refused instead of degraded to the no-user-layer
+// state, which would skip the default launch.toml sandbox policy.
+func (r *hubRuntime) hubLaunchConfigRoot() (string, bool, error) {
+	root, ok := envvars.EVENERLaunchConfigRoot.LookupEnv()
+	if ok {
+		if root == "" {
+			return "", true, nil
+		}
+		if !filepath.IsAbs(root) {
+			return "", false, fmt.Errorf("EVENER_LAUNCH_CONFIG_ROOT must be an absolute path, got %q", root)
+		}
+		return root, false, nil
+	}
+	// userdirs, not cmdutil: this one reports an unresolvable root as
+	// empty instead of substituting a relative path.
+	root = userdirs.DefaultConfigRoot()
+	if root == "" || !filepath.IsAbs(root) {
+		return "", true, nil
+	}
+	return root, false, nil
 }
 
 // openListener binds the selected listener before anything downstream needs the
@@ -728,7 +767,9 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		AuthToken:                 r.authToken,
 		PublicURL:                 cfg.PublicURL,
 		HubStateRoot:              cfg.HubStateRoot,
-		LaunchConfigRoot:          cmdutil.DefaultConfigRoot(),
+		LaunchConfigRoot:          r.launchConfigRoot,
+		UserConfigRoot:            cmdutil.DefaultConfigRoot(),
+		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,
 		MachineRoots:              cfg.Roots,
 		PluginRoot:                r.pluginRoot,
 		TranscriptDisplayStore:    r.transcriptDisplayStore,

@@ -3,9 +3,11 @@ package acpbridge
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -51,14 +53,17 @@ func SaveVendorGroup(stateDir, sessionID string, pgid int, startedAt time.Time) 
 }
 
 // RetireVendorGroup removes the claim once the worker confirmed the harness
-// exited. A claim that is already absent is retired; a removal that fails
-// leaves a claim the reap's identity guard still refuses to act on.
+// exited. The worker's close waits only on the leader, so the claim stays
+// while any group member still lives or cannot be probed; the reap then ends
+// the group and spends the claim on a later pass.
 func RetireVendorGroup(stateDir, sessionID string) {
-	path, err := vendorGroupPath(stateDir, sessionID)
-	if err != nil {
+	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
+	if err != nil || !ok {
 		return
 	}
-	_ = os.Remove(path)
+	if held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt); err == nil && !held {
+		_ = os.Remove(path)
+	}
 }
 
 // ReapVendorGroup ends the harness process group a departed worker left
@@ -75,34 +80,120 @@ func RetireVendorGroup(stateDir, sessionID string) {
 // running — and a probe that returns EPERM leaves them alone: a group the
 // caller may not signal is not the caller's to end.
 func ReapVendorGroup(stateDir, sessionID string) int {
-	path, err := vendorGroupPath(stateDir, sessionID)
+	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
+	if err != nil || !ok {
+		return 0
+	}
+	held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt)
 	if err != nil {
 		return 0
+	}
+	if !held {
+		_ = os.Remove(path)
+		return 0
+	}
+	procgroup.Kill(v.ProcessGroupID)
+	// Spend the claim only once the group has left the process table: an exit
+	// we cannot confirm keeps it for a strict reap or a later pass.
+	if waitVendorGroupExit(v.ProcessGroupID) == nil {
+		_ = os.Remove(path)
+	}
+	return 1
+}
+
+// loadVendorGroup reads and validates one persisted vendor-group claim. A
+// missing claim returns ok=false with a nil error; a corrupt or unreadable
+// claim returns a non-nil error.
+func loadVendorGroup(stateDir, sessionID string) (string, vendorGroup, bool, error) {
+	path, err := vendorGroupPath(stateDir, sessionID)
+	if err != nil {
+		return "", vendorGroup{}, false, err
 	}
 	f, err := identifier.OpenRegularNoFollow(path)
 	if err != nil {
-		return 0
+		if errors.Is(err, os.ErrNotExist) {
+			return path, vendorGroup{}, false, nil
+		}
+		return "", vendorGroup{}, false, fmt.Errorf("read vendor claim for %s: %w", sessionID, err)
 	}
 	data, err := io.ReadAll(f)
 	if err := errors.Join(err, f.Close()); err != nil {
-		return 0
+		return "", vendorGroup{}, false, fmt.Errorf("read vendor claim for %s: %w", sessionID, err)
 	}
 	var v vendorGroup
-	if json.Unmarshal(data, &v) != nil || v.ProcessGroupID <= 0 || v.StartedAt.IsZero() {
-		return 0
+	if err := json.Unmarshal(data, &v); err != nil {
+		return "", vendorGroup{}, false, fmt.Errorf("decode vendor claim for %s: %w", sessionID, err)
 	}
-	if vendorGroupHeld(v.ProcessGroupID, v.StartedAt) {
-		procgroup.Kill(v.ProcessGroupID)
-		_ = os.Remove(path)
-		return 1
+	if v.ProcessGroupID <= 0 || v.StartedAt.IsZero() {
+		return "", vendorGroup{}, false, fmt.Errorf("vendor claim for %s names no process group", sessionID)
 	}
-	return 0
+	return path, v, true, nil
 }
 
-// vendorGroupHeld reports whether the claimed group may be signaled.
-func vendorGroupHeld(pgid int, startedAt time.Time) bool {
-	if started, ok := procgroup.ProcessStartTime(pgid); ok {
-		return started.Equal(startedAt)
+// vendorGroupExitTimeout bounds how long a strict reap waits for a signaled
+// group to leave the process table.
+const vendorGroupExitTimeout = 5 * time.Second
+
+// ReapVendorGroupStrict ends the claimed harness process group and reports a
+// claim it cannot read, a group it may not signal, or an exit it cannot
+// confirm. It is the preflight of a destructive cleanup, so unlike
+// ReapVendorGroup it fails instead of treating an unreadable claim as nothing
+// to do: a caller about to unlink a session's files must know that no vendor
+// process survives it.
+func ReapVendorGroupStrict(stateDir, sessionID string) error {
+	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
+	if err != nil || !ok {
+		return err
 	}
-	return procgroup.GroupProbe(pgid) == nil
+	held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt)
+	if err != nil {
+		return fmt.Errorf("probe vendor group %d for %s: %w", v.ProcessGroupID, sessionID, err)
+	}
+	if held {
+		procgroup.Kill(v.ProcessGroupID)
+		if err := waitVendorGroupExit(v.ProcessGroupID); err != nil {
+			return fmt.Errorf("vendor group %d for %s: %w", v.ProcessGroupID, sessionID, err)
+		}
+	}
+	_ = os.Remove(path)
+	return nil
+}
+
+// vendorGroupProbe is a seam for probe errors a non-root test cannot create.
+var vendorGroupProbe = procgroup.GroupProbe
+
+// vendorGroupExitPending reports whether the claimed group may still hold a
+// process. A claim whose recorded start time no longer matches the pid names a
+// group that already exited (the pid was recycled); a probe the caller may not
+// signal is reported as an error rather than mistaken for a live group.
+func vendorGroupExitPending(pgid int, startedAt time.Time) (bool, error) {
+	if started, ok := procgroup.ProcessStartTime(pgid); ok {
+		return started.Equal(startedAt), nil
+	}
+	switch err := vendorGroupProbe(pgid); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, syscall.ESRCH):
+		return false, nil
+	default:
+		return false, fmt.Errorf("process group %d is not this process's to signal: %w", pgid, err)
+	}
+}
+
+// waitVendorGroupExit blocks until the signaled group has left the process
+// table. A group that survives the bound is reported, not assumed gone.
+func waitVendorGroupExit(pgid int) error {
+	deadline := time.Now().Add(vendorGroupExitTimeout)
+	for {
+		switch err := vendorGroupProbe(pgid); {
+		case errors.Is(err, syscall.ESRCH):
+			return nil
+		case err != nil:
+			return fmt.Errorf("probe after signal: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("process group did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

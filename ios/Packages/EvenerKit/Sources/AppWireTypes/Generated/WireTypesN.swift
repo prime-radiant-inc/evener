@@ -1826,6 +1826,9 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// row's unread dot for it. Absent when it is not, and from an
     /// older hub.
     public var archived: Bool
+    /// DeletesChildren says a single-session delete also permanently removes
+    /// this row's delegated child transcripts: an ACP root's whole tree.
+    public var deletesChildren: Bool
     public var updatedAt: String?
     /// CreatedAt is when the session started. A project's rows are ordered by
     /// it, newest first, so a client that joins the Current and Recent tiers
@@ -1899,6 +1902,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         dormant: Bool = false,
         offline: Bool = false,
         archived: Bool = false,
+        deletesChildren: Bool = false,
         updatedAt: String? = nil,
         createdAt: String? = nil,
         moreSubagents: Int = 0,
@@ -1940,6 +1944,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.dormant = dormant
         self.offline = offline
         self.archived = archived
+        self.deletesChildren = deletesChildren
         self.updatedAt = updatedAt
         self.createdAt = createdAt
         self.moreSubagents = moreSubagents
@@ -1983,6 +1988,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         case dormant
         case offline
         case archived
+        case deletesChildren = "deletes_children"
         case updatedAt = "updated_at"
         case createdAt = "created_at"
         case moreSubagents = "more_subagents"
@@ -2031,6 +2037,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.dormant = try container.decodeIfPresent(Bool.self, forKey: .dormant) ?? false
         self.offline = try container.decodeIfPresent(Bool.self, forKey: .offline) ?? false
         self.archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        self.deletesChildren = try container.decodeIfPresent(Bool.self, forKey: .deletesChildren) ?? false
         self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
         self.createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         self.moreSubagents = try container.decodeIfPresent(Int.self, forKey: .moreSubagents) ?? 0
@@ -2104,6 +2111,9 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         }
         if self.archived {
             try container.encode(self.archived, forKey: .archived)
+        }
+        if self.deletesChildren {
+            try container.encode(self.deletesChildren, forKey: .deletesChildren)
         }
         try container.encodeIfPresent(self.updatedAt, forKey: .updatedAt)
         try container.encodeIfPresent(self.createdAt, forKey: .createdAt)

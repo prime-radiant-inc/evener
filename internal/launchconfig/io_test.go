@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 )
 
 func checkLoadLayer_Missing(t *testing.T) {
@@ -61,7 +59,9 @@ func checkSaveLayer_AtomicAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	hubtest.AssertFileMode0600(t, info, "the saved layer")
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("the saved layer is %o, want 0600", perm)
+	}
 	// Temp file must not linger.
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("temp file still present")
@@ -107,7 +107,9 @@ func checkSaveMeta_AtomicAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	hubtest.AssertFileMode0600(t, info, "the saved meta")
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("the saved meta is %o, want 0600", perm)
+	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("temp file still present")
 	}

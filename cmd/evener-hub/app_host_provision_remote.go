@@ -14,10 +14,10 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -29,6 +29,7 @@ type hostProvisionRemoteDeps struct {
 	instances  *hubInstancesController
 	plugins    *hubPluginsController
 	agentsDoc  *agentsDocStore
+	userRoot   string
 }
 
 // hostProvisionRemote serves evener/host/provision/inspect and
@@ -59,7 +60,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		return appwire.HostProvisionInspectResponse{}, err
 	}
 	resp := appwire.HostProvisionInspectResponse{
-		ConfigRootAvailable: h.configRoot != "",
+		ConfigRootAvailable: h.userRoot != "",
 		Providers:           []appwire.ProvisionProviderDigest{},
 		Auth:                []appwire.ProvisionAuthSummary{},
 		Marketplaces:        []appwire.MarketplaceEntry{},
@@ -142,10 +143,7 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		}
 	}
 
-	if h.configRoot == "" {
-		return resp, nil
-	}
-	launchLayer, launchErr := launchconfig.LoadLayer(filepath.Join(h.configRoot, "launch.toml"))
+	launchLayer, launchErr := loadLaunchLayer(h.configRoot)
 	if launchErr != nil {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("launch.toml: %v", launchErr))
 		// An unparsed launch layer hides the env overlay, so no honest root exists.
@@ -153,7 +151,9 @@ func (h *hostProvisionRemote) Inspect(ctx context.Context, _ appwire.EmptyParams
 		return resp, nil
 	}
 	portable := launchconfig.ToWire(hostprovision.PortableLayerSubset(launchLayer))
-	resp.LaunchGlobal = &portable
+	if h.configRoot != "" {
+		resp.LaunchGlobal = &portable
+	}
 	userRoot := h.userFilesRoot(launchLayer)
 	resp.ConfigRootAvailable = userRoot != ""
 	if userRoot == "" {
@@ -236,13 +236,13 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 // launch.toml env overlay moves them with XDG_CONFIG_HOME or the OS home
 // directory. A root that is not absolute is no root, so nothing leaves the CWD.
 func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
-	return userFilesRootFor(h.configRoot, layer)
+	return userFilesRootFor(h.userRoot, layer)
 }
 
 // userFilesRootFor is userFilesRoot for any config root, so the controller's
 // plan and this host's apply/inspect read the same user files.
 func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
-	if configRoot == "" {
+	if configRoot != "" && !filepath.IsAbs(configRoot) {
 		return ""
 	}
 	if !userFilesEnvMovesRoot(layer.Env) {
@@ -272,15 +272,12 @@ func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
 
 // resolveUserFilesRoot names why a user-file root is unusable, if it is.
 func (h *hostProvisionRemote) resolveUserFilesRoot() (root, failure string) {
-	return resolveUserFilesRootFor(h.configRoot)
+	return resolveUserFilesRootFor(h.userRoot, h.configRoot)
 }
 
 // resolveUserFilesRootFor is resolveUserFilesRoot for any config root.
-func resolveUserFilesRootFor(configRoot string) (root, failure string) {
-	if configRoot == "" {
-		return "", "config root unavailable"
-	}
-	layer, err := launchconfig.LoadLayer(filepath.Join(configRoot, "launch.toml"))
+func resolveUserFilesRootFor(configRoot, launchRoot string) (root, failure string) {
+	layer, err := loadLaunchLayer(launchRoot)
 	if err != nil {
 		return "", err.Error()
 	}
@@ -289,6 +286,13 @@ func resolveUserFilesRootFor(configRoot string) (root, failure string) {
 		return "", "config root unavailable"
 	}
 	return root, ""
+}
+
+func loadLaunchLayer(root string) (launchconfig.Layer, error) {
+	if root == "" {
+		return launchconfig.Layer{}, nil
+	}
+	return launchconfig.LoadLayer(filepath.Join(root, "launch.toml"))
 }
 
 // userFilesEnvMovesRoot follows userdirs.HomeFromLookup's GOOS home rules.

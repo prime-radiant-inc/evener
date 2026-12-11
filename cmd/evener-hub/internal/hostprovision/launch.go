@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // LaunchMergeOutcome records what one portable launch field's merge did.

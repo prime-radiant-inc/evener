@@ -43,6 +43,7 @@ native:execsupport:./valueexpr:FuzzValueexprScan
 native:execsupport:./valueexpr:FuzzValueexprTokenExpiry
 native:.:./cmd/evener-migrate:FuzzConvertProvidersConfig
 native:agent:.:FuzzToolArgsValidate:./internal/tool,.
+native:agent:./acpdelegate:FuzzDecodePacketAndAdmissionReceipt
 native:agent:./activitybound:FuzzReportPreview
 native:agent:./argrepair:FuzzNormalizeWriteArguments
 native:agent:./schema:FuzzSessionMetaRoundTrip
@@ -105,8 +106,8 @@ native:llm:./providers/responses:FuzzResponsesStreamMetamorphic
 native:llm:./providers/tokenauth:FuzzCredentialJSON
 native:.:./cmd/evener-hub:FuzzWebHandler
 native:.:./appwire:FuzzCodexItemDecode
-native:.:./cmd/evener-hub/internal/launchconfig:FuzzLaunchConfigDecode
-native:.:./cmd/evener-hub/internal/launchconfig:FuzzLaunchConfigResolve
+native:.:./internal/launchconfig:FuzzLaunchConfigDecode
+native:.:./internal/launchconfig:FuzzLaunchConfigResolve
 native:.:./cmd/evener-fuzzregistry:FuzzParseRegistry
 native:.:./cmd/evener-fuzzregistry:FuzzRegistryProgram
 native:.:./cmd/evener-dev:FuzzParseGoTestJSON
@@ -330,8 +331,8 @@ native:llm:.:Fuzz_lcfg_ContinuationSecret
 native:llm:.:Fuzz_lcfg_Kind
 native:llm:.:Fuzz_lcfg_PriceFromCost
 native:agent:./internal/sessionlog:FuzzSessionLogPersistence
-native:.:./cmd/evener-hub/internal/launchconfig:FuzzLaunchConfigPersistence
-native:.:./cmd/evener-hub/internal/launchconfig:FuzzLaunchConfigBehaviorProgram
+native:.:./internal/launchconfig:FuzzLaunchConfigPersistence
+native:.:./internal/launchconfig:FuzzLaunchConfigBehaviorProgram
 native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:./schema:FuzzSessionMetaPersistence
 native:agent:./schema:FuzzSchemaPersistenceFaultProgram

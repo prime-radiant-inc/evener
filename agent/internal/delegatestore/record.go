@@ -116,8 +116,12 @@ type Descriptor struct {
 	// alone. Readers prefer Description and fall back to Task (the activity
 	// ancestor Title, the native subagent row). The field stays in the schema
 	// because journals written by older runtimes recorded the brief in both.
-	Description       string              `json:"description,omitempty"`
-	AgentType         string              `json:"agent_type"`
+	Description string `json:"description,omitempty"`
+	AgentType   string `json:"agent_type"`
+	// ACPHarness names the foreign ACP harness that owns the child run. A
+	// non-empty value marks an ACP delegate, whose harness owns the tool
+	// surface, so no native tool ceiling applies to it.
+	ACPHarness        string              `json:"acp_harness,omitempty"`
 	RequestedModel    string              `json:"requested_model,omitempty"`
 	ResolvedProfileID string              `json:"resolved_profile_id,omitempty"`
 	ResolvedModel     string              `json:"resolved_model,omitempty"`

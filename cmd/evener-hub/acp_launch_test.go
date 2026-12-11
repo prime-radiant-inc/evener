@@ -10,8 +10,8 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 func acpTestHost(t *testing.T) string {
@@ -153,6 +153,37 @@ func TestACPStartSandboxAdmission(t *testing.T) {
 				t.Fatalf("planned harness = %q, want %q; err = %v", plan.acpHarness, params.Harness, err)
 			}
 		})
+	}
+}
+
+// TestACPStartAdmitsLaunchWithNoUserLayer pins that a hub whose launch-config
+// root is explicitly empty (EVENER_LAUNCH_CONFIG_ROOT="") applies no user-level
+// layer during admission. The hub must not fall back to the default user
+// launch.toml and refuse a sandbox the spawned worker never applies.
+func TestACPStartAdmitsLaunchWithNoUserLayer(t *testing.T) {
+	dir := acpTestHost(t)
+	// A default user layer that refuses every ACP launch on its own.
+	t.Setenv("HOME", t.TempDir())
+	xdg := filepath.Join(t.TempDir(), "config")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	userRoot := filepath.Join(xdg, "evener")
+	if err := os.MkdirAll(userRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userRoot, "launch.toml"), []byte("sandbox='restricted'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	params := appwire.ThreadStartParams{Harness: "fixture", CWD: dir}
+
+	// Control: with the user layer in play the same launch is refused.
+	_, err := prepareLocalSpawn(t.Context(), hubcore.WebConfig{Spawner: &fakeRPCSpawner{}}, params)
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+
+	// Explicit empty: no user layer, so admission admits the launch.
+	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, NoLaunchConfigUserLayer: true}
+	plan, err := prepareLocalSpawn(t.Context(), cfg, params)
+	if err != nil || plan.acpHarness != params.Harness {
+		t.Fatalf("planned harness = %q, want %q; err = %v", plan.acpHarness, params.Harness, err)
 	}
 }
 
