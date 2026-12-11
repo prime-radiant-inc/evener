@@ -553,7 +553,7 @@ private struct ReportDetail: View {
 
 /// What an output match caught: the matched output, set where it matched,
 /// and what the watch says about it. The job's log has the rest.
-private struct WatchMatchDetails: View {
+struct WatchMatchDetails: View {
     let match: NotificationWords.WatchMatch
 
     var body: some View {
@@ -561,7 +561,7 @@ private struct WatchMatchDetails: View {
         let excerpt = match.excerpt.map { String(ANSI.attributedString($0).characters) }
         if let matched, !matched.isEmpty {
             if let excerpt, let range = excerpt.range(of: matched) {
-                outputText(Text(highlightedOutput(excerpt, match: range)))
+                outputText(Text(Self.highlightedOutput(excerpt, match: range)))
             } else {
                 outputText(Text(verbatim: matched).bold())
             }
@@ -587,13 +587,17 @@ private struct WatchMatchDetails: View {
         }
     }
 
-    /// The matched text from the start of its line, so the match is on the
-    /// first of the lines shown.
-    private func highlightedOutput(_ excerpt: String, match: Range<String.Index>) -> AttributedString {
+    /// How much of the matched line before the match leads into it.
+    static let leadIn = 24
+
+    /// The matched text with a little of its own line before it, so the
+    /// match starts on the first of the lines shown however long that line
+    /// runs before it.
+    static func highlightedOutput(_ excerpt: String, match: Range<String.Index>) -> AttributedString {
         let left = excerpt[..<match.lowerBound]
         let right = excerpt[match.upperBound...]
-        let before = left.suffix(120).split(separator: "\n", omittingEmptySubsequences: false)
-            .suffix(1).joined(separator: "\n")
+        let line = left.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        let before = line.suffix(leadIn)
         let after = right.prefix(320)
         var output = AttributedString((before.count < left.count ? "…" : "") + before)
         var emphasis = AttributedString(String(excerpt[match]))
