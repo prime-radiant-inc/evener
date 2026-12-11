@@ -172,8 +172,9 @@ symlinks. Absolute and relative links may point outside the root; discovery does
 not recurse into nested collections. Symlinked roots and linked `SKILL.md` files
 are also supported. Catalog sources and activation `base_directory` retain the
 configured, lexical paths, not the target's canonical paths. Links grant no new
-permissions or trust, and the private bundled-skill cache keeps its separate
-validation and publication policy.
+permissions or trust. Bundled skills are read directly from Evener's embedded
+bundle, so they add no writable cache, lease, or materialized directory to the
+host.
 
 A broken, looping or unreadable child link produces an `unreadable_source`
 diagnostic at that link without hiding healthy siblings. A directory without
@@ -239,8 +240,9 @@ they do not grant ordinary authorization. Legacy preload provenance remains
 unknown rather than being backfilled from a newly discovered skill.
 
 Continuation reopens the recorded source and declared identity, even if that
-source is no longer the catalog winner. A missing source, including a vanished
-materialized builtin after restart, fails visibly rather than retargeting.
+source is no longer the catalog winner. Bundled sources use the virtual
+`bundled://<name>/SKILL.md` identity and are read from the embedded bundle; a
+missing filesystem source fails visibly rather than retargeting.
 Failed preparation preserves prior inventory. Preparation itself does not
 record delivery: `already_present` remains provisional until its delivery
 obligation is satisfied; unchanged-body satisfaction is not a new-body event.
@@ -264,6 +266,10 @@ the task needs them; they are not eagerly included with the skill body.
 a bundled skill reads it from Evener's embedded bundle without filesystem or
 sandbox access, while a filesystem skill requires `read_file` authorization and
 runs the read through that tool's hooks, sandbox confinement, and escalation.
+A session that advertises skills without `use_skill` gets `read_file` pointers
+instead; that fallback serves files under an advertised bundled skill's
+directory from the embedded bundle and leaves every other `bundled://` path on
+the ordinary workspace read path.
 Activation does not grant directory access.
 Sandbox carve-outs cover the standard Evener plugin store and user skills
 location, including inside masked `~/.config/evener`. Other discovered locations,

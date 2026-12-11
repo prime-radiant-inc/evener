@@ -363,7 +363,7 @@ func validateNavigationManifestRaw(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &top) != nil {
 		return false
 	}
-	if !navigationRawObjectExact(top["attentionSummary"], []string{"needsYou", "error", "working"}) ||
+	if !navigationRawObjectWithOptional(top["attentionSummary"], []string{"needsYou", "error", "working"}, []string{"waiting"}) ||
 		!navigationRawObjectExact(top["sections"], []string{"live", "needs_you", "pin_sections"}) ||
 		!navigationRawObjectExact(top["catalogs"], []string{"projects", "archived_projects", "test_runs"}) {
 		return false
@@ -424,6 +424,7 @@ func navigationManifestValuesValid(metadata hubapi.NavigationManifest) bool {
 	}
 	counts := []int{
 		metadata.AttentionSummary.NeedsYou, metadata.AttentionSummary.Error, metadata.AttentionSummary.Working,
+		metadata.AttentionSummary.Waiting,
 		metadata.Sections.Live.Count, metadata.Sections.NeedsYou.Count, metadata.Sections.PinSections.Count,
 		metadata.Catalogs.Projects.Count, metadata.Catalogs.ArchivedProjects.Count, metadata.Catalogs.TestRuns.Count,
 	}

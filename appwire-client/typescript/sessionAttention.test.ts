@@ -28,6 +28,10 @@ const approval: AttentionFacts = { approvalPending: true };
 const ask: AttentionFacts = { askPending: true };
 const children: AttentionFacts = { runningChildren: true };
 const awaitingAnswer: AttentionFacts = { awaitingAnswer: true };
+const wake: AttentionFacts = { wakePending: true };
+const jobs: AttentionFacts = { runningJobs: true };
+const watches: AttentionFacts = { armedWatches: true };
+const everyWake: AttentionFacts = { ...wake, ...jobs, ...watches, ...children };
 
 test.each<[string, AttentionFacts, AttentionClass]>([
   ["errored", {}, "failed"],
@@ -68,13 +72,36 @@ test.each<[string, AttentionFacts, AttentionClass]>([
   // Awaiting without a question ended its turn on needs_response: it is
   // finished and rests idle (#2629).
   ["awaiting", {}, "idle"],
-  // A finished turn with running children is still working.
-  ["awaiting", children, "working"],
+  // A finished turn with a live wake source is waiting, not working: the
+  // session itself is done and something else will wake it.
+  ["awaiting", children, "waiting"],
+  ["awaiting", wake, "waiting"],
+  ["idle", wake, "waiting"],
+  ["idle", jobs, "waiting"],
+  ["idle", watches, "waiting"],
+  ["idle", everyWake, "waiting"],
+  // An in-flight turn keeps working, wake facts or not.
+  ["active", everyWake, "working"],
+  // A nonblocking warning keeps yielding to the live work behind it.
+  ["warning", wake, "working"],
+  ["warning", jobs, "working"],
+  ["warning", watches, "working"],
+  // Needs-you states ignore wake facts.
+  ["warning", { ...ask, ...wake }, "warning"],
+  ["awaiting", { ...awaitingAnswer, ...jobs }, "awaitingAnswer"],
+  ["awaiting", { ...ask, ...watches }, "question"],
+  ["idle", { ...approval, ...jobs }, "approval"],
+  ["errored", wake, "failed"],
+  ["restartRequired", jobs, "restartNeeded"],
+  ["ended", watches, "shutDown"],
+  ["notLoaded", wake, "shutDown"],
   ["active", {}, "working"],
-  ["idle", children, "working"],
+  ["idle", children, "waiting"],
   ["idle", {}, "idle"],
   ["", {}, "idle"],
   ["someFutureState", {}, "idle"],
+  // An unknown state with a wake fact is a rest like idle.
+  ["someFutureState", jobs, "waiting"],
   // An unreachable source is never working or needing you.
   ["active", { offline: true }, "shutDown"],
   ["awaiting", { ...ask, ...approval, offline: true }, "shutDown"],
@@ -84,7 +111,7 @@ test.each<[string, AttentionFacts, AttentionClass]>([
 
 test("the needs-you family is the classes someone has to look at", () => {
   const family: AttentionClass[] = ["question", "approval", "awaitingAnswer", "warning", "restartNeeded"];
-  const rest: AttentionClass[] = ["failed", "working", "idle", "shutDown"];
+  const rest: AttentionClass[] = ["failed", "working", "waiting", "idle", "shutDown"];
   expect(family.filter(attentionNeedsYou)).toEqual(family);
   expect(rest.filter(attentionNeedsYou)).toEqual([]);
 });
@@ -102,6 +129,9 @@ const needsActionCases = JSON.parse(
   awaiting_answer: boolean;
   running_children: boolean;
   offline: boolean;
+  wake_pending?: boolean;
+  running_jobs?: boolean;
+  armed_watches?: boolean;
   attention_class: AttentionClass;
 }[];
 
@@ -112,6 +142,9 @@ test("attentionState agrees with the hub's needs_action fixture", () => {
       approvalPending: c.approval_pending,
       awaitingAnswer: c.awaiting_answer,
       runningChildren: c.running_children,
+      wakePending: c.wake_pending,
+      runningJobs: c.running_jobs,
+      armedWatches: c.armed_watches,
       offline: c.offline,
     };
     expect({ state: c.state, attention: attentionState(c.state, facts) }).toEqual({

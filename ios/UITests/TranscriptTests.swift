@@ -297,8 +297,9 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
-        let group = waitFor("transcript.actionGroup")
         let action = waitFor("transcript.step")
+        // A lone call at Intent is its own line, under no action count.
+        XCTAssertFalse(element("transcript.actionGroup").exists)
         XCTAssertFalse(element("transcript.step.input").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
@@ -307,7 +308,6 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         let evidence = waitFor("transcript.step.evidence")
-        XCTAssertTrue(group.exists)
         XCTAssertFalse(element("evidence").exists)
         shot("intent-action-open")
         evidence.tap()
@@ -316,6 +316,73 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(action).tap()
         waitUntilGone(evidence)
         XCTAssertFalse(element("transcript.step.input").exists)
+    }
+
+    /// Opens the idle working session at `preset` with its first turn's
+    /// action group, which holds thoughts among its calls, at the top of
+    /// the reading area, and returns the group's header.
+    private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        scrollBack(to: "transcript.row.user")
+        // On a small screen the turn's first message fills it: read on a
+        // little at a time until the first action count shows.
+        for _ in 0..<10 where onScreen("transcript.actionGroup") == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -150)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        // Scrolling toward later messages brings the conversation's heading
+        // back over the top of the transcript, so the group stops below it.
+        let area = readableArea()
+        let heading = element("conversation.heading")
+        let top = max(area.minY + area.height * 0.3, heading.exists ? heading.frame.maxY + 12 : area.minY)
+        let start = header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top - header.frame.minY)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        waitUntilStill(header, "the group came to rest")
+        return header
+    }
+
+    /// The thought lines and calls on screen below `header`, top first.
+    private func machinery(below header: XCUIElement) -> [XCUIElement] {
+        onScreen(NSPredicate(format: "identifier == 'transcript.row.thought' OR identifier BEGINSWITH 'transcript.call.'"))
+            .filter { $0.frame.minY >= header.frame.maxY - 1 }
+    }
+
+    func testAnActionGroupListsTheThoughtsAmongItsCalls() throws {
+        let chat = try openThoughtfulActionGroup("chat")
+        shot("thoughts-chat-folded")
+        // Chat shows no thoughts, folded or open.
+        XCTAssertNil(onScreen("transcript.row.thought"))
+        chat.tap()
+        waitFor(first("transcript.call.grep."))
+        shot("thoughts-chat-open")
+        XCTAssertNil(onScreen("transcript.row.thought"))
+
+        let group = try openThoughtfulActionGroup("intent")
+        let opened = try XCTUnwrap(group.value as? String)
+        shot("thoughts-intent-open")
+        let lines = machinery(below: group).map(\.identifier)
+
+        group.tap()
+        waitUntil("the group folds") { group.value as? String != opened }
+        shot("thoughts-intent-folded")
+        // Folded, the group hides its thoughts with its calls.
+        XCTAssertFalse(first("transcript.call.grep.").exists)
+        XCTAssertFalse(machinery(below: group).contains { $0.identifier == "transcript.row.thought" })
+
+        // Open, a thought is the group's first line and another stands
+        // between its calls.
+        XCTAssertEqual(lines.first, "transcript.row.thought")
+        let calls = lines.indices.filter { lines[$0].hasPrefix("transcript.call.") }
+        let between = try XCTUnwrap(calls.first).advanced(by: 1)..<(try XCTUnwrap(calls.last))
+        XCTAssertTrue(between.contains { lines[$0] == "transcript.row.thought" })
+
+        group.tap()
+        waitFor(first("transcript.call.grep."))
+        XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
     }
 
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {

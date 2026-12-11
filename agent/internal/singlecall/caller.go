@@ -12,7 +12,6 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/identifier"
@@ -80,9 +79,11 @@ type Request struct {
 	Schema           map[string]any
 	MaxTokens        int
 	MaxSchemaRepairs int
-	QueryID          string
-	CellID           string
-	ParentCallID     string
+	// AdmitAttempt, when set, admits budget for each attempt of this query.
+	AdmitAttempt AttemptAdmitter
+	QueryID      string
+	CellID       string
+	ParentCallID string
 }
 
 // Result holds the outcome, parsed data, route provenance, attempt-group ID,
@@ -112,10 +113,8 @@ type AttemptAdmitter func(isRepair bool) (record func(llm.Usage), err error)
 type Config struct {
 	Client         *llm.Client
 	Profile        func() *provider.Profile
-	Cheap          *cheapmodel.Caller
 	DefaultModel   string
 	ResolveRoute   RouteResolver
-	AdmitAttempt   AttemptAdmitter
 	AdapterTimeout func() *llm.AdapterTimeout
 	ApplyMetadata  func(req *llm.Request)
 	Now            func() time.Time
@@ -126,20 +125,15 @@ type Caller struct {
 	defaultModel   string
 	client         *llm.Client
 	profileFn      func() *provider.Profile
-	cheap          *cheapmodel.Caller
 	resolveRoute   RouteResolver
-	admitAttempt   AttemptAdmitter
 	adapterTimeout func() *llm.AdapterTimeout
 	applyMetadata  func(*llm.Request)
 	now            func() time.Time
+	aux            auxState
 }
 
 // New returns a configured singlecall Caller.
 func New(cfg Config) *Caller {
-	cheap := cfg.Cheap
-	if cheap == nil && cfg.Client != nil {
-		cheap = cheapmodel.New(cfg.Client)
-	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -148,12 +142,11 @@ func New(cfg Config) *Caller {
 		defaultModel:   cfg.DefaultModel,
 		client:         cfg.Client,
 		profileFn:      cfg.Profile,
-		cheap:          cheap,
 		resolveRoute:   cfg.ResolveRoute,
-		admitAttempt:   cfg.AdmitAttempt,
 		adapterTimeout: cfg.AdapterTimeout,
 		applyMetadata:  cfg.ApplyMetadata,
 		now:            nowFn,
+		aux:            newAuxState(),
 	}
 }
 
@@ -227,10 +220,11 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)
 
 	start := c.now()
+	admitAttempt := req.AdmitAttempt
 	var recordAttempt func(llm.Usage)
-	if c.admitAttempt != nil {
+	if admitAttempt != nil {
 		var aErr error
-		recordAttempt, aErr = c.admitAttempt(false)
+		recordAttempt, aErr = admitAttempt(false)
 		if aErr != nil {
 			return Result{RequestedRoute: requestedRoute, Err: aErr}
 		}
@@ -278,9 +272,9 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			repairReq.Messages = repairMsgs
 
 			var recordRepair func(llm.Usage)
-			if c.admitAttempt != nil {
+			if admitAttempt != nil {
 				var aErr error
-				recordRepair, aErr = c.admitAttempt(true)
+				recordRepair, aErr = admitAttempt(true)
 				if aErr != nil {
 					res.Err = aErr
 					return res
@@ -320,7 +314,7 @@ func (c *Caller) executeAttempt(ctx context.Context, base *provider.Profile, tar
 	)
 	if target.fast {
 		var ranSession bool
-		resp, ranSession, callErr = c.cheap.CompleteRouted(ctx, base, target.provider, target.model, llmReq)
+		resp, ranSession, _, callErr = c.completeRouted(ctx, base, modelRoute{provider: target.provider, model: target.model}, llmReq)
 		if ranSession {
 			actualRoute = base.ID() + "/" + base.Model()
 		}

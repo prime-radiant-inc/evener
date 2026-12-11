@@ -20,11 +20,15 @@ import Testing
         String(format: "2026-09-26T12:%02d:00.000Z", minutes)
     }
 
-    func state(_ wire: String, ask: Bool = false, approval: Bool = false, children: Bool = false, offline: Bool = false)
-        -> BoardState
-    {
+    func state(
+        _ wire: String, ask: Bool = false, approval: Bool = false, awaiting: Bool = false, children: Bool = false,
+        wake: Bool = false, jobs: Bool = false, watches: Bool = false, offline: Bool = false
+    ) -> BoardState {
         Attention.state(
-            wire, AttentionFacts(askPending: ask, approvalPending: approval, runningChildren: children, offline: offline))
+            wire,
+            AttentionFacts(
+                askPending: ask, approvalPending: approval, awaitingAnswer: awaiting, runningChildren: children,
+                wakePending: wake, runningJobs: jobs, armedWatches: watches, offline: offline))
     }
 
     // MARK: sessionAttention.test.ts
@@ -60,18 +64,44 @@ import Testing
         #expect(state("idle", approval: true) == .approval)
         #expect(state("active", ask: true) == .working)
         #expect(state("awaiting") == .idle)
-        #expect(state("awaiting", children: true) == .working)
+        // A finished turn with a live wake source is waiting, not working:
+        // the session itself is done and something else will wake it.
+        #expect(state("awaiting", children: true) == .waiting)
+        #expect(state("awaiting", wake: true) == .waiting)
+        #expect(state("idle", children: true) == .waiting)
+        #expect(state("idle", wake: true) == .waiting)
+        #expect(state("idle", jobs: true) == .waiting)
+        #expect(state("idle", watches: true) == .waiting)
+        #expect(state("idle", children: true, wake: true, jobs: true, watches: true) == .waiting)
+        // An in-flight turn keeps working, wake facts or not.
         #expect(state("active") == .working)
-        #expect(state("idle", children: true) == .working)
+        #expect(state("active", children: true, wake: true, jobs: true, watches: true) == .working)
+        // A nonblocking warning keeps yielding to the live work behind it.
+        #expect(state("warning", wake: true) == .working)
+        #expect(state("warning", jobs: true) == .working)
+        #expect(state("warning", watches: true) == .working)
+        // Needs-you states ignore wake facts.
+        #expect(state("warning", ask: true, wake: true) == .warning)
+        #expect(state("awaiting", awaiting: true, jobs: true) == .awaitingAnswer)
+        #expect(state("awaiting", ask: true, watches: true) == .question)
+        #expect(state("idle", approval: true, jobs: true) == .approval)
+        #expect(state("errored", wake: true) == .failed)
+        #expect(state("restartRequired", jobs: true) == .restartNeeded)
+        #expect(state("ended", watches: true) == .shutDown)
+        #expect(state("notLoaded", wake: true) == .shutDown)
         #expect(state("idle") == .idle)
         #expect(state("") == .idle)
         #expect(state("someFutureState") == .idle)
+        // An unknown state with a wake fact is a rest like idle.
+        #expect(state("someFutureState", jobs: true) == .waiting)
         #expect(state("active", offline: true) == .shutDown)
         #expect(state("awaiting", ask: true, approval: true, offline: true) == .shutDown)
     }
 
     @Test func theNeedsYouFamilyIsTheStatesSomeoneMustLookAt() {
-        let all: [BoardState] = [.failed, .question, .approval, .warning, .restartNeeded, .working, .idle, .shutDown]
+        let all: [BoardState] = [
+            .failed, .question, .approval, .warning, .restartNeeded, .working, .waiting, .idle, .shutDown,
+        ]
         #expect(all.filter(\.needsYou) == [.question, .approval, .warning, .restartNeeded])
     }
 
@@ -94,6 +124,60 @@ import Testing
         }
     }
 
+    struct NeedsActionCase: Decodable {
+        let state: String
+        let ask_pending: Bool
+        let approval_pending: Bool
+        let awaiting_answer: Bool
+        let running_children: Bool
+        let offline: Bool
+        let wake_pending: Bool?
+        let running_jobs: Bool?
+        let armed_watches: Bool?
+        let attention_class: String
+    }
+
+    // A class name in the hub's shared fixture this port cannot map fails
+    // rather than passing silently.
+    func boardStateNamed(_ name: String) -> BoardState? {
+        switch name {
+        case "failed": .failed
+        case "question": .question
+        case "approval": .approval
+        case "awaitingAnswer": .awaitingAnswer
+        case "warning": .warning
+        case "restartNeeded": .restartNeeded
+        case "working": .working
+        case "waiting": .waiting
+        case "idle": .idle
+        case "shutDown": .shutDown
+        default: nil
+        }
+    }
+
+    // The hub's needs_action fixture holds the cases both sides run
+    // (attention_class is this client's display ladder).
+    @Test func attentionStateAgreesWithTheHubsNeedsActionFixture() throws {
+        let cases = try JSONDecoder().decode(
+            [NeedsActionCase].self, from: RepositoryFiles.data("testdata/attention/needs_action.json"))
+        #expect(cases.count > 20)
+        for item in cases {
+            #expect(
+                Attention.state(
+                    item.state,
+                    AttentionFacts(
+                        askPending: item.ask_pending,
+                        approvalPending: item.approval_pending,
+                        awaitingAnswer: item.awaiting_answer,
+                        runningChildren: item.running_children,
+                        wakePending: item.wake_pending ?? false,
+                        runningJobs: item.running_jobs ?? false,
+                        armedWatches: item.armed_watches ?? false,
+                        offline: item.offline)
+                ) == boardStateNamed(item.attention_class), "\(item.state)")
+        }
+    }
+
     // MARK: liveAttention.test.ts: a row's state
 
     @Test func classifiesARow() {
@@ -109,6 +193,19 @@ import Testing
             ({ $0.state = "active"; $0.approvalPending = true }, false, .approval),
             ({ $0.state = "active"; $0.offline = true; $0.approvalPending = true }, false, .shutDown),
             ({ $0.state = "errored"; $0.approvalPending = true }, false, .failed),
+            // A rest that owns a wake source is waiting: the hub's own flag,
+            // or the job, watch and child counts an older hub already sends.
+            ({ $0.state = "idle"; $0.wakePending = true }, false, .waiting),
+            ({ $0.state = "idle"; $0.runningJobCount = 1 }, false, .waiting),
+            ({ $0.state = "idle"; $0.armedWatchCount = 2 }, false, .waiting),
+            ({ $0.state = "awaiting"; $0.wakePending = true }, false, .waiting),
+            // A pending approval outranks any wake fact, and an in-flight
+            // turn keeps working beside one.
+            ({ $0.state = "idle"; $0.wakePending = true }, true, .approval),
+            ({ $0.state = "active"; $0.wakePending = true }, false, .working),
+            // A nonblocking warning keeps yielding to the live work behind it.
+            ({ $0.state = "warning"; $0.runningJobCount = 1 }, false, .working),
+            ({ $0.state = "warning"; $0.armedWatchCount = 1 }, false, .working),
         ]
         for (edit, approval, expected) in cases {
             #expect(Attention.boardState(row("s", edit), approval: approval) == expected)
@@ -118,8 +215,9 @@ import Testing
     @Test func onlyTheLiveRootTallyContributesWork() {
         let mixed = NavigationSubagentTally(running: 1, failed: 1, done: 0)
         let cases: [((inout NavigationSessionSummary) -> Void, BoardState)] = [
-            ({ $0.subagents = mixed }, .working),
-            ({ $0.subagents = mixed; $0.state = "awaiting" }, .working),
+            ({ $0.subagents = mixed }, .waiting),
+            ({ $0.subagents = mixed; $0.state = "awaiting" }, .waiting),
+            ({ $0.subagents = mixed; $0.dormant = true }, .waiting),
             ({ $0.subagents = mixed; $0.state = "warning" }, .working),
             ({ $0.subagents = mixed; $0.state = "warning"; $0.askPending = true }, .warning),
             ({ $0.subagents = mixed; $0.live = false }, .idle),
@@ -136,6 +234,7 @@ import Testing
     @Test func bandsFollowTheState() {
         #expect([BoardState.failed, .question, .approval, .warning, .restartNeeded].allSatisfy { $0.band == .needsYou })
         #expect(BoardState.working.band == .working)
+        #expect(BoardState.waiting.band == .idle)
         #expect(BoardState.idle.band == .idle)
         #expect(BoardState.shutDown.band == nil)
     }
@@ -268,6 +367,17 @@ import Testing
         #expect(result.working.map(\.ref) == ["work-b", "work-a"])
         #expect(result.idle.map(\.ref) == ["done-new", "seen-new", "seen-old", "done-old"])
         #expect(result.idle.map(\.unseen) == [true, false, false, true])
+    }
+
+    @Test func bandsAWaitingRestWithIdleAboveTheRowsRestingForGood() {
+        let result = bands([
+            row("dead-new") { $0.turnEndedAt = at(9) },
+            row("wait-old") { $0.wakePending = true; $0.turnEndedAt = at(2) },
+            row("dead-old") { $0.turnEndedAt = at(1) },
+            row("wait-new") { $0.runningJobCount = 1; $0.turnEndedAt = at(8) },
+        ])
+        #expect(result.idle.map(\.ref) == ["wait-new", "wait-old", "dead-new", "dead-old"])
+        #expect(result.idle.map(\.state) == [.waiting, .waiting, .idle, .idle])
     }
 
     @Test func dotsALiveSessionWithAnythingNewAndNothingElse() {
@@ -405,7 +515,7 @@ import Testing
         #expect(reopened.needsYou.isEmpty)
     }
 
-    @Test func liveKeepsUnavailableSessionsAndShowsBackgroundJobsAsWorking() {
+    @Test func liveKeepsUnavailableSessionsAndRestsABackgroundJobAsWaiting() {
         let result = bands([
             row("offline") { $0.state = "active"; $0.offline = true },
             row("unloaded") { $0.state = "notLoaded" },
@@ -413,8 +523,9 @@ import Testing
             row("warning") { $0.state = "warning"; $0.runningJobCount = 1 },
             row("failed") { $0.state = "errored"; $0.runningJobCount = 1 },
         ])
-        #expect(Set(result.idle.map(\.ref)) == ["offline", "unloaded"])
-        #expect(Set(result.working.map(\.ref)) == ["job", "warning"])
+        #expect(result.idle.map(\.ref) == ["job", "offline", "unloaded"])
+        #expect(result.idle.first?.state == .waiting)
+        #expect(result.working.map(\.ref) == ["warning"])
         #expect(result.needsYou.map(\.ref) == ["failed"])
     }
 
@@ -433,6 +544,31 @@ import Testing
         #expect(reason(row("s") { $0.state = "warning" }) == .attention(.warning))
         #expect(reason(row("s") { $0.state = "restartRequired" }) == .attention(.restartNeeded))
         #expect(reason(row("s")) == nil)
+    }
+
+    @Test func aWaitingRestSaysWhatWillWakeIt() {
+        // Subagents lead: a person can watch them finish.
+        #expect(
+            reason(row("s") {
+                $0.wakePending = true
+                $0.subagents = NavigationSubagentTally(running: 2)
+                $0.runningJobCount = 1
+                $0.armedWatchCount = 3
+            }) == .runningSubagents(2))
+        // Then the running job's intent or command.
+        #expect(
+            reason(row("s") {
+                $0.runningJobCount = 1
+                $0.runningJobIntent = "Checking the rail's row tests."
+                $0.armedWatchCount = 3
+            }) == .jobIntent("Checking the rail's row tests."))
+        #expect(
+            reason(row("s") { $0.runningJobCount = 1; $0.runningJobCommand = "go test ./agent/..." })
+                == .jobCommand("go test ./agent/..."))
+        // Then the armed watch count.
+        #expect(reason(row("s") { $0.wakePending = true; $0.armedWatchCount = 2 }) == .armedWatches(2))
+        // A wake fact the row cannot name says only that it waits.
+        #expect(reason(row("s") { $0.wakePending = true }) == nil)
     }
 
     @Test func aQuotaWaitLeadsWhetherItsResumeIsAheadOrPassed() {

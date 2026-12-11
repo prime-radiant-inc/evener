@@ -181,6 +181,11 @@ type toolDeps struct {
 	// tree or a filesystem doc through read_file.
 	skillLoadDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
 
+	// advertisedBundledFile reads one raw embedded file under a bundled skill
+	// directory the launch prompt advertised to this session, so a read_file-only
+	// delegate can follow the prompt's read_file pointer for a bundled skill.
+	advertisedBundledFile func(source string) ([]byte, bool)
+
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
 
@@ -432,6 +437,7 @@ func newToolDeps(s *Session) *toolDeps {
 		},
 		skillActivate:         s.skillToolActivate,
 		skillLoadDoc:          s.skillToolLoadDoc,
+		advertisedBundledFile: s.readAdvertisedBundledFile,
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,

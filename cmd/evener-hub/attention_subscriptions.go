@@ -98,7 +98,9 @@ func initialRosterUpdate(revision uint64, entries map[string]appwire.AttentionEn
 	for _, id := range sortedRosterIDs(entries) {
 		entry := entries[id]
 		kind := entry.Level
-		if kind == "working" {
+		// The vocabulary has no waiting kind: a waiting row rides the
+		// snapshot's idle state, its level carrying waiting.
+		if kind == "working" || kind == "waiting" {
 			kind = "idle"
 		}
 		update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: entry, Kind: kind})

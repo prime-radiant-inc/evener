@@ -988,6 +988,7 @@ struct AppModelTests {
         #expect(settings.wantsAlert(for: .warning))
         #expect(settings.wantsAlert(for: .restartNeeded))
         #expect(!settings.wantsAlert(for: .idle))
+        #expect(!settings.wantsAlert(for: .waiting))
     }
 
     @Test func settingsStartAtTheDesignsDefaultsAndPersist() async throws {

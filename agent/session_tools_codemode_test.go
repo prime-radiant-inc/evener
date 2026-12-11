@@ -23,7 +23,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -2269,7 +2268,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		client := llm.NewClient()
 		client.Register(adapter)
 		prof := NewOpenAIProfile("gpt-5.2")
-		cm := contextmgr.NewManager(prof, client, cheapmodel.New(client))
+		cm := contextmgr.NewManager(prof, client, newAuxCaller(client))
 		cm.PreserveRecentTurns = 2
 
 		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{

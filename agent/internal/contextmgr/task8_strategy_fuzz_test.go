@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -79,7 +78,7 @@ func t8RunStrategyProgram(t *testing.T, program []byte, evidence string) {
 func t8RunOODA(ctx context.Context, t *testing.T, profile *provider.Profile, client *llm.Client, history []schema.Turn, userEvidence, terminalEvidence string) {
 	t.Helper()
 	host := &fakeStrategyHost{stateDir: t.TempDir(), id: "task8-ooda", profile: profile}
-	strategy, err := NewOODAStrategy(NewManager(profile, client, cheapmodel.New(client)), host)
+	strategy, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), host)
 	if err != nil {
 		t.Fatalf("NewOODAStrategy: %v", err)
 	}
@@ -118,7 +117,7 @@ func t8RunOODA(ctx context.Context, t *testing.T, profile *provider.Profile, cli
 	if !strings.Contains(string(persisted), userEvidence) || !strings.Contains(string(persisted), terminalEvidence) {
 		t.Fatalf("persisted OODA log lost evidence: %q", persisted)
 	}
-	reopened, err := NewOODAStrategy(NewManager(profile, client, cheapmodel.New(client)), host)
+	reopened, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), host)
 	if err != nil {
 		t.Fatalf("reopen OODA strategy: %v", err)
 	}
@@ -137,7 +136,7 @@ func t8RunOODA(ctx context.Context, t *testing.T, profile *provider.Profile, cli
 
 func t8AssertUsageAndMetrics(t *testing.T, profile *provider.Profile, history []schema.Turn, program []byte) {
 	t.Helper()
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 	base := int(t8ProgramByte(program, 3))
 	cm.SetCumulativeUsage(llm.Usage{InputTokens: base, OutputTokens: base / 2, TotalTokens: base + base/2})
 	cm.AddUsage(llm.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5})

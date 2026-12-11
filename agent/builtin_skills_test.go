@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"os"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -9,42 +9,47 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/llm"
 )
 
 const embeddedDoctoringSkill = "doctoring-evener"
 
-func TestEmbeddedSkillsDir_HasSkillDirectories(t *testing.T) {
+func TestBundledSkills_HasSkillDirectories(t *testing.T) {
 	t.Parallel()
-	dir, err := skill.EmbeddedSkillsDir()
+	entries, err := fs.ReadDir(bundled.Skills(), ".")
 	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
+		t.Fatalf("ReadDir bundled skills: %v", err)
 	}
 	if len(entries) == 0 {
 		t.Fatal("expected at least one skill directory, got 0")
 	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := fs.Stat(bundled.Skills(), entry.Name()+"/SKILL.md"); err != nil {
+			t.Fatalf("bundled skill directory %q has no SKILL.md: %v", entry.Name(), err)
+		}
+	}
 }
 
-func TestEmbeddedSkillsDir_IncludesDoctoringSkill(t *testing.T) {
+func TestBundledSkills_IncludesDoctoringSkill(t *testing.T) {
 	t.Parallel()
-	dir, err := skill.EmbeddedSkillsDir()
+	catalog := skill.Discover(nil, skill.DiscoverOptions{HomeDir: t.TempDir()})
+	descriptor, ok := catalog.Entries[embeddedDoctoringSkill]
+	if !ok || !descriptor.Bundled {
+		t.Fatalf("expected bundled %q skill, got %+v", embeddedDoctoringSkill, descriptor)
+	}
+	if !strings.Contains(strings.ToLower(descriptor.Meta.Description), "evener") {
+		t.Fatalf("embedded %q description = %q, want evener-specific description", embeddedDoctoringSkill, descriptor.Meta.Description)
+	}
+	body, err := loadSkillBody(descriptor.Meta)
 	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
+		t.Fatalf("loadSkillBody(%q): %v", embeddedDoctoringSkill, err)
 	}
-
-	skills := make(map[string]skill.SkillMeta)
-	skill.ScanSkillsDir(dir, skills)
-	meta, ok := skills[embeddedDoctoringSkill]
-	if !ok {
-		t.Fatalf("expected embedded %q skill, got %v", embeddedDoctoringSkill, builtinSkillNames(skills))
-	}
-	if !strings.Contains(strings.ToLower(meta.Description), "evener") {
-		t.Fatalf("embedded %q description = %q, want evener-specific description", embeddedDoctoringSkill, meta.Description)
+	if strings.TrimSpace(body) == "" {
+		t.Fatalf("embedded %q has an empty body", embeddedDoctoringSkill)
 	}
 }
 
@@ -190,36 +195,26 @@ func TestEmbeddedSkills_UseSkillUnknownReturnsError(t *testing.T) {
 
 func TestEmbeddedSkills_AllSkillsLoadable(t *testing.T) {
 	t.Parallel()
-	// Verify every embedded skill can be discovered and its body loaded.
-	dir, err := skill.EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
+	// Verify every bundled skill can be discovered and its body loaded from the
+	// embedded bundle.
+	catalog := skill.Discover(nil, skill.DiscoverOptions{HomeDir: t.TempDir()})
+	loadedCount := 0
+	for name, descriptor := range catalog.Entries {
+		if !descriptor.Bundled {
+			continue
+		}
+		loadedCount++
+		loaded, diagnostics, err := skill.Load(descriptor)
+		if err != nil {
+			t.Fatalf("Load(%s): %v, diagnostics = %+v", name, err, diagnostics)
+		}
+		if strings.TrimSpace(loaded.Body) == "" {
+			t.Fatalf("bundled skill %q has empty body", name)
+		}
 	}
-
-	skills := make(map[string]skill.SkillMeta)
-	skill.ScanSkillsDir(dir, skills)
-
-	if len(skills) == 0 {
+	if loadedCount == 0 {
 		t.Fatal("expected at least one embedded skill")
 	}
-	for name, meta := range skills {
-		body, err := loadSkillBody(meta)
-		if err != nil {
-			t.Fatalf("Load(%s): %v", name, err)
-		}
-		if strings.TrimSpace(body) == "" {
-			t.Fatalf("embedded skill %q has empty body", name)
-		}
-	}
-}
-
-// builtinSkillNames returns a slice of skill names for test output.
-func builtinSkillNames(skills map[string]skill.SkillMeta) []string {
-	names := make([]string, 0, len(skills))
-	for name := range skills {
-		names = append(names, name)
-	}
-	return names
 }
 
 func TestBundledGuideSkills_LoadedAndUserHidden(t *testing.T) {

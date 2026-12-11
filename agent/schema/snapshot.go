@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1033,9 +1033,7 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		metas = append(metas, meta)
 	}
 
-	sort.Slice(metas, func(i, j int) bool {
-		return metas[i].UpdatedAt.After(metas[j].UpdatedAt)
-	})
+	slices.SortFunc(metas, func(a, b SessionMeta) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 
 	return metas, failures, nil
 }

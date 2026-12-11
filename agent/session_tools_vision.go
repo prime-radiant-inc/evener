@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -537,11 +538,15 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 	s.applyModelRequestMetadata(&req)
 
 	start := s.sclock().Now()
-	resp, ranSessionModel, err := s.cheap.CompleteRouted(visionCtx, profile, routeProvider, routeModel, req)
+	completion, err := s.auxLLM.Complete(visionCtx, profile, singlecall.CompleteRequest{
+		Request: req,
+		Route:   routeProvider + "/" + routeModel,
+	})
+	resp, ranSessionModel := completion.Response, completion.RanSessionModel
 	if err != nil && !ranSessionModel && visionCtx.Err() == nil &&
 		sessionModelTakesRequestMedia(mediaPart, profile) &&
 		((!forRecovery && !sessionNativeImageUnsupported) || mediaPart.Kind != llm.ContentImage) {
-		// The failed attempt never touched the session model — cheapmodel
+		// The failed attempt never touched the session model — singlecall
 		// reroutes unservable routes and its own refusal fallback there, and
 		// both report it — the fixed deadline is not spent, and the session
 		// model can see the media (a raster image needs image input, the one
@@ -554,7 +559,11 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 		// providers reject it, and the ones that do not answer with confident
 		// hallucinated descriptions.
 		s.applyVisionRouteEffort(&req, profile, profile.ID(), profile.Model())
-		resp, _, err = s.cheap.CompleteRouted(visionCtx, profile, profile.ID(), profile.Model(), req)
+		completion, err = s.auxLLM.Complete(visionCtx, profile, singlecall.CompleteRequest{
+			Request: req,
+			Route:   singlecall.RouteSession,
+		})
+		resp = completion.Response
 	}
 	elapsed := s.sclock().Now().Sub(start)
 	elapsed = max(elapsed, 0)

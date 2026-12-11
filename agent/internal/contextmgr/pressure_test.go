@@ -5,7 +5,6 @@ import (
 	"sync"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -17,14 +16,14 @@ import (
 // rule the compaction paths use.
 func testEstimateTokens(t *testing.T, turns []schema.Turn) int {
 	t.Helper()
-	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, cheapmodel.New(nil)).estimateTokens(turns)
+	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, newAuxCaller(nil)).estimateTokens(turns)
 }
 
 // testEstimateUsedTokens runs the manager's used-token accounting with the same
 // standard profile.
 func testEstimateUsedTokens(t *testing.T, lastTokens, measuredLen int, history []schema.Turn, sysPromptChars int) int {
 	t.Helper()
-	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, cheapmodel.New(nil)).estimateUsedTokens(lastTokens, measuredLen, "", history, sysPromptChars)
+	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, newAuxCaller(nil)).estimateUsedTokens(lastTokens, measuredLen, "", history, sysPromptChars)
 }
 
 // TestEstimateTokens_PricesChatThinkingLikeRequestAssembly: chat bills replay, reasoning = false none.
@@ -35,7 +34,7 @@ func TestEstimateTokens_PricesChatThinkingLikeRequestAssembly(t *testing.T) {
 		Instance: "gw", ModelID: "m", Protocol: registry.ProtocolOpenAIChat,
 		Caps: registry.Caps{Reasoning: &reasoning},
 	}, nil)
-	cm := NewManager(chat, nil, cheapmodel.New(nil))
+	cm := NewManager(chat, nil, newAuxCaller(nil))
 	const text = 4000
 	assistant := func(thinking llm.ContentPart) []schema.Turn {
 		return []schema.Turn{schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
@@ -48,7 +47,7 @@ func TestEstimateTokens_PricesChatThinkingLikeRequestAssembly(t *testing.T) {
 		t.Fatalf("chat compaction estimate = %d, want %d: request assembly replays the reasoning", with, bare+text/4)
 	}
 	off := false
-	disabled := NewManager(provider.FromResolved(registry.Resolved{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{Reasoning: &off}}, nil), nil, cheapmodel.New(nil))
+	disabled := NewManager(provider.FromResolved(registry.Resolved{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{Reasoning: &off}}, nil), nil, newAuxCaller(nil))
 	if with, bare := disabled.estimateTokens(plain), cm.estimateTokens(without); with != bare {
 		t.Fatalf("reasoning=false compaction estimate = %d, want %d: the row drops the part", with, bare)
 	}
@@ -133,7 +132,7 @@ func TestEstimateTokens_WithThinking(t *testing.T) {
 		}},
 	}
 	totalChars := len("let me think about this carefully") + len("crypto-sig") + len("answer")
-	anthropic := NewManager(provider.FromResolved(registry.Resolved{Instance: "anthropic", Protocol: registry.ProtocolAnthropic}, nil), nil, cheapmodel.New(nil))
+	anthropic := NewManager(provider.FromResolved(registry.Resolved{Instance: "anthropic", Protocol: registry.ProtocolAnthropic}, nil), nil, newAuxCaller(nil))
 	if got := anthropic.estimateTokens(replayable); got != totalChars/4 {
 		t.Fatalf("anthropic EstimateTokens = %d, want %d: the adapter emits text and signature", got, totalChars/4)
 	}
@@ -156,11 +155,11 @@ func TestEstimateTokens_BillsUnsignedThinkingByResolvedProtocol(t *testing.T) {
 		},
 	}}}
 
-	anthropic := NewManager(provider.FromResolved(registry.Resolved{Instance: "anthropic", Protocol: registry.ProtocolAnthropic}, nil), nil, cheapmodel.New(nil))
+	anthropic := NewManager(provider.FromResolved(registry.Resolved{Instance: "anthropic", Protocol: registry.ProtocolAnthropic}, nil), nil, newAuxCaller(nil))
 	if got, want := anthropic.estimateTokens(history), text/4; got != want {
 		t.Fatalf("anthropic history = %d, want %d: the adapter replays the unsigned thinking block", got, want)
 	}
-	responses := NewManager(provider.FromResolved(registry.Resolved{Instance: "openai", Protocol: registry.ProtocolOpenAIResponses}, nil), nil, cheapmodel.New(nil))
+	responses := NewManager(provider.FromResolved(registry.Resolved{Instance: "openai", Protocol: registry.ProtocolOpenAIResponses}, nil), nil, newAuxCaller(nil))
 	if got := responses.estimateTokens(history); got != 0 {
 		t.Fatalf("responses history = %d, want 0: the adapter keeps raw reasoning text for display only", got)
 	}
@@ -197,7 +196,7 @@ func TestEstimateTokens_ImageDataDoesNotScaleWithByteLength(t *testing.T) {
 func TestRecordInputTokensForRejectsAStaleAnsweringProfile(t *testing.T) {
 	live := provider.FromResolved(registry.Resolved{Instance: "openai", ModelID: "gpt-5.2", Protocol: registry.ProtocolOpenAIResponses}, nil)
 	previous := provider.FromResolved(registry.Resolved{Instance: "anthropic", ModelID: "claude-opus-5", Protocol: registry.ProtocolAnthropic}, nil)
-	cm := NewManager(live, nil, cheapmodel.New(nil))
+	cm := NewManager(live, nil, newAuxCaller(nil))
 
 	if !cm.RecordInputTokensFor(live, 321, 7, "") {
 		t.Fatal("the live profile's own measurement was refused")
@@ -218,7 +217,7 @@ func TestRecordInputTokensForRejectsAStaleAnsweringProfile(t *testing.T) {
 // and no resolved row to read, which is "unknown", not a crash. These paths were
 // pure and total before the profile-aware accounting.
 func TestContextManager_NilProfileEstimatesStayTotal(t *testing.T) {
-	cm := NewManager(nil, nil, cheapmodel.New(nil))
+	cm := NewManager(nil, nil, newAuxCaller(nil))
 	const text = "hello from a manager with no profile"
 	history := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User(text))}
 
@@ -239,7 +238,7 @@ func TestContextManager_SetProfileInvalidatesMeasurementsOnlyWhenTargetChanges(t
 	resolved := profile.Resolved()
 
 	t.Run("same target", func(t *testing.T) {
-		cm := NewManager(profile, nil, cheapmodel.New(nil))
+		cm := NewManager(profile, nil, newAuxCaller(nil))
 		cm.RecordInputTokens(321, 7, "")
 		cm.SetProfile(profile.WithResolved(resolved))
 		if got := cm.LastInputTokens(); got != 321 {
@@ -262,7 +261,7 @@ func TestContextManager_SetProfileInvalidatesMeasurementsOnlyWhenTargetChanges(t
 		disabled := silent
 		disabled.Caps.Reasoning = new(false)
 
-		cm := NewManager(provider.FromResolved(silent, nil), nil, cheapmodel.New(nil))
+		cm := NewManager(provider.FromResolved(silent, nil), nil, newAuxCaller(nil))
 		cm.RecordInputTokens(321, 7, "")
 		cm.SetProfile(provider.FromResolved(permits, nil))
 		if got := cm.LastInputTokens(); got != 321 {
@@ -287,7 +286,7 @@ func TestContextManager_SetProfileInvalidatesMeasurementsOnlyWhenTargetChanges(t
 		{name: "reasoning", mutate: func(res *registry.Resolved) { res.Caps.Reasoning = new(false) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cm := NewManager(profile, nil, cheapmodel.New(nil))
+			cm := NewManager(profile, nil, newAuxCaller(nil))
 			cm.RecordInputTokens(321, 7, "")
 			next := resolved
 			tc.mutate(&next)
@@ -306,7 +305,7 @@ func TestContextManager_SetProfileInvalidatesMeasurementsOnlyWhenTargetChanges(t
 // responses for pressure calculation instead of relying solely on char/4.
 func TestContextManager_UsesLastInputTokensForPressure(t *testing.T) {
 	profile := testProfile("openai", "test", 1000)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	// Record that the last API response reported 550 input tokens for a 10-turn history.
 	cm.RecordInputTokens(550, 10, "")
@@ -331,7 +330,7 @@ func TestContextManager_UsesLastInputTokensForPressure(t *testing.T) {
 
 func TestContextManager_EstimateUsageReportsRemainingWindow(t *testing.T) {
 	profile := testProfile("openai", "test", 1000)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 	cm.RecordInputTokens(550, 10, "")
 
 	history := make([]schema.Turn, 11)
@@ -357,9 +356,9 @@ func TestContextManager_UsageEstimatePairsOneProfilesWindow(t *testing.T) {
 	// and replayable thinking text makes the two profiles' accounting differ.
 	history := thinkingHeavyHistory()
 
-	cm := NewManager(openai, nil, cheapmodel.New(nil))
-	wantOpenAI := NewManager(openai, nil, cheapmodel.New(nil)).EstimateUsage(history, 0)
-	wantAnthropic := NewManager(anthropic, nil, cheapmodel.New(nil)).EstimateUsage(history, 0)
+	cm := NewManager(openai, nil, newAuxCaller(nil))
+	wantOpenAI := NewManager(openai, nil, newAuxCaller(nil)).EstimateUsage(history, 0)
+	wantAnthropic := NewManager(anthropic, nil, newAuxCaller(nil)).EstimateUsage(history, 0)
 	if wantOpenAI == wantAnthropic {
 		t.Fatalf("degenerate fixture: both profiles estimate %+v", wantOpenAI)
 	}
@@ -403,7 +402,7 @@ func TestContextManager_UsageEstimatePairsOneProfilesWindow(t *testing.T) {
 
 func TestContextManager_FallsBackToCharHeuristicWithoutMeasurement(t *testing.T) {
 	profile := testProfile("openai", "test", 1000)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	// No RecordInputTokens called — should fall back to char/4.
 	history := []schema.Turn{
@@ -420,7 +419,7 @@ func TestContextManager_FallsBackToCharHeuristicWithoutMeasurement(t *testing.T)
 
 func TestPressure_ReturnsEstimate(t *testing.T) {
 	profile := testProfile("openai", "test", 1000)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	history := []schema.Turn{
 		{Kind: schema.TurnAssistant, Message: llm.Assistant(strings.Repeat("x", 400))},
@@ -435,7 +434,7 @@ func TestPressure_ReturnsEstimate(t *testing.T) {
 
 func TestPressure_ZeroContextWindow(t *testing.T) {
 	profile := &provider.Profile{} // zero value reports ContextWindowSize() == 0: unknown
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 
 	p := cm.Pressure(nil, 0)
 	if p != 0 {
@@ -458,7 +457,7 @@ func TestContextManager_SetProfile_UpdatesContextWindow(t *testing.T) {
 	// Start with a 200K profile, then update the same target to 1M. Pressure
 	// should retain that target's measurement and reflect the new window.
 	smallProfile := testProfile("anthropic", "claude-opus-4-6", 200_000)
-	cm := NewManager(smallProfile, nil, cheapmodel.New(nil))
+	cm := NewManager(smallProfile, nil, newAuxCaller(nil))
 
 	// Record 100K tokens.
 	cm.RecordInputTokens(100_000, 5, "")
@@ -502,12 +501,12 @@ func TestContextManager_UsageEstimateKeepsProfileAndMeasurementTogether(t *testi
 	history := thinkingHeavyHistory()
 
 	measured := func(prof *provider.Profile) schema.ContextMetrics {
-		cm := NewManager(prof, nil, cheapmodel.New(nil))
+		cm := NewManager(prof, nil, newAuxCaller(nil))
 		cm.RecordInputTokens(500, 3, "")
 		return cm.EstimateUsage(history, 0)
 	}
 	cleared := func(prof *provider.Profile) schema.ContextMetrics {
-		return NewManager(prof, nil, cheapmodel.New(nil)).EstimateUsage(history, 0)
+		return NewManager(prof, nil, newAuxCaller(nil)).EstimateUsage(history, 0)
 	}
 	wantMeasured := measured(openai)
 	wantClearedOpenAI := cleared(openai)
@@ -521,7 +520,7 @@ func TestContextManager_UsageEstimateKeepsProfileAndMeasurementTogether(t *testi
 		wantClearedAnthropic: true,
 	}
 
-	cm := NewManager(openai, nil, cheapmodel.New(nil))
+	cm := NewManager(openai, nil, newAuxCaller(nil))
 	cm.RecordInputTokens(500, 3, "")
 
 	stop := make(chan struct{})
@@ -595,7 +594,7 @@ func TestEstimateTokens_ForeignResponsesKeepsPlaintext(t *testing.T) {
 	// must not bill: pressure equals the same history without the thinking.
 	off := false
 	mgr := NewManager(provider.FromResolved(registry.Resolved{Instance: "openai", Protocol: registry.ProtocolOpenAIResponses,
-		ModelID: "gpt-5.4", WireID: "gpt-5.4", Caps: registry.Caps{Reasoning: &off}}, nil), nil, cheapmodel.New(nil))
+		ModelID: "gpt-5.4", WireID: "gpt-5.4", Caps: registry.Caps{Reasoning: &off}}, nil), nil, newAuxCaller(nil))
 	if got, want := mgr.estimateTokens(plain), mgr.estimateTokens(
 		[]schema.Turn{{Kind: schema.TurnAssistant, ResponseProvider: "openai-b", Message: llm.Message{Role: llm.RoleAssistant}}}); got != want {
 		t.Fatalf("reasoning=false foreign estimate = %d, without thinking %d: BuildBody sends neither", got, want)

@@ -111,19 +111,24 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		}
 		return Descriptor{Unavailable: true}, []Diagnostic{diagnostic}, fmt.Errorf("resolving skill source: %w", err)
 	}
+	return parseWithPaths(data, source, filepath.Dir(source))
+}
 
+// parseWithPaths parses with the source paths used verbatim, so bundled virtual
+// paths are never resolved against the working directory.
+func parseWithPaths(data []byte, skillFile, dir string) (Descriptor, []Diagnostic, error) {
 	descriptor := Descriptor{
 		Controls: InvocationControls{UserInvocable: true},
 		Meta: SkillMeta{
-			Dir:       filepath.Dir(source),
-			SkillFile: source,
+			Dir:       dir,
+			SkillFile: skillFile,
 		},
 		Unavailable: true,
 	}
 	invalidFrontmatter := func(message string, parseErr error) (Descriptor, []Diagnostic, error) {
 		diagnostic := Diagnostic{
 			Category: "invalid_frontmatter",
-			Source:   source,
+			Source:   skillFile,
 			Message:  message,
 		}
 		if parseErr == nil {
@@ -153,7 +158,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 	if !ok || strings.TrimSpace(name) == "" {
 		diagnostic := Diagnostic{
 			Category: "invalid_metadata",
-			Source:   source,
+			Source:   skillFile,
 			Field:    "name",
 			Message:  "name requires a non-blank string",
 		}
@@ -166,7 +171,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Category: "missing_frontmatter_delimiter",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Message:  "skill frontmatter is missing its opening --- delimiter; the leading block was read as frontmatter",
 		})
 	}
@@ -174,7 +179,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Category: "unquoted_description",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Field:    "description",
 			Message:  "skill description contains an unquoted colon; it was read as plain text",
 		})
@@ -183,7 +188,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 	if !IsSlashAddressableName(name) {
 		diagnostic := Diagnostic{
 			Category: "invalid_metadata",
-			Source:   source,
+			Source:   skillFile,
 			Field:    "name",
 			Message:  "name is not slash-addressable",
 		}
@@ -196,7 +201,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostic := Diagnostic{
 			Category: "invalid_metadata",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Field:    "description",
 			Message:  "description requires a non-blank string",
 		}
@@ -212,7 +217,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Category: "invalid_control",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Field:    "disable-model-invocation",
 			Message:  controlErr.Error(),
 		})
@@ -225,7 +230,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Category: "invalid_control",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Field:    "user-invocable",
 			Message:  controlErr.Error(),
 		})
@@ -238,7 +243,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Category: "invalid_metadata",
 				Name:     name,
-				Source:   source,
+				Source:   skillFile,
 				Field:    "allowed-tools",
 				Message:  allowedErr.Error(),
 			})
@@ -248,7 +253,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Category: "allowed_tools_not_enforced",
 				Name:     name,
-				Source:   source,
+				Source:   skillFile,
 				Field:    "allowed-tools",
 				Message:  "allowed-tools is preserved as metadata but does not grant or restrict tools",
 			})
@@ -259,7 +264,7 @@ func Parse(data []byte, skillFile string) (Descriptor, []Diagnostic, error) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Category: "unsupported_control",
 			Name:     name,
-			Source:   source,
+			Source:   skillFile,
 			Field:    "context",
 			Message:  "context is preserved as metadata but its behavior is unsupported",
 		})
