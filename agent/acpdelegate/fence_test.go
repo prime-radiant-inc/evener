@@ -28,10 +28,13 @@ type gatedStopDriver struct {
 	runs    map[string]*runGate
 	closes  map[string]*runGate
 	endings map[string]Ending
-	seen    []string
-	order   []string
-	spawned chan string
-	closing chan string
+	// closeFailures counts the close attempts for a child that must answer an
+	// error before the driver retires its vendor group.
+	closeFailures map[string]int
+	seen          []string
+	order         []string
+	spawned       chan string
+	closing       chan string
 	// cancelHolds keeps a cancelled run open until the test releases it, so a
 	// stop in flight can be observed while the prompt still executes. Set it
 	// before the controller starts.
@@ -40,11 +43,12 @@ type gatedStopDriver struct {
 
 func newGatedStopDriver() *gatedStopDriver {
 	return &gatedStopDriver{
-		runs:    make(map[string]*runGate),
-		closes:  make(map[string]*runGate),
-		endings: make(map[string]Ending),
-		spawned: make(chan string, 8),
-		closing: make(chan string, 8),
+		runs:          make(map[string]*runGate),
+		closes:        make(map[string]*runGate),
+		endings:       make(map[string]Ending),
+		closeFailures: make(map[string]int),
+		spawned:       make(chan string, 8),
+		closing:       make(chan string, 8),
 	}
 }
 
@@ -94,8 +98,15 @@ func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
 	gate := d.gate(d.closes, childID)
 	d.mu.Lock()
 	d.order = append(d.order, childID)
+	fail := d.closeFailures[childID] > 0
+	if fail {
+		d.closeFailures[childID]--
+	}
 	d.mu.Unlock()
 	d.closing <- childID
+	if fail {
+		return errors.New("probe close failed")
+	}
 	select {
 	case <-gate.ch:
 		return nil
@@ -117,6 +128,13 @@ func (d *gatedStopDriver) release(childID string) { d.gate(d.closes, childID).op
 
 // releaseRun lets one child's open run end.
 func (d *gatedStopDriver) releaseRun(childID string) { d.gate(d.runs, childID).open() }
+
+// failClose makes the next n close attempts for childID answer an error.
+func (d *gatedStopDriver) failClose(childID string, n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closeFailures[childID] = n
+}
 
 // setEnding makes a child's parked run answer with the configured ending once
 // its cancel releases it.
@@ -645,5 +663,134 @@ func TestShutdownChildrenPreservesTheCapturedReport(t *testing.T) {
 	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
 	if closes := d.closesFor(child.ChildID); closes != 1 {
 		t.Fatalf("child %s closed %d times, want 1", child.ChildID, closes)
+	}
+}
+
+// TestStopChildRetriesTeardownAfterTheCloseFails pins the teardown error: a
+// permanent stop whose driver close fails reports the error, keeps the child
+// resumable with its pending stop fence in place, and a retry completes the
+// original fence once the close succeeds without settling the run twice.
+func TestStopChildRetriesTeardownAfterTheCloseFails(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-teardown-retry")
+	d.setEnding(child.ChildID, Ending{
+		Status:    OutcomeCancelled,
+		Reason:    interruptedReason,
+		Text:      "partial captured work",
+		Truncated: true,
+	})
+	d.failClose(child.ChildID, 1)
+
+	stop, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
+	if err == nil {
+		t.Fatalf("StopChild(%s) reported %+v, want the teardown error", child.ChildID, stop)
+	}
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("driver closes = %d after the failed teardown, want 1", closes)
+	}
+
+	c.mu.Lock()
+	aggregate := c.state[child.ChildID]
+	resumable := aggregate != nil && aggregate.Resumable
+	requestSeq := uint64(0)
+	if aggregate != nil {
+		requestSeq = aggregate.PendingStopSeq
+	}
+	live := c.live[child.ChildID]
+	c.mu.Unlock()
+	if !resumable {
+		t.Fatalf("child %s stopped resumability on a failed teardown, want it still resumable", child.ChildID)
+	}
+	if requestSeq == 0 {
+		t.Fatalf("child %s lost its pending stop fence on a failed teardown", child.ChildID)
+	}
+	if !live {
+		t.Fatalf("child %s dropped liveness on a failed teardown, want the vendor claim retained", child.ChildID)
+	}
+	if stop.Outcome != StopOutcomeRequested || stop.Status != string(delegatestore.PhaseStopping) {
+		t.Fatalf("failed stop = %+v, want the stopping fence rather than a closed answer", stop)
+	}
+
+	events, loadErr := c.store.Load()
+	if loadErr != nil {
+		t.Fatalf("load the journal after the failed teardown: %v", loadErr)
+	}
+	if completed := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateSubtreeStopCompleted); len(completed) != 0 {
+		t.Fatalf("failed teardown completed %d subtree stops, want none", len(completed))
+	}
+	if requests := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateSubtreeStopRequested); len(requests) != 1 {
+		t.Fatalf("failed teardown committed %d subtree stop requests, want 1", len(requests))
+	}
+	if finished := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateRunFinished); len(finished) != 1 {
+		t.Fatalf("failed teardown settled %d runs, want 1", len(finished))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(delegatestore.OutcomeStopped) || report.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("stopped run after the failed teardown = %+v, want stopped/stopped_by_parent", report)
+	}
+	if report.Text != "partial captured work" || !report.Truncated {
+		t.Fatalf("stopped run after the failed teardown = %+v, want the captured partial report marked truncated", report)
+	}
+
+	d.release(child.ChildID)
+	retry, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("retried StopChild(%s): %v", child.ChildID, err)
+	}
+	if retry.Status != string(delegatestore.PhaseClosed) || retry.Outcome != StopOutcomeClosed {
+		t.Fatalf("retried stop = %+v, want the closed answer", retry)
+	}
+
+	c.mu.Lock()
+	aggregate = c.state[child.ChildID]
+	resumable = aggregate != nil && aggregate.Resumable
+	pending := uint64(0)
+	if aggregate != nil {
+		pending = aggregate.PendingStopSeq
+	}
+	live = c.live[child.ChildID]
+	c.mu.Unlock()
+	if resumable {
+		t.Fatalf("child %s is still resumable after the successful retry", child.ChildID)
+	}
+	if pending != 0 {
+		t.Fatalf("child %s still carries pending stop %d after the successful retry", child.ChildID, pending)
+	}
+	if live {
+		t.Fatalf("child %s is still live after the successful retry", child.ChildID)
+	}
+
+	events, loadErr = c.store.Load()
+	if loadErr != nil {
+		t.Fatalf("load the journal after the retried teardown: %v", loadErr)
+	}
+	if requests := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateSubtreeStopRequested); len(requests) != 1 {
+		t.Fatalf("retried teardown committed %d subtree stop requests, want the original 1", len(requests))
+	}
+	if finished := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateRunFinished); len(finished) != 1 {
+		t.Fatalf("retried teardown settled %d runs, want the original 1", len(finished))
+	}
+	completed := delegateEventsOfKind(events, child.ChildID, delegatestore.EventDelegateSubtreeStopCompleted)
+	if len(completed) != 1 {
+		t.Fatalf("retried teardown completed %d subtree stops, want 1", len(completed))
+	}
+	if got := completed[0].SubtreeStopCompleted.RequestSeq; got != requestSeq {
+		t.Fatalf("completed subtree stop request_seq = %d, want the original pending %d", got, requestSeq)
+	}
+
+	report, ok = c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run after the retry", child.Run)
+	}
+	if report.Text != "partial captured work" || !report.Truncated {
+		t.Fatalf("stopped run after the retry = %+v, want the settled captured report preserved", report)
 	}
 }

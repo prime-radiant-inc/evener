@@ -119,7 +119,10 @@ type RunReport struct {
 // Controller owns the parent's delegate journal, its folded state, and the
 // (delegate, generation) report index.
 type Controller struct {
-	mu             sync.Mutex
+	mu sync.Mutex
+	// closeMu serializes driver teardown so two stop paths never close the
+	// same vendor group at once, and a failed close is retried by the next.
+	closeMu        sync.Mutex
 	store          *delegatestore.Store
 	driver         ChildDriver
 	stateDir       string
