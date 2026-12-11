@@ -1,6 +1,7 @@
-import { TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { type ItemModel, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
+import { toolCallTexts } from "../../find/toolCallHits";
 import { toolRendererFor } from "../toolRenderers";
 import "./runCodeTool";
 
@@ -194,4 +195,25 @@ test("offers a body for an outlined run_code row whose body still must be fetche
       toolName: "run_code",
     }),
   ).toBe(false);
+});
+
+test("offers its source, output and nested activity to session Find", () => {
+  const item: ItemModel = {
+    id: "item_1",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    status: "completed",
+    argumentsJSON: JSON.stringify({ code: SOURCE_SENTINEL }),
+    output: OUTPUT_SENTINEL,
+    raw: CODE_CALL,
+  };
+  const texts = toolCallTexts(item);
+  expect(texts).not.toBeNull();
+  // The source waits behind a closed disclosure; Find still lands on it.
+  expect(texts!.body).toContain(SOURCE_SENTINEL);
+  expect(texts!.body).toContain(OUTPUT_SENTINEL);
+  // Nested rows fold past the eighth but stay searchable.
+  expect(texts!.body).toContain("Finding the settle call");
 });

@@ -12,6 +12,7 @@ import {
   codeCallSucceeded,
   formatTokenCount,
   formatToolDuration,
+  type ItemModel,
   parseArgs,
   runCodeSummary,
   str,
@@ -94,6 +95,20 @@ function callRows(evidence: CodeCallEvidence): CallRow[] {
   return rows;
 }
 
+function codeSource(item: ItemModel): string {
+  return str(parseArgs(item.argumentsJSON), "code") ?? "";
+}
+
+function sourcePreview(source: string): string {
+  return clip(source, TOOL_BODY_MAX_CHARS);
+}
+
+// A running cell's freshest output is its tail; once settled, the reader
+// reads it from the top.
+function outputPreview(output: string, live: boolean): string {
+  return live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : clip(output, TOOL_BODY_MAX_CHARS);
+}
+
 function CallActivityRow({ row }: { row: CallRow }) {
   return (
     <div className={CLASS.row} data-testid="run-code-call" data-status={row.ok ? "ok" : "failed"}>
@@ -141,15 +156,13 @@ function CallActivity({ rows }: { rows: readonly CallRow[] }) {
 function RunCodeBody({ item, live }: ToolRenderProps) {
   const [showSource, setShowSource] = useState(false);
   const evidence = codeCallEvidence(item);
-  const source = str(parseArgs(item.argumentsJSON), "code") ?? "";
+  const source = codeSource(item);
   const output = item.output ?? "";
   if (evidence === undefined && source === "" && output === "") return null;
   const rows = evidence === undefined ? [] : callRows(evidence);
   const counts = evidence === undefined ? undefined : codeCallCounts(evidence);
   const duration = evidence?.durationMs === undefined ? undefined : formatToolDuration(evidence.durationMs);
-  // A running cell's freshest output is its tail; once settled, the reader
-  // reads it from the top.
-  const shownOutput = live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : clip(output, TOOL_BODY_MAX_CHARS);
+  const shownOutput = outputPreview(output, live);
   return (
     <div className={CLASS.body}>
       {(counts !== undefined || duration !== undefined) && (
@@ -171,7 +184,7 @@ function RunCodeBody({ item, live }: ToolRenderProps) {
           data-testid="run-code-source"
         >
           <CodeBlock
-            text={clip(source, TOOL_BODY_MAX_CHARS)}
+            text={sourcePreview(source)}
             copyText={source}
             language="js"
             copyLabel="Copy source"
@@ -189,6 +202,31 @@ function RunCodeBody({ item, live }: ToolRenderProps) {
   );
 }
 
+// The texts the body paints, for session Find: the clipped source preview and
+// output, the counts and duration, and every nested row's name, intent and
+// meta, so a hit lands inside an open card.
+function runCodeBodyTexts(item: ItemModel): readonly string[] {
+  const texts: string[] = [];
+  const source = codeSource(item);
+  if (source !== "") texts.push(sourcePreview(source));
+  const evidence = codeCallEvidence(item);
+  if (evidence !== undefined) {
+    const counts = codeCallCounts(evidence);
+    if (counts !== undefined) texts.push(counts);
+    if (evidence.durationMs !== undefined) texts.push(formatToolDuration(evidence.durationMs));
+    for (const row of callRows(evidence)) {
+      texts.push(row.name);
+      if (row.intent !== undefined) texts.push(row.intent);
+      if (row.meta !== undefined) texts.push(row.meta);
+    }
+  }
+  const output = item.output ?? "";
+  // bodyTexts has no live prop; read the wire's own liveness signal, the same
+  // one TurnBlock hands the body as `live`.
+  if (output !== "") texts.push(outputPreview(output, item.status === "inProgress"));
+  return texts;
+}
+
 registerToolRenderer({
   match: "run_code",
   icon: "terminal",
@@ -197,6 +235,7 @@ registerToolRenderer({
   fold: "never",
   summary: runCodeSummary,
   body: RunCodeBody,
+  bodyTexts: runCodeBodyTexts,
   hasBody(item) {
     // An outlined row's body is still on the hub: the hydrator fetches it when
     // the reader opens the card, so it must stay expandable.
