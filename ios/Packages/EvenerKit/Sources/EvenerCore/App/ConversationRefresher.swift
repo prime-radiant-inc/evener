@@ -205,6 +205,9 @@ public final class ConversationRefresher {
             if !current || released.contains(ref) { work.append((row, false)) }
         }
         released.formIntersection(rows.keys)
+        // Backoff belongs to a session this pass may still read.
+        notBefore = notBefore.filter { rows[$0.key] != nil && !(holding && wanted.contains($0.key)) }
+        failures = failures.filter { notBefore[$0.key] != nil }
 
         report.finished = await withTaskGroup(of: PassEvent.self, returning: Bool.self) { group in
             if let deadline {
@@ -260,6 +263,8 @@ public final class ConversationRefresher {
             group.cancelAll()
             return false
         }
+        // A pass that found nothing to do, as most Board changes do, says nothing.
+        guard !work.isEmpty else { return report }
         let elapsed = clock.now() - started
         Self.logger.info(
             "refresh pass: \(ordered.count) sessions, \(report.reads) reads, \(report.refreshed) refreshed, \(report.failed) failed, \(report.subscribed) subscribed, \(self.holds.count) held, \(elapsed)")
@@ -332,7 +337,8 @@ public final class ConversationRefresher {
     private func scheduleRetry() {
         retry?.cancel()
         retry = nil
-        guard active, !closed, let due = notBefore.values.min() else { return }
+        let now = clock.now()
+        guard active, !closed, let due = notBefore.values.filter({ $0 > now }).min() else { return }
         retry = Task { [weak self, clock] in
             do { try await clock.sleep(until: due) } catch { return }
             self?.retry = nil
