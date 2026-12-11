@@ -82,8 +82,11 @@ type acpDelegateChild struct {
 	runArmed      bool
 	cancelPending bool
 	runWG         sync.WaitGroup
-	once          sync.Once
-	closeErr      error
+	// retireMu serializes close attempts, so a retried retire never races a
+	// concurrent one and the store closes exactly once.
+	retireMu sync.Mutex
+	once     sync.Once
+	closeErr error
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
@@ -92,6 +95,10 @@ func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
 
 // errSpawnCancelled is the pre-bind stop's refusal: no prompt was sent.
 var errSpawnCancelled = errors.New("acpdelegate: the child was stopped while binding")
+
+// closeACPDelegateSession confirms one child's vendor harness exited. A close
+// that cannot confirm exit leaves the child resident so a later stop retries.
+var closeACPDelegateSession = func(session *acpclient.Session) error { return session.Close() }
 
 // bindWorker names the root that hosts this driver's children, so their rows
 // and live history project onto it.
@@ -700,27 +707,29 @@ func (d *acpDelegateDriver) retireWhenDone(ctx context.Context, childID string, 
 	_ = d.retire(childID, live)
 }
 
-// retire closes one child exactly once. A session that exited cleanly retires
-// its vendor-group claim; a close that could not confirm exit leaves the claim
-// for the hub's reap.
+// retire closes one child, retrying on every call until a close confirms the
+// harness exited. A confirmed close retires the vendor-group claim and drops
+// the resident handle; a close that could not confirm exit keeps both, so a
+// later stop or shutdown can try again.
 func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error {
+	live.retireMu.Lock()
+	defer live.retireMu.Unlock()
+	if err := closeACPDelegateSession(live.session); err != nil {
+		live.closeErr = err
+		return err
+	}
+	live.closeErr = nil
+	acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
+	d.mu.Lock()
+	if d.children[childID] == live {
+		delete(d.children, childID)
+	}
+	d.mu.Unlock()
 	live.once.Do(func() {
-		d.mu.Lock()
-		if d.children[childID] == live {
-			delete(d.children, childID)
-		}
-		d.mu.Unlock()
-		var errs []error
-		if err := live.session.Close(); err != nil {
-			errs = append(errs, err)
-		} else {
-			acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
-		}
 		// Wait for any active prompt goroutine (unblocked by session.Close) to
 		// flush observations and settle acp.json before closing the store.
 		live.runWG.Wait()
-		errs = append(errs, live.store.Close())
-		live.closeErr = errors.Join(errs...)
+		live.closeErr = live.store.Close()
 		if d.worker != nil && !d.worker.shuttingDown.Load() {
 			d.worker.publishChild(live.sessionID, events.New(events.SessionEndData{}))
 		}
