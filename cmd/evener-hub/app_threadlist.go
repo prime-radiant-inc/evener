@@ -250,6 +250,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if states != nil {
 			states[source.ID()] = appwire.SessionSourceAnswered
 		}
+		_, searchesText := source.(appsource.ThreadSearchSource)
 		for _, thread := range resp.Data {
 			sourceID := threadListSourceID(source.ID(), thread)
 			for _, id := range threadListIDs(sourceID, thread) {
@@ -266,9 +267,17 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			// that survives the filters. The artifact and scratch roots read saved
 			// metadata, so they resolve after paging in stampLocalThreadRoots for
 			// the page the caller actually receives.
-			if appThreadMatches(thread, params) {
+			switch {
+			case appThreadMatches(thread, params):
 				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
-			} else if sourceID == appwire.LocalSourceID && appThreadFiltersMatch(thread, params) {
+			case !appThreadFiltersMatch(thread, params):
+				// The roster filters reject the row.
+			case searchesText:
+				// The source's own list applied the search term (a remote hub
+				// matches it against the full prompt there), so its row is a
+				// match even when the bounded title does not carry the text.
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
+			case sourceID == appwire.LocalSourceID:
 				liveTextMisses = append(liveTextMisses, thread)
 			}
 		}

@@ -531,6 +531,10 @@ const remoteThreadListBudget = 15 * time.Second
 // local-daemon default. See remoteThreadListBudget.
 func (s *RemoteHubSource) ThreadListBudget() time.Duration { return remoteThreadListBudget }
 
+// ThreadListSearches reports that ListThreads forwards SearchTerm and lets the
+// owning hub apply it against the full prompt.
+func (*RemoteHubSource) ThreadListSearches() bool { return true }
+
 func (s *RemoteHubSource) ListThreads(ctx context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
 	// The controller selected only other sources. remapRemoteSourceIDs would
 	// drop every entry and forward a request with no filter at all, so an

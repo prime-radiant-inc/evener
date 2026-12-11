@@ -515,6 +515,44 @@ func TestHubThreadListFindsLivePromptTextBeyondTheRetainedPrefix(t *testing.T) {
 	}
 }
 
+// A source whose ListThreads applies SearchTerm itself (a remote hub forwards
+// it to the owning hub) has already matched the full prompt there. The row it
+// returns carries only the bounded title, so the controller must not repeat the
+// text filter; a source that does not search still gets that filter.
+func TestHubThreadListTrustsSearchingSourceTextMatch(t *testing.T) {
+	truncated := strings.Repeat("filler words before the interesting part ", 20) + "…"
+	thread := appwire.Thread{
+		ID:        "th_remote",
+		SessionID: "th_remote",
+		Name:      truncated,
+		Preview:   truncated,
+		Source:    "remote:box",
+		Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+		Evener:    appwire.EvenerThread{Ref: "remote:box:th_remote"},
+	}
+	params := appwire.ThreadListParams{SearchTerm: "needle-beyond-prefix"}
+
+	searching := appsource.NewRegistry()
+	searching.Add(&searchingListSource{listThreadSource{id: "remote:box", thread: thread}})
+	resp, err := hubThreadList(context.Background(), hubcore.WebConfig{}, searching, params)
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].ID != "th_remote" {
+		t.Fatalf("searching source returned %d rows, want the row its owner matched", len(resp.Data))
+	}
+
+	plain := appsource.NewRegistry()
+	plain.Add(&listThreadSource{id: "remote:box", thread: thread})
+	resp, err = hubThreadList(context.Background(), hubcore.WebConfig{}, plain, params)
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(resp.Data) != 0 {
+		t.Fatalf("non-searching source returned %d rows, want the controller's text filter to apply", len(resp.Data))
+	}
+}
+
 func TestHubThreadListSearchMatchesProviderOnlyProfile(t *testing.T) {
 	sources := appsource.NewRegistry()
 	sources.Add(&listThreadSource{id: "codex-local", thread: appwire.Thread{
@@ -690,3 +728,9 @@ func (s *listThreadSource) ListThreads(context.Context, appwire.ThreadListParams
 	}
 	return appwire.ThreadListResponse{Data: []appwire.Thread{s.thread}}, nil
 }
+
+// searchingListSource is a source whose list call applies the search term
+// itself, the way a remote hub forwards it to the owning hub.
+type searchingListSource struct{ listThreadSource }
+
+func (*searchingListSource) ThreadListSearches() bool { return true }
