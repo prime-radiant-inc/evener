@@ -130,11 +130,18 @@ struct SessionNotificationTests {
         let wanted = SessionEventKind.allCases.filter { $0 != off }
         // Every kind happens, the one turned off too. A stop lasts only until
         // its session's next turn, so kinds are gathered as they are raised.
+        // The bound is the demo's own time, ten minutes of it, not the
+        // wall clock: a loaded run takes longer but the demo still gets there.
         var raised: Set<SessionEventKind> = []
-        try await harness.advancing(until: "every kind is raised, and every wanted kind posted") {
+        func done() -> Bool {
             raised.formUnion((hub.events.causes ?? [:]).values.filter(\.active).map(\.kind))
             return raised == Set(SessionEventKind.allCases) && wanted.allSatisfy { !notes.posted($0).isEmpty }
         }
+        for _ in 0..<300 where !done() {
+            harness.clock.advance(by: .seconds(2))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(done(), "every kind is raised, and every wanted kind posted")
         if let off { #expect(notes.posted(off).isEmpty) }
         // Each cause is posted once.
         #expect(Set(notes.posted.map(\.id)).count == notes.posted.count)
