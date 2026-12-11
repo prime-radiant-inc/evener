@@ -258,9 +258,13 @@ When a skill is activated, Evener reads its recorded `SKILL.md` source,
 revalidates its current metadata, and delivers the complete instruction body in
 a structured, data-safe context. The context includes `base_directory`, the
 skill directory against which relative references to scripts, references, or
-other collateral are resolved. Referenced resources are loaded lazily with the
-ordinary permission-checked tools only when the task needs them; they are not
-eagerly included with the skill body. Activation does not grant directory access.
+other collateral are resolved. Referenced resources are loaded lazily only when
+the task needs them; they are not eagerly included with the skill body.
+`use_skill(skill_name, doc)` loads one relative companion doc on the same terms:
+a bundled skill reads it from Evener's embedded bundle without filesystem or
+sandbox access, while a filesystem skill requires `read_file` authorization and
+runs the read through that tool's hooks, sandbox confinement, and escalation.
+Activation does not grant directory access.
 Sandbox carve-outs cover the standard Evener plugin store and user skills
 location, including inside masked `~/.config/evener`. Other discovered locations,
 such as arbitrary `skills_dirs` or `~/.agents/skills`, need an existing readable

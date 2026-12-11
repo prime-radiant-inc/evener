@@ -220,21 +220,40 @@ export function webFetchResult(output: string): { text?: string; url?: string; b
 }
 
 const SKILL_CONTEXT_RE = /^\s*<skill-context>\s*([\s\S]*?)\s*<\/skill-context>\s*$/;
+const SKILL_DOC_RE = /^\s*<skill-doc>\s*([\s\S]*?)\s*<\/skill-doc>\s*$/;
 
-/** The skill a use_skill step loaded, from the <skill-context> block the tool
- * returns: its name, description and instructions (markdown). Undefined for
- * any other output. */
-export function skillContext(output: string): { name: string; description?: string; instructions: string } | undefined {
+/** The skill a use_skill step loaded, from the <skill-context> block an
+ * activation returns (its name, description and instructions) or the
+ * <skill-doc> block a companion doc read returns (its skill/doc name and
+ * content as instructions); markdown either way. Undefined for any other
+ * output. */
+export function skillContext(
+  output: string,
+): { name: string; description?: string; instructions: string; notice?: string } | undefined {
   // An intervention the registry appended after a blank line is not the skill.
-  const body = outputTails(output)
-    .map((search) => SKILL_CONTEXT_RE.exec(search)?.[1])
-    .find((found) => found !== undefined);
-  if (body === undefined) return undefined;
-  const record = parseJSONObject(body);
-  if (record === undefined) return undefined;
-  const name = str(record, "name");
-  const instructions = str(record, "instructions");
-  if (name === undefined || instructions === undefined) return undefined;
-  const description = str(record, "description");
-  return { name, ...(description ? { description } : {}), instructions };
+  for (const search of outputTails(output)) {
+    const context = SKILL_CONTEXT_RE.exec(search)?.[1];
+    if (context !== undefined) {
+      const record = parseJSONObject(context);
+      if (record === undefined) return undefined;
+      const name = str(record, "name");
+      const instructions = str(record, "instructions");
+      if (name === undefined || instructions === undefined) return undefined;
+      const description = str(record, "description");
+      return { name, ...(description ? { description } : {}), instructions };
+    }
+    const doc = SKILL_DOC_RE.exec(search)?.[1];
+    if (doc !== undefined) {
+      const record = parseJSONObject(doc);
+      if (record === undefined) return undefined;
+      const skill = str(record, "skill");
+      const docPath = str(record, "doc");
+      const content = str(record, "content");
+      if (skill === undefined || docPath === undefined || content === undefined) return undefined;
+      const name = skill && docPath ? `${skill}/${docPath}` : skill || docPath;
+      const notice = str(record, "notice")?.trim();
+      return { name, instructions: content, ...(notice ? { notice } : {}) };
+    }
+  }
+  return undefined;
 }

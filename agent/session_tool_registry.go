@@ -176,6 +176,11 @@ type toolDeps struct {
 	// pending identity for the delivery pipeline.
 	skillActivate func(ctx context.Context, skillName, toolCallID string) (any, error)
 
+	// skillLoadDoc runs one use_skill companion-doc invocation through the same
+	// resolution and policy checks, reading bundled content from the embedded
+	// tree or a filesystem doc through read_file.
+	skillLoadDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
+
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
 
@@ -420,6 +425,7 @@ func newToolDeps(s *Session) *toolDeps {
 			return descriptor.Meta, ok
 		},
 		skillActivate:         s.skillToolActivate,
+		skillLoadDoc:          s.skillToolLoadDoc,
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,
