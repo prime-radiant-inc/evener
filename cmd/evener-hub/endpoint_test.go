@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/hubendpoint"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func endpointTestRoot(t *testing.T) (string, string) {
@@ -394,12 +395,29 @@ func TestEndpointActualHubLifecycle(t *testing.T) {
 	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return ctx, func() {} }
 	deps.serve = func(ctx context.Context, srv hubHTTPServer) error { close(served); return serveHub(ctx, srv) }
 	done := make(chan error, 1)
-	go func() { done <- runMain([]string{"--config", path}, io.Discard, deps) }()
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		done <- runMain([]string{"--config", path}, io.Discard, deps)
+	}()
+	t.Cleanup(func() {
+		// The deferred cancel above has run by cleanup time; runMain must
+		// also be gone before this test ends. A boot whose serve wait
+		// expired is still working through startup, which does not watch
+		// ctx, and left running it keeps writing this package's launch,
+		// client-version, and bind-address globals with no edge the race
+		// detector can see.
+		select {
+		case <-exited:
+		case <-time.After(testwait.Budget(t)):
+			t.Errorf("runMain did not exit after cancel")
+		}
+	})
 	select {
 	case <-served:
 	case err := <-done:
 		t.Fatalf("hub did not reach serving: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("hub did not reach serving")
 	}
 	report := endpointCommand(t, path)
@@ -422,7 +440,7 @@ func TestEndpointActualHubLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("hub shutdown did not complete")
 	}
 	if _, err := os.Lstat(filepath.Join(state, "hub-endpoint.json")); !errors.Is(err, os.ErrNotExist) {
