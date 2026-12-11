@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"primeradiant.com/evener/agent"
@@ -1285,8 +1284,7 @@ func holdServeStateForAwaitingWake(kind agent.EntryKind, hasPendingAsk bool) boo
 }
 
 func printServeEnvVars(w io.Writer) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, v := range []envvars.Var{
+	envvars.PrintHelpTable(w, []envvars.Var{
 		envvars.EVENERModel,
 		envvars.EVENEROpenAIResponsesContinuation,
 		envvars.EVENERReasoningEffort,
@@ -1297,10 +1295,7 @@ func printServeEnvVars(w io.Writer) {
 		envvars.EVENERAllowedDecisions,
 		envvars.EVENERProvidersConfig,
 		envvars.EVENERPprofAddr,
-	} {
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", v.Name, v.Summary)
-	}
-	_ = tw.Flush()
+	})
 }
 
 // profileLaunch says how the initial profile relates to a saved session.
