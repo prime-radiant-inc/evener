@@ -1090,18 +1090,15 @@ async function commitOutlineReadNow(
     comparePositions(disk.meta.oldestOutlinePosition, windowOldest) < 0 &&
     !disk.items.some((row) => itemIsIdentityOnly(row.item));
   const merge = deltaOnly || mergesWindow;
-  const reachesBack =
-    session.oldest !== undefined && windowOldest !== undefined && comparePositions(session.oldest, windowOldest) < 0;
-  // A read states its own paging, except that a merged row which already pages
-  // deeper keeps its cursor.
-  const keepsCursor =
-    mergesWindow && session.outlineComplete === false && reachesBack && input.response.olderCursor !== undefined;
-  // A delta confirms the held snapshot instead of serving a window, so its
-  // missing cursor says nothing about older rows; a replace states its own.
-  if (!deltaOnly) {
+  // A merged same-cut row already holds the history below this window, so it
+  // keeps its own completeness and older cursor; any other read states its own.
+  const keepsPaging = mergesWindow && input.response.olderCursor !== undefined;
+  if (!deltaOnly && !keepsPaging) {
     session.outlineComplete = input.response.olderCursor === undefined;
-    if (!keepsCursor) session.olderCursor = input.response.olderCursor;
+    session.olderCursor = input.response.olderCursor;
   }
+  // The durable header records the row's frontier, not the window's.
+  if (!deltaOnly) session.header = headerForSession(session, input.model, Date.now());
   if (!merge || session.oldest === undefined) session.oldest = windowOldest;
   if (
     isEmptyDelta(input.response) &&
