@@ -525,6 +525,21 @@ describe("normalizeItemToOutline", () => {
     expect(outline.argumentsJSON).toBe("");
   });
 
+  test("keeps a use_skill companion doc distinct from the skill target", () => {
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "use_skill",
+        argumentsJson: JSON.stringify({ skill_name: "using-code-mode", doc: "references/api-reference.md" }),
+      }),
+    );
+    const outline = normalizeItemToOutline(item, "on-demand");
+    expect(outline.outlineMeta).toMatchObject({
+      summaryTarget: "using-code-mode",
+      summaryDetail: "references/api-reference.md",
+    });
+  });
+
   test("keeps ask_user arguments up to its wider limit without inventing outline metadata", () => {
     const args = JSON.stringify({ questions: [{ header: "Pick", question: "Which?" }] });
     const item = bodyOf(wireItem(1, "", { type: "commandExecution", toolName: "ask_user", argumentsJson: args }));
