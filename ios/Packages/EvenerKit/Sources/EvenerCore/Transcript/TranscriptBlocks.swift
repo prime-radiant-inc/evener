@@ -106,6 +106,14 @@ extension TranscriptBlock.Content {
         }
     }
 
+    /// Whether the block is a line whose tap target already brings the small
+    /// gap: a machinery line, or a notice that folds.
+    var hasTapTargetLine: Bool {
+        if isMachinery { return true }
+        guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
+        return notice.foldedText != nil
+    }
+
     /// Whether the block is a small thing beside the conversation: a
     /// thought, a call or an action group, a notice or notification, the
     /// person's note, a turn's metrics, a time marker. A notice that needs
@@ -193,7 +201,7 @@ extension TranscriptBlock {
             if let joins, joins.continues(group) { return .continues }
             if startsStretch { return .follows }
             if content.isAside, let above = blocks.last?.content, above.isAside {
-                return content.isMachinery || above.isMachinery ? .besideMachinery : .followsAside
+                return content.hasTapTargetLine || above.hasTapTargetLine ? .besideMachinery : .followsAside
             }
             if case .machinery = group { return .followsMachinery }
             return .follows

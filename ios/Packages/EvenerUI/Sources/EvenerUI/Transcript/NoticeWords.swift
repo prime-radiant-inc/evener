@@ -19,17 +19,21 @@ struct NoticeWords {
     /// a parent agent said.
     var body: String?
 
+    /// Whether the folded text is a command's own output, set as code.
+    var foldedIsLiteral = false
+
     init(_ notice: Notice) {
         switch notice.origin {
         case .system: self = Self.system(notice)
         case .steering: self = Self.steering(notice)
         }
+        folded = notice.foldedText
+        foldedIsLiteral = notice.foldedIsLiteral
     }
 
-    private init(caption: Text, target: String? = nil, folded: String? = nil, body: String? = nil) {
+    private init(caption: Text, target: String? = nil, body: String? = nil) {
         self.caption = caption
         self.target = target
-        self.folded = folded
         self.body = body
     }
 
@@ -60,33 +64,40 @@ struct NoticeWords {
             return NoticeWords(caption: caption, target: decision.deniedPath.isEmpty ? nil : decision.deniedPath)
         case .quietYield(let label, let commentary):
             let caption = label.map { Text(MarkdownLinks.inline($0)) } ?? Text("Waiting quietly", comment: "Transcript caption: the agent yielded without a message.")
-            return NoticeWords(caption: caption, folded: commentary)
-        case .compactionSummary(let markdown):
+            return NoticeWords(caption: caption)
+        case .compactionSummary:
             return NoticeWords(
-                caption: Text("Summary of the earlier conversation", comment: "Transcript caption that opens to a compaction's summary."),
-                folded: markdown)
-        case .notesContext(let text):
+                caption: Text("Summary of the earlier conversation", comment: "Transcript caption that opens to a compaction's summary."))
+        case .notesContext:
             return NoticeWords(
-                caption: Text("Notes given to the agent", comment: "Transcript caption that opens to the shared notes the agent was shown."),
-                folded: text)
-        case .memoryContext(let text, _):
+                caption: Text("Notes given to the agent", comment: "Transcript caption that opens to the shared notes the agent was shown."))
+        case .memoryContext:
             return NoticeWords(
-                caption: Text("Memory refreshed", comment: "Transcript caption that opens to the memory the agent was shown."),
-                folded: text)
+                caption: Text("Memory refreshed", comment: "Transcript caption that opens to the memory the agent was shown."))
         case .attentionWarning(let warning):
-            return NoticeWords(caption: Text(verbatim: warning.message), folded: warning.hint)
+            return NoticeWords(caption: Text(verbatim: warning.message))
         case .other(let kind, let text):
+            if kind == .hookCompleted { return NoticeWords(caption: hookCaption(exitCode: notice.exitCode)) }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, !trimmed.contains("\n"), trimmed.count <= 140 {
                 return NoticeWords(caption: Text(verbatim: trimmed))
             }
             // Long text is the agent's to read; the caption names it and
-            // the text opens behind it.
-            return NoticeWords(caption: eventKind(kind), folded: trimmed.isEmpty ? nil : trimmed)
+            // the text opens behind it (`Notice.foldedText`).
+            return NoticeWords(caption: eventKind(kind))
         case nil:
             // An informational warning.
-            return NoticeWords(caption: Text(verbatim: notice.text), folded: notice.hint)
+            return NoticeWords(caption: Text(verbatim: notice.text))
         }
+    }
+
+    /// A hook that ran with a nonzero exit says so in the app's words; its
+    /// own raw detail opens behind the line.
+    private static func hookCaption(exitCode: Int?) -> Text {
+        if let exitCode, exitCode != 0 {
+            return Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")
+        }
+        return Text("Hook ran", comment: "Transcript caption: a hook ran.")
     }
 
     private static func steering(_ notice: Notice) -> NoticeWords {
@@ -99,7 +110,7 @@ struct NoticeWords {
         let caption =
             notice.labelledSteeringKind.map(steeringKind)
             ?? Text("Note to the agent", comment: "Transcript caption over a note the system gave the agent.")
-        return NoticeWords(caption: caption, folded: text.isEmpty ? nil : text)
+        return NoticeWords(caption: caption)
     }
 
     private static func tokens(_ count: Double) -> String {

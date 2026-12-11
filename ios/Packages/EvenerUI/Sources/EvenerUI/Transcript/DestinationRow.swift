@@ -64,6 +64,8 @@ struct DestinationRow<Evidence: View>: View {
                     .textStyle(.supporting)
                     .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
+                    // A name can be a whole sentence; the row stays a glance.
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 evidence
             }

@@ -1,0 +1,67 @@
+import AppWireTypes
+import Foundation
+
+// A session shaped like a real hub's transcript, where the rows are less
+// tidy than the authored stories: a failed call beside an action group, a
+// hook that exited nonzero, notices in a run, and a watch whose note is a
+// whole sentence. Only the `transcriptRows` scenario holds it.
+
+extension DemoHub {
+    /// The ref of the transcript-rows scenario's session.
+    public nonisolated static var transcriptRowsRef: String {
+        let identity = DemoWorld.transcriptRowsIdentity
+        return "\(DemoValue.localSource):\(DemoWorld.sessionID(title: identity.title, in: identity.project))"
+    }
+}
+
+extension DemoWorld {
+    static let transcriptRowsIdentity = (project: DemoProjects.harbor, title: "Tidy the hook notes and watch the build")
+
+    func addTranscriptRowsSession() {
+        let session = addSession(Self.transcriptRowsIdentity.title, in: Self.transcriptRowsIdentity.project, minutesAgo: 20)
+        let note = "Tell me as soon as the race run reports a failing test in the dispatcher package, and include which endpoint it was retrying"
+        addFinishedJob(to: session, command: "go test ./internal/dispatch/... -race -count=5",
+                       intent: "Run the dispatcher tests under the race detector", minutesAgo: 6,
+                       output: "--- FAIL: TestRetryBudget/endpoint_07 (0.00s)\n", exitCode: 1)
+        let job = session.jobs.last!.row
+        let watchID = "watch_\(DemoIDs.hex(of: "watch:\(session.id)", count: 8))"
+        session.watches = [SessionWatch(
+            ownerRef: session.ref, sourceRef: session.ref, receiverRef: session.ref, state: .armed,
+            watch: EvenerWatchInfo(id: watchID, source: job.jobId, target: "self", note: note,
+                                   outputMatch: #"(?m)^--- FAIL:[^\n]*"#, deliveries: 1,
+                                   createdAt: DemoTime.rfc3339(nowMs - 6 * 60_000), active: true))]
+        let hookFailed = ThreadItem(
+            type: DemoValue.systemMessage,
+            text: "PostToolUse hook impeccable Edit|Write command exit 127",
+            description: "Hook ran", status: DemoValue.completed, exitCode: 127, eventKind: .hookCompleted)
+        func steer(_ text: String, _ kind: SteeringKind) -> ThreadItem {
+            ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed, steeringKind: kind.rawValue)
+        }
+        addHistory(session, [DemoTurnScript(input: .user("Tidy the hook notes, then watch the dispatcher tests."), rounds: [
+            // Three ordinary calls fold into an action group; the call that
+            // fails stands outside it, so folding never hides it.
+            DemoRound(prose: "Reading the notes before touching them.", tools: [
+                DemoTools.read("docs/hooks.md", "Read the hook notes", "# Hooks\n"),
+                DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),
+                DemoTools.grep("hook", in: "docs", "Look for other mentions", "docs/hooks.md:1:# Hooks\n"),
+                DemoTool(name: "memory_write", arguments: #"{"scope":"personal"}"#, intent: "Save what I learned",
+                         error: "memory_write: arguments did not match the schema.\nRequired arguments: file_path (string), when (string)"),
+            ]),
+            DemoRound(preface: [hookFailed], prose: "Editing the hook notes.", tools: [
+                DemoTools.edit("docs/hooks.md", old: "# Hooks", new: "# Hooks and watches", "Retitle the notes"),
+            ]),
+            // Two notices in a row, a note to the agent, then a thought.
+            DemoRound(preface: [
+                steer("Run make lint before pushing.", .hookContext),
+                steer("The docs build checks every relative link.", .hookContext),
+                steer("Keep the summary to two sentences.", .noteHandoff),
+            ], thinking: "The notes are tidy. What is left is to see whether the race run passes.",
+                      prose: "Checking on the race run."),
+            DemoRound(preface: [Self.watchFire(jobID: job.jobId, watchID: watchID,
+                                               reason: "output_match: --- FAIL: TestRetryBudget/endpoint_07 (0.00s)",
+                                               note: note)],
+                      prose: "The run failed on endpoint 07, as the watch said."),
+        ])])
+        markSeen(session)
+    }
+}

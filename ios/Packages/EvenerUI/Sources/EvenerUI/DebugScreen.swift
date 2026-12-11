@@ -206,6 +206,7 @@ struct DebugLaunch {
         case "approval-testing": .approvalTesting
         case "queued-approval": .queuedApproval
         case "paged-activity": .pagedActivity
+        case "transcript-rows": .transcriptRows
         default: nil
         }
     }
@@ -259,7 +260,7 @@ struct DebugLaunch {
 
     private var sessionRef: String? {
         guard let session else { return nil }
-        return DemoSessionAlias(rawValue: session).map(DemoHub.ref(of:)) ?? session
+        return session == "transcript-rows" ? DemoHub.transcriptRowsRef : DemoSessionAlias(rawValue: session).map(DemoHub.ref(of:)) ?? session
     }
 
     private static func sheet(named name: String, selected: String?) -> AppSheet? {

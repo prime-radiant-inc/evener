@@ -315,6 +315,26 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.map(\.lead) == [.first, .follows, .follows, .followsMachinery, .follows, .follows])
     }
 
+    @Test func noticesThatFoldSitAsCloseAsMachineryDoes() async {
+        func foldingNotice(_ id: String) -> TranscriptRow {
+            TranscriptRow(
+                id: id, content: .notice(Notice(
+                    origin: .steering, family: .informational, tone: .info, steeringKind: "hook-context",
+                    labelledSteeringKind: .hookContext, fromParent: false, eventKind: nil, exitCode: nil,
+                    text: "Run make lint.", event: nil, notifications: nil, hint: nil, decidedAt: nil)),
+                turnId: "turn-1")
+        }
+        let thoughts = sessionRows([makeTurn([thought("t")])], verbosity: .intent)
+        let rows = [foldingNotice("n1"), foldingNotice("n2")] + thoughts
+        let replies = await parsed(rows)
+
+        let blocks = TranscriptBlock.arrange(rows: rows, verbosity: .intent, reply: { replies[$0] })
+
+        // Each line's own tap target is the gap; no notice or thought adds
+        // a paragraph's worth.
+        #expect(blocks.map(\.lead) == [.first, .besideMachinery, .besideMachinery])
+    }
+
     @Test func smallThingsInARowSitCloseAndADifferentKindStandsApart() async {
         let notice = TranscriptRow(
             id: "notice", content: .notice(Notice(

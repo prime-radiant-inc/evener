@@ -42,6 +42,9 @@ extension DemoScenario {
         case .pagedActivity:
             DemoScenario.idle.build(in: world)
             world.delegatePageSize = 1
+        case .transcriptRows:
+            DemoScenario.idle.build(in: world)
+            world.addTranscriptRowsSession()
         case .approvalTesting:
             DemoScenario.standard.build(in: world)
             let working = DemoSessionAlias.working.identity

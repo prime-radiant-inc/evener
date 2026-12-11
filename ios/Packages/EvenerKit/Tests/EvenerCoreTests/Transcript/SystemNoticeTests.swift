@@ -57,6 +57,19 @@ import Testing
         #expect(SystemEvent(repair) == .other(kind: .toolRepair, text: repair.text))
     }
 
+    @Test func aHookUnfoldsToItsRawDetailLiterally() {
+        func notice(text: String, exitCode: Int) -> Notice {
+            Notice(
+                origin: .system, family: .lifecycle, tone: .system, steeringKind: nil, labelledSteeringKind: nil,
+                fromParent: false, eventKind: .hookCompleted, exitCode: exitCode, text: text,
+                event: .other(kind: .hookCompleted, text: text), notifications: nil, hint: nil, decidedAt: nil)
+        }
+        let failed = notice(text: "PostToolUse hook x command exit 127", exitCode: 127)
+        #expect(failed.foldedText == "PostToolUse hook x command exit 127")
+        #expect(failed.foldedIsLiteral)
+        #expect(notice(text: "ran", exitCode: 0).foldedText == "ran")
+    }
+
     @Test func theFailedTurnsErrorItemEchoesItsError() throws {
         let failed = try systemEventWireTurn("failed_turn")
         let echo = try #require(failed.items.first { $0.eventKind == .error })
