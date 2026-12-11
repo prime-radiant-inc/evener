@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -47,7 +46,20 @@ type SkillDocDocument struct {
 
 // Load reads and validates the exact source recorded by d.
 func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
-	data, err := execenv.ReadFileCapped(d.Meta.SkillFile)
+	embeddedPath, embedded := strings.CutPrefix(d.Meta.SkillFile, bundledSourcePrefix)
+	if !embedded || !fs.ValidPath(embeddedPath) {
+		embeddedPath, embedded = "", false
+	}
+	var data []byte
+	var err error
+	switch {
+	case embedded:
+		data, err = fs.ReadFile(bundled.Skills(), embeddedPath)
+	case d.Bundled:
+		err = fmt.Errorf("bundled descriptor has no embedded path: %w", fs.ErrInvalid)
+	default:
+		data, err = execenv.ReadFileCapped(d.Meta.SkillFile)
+	}
 	if err != nil {
 		diagnostic := Diagnostic{
 			Category: "unreadable_source",
@@ -58,7 +70,17 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 		return LoadedSkill{}, []Diagnostic{diagnostic}, fmt.Errorf("reading skill source: %w", err)
 	}
 
-	current, diagnostics, err := Parse(data, d.Meta.SkillFile)
+	var current Descriptor
+	var diagnostics []Diagnostic
+	if embedded {
+		// The embedded source fixes the virtual directory. A continuation
+		// descriptor rebuilds Dir from the recorded source with filesystem path
+		// helpers, which would turn "bundled://x/SKILL.md" into "bundled:/x" and
+		// change the rendered identity.
+		current, diagnostics, err = parseWithPaths(data, d.Meta.SkillFile, bundledSourcePrefix+path.Dir(embeddedPath))
+	} else {
+		current, diagnostics, err = Parse(data, d.Meta.SkillFile)
+	}
 	if err != nil {
 		return LoadedSkill{}, diagnostics, err
 	}
@@ -82,7 +104,7 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 		return LoadedSkill{}, diagnostics, fmt.Errorf("parsing skill frontmatter: %w", err)
 	}
 	current.CatalogName = d.CatalogName
-	current.Bundled = d.Bundled
+	current.Bundled = d.Bundled || embedded
 	digest := sha256.Sum256(data)
 	return LoadedSkill{
 		Descriptor: current,
@@ -115,7 +137,7 @@ func RenderDoc(doc SkillDocDocument) string {
 // ReadBundledDoc reads one companion document from a bundled skill's embedded
 // tree. On a miss it lists the skill's other companion files.
 func ReadBundledDoc(d Descriptor, doc string) (content, source string, err error) {
-	dirName := filepath.Base(d.Meta.Dir)
+	dirName := strings.TrimPrefix(d.Meta.Dir, bundledSourcePrefix)
 	if !fs.ValidPath(dirName) {
 		return "", "", fmt.Errorf("use_skill: bundled skill %q has no embedded companion directory", d.CatalogName)
 	}
