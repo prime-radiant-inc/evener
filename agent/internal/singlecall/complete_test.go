@@ -1,4 +1,4 @@
-package cheapmodel_test
+package singlecall_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -59,21 +59,14 @@ func servesOnly(name, served string, reject func(string, string) error) *agentte
 	return a
 }
 
-func clientWith(adapters ...llm.ProviderAdapter) *llm.Client {
-	client := llm.NewClient()
-	for _, adapter := range adapters {
-		client.Register(adapter)
-	}
-	return client
-}
-
-func complete(t *testing.T, caller *cheapmodel.Caller, profile *provider.Profile) (llm.Response, error) {
+func completeAux(t *testing.T, caller *singlecall.Caller, profile *provider.Profile) (llm.Response, error) {
 	t.Helper()
-	return caller.Complete(context.Background(), profile, llm.Request{
+	completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
 		Provider: "ignored",
 		Model:    "ignored",
 		Messages: []llm.Message{llm.User("hi")},
 	})
+	return completion.Response, err
 }
 
 func TestCallerFallsBackAndRemembersObservedRefusals(t *testing.T) {
@@ -87,11 +80,11 @@ func TestCallerFallsBackAndRemembersObservedRefusals(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			adapter := servesOnly("openai", "main", refusal(400, test.message))
-			caller := cheapmodel.New(clientWith(adapter))
+			caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 			profile := provider.NewOpenAIProfile("main")
 
 			for range 2 {
-				resp, err := complete(t, caller, profile)
+				resp, err := completeAux(t, caller, profile)
 				if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
 					t.Fatalf("Complete = (%q, %v), want answered", resp.Text(), err)
 				}
@@ -115,7 +108,7 @@ func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -123,7 +116,7 @@ func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 	for range callers {
 		wg.Go(func() {
 			<-start
-			resp, err := complete(t, caller, profile)
+			resp, err := completeAux(t, caller, profile)
 			if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
 				errs <- fmt.Errorf("Complete = (%q, %w), want answered", resp.Text(), err)
 			}
@@ -147,7 +140,7 @@ func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 // healthy cheap route is never serialized behind one shared probe: every
 // caller issues its own cheap request, gets its own answer back, and none is
 // pushed onto the session model. Only a refusal is a route property worth
-// sharing (see TestCallerRunsConcurrentCheapRefusalsAsOneProbe).
+// sharing.
 func TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently(t *testing.T) {
 	const callers = 8
 	// TRIPWIRE: in-process scripted adapter with no I/O; only fires on a
@@ -160,7 +153,7 @@ func TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently(t *testing.T) 
 		return llm.Response{Message: llm.Assistant(req.Messages[0].Text())}, nil
 	}
 
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 	start := make(chan struct{})
 	ready := make(chan struct{}, callers)
@@ -174,12 +167,14 @@ func TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently(t *testing.T) 
 		wg.Go(func() {
 			ready <- struct{}{}
 			<-start
-			resp, err := caller.Complete(ctx, profile, llm.Request{Messages: []llm.Message{llm.User(prompt)}})
+			completion, err := caller.Complete(ctx, profile, singlecall.CompleteRequest{
+				Messages: []llm.Message{llm.User(prompt)},
+			})
 			if err != nil {
 				errs <- err
 				return
 			}
-			responses <- resp.Text()
+			responses <- completion.Response.Text()
 		})
 	}
 	for range callers {
@@ -226,11 +221,11 @@ func TestCallerDoesNotGeneralizeRequestErrorsIntoModelRefusals(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			adapter := servesOnly("openai", "main", refusal(test.status, test.message))
-			caller := cheapmodel.New(clientWith(adapter))
+			caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 			profile := provider.NewOpenAIProfile("main")
 
 			for range 2 {
-				if _, err := complete(t, caller, profile); err == nil {
+				if _, err := completeAux(t, caller, profile); err == nil {
 					t.Fatal("Complete succeeded, want request error")
 				}
 			}
@@ -249,11 +244,11 @@ func TestCallerDoesNotGeneralizeRequestErrorsIntoModelRefusals(t *testing.T) {
 // permanent for the session.
 func TestCallerIgnoresRefusalWordingOnARetryableError(t *testing.T) {
 	adapter := servesOnly("openai", "main", refusal(429, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 
 	for range 2 {
-		_, err := complete(t, caller, profile)
+		_, err := completeAux(t, caller, profile)
 		if err == nil {
 			t.Fatal("Complete succeeded, want the rate-limit error")
 		}
@@ -273,10 +268,10 @@ func TestCallerIgnoresRefusalWordingOnARetryableError(t *testing.T) {
 // rather than repeating the identical call.
 func TestCallerDoesNotRetryWhenTheCheapModelIsTheSessionModel(t *testing.T) {
 	adapter := servesOnly("openai", "unreachable", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "main")
 
-	_, err := complete(t, caller, profile)
+	_, err := completeAux(t, caller, profile)
 	if err == nil || !strings.Contains(err.Error(), "model identifier") {
 		t.Fatalf("Complete error = %v, want the refusal", err)
 	}
@@ -291,10 +286,10 @@ func TestCallerDoesNotRetryWhenTheCheapModelIsTheSessionModel(t *testing.T) {
 // probed, and the request runs on the session model instead.
 func TestCallerSkipsARouteTheClientCannotServe(t *testing.T) {
 	tracker := servesOnly("openai", "main", refusal(400, "unexpected model"))
-	caller := cheapmodel.New(clientWith(tracker))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(tracker)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "openai-codex/not-on-the-allowlist")
 
-	if _, err := complete(t, caller, profile); err != nil {
+	if _, err := completeAux(t, caller, profile); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	if got, want := tracker.Models(), []string{"main"}; !slices.Equal(got, want) {
@@ -311,9 +306,9 @@ func TestCallerReturnsBothErrorsWhenFallbackFails(t *testing.T) {
 		}
 		return llm.Response{}, context.DeadlineExceeded
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 
-	_, err := complete(t, caller, provider.NewOpenAIProfile("main"))
+	_, err := completeAux(t, caller, provider.NewOpenAIProfile("main"))
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "model identifier") {
 		t.Fatalf("Complete error = %v, want refusal and deadline", err)
 	}
@@ -328,14 +323,16 @@ func TestCallerReturnsBothErrorsWhenFallbackFails(t *testing.T) {
 // so, so a caller layering its own routes does not repeat the session model.
 func TestCompleteConfiguredPrefersTheSessionModelOverAProviderDefault(t *testing.T) {
 	adapter := servesOnly("openai", "main", refusal(400, "unexpected model"))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 
-	resp, ranSessionModel, err := caller.CompleteConfigured(context.Background(),
-		provider.NewOpenAIProfile("main"), llm.Request{Messages: []llm.Message{llm.User("hi")}})
-	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
-		t.Fatalf("CompleteConfigured = (%q, %v), want answered", resp.Text(), err)
+	completion, err := caller.Complete(context.Background(), provider.NewOpenAIProfile("main"), singlecall.CompleteRequest{
+		Messages:       []llm.Message{llm.User("hi")},
+		ConfiguredFast: true,
+	})
+	if err != nil || strings.TrimSpace(completion.Response.Text()) != "answered" {
+		t.Fatalf("Complete = (%q, %v), want answered", completion.Response.Text(), err)
 	}
-	if !ranSessionModel {
+	if !completion.RanSessionModel {
 		t.Fatal("ranSessionModel = false, want true")
 	}
 	if got, want := adapter.Models(), []string{"main"}; !slices.Equal(got, want) {
@@ -357,25 +354,29 @@ func TestCompleteConfiguredReportsTheRoutesItRan(t *testing.T) {
 		}
 		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "The provided model identifier is invalid.", nil, nil)
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "cheap")
 
-	resp, ranSessionModel, err := caller.CompleteConfigured(context.Background(), profile,
-		llm.Request{Messages: []llm.Message{llm.User("hi")}})
-	if err != nil || strings.TrimSpace(resp.Text()) != "cheap answered" {
-		t.Fatalf("CompleteConfigured = (%q, %v), want the cheap model's answer", resp.Text(), err)
+	completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+		Messages:       []llm.Message{llm.User("hi")},
+		ConfiguredFast: true,
+	})
+	if err != nil || strings.TrimSpace(completion.Response.Text()) != "cheap answered" {
+		t.Fatalf("Complete = (%q, %v), want the cheap model's answer", completion.Response.Text(), err)
 	}
-	if ranSessionModel {
+	if completion.RanSessionModel {
 		t.Fatal("ranSessionModel = true after a cheap success, want false")
 	}
 
 	refusedProfile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "refused")
-	resp, ranSessionModel, err = caller.CompleteConfigured(context.Background(), refusedProfile,
-		llm.Request{Messages: []llm.Message{llm.User("hi")}})
-	if err != nil || strings.TrimSpace(resp.Text()) != "main answered" {
-		t.Fatalf("CompleteConfigured = (%q, %v), want the session model's answer", resp.Text(), err)
+	completion, err = caller.Complete(context.Background(), refusedProfile, singlecall.CompleteRequest{
+		Messages:       []llm.Message{llm.User("hi")},
+		ConfiguredFast: true,
+	})
+	if err != nil || strings.TrimSpace(completion.Response.Text()) != "main answered" {
+		t.Fatalf("Complete = (%q, %v), want the session model's answer", completion.Response.Text(), err)
 	}
-	if !ranSessionModel {
+	if !completion.RanSessionModel {
 		t.Fatal("ranSessionModel = false after falling back, want true")
 	}
 }
@@ -389,19 +390,19 @@ func TestCallerKeepsRefusalsAcrossModelSwitchButNotProviderSwitch(t *testing.T) 
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
 	bedrock := servesOnly("bedrock", "bedrock-main", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(openAI, bedrock))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(openAI, bedrock)})
 
-	if _, err := complete(t, caller, provider.NewOpenAIProfile("main")); err != nil {
+	if _, err := completeAux(t, caller, provider.NewOpenAIProfile("main")); err != nil {
 		t.Fatalf("openai Complete: %v", err)
 	}
-	if _, err := complete(t, caller, provider.NewOpenAIProfile("main-2")); err != nil {
+	if _, err := completeAux(t, caller, provider.NewOpenAIProfile("main-2")); err != nil {
 		t.Fatalf("switched Complete: %v", err)
 	}
 	if got, want := openAI.Models(), []string{"gpt-4.1-nano", "main", "main-2"}; !slices.Equal(got, want) {
 		t.Fatalf("openai models = %v, want %v", got, want)
 	}
 	bedrockProfile := namedOpenAIInstanceProfile(t, "bedrock", "bedrock-main")
-	if _, err := complete(t, caller, bedrockProfile); err != nil {
+	if _, err := completeAux(t, caller, bedrockProfile); err != nil {
 		t.Fatalf("bedrock Complete: %v", err)
 	}
 	if got, want := bedrock.Models(), []string{"gpt-4.1-nano", "bedrock-main"}; !slices.Equal(got, want) {
@@ -461,11 +462,13 @@ func TestCallerWaiterHonorsItsOwnContext(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(context.Background(), profile, llm.Request{Messages: []llm.Message{llm.User("leader")}})
+		_, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("leader")},
+		})
 		leaderDone <- err
 	}()
 	<-cheapStarted
@@ -473,7 +476,9 @@ func TestCallerWaiterHonorsItsOwnContext(t *testing.T) {
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
 	waiterDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(waiterCtx, profile, llm.Request{Messages: []llm.Message{llm.User("waiter")}})
+		_, err := caller.Complete(waiterCtx, profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("waiter")},
+		})
 		waiterDone <- err
 	}()
 	cancelWaiter()
@@ -506,12 +511,14 @@ func TestCallerRetriesAfterCanceledProbe(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(leaderCtx, profile, llm.Request{Messages: []llm.Message{llm.User("leader")}})
+		_, err := caller.Complete(leaderCtx, profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("leader")},
+		})
 		leaderDone <- err
 	}()
 	<-cheapStarted
@@ -520,7 +527,7 @@ func TestCallerRetriesAfterCanceledProbe(t *testing.T) {
 		t.Fatalf("canceled leader error = %v, want context.Canceled", err)
 	}
 
-	resp, err := complete(t, caller, profile)
+	resp, err := completeAux(t, caller, profile)
 	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
 		t.Fatalf("retry Complete = (%q, %v), want answered", resp.Text(), err)
 	}
@@ -570,13 +577,15 @@ func TestCallerKeepsRefusalFlightUntilAllFallbacksSettle(t *testing.T) {
 			return llm.Response{}, fmt.Errorf("unexpected prompt %q", req.Messages[0].Text())
 		}
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(leaderCtx, profile, llm.Request{Messages: []llm.Message{llm.User("leader")}})
+		_, err := caller.Complete(leaderCtx, profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("leader")},
+		})
 		leaderDone <- err
 	}()
 	<-cheapStarted
@@ -585,7 +594,9 @@ func TestCallerKeepsRefusalFlightUntilAllFallbacksSettle(t *testing.T) {
 
 	siblingDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(context.Background(), profile, llm.Request{Messages: []llm.Message{llm.User("sibling")}})
+		_, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("sibling")},
+		})
 		siblingDone <- err
 	}()
 	<-siblingFallbackStarted
@@ -597,7 +608,9 @@ func TestCallerKeepsRefusalFlightUntilAllFallbacksSettle(t *testing.T) {
 
 	thirdDone := make(chan error, 1)
 	go func() {
-		_, err := caller.Complete(context.Background(), profile, llm.Request{Messages: []llm.Message{llm.User("third")}})
+		_, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+			Messages: []llm.Message{llm.User("third")},
+		})
 		thirdDone <- err
 	}()
 	<-thirdFallbackStarted
@@ -629,12 +642,12 @@ func TestCallerRetriesAfterFallbackFailure(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
-	if _, err := complete(t, caller, profile); err == nil || !strings.Contains(err.Error(), "fallback unavailable") {
+	if _, err := completeAux(t, caller, profile); err == nil || !strings.Contains(err.Error(), "fallback unavailable") {
 		t.Fatalf("first Complete error = %v, want fallback failure", err)
 	}
-	resp, err := complete(t, caller, profile)
+	resp, err := completeAux(t, caller, profile)
 	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
 		t.Fatalf("retry Complete = (%q, %v), want answered", resp.Text(), err)
 	}
@@ -648,17 +661,21 @@ func TestCallerDoesNotShareSuccessfulResponsesAcrossRequests(t *testing.T) {
 	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Assistant(req.Messages[0].Text())}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "cheap")
-	first, err := caller.Complete(context.Background(), profile, llm.Request{Messages: []llm.Message{llm.User("first")}})
+	first, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+		Messages: []llm.Message{llm.User("first")},
+	})
 	if err != nil {
 		t.Fatalf("first Complete: %v", err)
 	}
-	second, err := caller.Complete(context.Background(), profile, llm.Request{Messages: []llm.Message{llm.User("second")}})
+	second, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+		Messages: []llm.Message{llm.User("second")},
+	})
 	if err != nil {
 		t.Fatalf("second Complete: %v", err)
 	}
-	if got, want := []string{first.Text(), second.Text()}, []string{"first", "second"}; !slices.Equal(got, want) {
+	if got, want := []string{first.Response.Text(), second.Response.Text()}, []string{"first", "second"}; !slices.Equal(got, want) {
 		t.Fatalf("response texts = %v, want %v", got, want)
 	}
 	if got, want := adapter.Models(), []string{"cheap", "cheap"}; !slices.Equal(got, want) {
@@ -666,56 +683,56 @@ func TestCallerDoesNotShareSuccessfulResponsesAcrossRequests(t *testing.T) {
 	}
 }
 
-// recordingSink is an APIAttemptSink that also satisfies Middleware so it can be
-// registered on a client. It records attempts and settlements without durable
-// storage so tests can assert group/attempt/settlement counts.
-type recordingSink struct {
+// completeAttemptSink is an APIAttemptSink that also satisfies Middleware so it
+// can be registered on a client. It records attempts and settlements without
+// durable storage so tests can assert group/attempt/settlement counts.
+type completeAttemptSink struct {
 	mu          sync.Mutex
 	attempts    []apilog.APIAttemptRecord
 	settlements []apilog.APIAttemptGroupSettlement
 }
 
-func (s *recordingSink) AppendAttempt(_ context.Context, rec apilog.APIAttemptRecord) error {
+func (s *completeAttemptSink) AppendAttempt(_ context.Context, rec apilog.APIAttemptRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.attempts = append(s.attempts, rec)
 	return nil
 }
 
-func (s *recordingSink) AppendSettlement(_ context.Context, rec apilog.APIAttemptGroupSettlement) error {
+func (s *completeAttemptSink) AppendSettlement(_ context.Context, rec apilog.APIAttemptGroupSettlement) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.settlements = append(s.settlements, rec)
 	return nil
 }
 
-func (s *recordingSink) WrapComplete(next llm.CompleteFunc) llm.CompleteFunc {
+func (s *completeAttemptSink) WrapComplete(next llm.CompleteFunc) llm.CompleteFunc {
 	return func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		return next(ctx, req)
 	}
 }
 
-func (s *recordingSink) WrapStream(next llm.StreamFunc) llm.StreamFunc {
+func (s *completeAttemptSink) WrapStream(next llm.StreamFunc) llm.StreamFunc {
 	return func(ctx context.Context, req llm.Request) (llm.Stream, error) {
 		return next(ctx, req)
 	}
 }
 
-func (s *recordingSink) snapshot() ([]apilog.APIAttemptRecord, []apilog.APIAttemptGroupSettlement) {
+func (s *completeAttemptSink) snapshot() ([]apilog.APIAttemptRecord, []apilog.APIAttemptGroupSettlement) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.attempts), slices.Clone(s.settlements)
 }
 
-// attemptRecordingAdapter wraps ModelTrackingAdapter and emits a canonical
-// API attempt for each Complete call so a recordingSink can observe attempts.
-// Real HTTP transports do this in the transport layer; fake adapters must do
-// it explicitly.
-type attemptRecordingAdapter struct {
+// completeAttemptAdapter wraps ModelTrackingAdapter and emits a canonical API
+// attempt for each Complete call so a sink can observe attempts. Real HTTP
+// transports do this in the transport layer; fake adapters must do it
+// explicitly.
+type completeAttemptAdapter struct {
 	*agenttest.ModelTrackingAdapter
 }
 
-func (a *attemptRecordingAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+func (a *completeAttemptAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	resp, err := a.ModelTrackingAdapter.Complete(ctx, req)
 	startedAt := time.Now()
 	meta := llm.APIAttemptMeta{
@@ -749,14 +766,14 @@ func (a *attemptRecordingAdapter) Complete(ctx context.Context, req llm.Request)
 // fallback) with the same group ID, and exactly one settlement.
 func TestCallerEmitsOneAttemptGroupForCheapAndFallback(t *testing.T) {
 	inner := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	adapter := &attemptRecordingAdapter{ModelTrackingAdapter: inner}
-	sink := &recordingSink{}
+	adapter := &completeAttemptAdapter{ModelTrackingAdapter: inner}
+	sink := &completeAttemptSink{}
 	client := llm.NewClient()
 	client.Register(adapter)
 	client.Use(sink)
-	caller := cheapmodel.New(client)
+	caller := singlecall.New(singlecall.Config{Client: client})
 
-	resp, err := complete(t, caller, provider.NewOpenAIProfile("main"))
+	resp, err := completeAux(t, caller, provider.NewOpenAIProfile("main"))
 	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
 		t.Fatalf("Complete = (%q, %v), want answered", resp.Text(), err)
 	}
@@ -782,26 +799,56 @@ func TestCallerEmitsOneAttemptGroupForCheapAndFallback(t *testing.T) {
 	}
 }
 
-func TestCompleteRoutedUsesTheExplicitRoute(t *testing.T) {
-	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
-	profile := provider.NewOpenAIProfile("main")
+// TestCompleteReusesCallerOwnedAttemptGroup pins that a caller that already
+// opened a logical group (the summarizer's whole-resolution group) keeps it:
+// Complete adds attempts without settling a second group.
+func TestCompleteReusesCallerOwnedAttemptGroup(t *testing.T) {
+	inner := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
+	adapter := &completeAttemptAdapter{ModelTrackingAdapter: inner}
+	sink := &completeAttemptSink{}
+	client := llm.NewClient()
+	client.Register(adapter)
+	client.Use(sink)
+	caller := singlecall.New(singlecall.Config{Client: client})
 
-	resp, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", llm.Request{
+	ctx, scope := llm.BeginAPIAttemptGroupScope(llm.WithAPIAttemptSink(context.Background(), sink))
+	_, err := caller.Complete(ctx, provider.NewOpenAIProfile("main"), singlecall.CompleteRequest{
 		Messages: []llm.Message{llm.User("hi")},
 	})
-	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
-		t.Fatalf("CompleteRouted = (%q, %v), want answered via fallback", resp.Text(), err)
+	scope.SettleResult(err)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
 	}
-	if !ranSessionModel {
-		t.Fatal("CompleteRouted did not report the refusal fallback as a session-model run")
+
+	attempts, settlements := sink.snapshot()
+	if len(attempts) != 2 {
+		t.Fatalf("attempt count = %d, want 2", len(attempts))
+	}
+	if len(settlements) != 1 {
+		t.Fatalf("settlement count = %d, want only the caller's settlement", len(settlements))
+	}
+}
+
+func TestCompleteRoutedUsesTheExplicitRoute(t *testing.T) {
+	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+	profile := provider.NewOpenAIProfile("main")
+	req := singlecall.CompleteRequest{
+		Messages: []llm.Message{llm.User("hi")},
+		Route:    "openai/gpt-4.1-nano",
+	}
+
+	completion, err := caller.Complete(context.Background(), profile, req)
+	if err != nil || strings.TrimSpace(completion.Response.Text()) != "answered" {
+		t.Fatalf("Complete = (%q, %v), want answered via fallback", completion.Response.Text(), err)
+	}
+	if !completion.RanSessionModel {
+		t.Fatal("Complete did not report the refusal fallback as a session-model run")
 	}
 	// Refusal of the routed model is learned: the second call goes straight to
 	// the session model instead of re-probing.
-	if _, _, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", llm.Request{
-		Messages: []llm.Message{llm.User("hi")},
-	}); err != nil {
-		t.Fatalf("second CompleteRouted: %v", err)
+	if _, err := caller.Complete(context.Background(), profile, req); err != nil {
+		t.Fatalf("second Complete: %v", err)
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main", "main"}; !slices.Equal(got, want) {
 		t.Fatalf("models = %v, want %v", got, want)
@@ -816,23 +863,25 @@ func TestCompleteRoutedUsesTheExplicitRoute(t *testing.T) {
 func TestCompleteRoutedMediaRequestNeverFallsBackToABlindSessionModel(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("m")
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "openai/gpt-4.1-nano",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
+		}}},
+	}
 
-	_, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", req)
-	if !errors.Is(err, cheapmodel.ErrSessionModelCannotTakeMedia) {
+	completion, err := caller.Complete(context.Background(), profile, req)
+	if !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
 		t.Fatalf("first call error = %v, want ErrSessionModelCannotTakeMedia", err)
 	}
-	if ranSessionModel {
+	if completion.RanSessionModel {
 		t.Fatal("first call reported a session-model run that must not have happened")
 	}
 	// The refusal is learned, so the second call must not re-probe either.
-	_, _, err = caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", req)
-	if !errors.Is(err, cheapmodel.ErrSessionModelCannotTakeMedia) {
+	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
 		t.Fatalf("second (latched) call error = %v, want ErrSessionModelCannotTakeMedia", err)
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
@@ -846,15 +895,17 @@ func TestCompleteRoutedMediaRequestNeverFallsBackToABlindSessionModel(t *testing
 func TestCompleteRoutedDocumentStaysBlockedForAnImageOnlySessionModel(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("gpt-5.2") // image-capable row
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "openai/gpt-4.1-nano",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
+		}}},
+	}
 
-	_, _, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", req)
-	if !errors.Is(err, cheapmodel.ErrSessionModelCannotTakeMedia) {
+	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
 		t.Fatalf("document fallback error = %v, want ErrSessionModelCannotTakeMedia", err)
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
@@ -869,21 +920,24 @@ func TestCompleteRoutedDocumentStaysBlockedForAnImageOnlySessionModel(t *testing
 func TestCompleteRoutedDocumentFallsBackToADocumentCapableSessionModel(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "gpt-5.4", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("gpt-5.4") // pdf input on the Responses protocol
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "openai/gpt-4.1-nano",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
+		}}},
+	}
 
-	resp, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", req)
+	completion, err := caller.Complete(context.Background(), profile, req)
 	if err != nil {
 		t.Fatalf("document fallback error = %v, want success", err)
 	}
-	if !ranSessionModel {
+	if !completion.RanSessionModel {
 		t.Fatal("document fallback was not reported as a session-model run")
 	}
-	if got := resp.Text(); got != "answered" {
+	if got := completion.Response.Text(); got != "answered" {
 		t.Fatalf("document fallback response = %q, want the session model's answer", got)
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "gpt-5.4"}; !slices.Equal(got, want) {
@@ -893,30 +947,32 @@ func TestCompleteRoutedDocumentFallsBackToADocumentCapableSessionModel(t *testin
 
 // Declaring pdf input is not enough: the row's protocol must also represent a
 // user-message document. Once the row's protocol represents one — the
-// Anthropic builder writes a document content block (#4209) — a document
-// falls back to the pdf-declaring session model instead of reporting the
-// request unservable.
+// Anthropic builder writes a document content block — a document falls back to
+// the pdf-declaring session model instead of reporting the request unservable.
 func TestCompleteRoutedDocumentFallsBackToADocumentCapableAnthropicSessionModel(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("anthropic", "claude-mythos-preview", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile, err := provider.Resolve(provider.EmbeddedRegistry(), "anthropic/claude-mythos-preview")
 	if err != nil {
 		t.Fatalf("resolve anthropic pdf row: %v", err)
 	}
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "anthropic/claude-x",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
+		}}},
+	}
 
-	resp, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "anthropic", "claude-x", req)
+	completion, err := caller.Complete(context.Background(), profile, req)
 	if err != nil {
 		t.Fatalf("document fallback error = %v, want success", err)
 	}
-	if !ranSessionModel {
+	if !completion.RanSessionModel {
 		t.Fatal("document fallback was not reported as a session-model run")
 	}
-	if got := resp.Text(); got != "answered" {
+	if got := completion.Response.Text(); got != "answered" {
 		t.Fatalf("document fallback response = %q, want the session model's answer", got)
 	}
 	if got, want := adapter.Models(), []string{"claude-x", "claude-mythos-preview"}; !slices.Equal(got, want) {
@@ -926,23 +982,25 @@ func TestCompleteRoutedDocumentFallsBackToADocumentCapableAnthropicSessionModel(
 
 // An unservable route with a media-blind session model never reroutes the
 // request there: the early gate reports the session model cannot take the
-// media before any adapter is asked, the branch the refusal-path tests leave
-// unexercised.
+// media before any adapter is asked.
 func TestCompleteRoutedUnservableRouteNeverReroutesMediaOntoABlindSessionModel(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "main", refusal(400, "unexpected model"))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("m") // text-only row
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "nosuchprov/vision-missing",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
+		}}},
+	}
 
-	_, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "nosuchprov", "vision-missing", req)
-	if !errors.Is(err, cheapmodel.ErrSessionModelCannotTakeMedia) {
+	completion, err := caller.Complete(context.Background(), profile, req)
+	if !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
 		t.Fatalf("unservable-route media error = %v, want ErrSessionModelCannotTakeMedia", err)
 	}
-	if ranSessionModel {
+	if completion.RanSessionModel {
 		t.Fatal("unservable-route reroute reported a session-model run")
 	}
 	if got := len(adapter.Requests()); got != 0 {
@@ -957,19 +1015,20 @@ func TestCompleteRoutedUnservableRouteNeverReroutesMediaOntoABlindSessionModel(t
 func TestCompleteRoutedCaseVariantOfTheSessionRouteIsTheSessionRoute(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "gpt-5.2", refusal(400, "unexpected model"))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("gpt-5.2")
 
-	resp, ranSessionModel, err := caller.CompleteRouted(context.Background(), profile, "OPENAI", "gpt-5.2", llm.Request{
+	completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+		Route:    "OPENAI/gpt-5.2",
 		Messages: []llm.Message{llm.User("hi")},
 	})
 	if err != nil {
 		t.Fatalf("case-variant route error = %v, want success", err)
 	}
-	if !ranSessionModel {
+	if !completion.RanSessionModel {
 		t.Fatal("case-variant session route was not reported as the session model")
 	}
-	if got := resp.Text(); got != "answered" {
+	if got := completion.Response.Text(); got != "answered" {
 		t.Fatalf("case-variant route response = %q, want the session model's answer", got)
 	}
 	if got, want := adapter.Models(), []string{"gpt-5.2"}; !slices.Equal(got, want) {
@@ -977,21 +1036,23 @@ func TestCompleteRoutedCaseVariantOfTheSessionRouteIsTheSessionRoute(t *testing.
 	}
 }
 
-// A profile renamed through withModelID inherits its source row's input
+// A profile renamed through WithModel inherits its source row's input
 // modalities; inherited image input is not evidence the named model sees
 // media, so the refusal fallback never hands it the image.
 func TestCompleteRoutedMediaNeverFallsBackToAnInheritedRowProfile(t *testing.T) {
 	t.Parallel()
 	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("gpt-5.2").WithModel("anthropic/claude-x")
-	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "describe"},
-		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-	}}}}
+	req := singlecall.CompleteRequest{
+		Route: "openai/gpt-4.1-nano",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "describe"},
+			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
+		}}},
+	}
 
-	_, _, err := caller.CompleteRouted(context.Background(), profile, "openai", "gpt-4.1-nano", req)
-	if !errors.Is(err, cheapmodel.ErrSessionModelCannotTakeMedia) {
+	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
 		t.Fatalf("inherited-row media fallback error = %v, want ErrSessionModelCannotTakeMedia", err)
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
@@ -999,7 +1060,7 @@ func TestCompleteRoutedMediaNeverFallsBackToAnInheritedRowProfile(t *testing.T) 
 	}
 }
 
-func TestCallerEnforcesRequireNoToolsOnPrimaryAndFallback(t *testing.T) {
+func TestCompleteStripsCallerToolsAndRequiresNoToolsOnEveryAttempt(t *testing.T) {
 	t.Parallel()
 	var seen []llm.Request
 	var mu sync.Mutex
@@ -1013,12 +1074,13 @@ func TestCallerEnforcesRequireNoToolsOnPrimaryAndFallback(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
-	req := llm.Request{
-		Messages:  []llm.Message{llm.User("summarize")},
-		Tools:     []llm.ToolDefinition{{Name: "shell"}},
-		WebSearch: true,
+	req := singlecall.CompleteRequest{
+		Messages:   []llm.Message{llm.User("summarize")},
+		Tools:      []llm.ToolDefinition{{Name: "shell"}},
+		ToolChoice: &llm.ToolChoice{Mode: "required", Name: "shell"},
+		WebSearch:  true,
 	}
 	if _, err := caller.Complete(context.Background(), profile, req); err != nil {
 		t.Fatalf("Complete: %v", err)
@@ -1028,9 +1090,37 @@ func TestCallerEnforcesRequireNoToolsOnPrimaryAndFallback(t *testing.T) {
 	}
 	for i, got := range seen {
 		if !got.RequireNoTools || len(got.Tools) != 0 || got.ToolChoice != nil || got.WebSearch {
-			t.Fatalf("request %d did not enforce zero-tool boundary: RequireNoTools=%v Tools=%d ToolChoice=%v WebSearch=%v",
+			t.Fatalf("request %d kept caller tools: RequireNoTools=%v Tools=%d ToolChoice=%v WebSearch=%v",
 				i, got.RequireNoTools, len(got.Tools), got.ToolChoice, got.WebSearch)
 		}
+	}
+}
+
+func TestCompleteOmitsToolsWhenTheCallerBringsNone(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	var mu sync.Mutex
+	adapter := &contextTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		return llm.Response{Message: llm.Assistant("answered")}, nil
+	}
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+
+	if _, err := caller.Complete(context.Background(), provider.NewOpenAIProfile("main"), singlecall.CompleteRequest{
+		Messages: []llm.Message{llm.User("summarize")},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if len(seen) != 1 {
+		t.Fatalf("requests = %d, want 1", len(seen))
+	}
+	got := seen[0]
+	if !got.RequireNoTools || len(got.Tools) != 0 || got.ToolChoice != nil || got.WebSearch {
+		t.Fatalf("request did not enforce zero-tool boundary: RequireNoTools=%v Tools=%d ToolChoice=%v WebSearch=%v",
+			got.RequireNoTools, len(got.Tools), got.ToolChoice, got.WebSearch)
 	}
 }
 
@@ -1052,18 +1142,18 @@ func TestCallerFallsBackToSessionOnToolsForbiddenWithoutCachingRefusal(t *testin
 		}
 		return llm.Response{Message: llm.Assistant("session-answered")}, nil
 	}
-	caller := cheapmodel.New(clientWith(adapter))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
 
 	for attempt := range 2 {
-		resp, err := caller.Complete(context.Background(), profile, llm.Request{
+		completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
 			Messages: []llm.Message{llm.User("summarize")},
 		})
 		if err != nil {
 			t.Fatalf("attempt %d Complete: %v", attempt, err)
 		}
-		if resp.Text() != "session-answered" {
-			t.Fatalf("attempt %d text = %q, want session-answered", attempt, resp.Text())
+		if completion.Response.Text() != "session-answered" {
+			t.Fatalf("attempt %d text = %q, want session-answered", attempt, completion.Response.Text())
 		}
 	}
 	// ErrToolsForbidden must fall back to session without latching the route as a provider refusal.
@@ -1074,5 +1164,197 @@ func TestCallerFallsBackToSessionOnToolsForbiddenWithoutCachingRefusal(t *testin
 		if !req.RequireNoTools {
 			t.Fatalf("request %d (%s) RequireNoTools = false, want true", i, req.Model)
 		}
+	}
+}
+
+func TestCompleteSessionTierRunsTheSessionModel(t *testing.T) {
+	t.Parallel()
+	adapter := servesOnly("openai", "main", refusal(400, "unexpected model"))
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "cheap")
+
+	completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
+		Route:    singlecall.RouteSession,
+		Messages: []llm.Message{llm.User("hi")},
+	})
+	if err != nil || completion.Response.Text() != "answered" {
+		t.Fatalf("Complete(session) = (%q, %v), want answered", completion.Response.Text(), err)
+	}
+	if !completion.RanSessionModel {
+		t.Fatal("session tier did not report the session model")
+	}
+	if got, want := adapter.Models(), []string{"main"}; !slices.Equal(got, want) {
+		t.Fatalf("models = %v, want %v", got, want)
+	}
+}
+
+func TestCompleteInvalidExplicitRoute(t *testing.T) {
+	t.Parallel()
+	adapter := &recordingAdapter{provider: "openai"}
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+	for _, route := range []string{"gpt-5.2", "openai/", "/gpt-5.2"} {
+		_, err := caller.Complete(context.Background(), provider.NewOpenAIProfile("main"), singlecall.CompleteRequest{
+			Route:    route,
+			Messages: []llm.Message{llm.User("hi")},
+		})
+		if !errors.Is(err, singlecall.ErrInvalidRoute) {
+			t.Fatalf("route %q error = %v, want ErrInvalidRoute", route, err)
+		}
+	}
+	if calls := len(adapter.Requests()); calls != 0 {
+		t.Fatalf("provider calls = %d, want 0", calls)
+	}
+}
+
+// The aggregate keeps its existing classification, but diagnostics need the
+// last route's own failure: an earlier refusal must not hide a terminal 503.
+func TestResolutionErrorPreservesTerminalRoute(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		cheap        string
+		cheapStatus  int
+		activeStatus int
+		wantModel    string
+		wantKind     llm.ErrorKind
+		wantClass    llm.ErrorClass
+		wantPrevious int
+		wantSession  bool
+		wantCalls    []string
+	}{
+		{"cheap rate limit", "cheap-fixture", 429, 0, "cheap-fixture", llm.KindRateLimit, llm.ErrorClassRetryable, 0, false, []string{"cheap-fixture"}},
+		{"no configured cheap", "", 0, 503, "active-fixture", llm.KindServer, llm.ErrorClassRetryable, 0, true, []string{"active-fixture"}},
+		{"unservable cheap", "absent/cheap-fixture", 0, 503, "active-fixture", llm.KindServer, llm.ErrorClassRetryable, 0, true, []string{"active-fixture"}},
+		{"refusal then server failure", "cheap-fixture", 400, 503, "active-fixture", llm.KindServer, llm.ErrorClassRetryable, 1, true, []string{"cheap-fixture", "active-fixture"}},
+		{"both refused", "cheap-fixture", 400, 400, "active-fixture", llm.KindInvalidRequest, llm.ErrorClassPermanent, 1, true, []string{"cheap-fixture", "active-fixture"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cheapErr := llm.ErrorFromHTTPStatus("openai", tc.cheapStatus, "The provided model identifier is invalid.", nil, nil)
+			activeErr := llm.ErrorFromHTTPStatus("openai", tc.activeStatus, "The provided model identifier is invalid.", nil, nil)
+			adapter := &agenttest.ModelTrackingAdapter{Provider: "openai", Respond: func(req llm.Request) (llm.Response, error) {
+				if req.Model == "cheap-fixture" {
+					return llm.Response{}, cheapErr
+				}
+				return llm.Response{}, activeErr
+			}}
+			profile := provider.WithCheapModel(provider.NewOpenAIProfile("active-fixture"), tc.cheap)
+			completion, err := singlecall.New(singlecall.Config{Client: clientWith(adapter)}).Complete(
+				context.Background(), profile, singlecall.CompleteRequest{
+					Messages:       []llm.Message{llm.User("route-fixture")},
+					ConfiguredFast: true,
+				})
+			ranSession := completion.RanSessionModel
+			if ranSession != tc.wantSession || !slices.Equal(adapter.Models(), tc.wantCalls) {
+				t.Fatalf("session route = %t, calls = %v; want %t, %v", ranSession, adapter.Models(), tc.wantSession, tc.wantCalls)
+			}
+			var failure *singlecall.ResolutionError
+			if !errors.As(err, &failure) {
+				t.Fatalf("missing route evidence for %T", err)
+			}
+			if failure.Terminal.Provider != "openai" || failure.Terminal.Model != tc.wantModel || llm.Kind(failure.Terminal.Err) != tc.wantKind {
+				t.Fatalf("terminal = %s/%s, kind %s; want openai/%s, %s", failure.Terminal.Provider, failure.Terminal.Model, llm.Kind(failure.Terminal.Err), tc.wantModel, tc.wantKind)
+			}
+			if len(failure.Previous) != tc.wantPrevious {
+				t.Fatalf("previous routes = %d, want %d", len(failure.Previous), tc.wantPrevious)
+			}
+			if tc.wantPrevious != 0 {
+				previous := failure.Previous[0]
+				if previous.Provider != "openai" || previous.Model != "cheap-fixture" || !errors.Is(previous.Err, cheapErr) || !errors.Is(err, cheapErr) {
+					t.Fatal("lost cheap route cause")
+				}
+				if llm.Kind(err) != llm.KindInvalidRequest {
+					t.Fatalf("aggregate kind = %s, want invalid_request", llm.Kind(err))
+				}
+			}
+			if llm.Classify(err) != tc.wantClass {
+				t.Fatalf("aggregate class = %s, want %s", llm.Classify(err), tc.wantClass)
+			}
+			terminalErr := cheapErr
+			if tc.wantSession {
+				terminalErr = activeErr
+			}
+			if !errors.Is(err, terminalErr) || !errors.Is(failure.Terminal.Err, terminalErr) {
+				t.Fatal("lost terminal cause")
+			}
+			if errors.Is(err, singlecall.ErrAllModelsRefused) != (tc.wantPrevious == 1 && tc.activeStatus == 400) {
+				t.Fatal("changed all-models-refused marker")
+			}
+		})
+	}
+}
+
+func TestResolutionErrorOmitsLatchedRoute(t *testing.T) {
+	t.Parallel()
+	activeErr := llm.ErrorFromHTTPStatus("openai", 503, "opaque-fixture", nil, nil)
+	var failActive bool
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai", Respond: func(req llm.Request) (llm.Response, error) {
+		if req.Model == "cheap-fixture" {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "The provided model identifier is invalid.", nil, nil)
+		}
+		if failActive {
+			return llm.Response{}, activeErr
+		}
+		return llm.Response{Message: llm.Assistant("success-fixture")}, nil
+	}}
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("active-fixture"), "cheap-fixture")
+	req := singlecall.CompleteRequest{
+		Messages:       []llm.Message{llm.User("route-fixture")},
+		ConfiguredFast: true,
+	}
+	if completion, err := caller.Complete(context.Background(), profile, req); err != nil || !completion.RanSessionModel {
+		t.Fatalf("initial fallback: ranSession=%t, err=%v", completion.RanSessionModel, err)
+	}
+	failActive = true
+	completion, err := caller.Complete(context.Background(), profile, req)
+	var failure *singlecall.ResolutionError
+	if !errors.As(err, &failure) || failure.Terminal.Model != "active-fixture" || len(failure.Previous) != 0 || !errors.Is(err, activeErr) {
+		t.Fatal("latched route attributed as a new failure, or active failure lost")
+	}
+	if !completion.RanSessionModel {
+		t.Fatal("failed resolution did not report the session-model attempt it ran")
+	}
+	if want := []string{"cheap-fixture", "active-fixture", "active-fixture"}; !slices.Equal(adapter.Models(), want) {
+		t.Fatalf("calls = %v, want %v", adapter.Models(), want)
+	}
+}
+
+func TestResolutionErrorProbeWaitCancellation(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai", Respond: func(llm.Request) (llm.Response, error) {
+		close(entered)
+		<-release
+		return llm.Response{Message: llm.Assistant("success-fixture")}, nil
+	}}
+	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("active-fixture"), "cheap-fixture")
+	req := singlecall.CompleteRequest{
+		Messages:       []llm.Message{llm.User("route-fixture")},
+		ConfiguredFast: true,
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := caller.Complete(context.Background(), profile, req)
+		done <- err
+	}()
+	<-entered
+	t.Cleanup(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("probe leader failed: %v", err)
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	completion, err := caller.Complete(ctx, profile, req)
+	var failure *singlecall.ResolutionError
+	if !errors.As(err, &failure) || !errors.Is(failure.Terminal.Err, context.Canceled) || !errors.Is(err, context.Canceled) || len(failure.Previous) != 0 {
+		t.Fatal("lost cancellation or attributed another request's result")
+	}
+	if completion.RanSessionModel || !slices.Equal(adapter.Models(), []string{"cheap-fixture"}) {
+		t.Fatalf("cancelled waiter made a request: session=%t, calls=%v", completion.RanSessionModel, adapter.Models())
 	}
 }

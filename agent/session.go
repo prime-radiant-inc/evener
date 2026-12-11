@@ -19,7 +19,6 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -28,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -217,7 +217,7 @@ type Session struct {
 	codeAgents                codeAgentHost
 	hasMutated                atomic.Bool
 	client                    *llm.Client
-	cheap                     *cheapmodel.Caller
+	auxLLM                    *singlecall.Caller
 	profile                   *provider.Profile
 	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
 	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)

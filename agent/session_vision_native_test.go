@@ -24,7 +24,7 @@ func visionRouteError(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 500, "vision route exploded", nil, nil)
 }
 
-// visionRouteRefusal is the permanent model-refusal wording cheapmodel learns
+// visionRouteRefusal is the permanent model-refusal wording singlecall learns
 // a route by, so its internal session-model fallback fires.
 func visionRouteRefusal(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
@@ -226,7 +226,7 @@ func TestDescribeImage_NoSessionFallbackWhenSessionModelCannotSeeImages(t *testi
 	}
 }
 
-// The refusal fallback cheapmodel already owns stays as is: the route
+// The refusal fallback singlecall already owns stays as is: the route
 // refuses, the session model describes, no extra attempt appears.
 func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) {
 	t.Parallel()
@@ -252,7 +252,7 @@ func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) 
 }
 
 // A text-only session model is never handed the describe request through
-// cheapmodel's refusal fallback: the configured route's refusal reports
+// singlecall's refusal fallback: the configured route's refusal reports
 // unavailable instead of asking a model that cannot see the image — the
 // hallucination hazard in #4213.
 func TestDescribeImage_TextOnlySessionRefusesToDescribeOnRouteRefusal(t *testing.T) {
@@ -852,7 +852,7 @@ func TestDescribeImage_NormalizesDocumentMediaTypes(t *testing.T) {
 	}
 }
 
-// When both the configured route and the session model refuse, cheapmodel
+// When both the configured route and the session model refuse, singlecall
 // reports ErrAllModelsRefused after its own single session attempt; the
 // vision path must not add a third.
 func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) {
@@ -879,9 +879,9 @@ func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) 
 	}
 }
 
-// An unservable configured route is cheapmodel's to reroute onto the session
+// An unservable configured route is singlecall's to reroute onto the session
 // model; when that run fails ordinarily, the retry must not re-ask the
-// session model cheapmodel already tried.
+// session model singlecall already tried.
 func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
@@ -890,7 +890,7 @@ func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 		},
 	})
 	// The route's provider does not exist: no override is registered and the
-	// registry cannot resolve it, so CanServe fails and cheapmodel reroutes
+	// registry cannot resolve it, so CanServe fails and singlecall reroutes
 	// the attempt onto the session model before any wire call.
 	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{VisionModel: "nosuchprov/vision-missing"}))
