@@ -368,7 +368,7 @@ func (c *Controller) Start(ctx context.Context, req StartRequest) (Receipt, erro
 func (c *Controller) runningLocked() int {
 	running := 0
 	for _, childID := range c.order {
-		if aggregate := c.state[childID]; aggregate != nil && aggregate.Phase == delegatestore.PhaseRunning {
+		if aggregate := c.state[childID]; aggregate != nil && aggregate.CurrentRunOpen {
 			running++
 		}
 	}

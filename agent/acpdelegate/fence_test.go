@@ -32,6 +32,10 @@ type gatedStopDriver struct {
 	order   []string
 	spawned chan string
 	closing chan string
+	// cancelHolds keeps a cancelled run open until the test releases it, so a
+	// stop in flight can be observed while the prompt still executes. Set it
+	// before the controller starts.
+	cancelHolds bool
 }
 
 func newGatedStopDriver() *gatedStopDriver {
@@ -80,7 +84,9 @@ func (d *gatedStopDriver) Send(ctx context.Context, child Child) (Ending, error)
 }
 
 func (d *gatedStopDriver) Cancel(_ context.Context, childID string) error {
-	d.releaseRun(childID)
+	if !d.cancelHolds {
+		d.releaseRun(childID)
+	}
 	return nil
 }
 
@@ -278,6 +284,43 @@ func TestStopChildSerializesDifferentTargetsInRequestOrder(t *testing.T) {
 	if order := d.closeOrder(); len(order) != 2 || order[0] != first.ChildID || order[1] != second.ChildID {
 		t.Fatalf("close order = %v, want [%s %s]", order, first.ChildID, second.ChildID)
 	}
+}
+
+// TestStopChildHoldsConcurrencySlotUntilSettled pins the concurrency slot: a
+// child stopped while its prompt is still running keeps counting against the
+// run limit until its run settles, so a third start cannot begin while two
+// prompts are in flight.
+func TestStopChildHoldsConcurrencySlotUntilSettled(t *testing.T) {
+	d := newGatedStopDriver()
+	d.cancelHolds = true
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	first := startGated(t, c, d, "req-slot-first")
+	startGated(t, c, d, "req-slot-second")
+
+	if _, err := c.StopChild(context.Background(), first.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", first.ChildID, err)
+	}
+	waitChildPhase(t, c, first.ChildID, delegatestore.PhaseStopping)
+
+	_, err := c.Start(context.Background(), StartRequest{
+		Harness:      "probe-harness",
+		Name:         "req-slot-third",
+		Brief:        "must wait for the stopping run",
+		RequestID:    "req-slot-third",
+		ParentTurnID: "t_probe",
+	})
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != RefusalConcurrencyLimit {
+		t.Fatalf("start while a stopped run is still executing = %v, want the typed %q refusal", err, RefusalConcurrencyLimit)
+	}
+
+	d.releaseRun(first.ChildID)
+	nextClose(t, d, first.ChildID)
+	d.release(first.ChildID)
+	waitChildPhase(t, c, first.ChildID, delegatestore.PhaseClosed)
+
+	startGated(t, c, d, "req-slot-replacement")
 }
 
 // TestStopChildFencesSendsToAQueuedTarget pins the in-memory admission fence: a
