@@ -248,7 +248,8 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 						data.lastShellResults = append(data.lastShellResults, fmt.Sprintf("  %q → exit %s", cmdStr, exitCode))
 					}
 				case "use_skill":
-					if sn, ok := args["skill_name"]; ok {
+					doc, _ := args["doc"].(string)
+					if sn, ok := args["skill_name"]; ok && doc == "" {
 						data.activatedSkills[fmt.Sprint(sn)] = true
 					}
 				}

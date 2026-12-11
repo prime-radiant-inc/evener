@@ -81,6 +81,33 @@ func TestCheckpoint_TracksModifiedFiles(t *testing.T) {
 	}
 }
 
+// A companion-doc read is not an activation; the checkpoint's activated-skill
+// list must record only the ordinary activation.
+func TestCheckpoint_CompanionDocReadIsNotActivatedSkill(t *testing.T) {
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("diagnose")},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "use_skill", `{"skill_name":"doctoring-evener","doc":"references/data-model.md"}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "use_skill", "<skill-doc>\n{}\n</skill-doc>", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "use_skill", `{"skill_name":"opaque"}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2", "use_skill", "<skill-context>\n{}\n</skill-context>", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c3", "use_skill", `{"skill_name":"whitespace-only","doc":"   "}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c3", "use_skill", "use_skill: doc must name a companion file inside the skill directory", true)},
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
+	}
+
+	result := checkpoint(history, 1, nil, "communicate")
+	text := result[0].Message.Text()
+	if !strings.Contains(text, "Activated skills: opaque") {
+		t.Fatalf("checkpoint missing ordinary activation: %q", text)
+	}
+	if strings.Contains(text, "doctoring-evener") {
+		t.Fatalf("checkpoint recorded a companion-doc read as an activated skill: %q", text)
+	}
+	if strings.Contains(text, "whitespace-only") {
+		t.Fatalf("checkpoint recorded a whitespace-only doc read as an activated skill: %q", text)
+	}
+}
+
 // A write is only a completed-work fact when its paired result confirmed
 // success. This asserts the extracted status before rendering.
 func TestCheckpoint_WriteStatus_PairsCallsWithResults(t *testing.T) {

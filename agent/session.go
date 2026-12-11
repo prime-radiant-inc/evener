@@ -618,6 +618,13 @@ type Session struct {
 	newestPublishedFoldRevision   int                // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
 	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
 
+	// hydration memoizes the decoded payloads of recorded transcript lines by
+	// the immutable range that names them, for the turn that is running: the
+	// first request decodes each stub once, later rounds in the turn serve from
+	// the memo, and the sweep at a processed boundary resets it. Guarded by its
+	// own mu.
+	hydration transcriptHydration
+
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the
 	// provider's input count against it, so a reply that settles after a rewrite

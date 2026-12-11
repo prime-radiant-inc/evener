@@ -92,6 +92,93 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	}
 }
 
+// Load reparses the source, so it must carry the discovery-time bundled flag
+// from the descriptor it was asked to load.
+func TestSkillLoadPreservesBundledFlag(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "SKILL.md")
+	descriptor := parseLoadFixture(t, path, []byte("---\nname: probe\ndescription: fixture\n---\nBODY_6a2d\n"))
+	descriptor.CatalogName = "probe"
+
+	descriptor.Bundled = true
+	loaded, _, err := Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() bundled error = %v", err)
+	}
+	if !loaded.Descriptor.Bundled {
+		t.Fatal("Load() dropped the bundled flag")
+	}
+
+	// A non-bundled project override of the same name stays non-bundled.
+	descriptor.Bundled = false
+	loaded, _, err = Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if loaded.Descriptor.Bundled {
+		t.Fatal("Load() invented a bundled flag for a filesystem override")
+	}
+}
+
+func TestSkillRenderDocEnvelope(t *testing.T) {
+	const content = "COMPANION_9d14\nsecond line\n"
+	rendered := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+	})
+
+	const open, closeTag = "<skill-doc>\n", "\n</skill-doc>"
+	encoded, ok := strings.CutPrefix(rendered, open)
+	if !ok {
+		t.Fatal("missing skill-doc envelope")
+	}
+	encoded, ok = strings.CutSuffix(encoded, closeTag)
+	if !ok {
+		t.Fatal("missing skill-doc envelope terminator")
+	}
+	var doc SkillDocDocument
+	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+	}
+	if doc != want {
+		t.Fatalf("SkillDocDocument = %+v, want %+v", doc, want)
+	}
+	if strings.Contains(rendered, `"notice"`) {
+		t.Fatalf("empty Notice was serialized: %s", rendered)
+	}
+
+	const windowNotice = "[lines 1-2/7; offset=3]"
+	withNotice := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+		Notice:  windowNotice,
+	})
+	encoded, ok = strings.CutPrefix(withNotice, open)
+	if !ok {
+		t.Fatal("missing skill-doc envelope with notice")
+	}
+	encoded, ok = strings.CutSuffix(encoded, closeTag)
+	if !ok {
+		t.Fatal("missing skill-doc envelope terminator with notice")
+	}
+	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Notice != windowNotice || doc.Content != content {
+		t.Fatalf("SkillDocDocument with notice = %+v", doc)
+	}
+}
+
 func TestSkillLoadRejectsChangedDeclaredName(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "SKILL.md")

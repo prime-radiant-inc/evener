@@ -176,6 +176,11 @@ type toolDeps struct {
 	// pending identity for the delivery pipeline.
 	skillActivate func(ctx context.Context, skillName, toolCallID string) (any, error)
 
+	// skillLoadDoc runs one use_skill companion-doc invocation through the same
+	// resolution and policy checks, reading bundled content from the embedded
+	// tree or a filesystem doc through read_file.
+	skillLoadDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
+
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
 
@@ -185,6 +190,12 @@ type toolDeps struct {
 	// which case archived session transcript tools are not advertised.
 	stateDir  string
 	sessionID string
+
+	// flushLiveJobOutput publishes a job's output metadata when this process
+	// still runs the job, so a path-based transcript or artifact read observes
+	// bytes appended since the output store's last periodic barrier. A closed or
+	// out-of-process job has no live owner and needs no flush.
+	flushLiveJobOutput func(jobID string) error
 
 	// currentMeta returns the live SessionMeta of the current session, used as
 	// the render metadata when a transcript read resolves to the current session
@@ -420,9 +431,11 @@ func newToolDeps(s *Session) *toolDeps {
 			return descriptor.Meta, ok
 		},
 		skillActivate:         s.skillToolActivate,
+		skillLoadDoc:          s.skillToolLoadDoc,
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,
+		flushLiveJobOutput:    s.flushLiveJobOutput,
 		currentMeta:           s.Meta,
 		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
 			if s.artifactStore == nil {

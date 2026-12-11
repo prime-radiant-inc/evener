@@ -338,6 +338,9 @@ func (s *Session) openJobRetainedTarget(deps *toolDeps, ref string) (string, loc
 	if err != nil {
 		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
+		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+	}
 	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
 	if err != nil {
 		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}

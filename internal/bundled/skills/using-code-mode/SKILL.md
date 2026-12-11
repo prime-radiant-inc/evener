@@ -135,4 +135,4 @@ return {
 ```
 
 Helpers: `pipeline`, `scheduleDAG`, `parallel`, `checkpoint`, `chunks`, `lines`, `grepLines`, `store`/`load`, `image`, `exit`, `workspace.budget()`.
-Refs (`base_directory`): `references/{tutorial.md,api-reference.md,examples.md,workflows.md}`; skills: `writing-code-workflows`, `building-js-workbenches`.
+Companion docs load via `use_skill(skill_name="using-code-mode", doc=...)`: `references/{tutorial.md,api-reference.md,examples.md,workflows.md}`; skills: `writing-code-workflows`, `building-js-workbenches`.

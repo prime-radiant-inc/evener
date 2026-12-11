@@ -9,17 +9,33 @@
 // text), not the tool_state field legacy actually read.
 
 import { skillContext, useSkillSummary } from "@evener/appwire-client";
+import helpStyles from "../../../../styles/help.module.css";
 import { Markdown } from "../../../../widgets";
+import { requireClass } from "../../../../widgets/internal/requireClass";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
 
-// The tool returns a <skill-context> block of JSON; the body shows the
-// skill's instructions from it (@evener/appwire-client's skillContext, which
-// the phone reads too). An output in any other shape shows as it is.
+const NOTICE_CLASS = requireClass(helpStyles.helpMuted, "help.module.css", "helpMuted");
+
+// The tool returns a <skill-context> or <skill-doc> block of JSON; the body
+// shows its markdown (@evener/appwire-client's skillContext, which the phone
+// reads too), with any window/truncation notice distinct from the document.
 function UseSkillBody({ item }: ToolRenderProps) {
   const output = item.output ?? "";
   if (output === "") return null;
-  return <Markdown source={skillContext(output)?.instructions ?? output} />;
+  const loaded = skillContext(output);
+  const body = loaded?.instructions ?? output;
+  if (!loaded?.notice) {
+    return <Markdown source={body} />;
+  }
+  return (
+    <>
+      {body !== "" && <Markdown source={body} />}
+      <div className={NOTICE_CLASS} data-testid="use-skill-notice">
+        {loaded.notice}
+      </div>
+    </>
+  );
 }
 
 registerToolRenderer({
