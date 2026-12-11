@@ -730,6 +730,15 @@ struct ThreadStoreTests {
         handle.release()
     }
 
+    @Test func aFirstReadThatFindsTheHistoryFailedTakesNoMessageBeforeARead() async throws {
+        wire.fail(historyRead, with: try hubError(.transcriptHistoryFailed))
+        let handle = stores.open(K.ref)
+        await eventually { handle.store.readFailure != nil && !handle.store.isReading }
+        #expect(handle.store.model == nil)
+        #expect(handle.store.provisionalTarget == nil)
+        handle.release()
+    }
+
     @Test func aDeletedSessionStopsReading() async throws {
         let handle = await opened()
         wire.fail(historyRead, with: try hubError(outcome: .targetDeleted))

@@ -235,20 +235,21 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Moves the target's provisional messages, never sent, to recovery as
-    /// orphaned: their session is gone.
-    func orphanProvisional(_ targetRef: String) throws {
+    /// Moves the target's provisional messages, never sent, to recovery
+    /// with `kind` and the hub's `reason`: no read will ever bind them.
+    func refuseProvisional(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
         try commit { snapshot in
-            let orphaned = snapshot.outbox.filter {
+            let refused = snapshot.outbox.filter {
                 $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting
             }
-            guard !orphaned.isEmpty else { return }
-            let ids = Set(orphaned.map(\.clientMutationId))
+            guard !refused.isEmpty else { return }
+            let ids = Set(refused.map(\.clientMutationId))
             snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
-            snapshot.recovery += orphaned.map { row in
+            snapshot.recovery += refused.map { row in
                 var row = row
                 row.provisional = nil
-                row.recoveryKind = .orphaned
+                row.recoveryKind = kind
+                row.recoveryReason = reason
                 return row
             }
         }

@@ -21,7 +21,8 @@ extension ThreadStore: MutationThreadSource {
     public var provisionalTarget: MutationTarget? {
         // A history the hub keeps failing, or will never serve, has no read
         // coming that could settle a message.
-        guard readFailure?.permanent != true, model?.history?.failed == nil else { return nil }
+        guard readFailure?.permanent != true, model?.history?.failed == nil,
+              readFailure?.errorInfo != ErrorInfo.transcriptHistoryFailed.rawValue else { return nil }
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
     }
 

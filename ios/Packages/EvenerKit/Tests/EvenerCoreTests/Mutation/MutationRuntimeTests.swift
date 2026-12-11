@@ -594,16 +594,48 @@ struct MutationRuntimeTests {
         #expect(sent.expectedInstanceId == "instance-1")
     }
 
-    @Test func aMessageRecordedForASessionTheHubHasDeletedWaitsWithTheRefusedOnes() async throws {
+    enum TerminalRead: CaseIterable { case deleted, historyFailed }
+
+    @Test(arguments: TerminalRead.allCases)
+    func aMessageRecordedForASessionNoReadCanServeWaitsWithTheRefusedOnes(_ failure: TerminalRead) async throws {
         let runtime = try makeRuntime()
         connection.handlers["evener/thread/history/read"] = { _ in
-            throw mutationError(nil, outcome: .targetDeleted)
+            switch failure {
+            case .deleted: throw mutationError(nil, outcome: .targetDeleted)
+            case .historyFailed:
+                throw WireCallError(code: -32000, message: "history failed",
+                                    data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed)))
+            }
         }
         let record = try submitBeforeRead(runtime, "hello")
         #expect(await settled { runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [record.clientMutationId] })
-        #expect(runtime.refused(for: testTarget.ref).first?.recoveryKind == .orphaned)
+        #expect(runtime.refused(for: testTarget.ref).first?.recoveryKind == (failure == .deleted ? .orphaned : .rejected))
+        #expect(runtime.refused(for: testTarget.ref).first?.deliveryUncertain == false)
         #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
         #expect(connection.calls(to: .turnStart).isEmpty)
+    }
+
+    @Test func aMessageRecordedBeforeTheReadResumesASessionThatNeedsIt() async throws {
+        let runtime = try makeRuntime()
+        var resumed = false
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = historyRead(resumeRequired: !resumed)
+            if resumed { read.thread.evener.instanceId = "instance-2" }
+            return read
+        }
+        connection.on(.threadResume) { _ in
+            resumed = true
+            var thread = historyRead().thread
+            thread.evener.instanceId = "instance-2"
+            return ThreadResumeResponse(thread: thread)
+        }
+        answerStarts()
+        let record = try submitBeforeRead(runtime, "wake up")
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(try connection.params(of: .threadResume) == [ThreadResumeParams(ref: testTarget.ref)])
+        let sent = try #require(try connection.params(of: .turnStart).first)
+        #expect(sent.clientMutationId == record.clientMutationId)
+        #expect(sent.expectedInstanceId == "instance-2")
     }
 
     @Test func aRefusalSavedByAnotherVersionStillReads() throws {

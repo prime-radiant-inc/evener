@@ -313,10 +313,15 @@ public final class MutationRuntime {
             // The target stays closed; a later scan reads again.
             guard isCurrent() else { return }
             settleFailed(targetRef)
-            // No read of a deleted session can bind a provisional message;
-            // it waits with the refused ones instead of sending forever.
-            if (error as? WireCallError)?.mutationOutcome == .targetDeleted {
-                try? store.orphanProvisional(targetRef)
+            // No later read of a deleted session, or of a history the hub
+            // reports failed for good, can bind a provisional message; it
+            // waits with the refused ones instead of sending forever.
+            if let refusal = error as? WireCallError {
+                if refusal.mutationOutcome == .targetDeleted {
+                    try? store.refuseProvisional(targetRef, kind: .orphaned)
+                } else if refusal.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
+                    try? store.refuseProvisional(targetRef, kind: .rejected, reason: refusal.message)
+                }
             }
             return
         }

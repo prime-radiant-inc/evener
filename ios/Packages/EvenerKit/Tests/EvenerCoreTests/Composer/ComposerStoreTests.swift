@@ -582,6 +582,18 @@ struct ComposerStoreTests {
         #expect(try composer.send().clientMutationId == refused.clientMutationId)
     }
 
+    @Test func anEvenerCommandWaitsForTheReadThatSaysWhetherTheSessionRunsThem() throws {
+        source.thread = nil
+        source.provisionalTarget = testTarget
+        let (composer, _) = try makeComposer()
+        // A foreign harness takes this as a prompt and a native session runs
+        // it as a command; only the read can say which this session is.
+        try composer.setText("/goal inspect the project")
+        #expect(!composer.actions.send.isAvailable)
+        try composer.setText("Please /goal inspect the project")
+        #expect(composer.actions.send.isAvailable)
+    }
+
     @Test func anUnchangedRestoredMessageWhoseDeliveryIsUncertainResendsUnderItsOwnId() throws {
         let (composer, runtime) = try makeComposer()
         let refused = try refusedMessage(composer, runtime, uncertain: true)

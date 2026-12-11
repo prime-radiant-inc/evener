@@ -474,9 +474,10 @@ public final class ComposerStore {
             let hasContent = hasText || !draft.attachments.isEmpty || !draft.selections.isEmpty
             if !hasContent {
                 actions.send = .unavailable(.nothingToSend)
-            } else if unchangedEarlierCopy != nil {
-                // Its resend keeps the payload it first went with, so only a
-                // read can say whether that still fits (resume included).
+            } else if unchangedEarlierCopy != nil || draft.sessionCommand != nil {
+                // An earlier copy's resend keeps the payload it first went
+                // with, and an Evener command is a prompt to a foreign
+                // harness: only the read can say which applies.
                 actions.send = .unavailable(.gate(.awaitingRead))
             } else {
                 actions.send = .available

@@ -596,7 +596,8 @@ private struct ComposerNotice: View {
         if let delivery = composer.earlierCopyDelivery { return .earlierCopy(delivery) }
         let actions = composer.actions
         if case .unavailable(.unsupported(let input)) = actions.send { return .unsupported(input) }
-        if case .unavailable(.gate(let reason)) = actions.send { return .blocked(reason) }
+        // Waiting for the session's read is no refusal; the read lands by itself.
+        if case .unavailable(.gate(let reason)) = actions.send, reason != .awaitingRead { return .blocked(reason) }
         // A session that can take nothing at all says so even to an empty
         // draft; one that is only momentarily busy does not.
         if actions.sendDecision.action == .none, ComposerWords.saidToAnEmptyDraft(actions.sendDecision.reason) {
