@@ -49,6 +49,9 @@ public final class BoardStore {
     /// again. A request can stand there alone, so the Board is whole only
     /// once both have.
     private(set) var needsYouLoaded = false
+    /// Needs you has loaded to its last page over the current binding, or
+    /// stopped at a page that cannot be read.
+    private(set) var needsYouWalked = false
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
@@ -680,6 +683,7 @@ public final class BoardStore {
     private func unbind() {
         guard let readers else { return }
         self.readers = nil
+        if needsYouWalked { needsYouWalked = false }
         manifestSourcesChanged?(nil)
         for page in readers.pages { page.cancel() }
         for group in readers.groups.values { group.cancel() }
@@ -814,6 +818,7 @@ public final class BoardStore {
                 // stops the walk, and what has landed is the Board.
                 let walked = readers.needsYou.state.remaining == 0 || readers.needsYou.state.failed
                 if walked, !needsYouLoaded { needsYouLoaded = true }
+                if needsYouWalked != walked { needsYouWalked = walked }
             }
             if readers.pins.state.loaded { kept.pins = nil }
             if readers.manifest.state.loaded { kept.manifest = nil }

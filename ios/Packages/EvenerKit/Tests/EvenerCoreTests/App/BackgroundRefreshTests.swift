@@ -291,6 +291,51 @@ struct BackgroundRefreshTests {
         #expect(isSuspended(relaunched.session))
     }
 
+    @Test func aNeedOnALaterNeedsYouPageIsReadBeforeTheRunCloses() async throws {
+        // Conversation reads fail at once, so refreshing them never holds
+        // the run open.
+        let wire = try BoardHarness(
+            results: [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"])
+        let notes = RecordingNotifications()
+        var dependencies = AppDependencies(
+            credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: InMemoryPersistence(),
+            http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: wire.clock)
+        dependencies.connect = { _, _ in wire.session }
+        dependencies.notifications = notes
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+        let hub = try #require(app.hub)
+        try await wire.connect()
+        await wire.answerBoot()
+        try await settled("the hub's record is seeded") { hub.events.causes != nil }
+        await app.sceneChanged(to: .background)
+
+        // While the app is away more sessions ask than one page holds.
+        let run = Task { await app.refreshInBackground() }
+        try await wire.takeConnection()
+        let asking = (0...50).map { index in
+            NavFixture.session("local:asking\(index)", state: "awaiting") { $0.askPending = true }
+        }
+        let live = NavigationResourceKey.section(.live, offset: 0, limit: NavigationResourceKey.sectionLimit)
+        let needsYou = NavigationResourceKey.section(.needsYou, offset: 0, limit: NavigationResourceKey.sectionLimit)
+        let pins = NavigationResourceKey.pinCatalog(offset: 0, limit: NavigationResourceKey.catalogLimit)
+        wire.reply(await wire.read(live), NavFixture.response(live, sessions: []))
+        wire.reply(await wire.read(pins), NavFixture.response(pins, pinSections: []))
+        wire.reply(await wire.read(.manifest), NavFixture.manifestResponse())
+        wire.reply(
+            await wire.read(needsYou), NavFixture.response(needsYou, sessions: Array(asking.prefix(50)), remaining: 1))
+        let secondPage = needsYou.at(offset: NavigationResourceKey.sectionLimit)
+        let second = await wire.read(secondPage)
+        try await settled("the first page is on the Board") { hub.board.bands.needsYou.count == 50 }
+        wire.reply(second, NavFixture.response(secondPage, sessions: [asking[50]]))
+        await run.value
+
+        #expect(Set(notes.posted.map(\.ref)) == Set(asking.map(\.ref)))
+        #expect(notes.badges.last == asking.count)
+        #expect(isSuspended(hub.session))
+    }
+
     @Test func aRunInFrontDoesNothing() async throws {
         let notes = RecordingNotifications()
         let harness = try AppHarness(saved: [.standard], notifications: notes)

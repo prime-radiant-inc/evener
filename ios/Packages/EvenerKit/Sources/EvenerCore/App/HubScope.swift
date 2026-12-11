@@ -564,6 +564,7 @@ public final class HubScope {
             _ = board.bands
             _ = board.loaded
             _ = board.needsYouLoaded
+            _ = board.needsYouWalked
             _ = board.reading
             _ = board.manifest
             _ = board.retained
@@ -587,7 +588,10 @@ public final class HubScope {
             guard connectedInBackground, board.boundGeneration > generationBeforeBackgroundRefresh else { return }
         }
         refresher.schedulePass()
-        guard board.needsYouLoaded else { return }
+        // In front a later page joins the Board when it lands. A background
+        // run closes the connection once it has caught up, so it waits for
+        // every page this connection reads.
+        guard paused ? board.needsYouWalked : board.needsYouLoaded else { return }
         let before = events
         let offline = Set((board.manifest?.sources ?? []).filter { !$0.online }.map(\.id))
         let changes = events.update(

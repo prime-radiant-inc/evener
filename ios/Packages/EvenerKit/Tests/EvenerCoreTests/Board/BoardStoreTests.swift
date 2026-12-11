@@ -50,6 +50,12 @@ final class BoardHarness {
         unclaimed = []
     }
 
+    /// Takes the socket of a connection the client opened on its own.
+    func takeConnection() async throws {
+        socket = try await hub.nextConnection()
+        unclaimed = []
+    }
+
     func drop() async {
         socket?.dropFromHub()
         await eventually {

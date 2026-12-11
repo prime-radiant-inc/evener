@@ -56,31 +56,34 @@ public final class AppLaunch {
     func sceneChanged(to activity: SceneActivity) async {
         await model(at: activity).sceneChanged(to: activity)
         guard activity == .background else { return }
-        scheduleRefresh()
+        await scheduleRefresh()
         #if DEBUG
         await refreshAfterDebugDelay()
         #endif
     }
 
-    /// iOS woke the app for a refresh: one background run, then the next
-    /// refresh is asked for. Cancelled when iOS ends the task.
+    /// iOS woke the app for a refresh: the next refresh is asked for first,
+    /// so a run iOS cuts short still leaves one pending, then one background
+    /// run. Cancelled when iOS ends the task.
     public func refreshInBackground() async {
+        await scheduleRefresh()
         await model(at: .background).refreshInBackground()
-        scheduleRefresh()
     }
 
-    private func scheduleRefresh() {
+    /// Returns once the scheduler has the request: iOS may suspend the app
+    /// as soon as the caller finishes.
+    private func scheduleRefresh() async {
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
         // The scheduler must not be asked from the main thread. It refuses
         // in the simulator, and while Background App Refresh is off.
-        Task.detached {
+        await Task.detached {
             do {
                 try await BGTaskScheduler.shared.submitTaskRequest(request)
             } catch {
                 Self.logger.info("background refresh not scheduled: \(error.localizedDescription, privacy: .public)")
             }
-        }
+        }.value
     }
 
     #if DEBUG
