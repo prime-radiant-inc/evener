@@ -1,9 +1,15 @@
-import { type ItemModel, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { findNeedle, type ItemModel, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test } from "vitest";
+import { resetFindRevealForTests, revealForFind } from "../../find/findReveal";
 import { toolCallTexts } from "../../find/toolCallHits";
 import { toolRendererFor } from "../toolRenderers";
 import "./runCodeTool";
+
+afterEach(() => {
+  cleanup();
+  resetFindRevealForTests();
+});
 
 const SOURCE_SENTINEL = "const sourceSentinel = await tools.grep('settle');";
 const OUTPUT_SENTINEL = "output-sentinel-42";
@@ -216,4 +222,40 @@ test("offers its source, output and nested activity to session Find", () => {
   expect(texts!.body).toContain(OUTPUT_SENTINEL);
   // Nested rows fold past the eighth but stay searchable.
   expect(texts!.body).toContain("Finding the settle call");
+  expect(texts!.body).toContain("Checking the patch");
+});
+
+test("Find opens the closed source disclosure on the words it counts", () => {
+  const Body = toolRendererFor("run_code").body!;
+  const item: ItemModel = {
+    id: "item_reveal_source",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    argumentsJSON: JSON.stringify({ code: SOURCE_SENTINEL }),
+    output: OUTPUT_SENTINEL,
+    raw: CODE_CALL,
+  };
+  render(<Body item={item} live={false} disclosureScope="find-reveal-test" />);
+  expect(screen.queryByText(SOURCE_SENTINEL)).toBeNull();
+  act(() => revealForFind("find-reveal-test", item.id, findNeedle("sourceSentinel")));
+  expect(screen.getByText(SOURCE_SENTINEL)).toBeTruthy();
+});
+
+test("Find opens the folded tail of nested activity on a hidden row's words", () => {
+  const Body = toolRendererFor("run_code").body!;
+  const item: ItemModel = {
+    id: "item_reveal_calls",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    output: OUTPUT_SENTINEL,
+    raw: CODE_CALL,
+  };
+  render(<Body item={item} live={false} disclosureScope="find-reveal-test" />);
+  expect(screen.getAllByTestId("run-code-call")).toHaveLength(8);
+  act(() => revealForFind("find-reveal-test", item.id, findNeedle("Checking the patch")));
+  expect(screen.getAllByTestId("run-code-call")).toHaveLength(13);
 });

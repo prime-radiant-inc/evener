@@ -512,7 +512,15 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           ) : (
             <>
               {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}
-              {Body && <Body item={hydratedItem} live={live} sessionRef={sessionRef} cwd={cwd} />}
+              {Body && (
+                <Body
+                  item={hydratedItem}
+                  live={live}
+                  sessionRef={sessionRef}
+                  cwd={cwd}
+                  disclosureScope={disclosureScope}
+                />
+              )}
               <ImageGallery images={hydratedItem.outputImages} size={descriptor.outputImageSize} />
             </>
           )}

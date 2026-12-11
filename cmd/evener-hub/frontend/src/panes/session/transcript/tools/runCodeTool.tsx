@@ -23,6 +23,8 @@ import {
 import { useState } from "react";
 import { CodeBlock, Disclosure, ToolIcon, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { useFindReveal } from "../../find/findReveal";
+import { holdsNeedle } from "../../find/toolCallHits";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
 import styles from "./runCodeTool.module.css";
@@ -109,6 +111,12 @@ function outputPreview(output: string, live: boolean): string {
   return live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : clip(output, TOOL_BODY_MAX_CHARS);
 }
 
+// The searchable texts one nested row paints. bodyTexts and the folded tail's
+// Find reveal read the same list so their match sets cannot drift.
+function callRowTexts(row: CallRow): string[] {
+  return [row.name, ...(row.intent === undefined ? [] : [row.intent]), ...(row.meta === undefined ? [] : [row.meta])];
+}
+
 function CallActivityRow({ row }: { row: CallRow }) {
   return (
     <div className={CLASS.row} data-testid="run-code-call" data-status={row.ok ? "ok" : "failed"}>
@@ -123,10 +131,15 @@ function CallActivityRow({ row }: { row: CallRow }) {
   );
 }
 
-function CallActivity({ rows }: { rows: readonly CallRow[] }) {
+function CallActivity({ rows, needle }: { rows: readonly CallRow[]; needle: string }) {
   const [showAll, setShowAll] = useState(false);
   const preview = rows.slice(0, CALL_PREVIEW);
   const hidden = rows.slice(CALL_PREVIEW);
+  // Find may land on a folded row's words; open the tail so the hit is on
+  // screen rather than behind a closed disclosure.
+  const hiddenHasFind =
+    needle !== "" && hidden.some((row) => callRowTexts(row).some((text) => holdsNeedle(text, needle)));
+  const moreOpen = showAll || hiddenHasFind;
   return (
     <div className={CLASS.calls}>
       <div className={CLASS.rows}>
@@ -136,7 +149,7 @@ function CallActivity({ rows }: { rows: readonly CallRow[] }) {
       </div>
       {hidden.length > 0 && (
         <Disclosure
-          open={showAll}
+          open={moreOpen}
           onOpenChange={setShowAll}
           variant="quiet"
           summary={`${hidden.length} more calls`}
@@ -153,12 +166,16 @@ function CallActivity({ rows }: { rows: readonly CallRow[] }) {
   );
 }
 
-function RunCodeBody({ item, live }: ToolRenderProps) {
+function RunCodeBody({ item, live, disclosureScope }: ToolRenderProps) {
   const [showSource, setShowSource] = useState(false);
+  const needle = useFindReveal(disclosureScope ?? "", item.id);
   const evidence = codeCallEvidence(item);
   const source = codeSource(item);
   const output = item.output ?? "";
   if (evidence === undefined && source === "" && output === "") return null;
+  const sourceText = sourcePreview(source);
+  const sourceHasFind = needle !== "" && source !== "" && holdsNeedle(sourceText, needle);
+  const sourceOpen = showSource || sourceHasFind;
   const rows = evidence === undefined ? [] : callRows(evidence);
   const counts = evidence === undefined ? undefined : codeCallCounts(evidence);
   const duration = evidence?.durationMs === undefined ? undefined : formatToolDuration(evidence.durationMs);
@@ -177,22 +194,16 @@ function RunCodeBody({ item, live }: ToolRenderProps) {
       )}
       {source !== "" && (
         <Disclosure
-          open={showSource}
+          open={sourceOpen}
           onOpenChange={setShowSource}
           variant="quiet"
           summary="JavaScript source"
           data-testid="run-code-source"
         >
-          <CodeBlock
-            text={sourcePreview(source)}
-            copyText={source}
-            language="js"
-            copyLabel="Copy source"
-            fold={false}
-          />
+          <CodeBlock text={sourceText} copyText={source} language="js" copyLabel="Copy source" fold={false} />
         </Disclosure>
       )}
-      {rows.length > 0 && <CallActivity rows={rows} />}
+      {rows.length > 0 && <CallActivity rows={rows} needle={needle} />}
       {output !== "" && (
         <div data-testid="run-code-output">
           <CodeBlock text={shownOutput} copyText={output} copyLabel="Copy output" />
@@ -214,11 +225,7 @@ function runCodeBodyTexts(item: ItemModel): readonly string[] {
     const counts = codeCallCounts(evidence);
     if (counts !== undefined) texts.push(counts);
     if (evidence.durationMs !== undefined) texts.push(formatToolDuration(evidence.durationMs));
-    for (const row of callRows(evidence)) {
-      texts.push(row.name);
-      if (row.intent !== undefined) texts.push(row.intent);
-      if (row.meta !== undefined) texts.push(row.meta);
-    }
+    for (const row of callRows(evidence)) texts.push(...callRowTexts(row));
   }
   const output = item.output ?? "";
   // bodyTexts has no live prop; read the wire's own liveness signal, the same

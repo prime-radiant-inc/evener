@@ -26,6 +26,9 @@ export interface ToolRenderProps {
   sessionRef?: string;
   /** Snapshot cwd supplied by the owning transcript render context. */
   cwd?: string;
+  /** The transcript view's Find scope: a body whose inner disclosure hides
+   * words Find counted opens it on the landing (findReveal's per-view state). */
+  disclosureScope?: string;
 }
 
 // ToolStatusLineProps carries what a descriptor's statusLine component needs
