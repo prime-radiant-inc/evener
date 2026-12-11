@@ -169,6 +169,37 @@ func TestSearchMixedTokenLiteralExcludesBareCoreMatches(t *testing.T) {
 	}
 }
 
+// A list separator ends a mixed token: "C++, Rust" asks for both C++ and Rust,
+// even though the C++ token carries a trailing comma. A row carrying only the
+// bare core and the second word is not an answer, with or without a space after
+// the comma.
+func TestSearchCommaSeparatedMixedTokenTerms(t *testing.T) {
+	found := "02wndAAHZT134awjb4wjgP"
+	bareCore := "02wndAAHfXERvo4Kgg3ora"
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "comma-token")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: found, Name: "Port C++ to Rust", OriginalPrompt: "rewrite the tool in C++",
+		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: bareCore, Name: "c notes Rust", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust"} {
+		results := idx.Search(query, 10, 0)
+		if !containsEntryID(results, found) {
+			t.Fatalf("Search(%q) did not find the session through its C++ and Rust text", query)
+		}
+		if containsEntryID(results, bareCore) {
+			t.Fatalf("Search(%q) admitted a row carrying only the bare core", query)
+		}
+	}
+}
+
 // Compaction rewrites OriginalPrompt under an unchanged title projection. A
 // scan that decodes the fresh text must refresh the mirrored prompt even when
 // the row projection compares equal; otherwise removed text keeps matching.

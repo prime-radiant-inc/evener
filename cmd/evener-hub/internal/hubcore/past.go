@@ -1199,17 +1199,6 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		if len(removals) == 0 && len(inserts) == 0 {
 			return nil
 		}
-		// Resolve every insert's full prompt before a removal deletes the row
-		// that currently holds it: a content-changed id is dropped and
-		// re-inserted, and an unchanged prompt must survive that cycle.
-		promptByID := make(map[string]string, len(inserts))
-		for _, in := range inserts {
-			prompt, err := resolveFTSPrompt(in.entry, prompts)
-			if err != nil {
-				return err
-			}
-			promptByID[in.entry.row.ID] = prompt
-		}
 		for start := 0; start < len(removals); start += ftsDeleteChunk {
 			end := min(start+ftsDeleteChunk, len(removals))
 			chunk := removals[start:end]
@@ -1231,7 +1220,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			if err := execInsertPastSessionsFTS(stmt, in.entry, promptByID[in.entry.row.ID], in.rank); err != nil {
+			if err := execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
 				return err
 			}
 		}
@@ -1330,29 +1319,6 @@ func (i *PastIndex) Close() error {
 
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
 	return i.writeFTSTx(func(tx *sql.Tx) error {
-		if len(prompts) != len(entries) {
-			// A repair or eviction has fresh text for only some rows. A row the
-			// scan did not decode is verified against its own metadata before
-			// the whole-table delete: compaction can rewrite the prompt after
-			// the last scan, so the mirror's stored copy may predate it.
-			merged := make(map[string]string, len(entries))
-			for _, entry := range entries {
-				if prompt, ok := prompts[entry.row.ID]; ok {
-					merged[entry.row.ID] = prompt
-				}
-			}
-			for _, entry := range entries {
-				if _, ok := merged[entry.row.ID]; ok {
-					continue
-				}
-				prompt, err := resolveFTSPrompt(entry, merged)
-				if err != nil {
-					return err
-				}
-				merged[entry.row.ID] = prompt
-			}
-			prompts = merged
-		}
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
 			return err
 		}
@@ -1368,7 +1334,7 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 	}
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
-		if err := execInsertPastSessionsFTS(stmt, entry, prompts[entry.row.ID], rank); err != nil {
+		if err := execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 			return err
 		}
 	}
@@ -1391,20 +1357,20 @@ func execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, r
 // rewrite OriginalPrompt after the last scan, so a repair never trusts the
 // mirror's stored copy. A decode failure falls back to the title prefix the row
 // retains rather than failing the whole publish.
-func resolveFTSPrompt(entry PastEntry, prompts map[string]string) (string, error) {
+func resolveFTSPrompt(entry PastEntry, prompts map[string]string) string {
 	if prompt, ok := prompts[entry.row.ID]; ok {
-		return prompt, nil
+		return prompt
 	}
 	if entry.row.PromptPrefix == "" {
-		return "", nil
+		return ""
 	}
 	meta, err := loadSessionMetaForRebuild(entry.StateDir, entry.row.ID)
 	if err != nil {
 		// A repair keeps serving the title projection rather than failing the
 		// whole publish on one unreadable meta.
-		return entry.row.PromptPrefix, nil //nolint:nilerr // the fallback is the repair contract
+		return entry.row.PromptPrefix
 	}
-	return meta.OriginalPrompt, nil
+	return meta.OriginalPrompt
 }
 
 // chmodSQLiteIndexFiles chmods the SQLite index file and its sidecars on the OS
@@ -1528,21 +1494,31 @@ func pastSearchTerms(folded string) []string {
 			terms = append(terms, term)
 			continue
 		}
-		tokens := pastSearchTokens(term)
-		if len(tokens) == 0 {
-			// Standalone punctuation between words separates them; requiring
-			// it literally would make "UI - flicker" miss "UI rendering
-			// flicker". A punctuation-only query is handled above as one
-			// literal term, so this only drops internal separators.
-			continue
+		for _, piece := range strings.FieldsFunc(term, isPastSearchListSeparator) {
+			tokens := pastSearchTokens(piece)
+			if len(tokens) == 0 {
+				// Standalone punctuation between words separates them; requiring
+				// it literally would make "UI - flicker" miss "UI rendering
+				// flicker". A punctuation-only query is handled above as one
+				// literal term, so this only drops internal separators.
+				continue
+			}
+			if pastSearchKeepsLiteral(piece, tokens) {
+				terms = append(terms, piece)
+				continue
+			}
+			terms = append(terms, tokens...)
 		}
-		if pastSearchKeepsLiteral(term, tokens) {
-			terms = append(terms, term)
-			continue
-		}
-		terms = append(terms, tokens...)
 	}
 	return terms
+}
+
+// isPastSearchListSeparator reports the punctuation that ends a search term
+// even when operator punctuation precedes it: "C++, Rust" asks for C++ and
+// Rust. The tokenizer already treats both as word boundaries; splitting the
+// field here keeps the literal branch from swallowing the boundary.
+func isPastSearchListSeparator(r rune) bool {
+	return r == ',' || r == ';'
 }
 
 // pastSearchKeepsLiteral reports whether term stays one literal: letter runs
