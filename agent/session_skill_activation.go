@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/agent/transcript"
@@ -954,9 +956,31 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 	if s.reg == nil || s.reg.Get("read_file") == nil {
 		return docFailure(errors.New("use_skill: read_file is not authorized in this session"))
 	}
-	readPath, err := resolveSkillCompanionPath(loaded.Descriptor.Meta.Dir, loaded.Descriptor.Meta.SkillFile, doc)
-	if err != nil {
-		return docFailure(err)
+	skillRoot, skillFile := loaded.Descriptor.Meta.Dir, loaded.Descriptor.Meta.SkillFile
+	readPath := filepath.Join(skillRoot, filepath.FromSlash(doc))
+	cenv, confined := s.currentEnv().(execenv.FileStater)
+	if confined {
+		// Resolving the skill directory's own symlink is safe only when the
+		// sandbox admitted it: an unadmitted path keeps its lexical form so no
+		// host check answers whether it exists or what type it is.
+		if entry, err := cenv.LstatPath(skillRoot); err == nil && entry.Mode&os.ModeSymlink != 0 {
+			if realBase, err := filepath.EvalSymlinks(skillRoot); err == nil {
+				skillRoot = realBase
+				skillFile = filepath.Join(realBase, filepath.Base(skillFile))
+			}
+		}
+		readPath = filepath.Join(skillRoot, filepath.FromSlash(doc))
+		// A doc missing beneath an ADMITTED skill root may delegate through a
+		// symlinked SKILL.md to the directory that link names. A denied root
+		// reaches neither branch, so an unreadable path is never probed.
+		if _, candErr := cenv.LstatPath(readPath); errors.Is(candErr, os.ErrNotExist) && !hasConfinedDocSymlink(cenv, skillRoot, doc) {
+			if sfEntry, sfErr := cenv.LstatPath(skillFile); sfErr == nil && sfEntry.Mode&os.ModeSymlink != 0 {
+				if realSkillFile, err := filepath.EvalSymlinks(skillFile); err == nil {
+					skillRoot = filepath.Dir(realSkillFile)
+					readPath = filepath.Join(skillRoot, filepath.FromSlash(doc))
+				}
+			}
+		}
 	}
 	rawArgs, err := json.Marshal(map[string]any{
 		"file_path": readPath,
@@ -970,17 +994,6 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 	if early != nil {
 		return docFailure(errors.New(early.Output))
 	}
-	res := s.dispatchToolCall(ctx, readCall, false)
-	res = s.escalateOnSandboxDenial(ctx, "read_file", res, toolCallRerunner{session: s, call: readCall}.run)
-	if postEarly := s.runPostToolHooks(ctx, readCall, res); postEarly != nil {
-		res = *postEarly
-	}
-	if res.IsError {
-		return docFailure(errors.New(res.Output))
-	}
-	if len(res.ImageData) > 0 {
-		return docFailure(fmt.Errorf("use_skill: companion doc %q is binary/media; use read_file directly", doc))
-	}
 	sourcePath := readPath
 	if changed {
 		var rewritten struct {
@@ -990,91 +1003,74 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 			sourcePath = rewritten.FilePath
 		}
 	}
+	// Containment decides only unreachable or escaping shapes when the hook kept
+	// the skill's path. Every denial is left to read_file's own admission, so
+	// escalation and failure hooks see the same typed error a direct read would produce.
+	if confined && sourcePath == readPath {
+		if err := confinedCompanionCheck(cenv, skillRoot, readPath, doc); err != nil {
+			return docFailure(err)
+		}
+	}
+	res := s.dispatchToolCall(ctx, readCall, false)
+	res = s.escalateOnSandboxDenial(ctx, "read_file", res, toolCallRerunner{session: s, call: readCall}.run)
+	if postEarly := s.runPostToolHooks(ctx, readCall, res); postEarly != nil {
+		res = *postEarly
+	}
+	if res.IsError {
+		// Preserve the underlying typed error (a sandbox denial, a missing
+		// file) so callers can inspect it; keep the model-facing text exactly
+		// as read_file produced it.
+		err := res.Err
+		if err == nil {
+			err = errors.New(res.Output)
+		} else if res.Output != "" && res.Output != err.Error() {
+			err = fmt.Errorf("%s: %w", res.Output, err)
+		}
+		return docFailure(err)
+	}
+	if len(res.ImageData) > 0 {
+		return docFailure(fmt.Errorf("use_skill: companion doc %q is binary/media; use read_file directly", doc))
+	}
 	return skill.RenderDoc(name, doc, sourcePath, res.Output), nil
 }
 
-// resolveSkillCompanionPath resolves a doc under the skill directory, rejecting
-// traversal, escaping symlinks, and directories. A symlinked skill directory
-// yields its resolved target; unchanged lexical paths are preserved otherwise.
-func resolveSkillCompanionPath(baseDir, skillFile, doc string) (string, error) {
-	realBase, err := filepath.EvalSymlinks(baseDir)
-	if err != nil {
-		return "", errors.New(skillDocContainment)
+// confinedCompanionCheck rejects a companion path that resolves outside the
+// admitted skill directory. A sandbox denial is left to read_file (and its
+// escalation); another resolution failure is containment only for a symlinked
+// doc component, so a plain missing file still reaches read_file.
+func confinedCompanionCheck(cenv execenv.FileStater, skillRoot, targetPath, doc string) error {
+	docSymlink := hasConfinedDocSymlink(cenv, skillRoot, doc)
+	realTarget, err := cenv.RealpathPath(targetPath)
+	if _, denied := sandbox.AsDenied(err); denied {
+		return nil
 	}
-	candidate := filepath.Join(baseDir, filepath.FromSlash(doc))
-	baseSymlink := isSymlink(baseDir)
-	docSymlink := hasDocSymlink(baseDir, doc)
-	if _, err := os.Lstat(candidate); err == nil || !os.IsNotExist(err) {
-		realTarget, err := containedDocFile(realBase, candidate, doc)
-		if err != nil {
-			return "", err
+	if err != nil {
+		if docSymlink {
+			return errors.New(skillDocContainment)
 		}
-		if baseSymlink || docSymlink {
-			return realTarget, nil
-		}
-		return candidate, nil
+		return nil
 	}
-	if docSymlink {
-		return "", errors.New(skillDocContainment)
+	realRoot, err := cenv.RealpathPath(skillRoot)
+	if _, denied := sandbox.AsDenied(err); denied {
+		return nil
 	}
-	// A symlinked SKILL.md delegates its companions to the real directory.
-	info, err := os.Lstat(skillFile)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return "", missingCompanionDoc(doc)
+	if err != nil || filepath.Clean(realTarget) == filepath.Clean(realRoot) || !identifier.PathUnder(realTarget, realRoot) {
+		return errors.New(skillDocContainment)
 	}
-	realSkillFile, err := filepath.EvalSymlinks(skillFile)
-	if err != nil {
-		return "", missingCompanionDoc(doc)
-	}
-	realSkillDir := filepath.Dir(realSkillFile)
-	delegated := filepath.Join(realSkillDir, filepath.FromSlash(doc))
-	if _, err := os.Lstat(delegated); err != nil {
-		if hasDocSymlink(realSkillDir, doc) {
-			return "", errors.New(skillDocContainment)
-		}
-		return "", missingCompanionDoc(doc)
-	}
-	return containedDocFile(realSkillDir, delegated, doc)
+	return nil
 }
 
-// containedDocFile requires target to resolve to a non-directory file inside base.
-func containedDocFile(base, target, doc string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", errors.New(skillDocContainment)
-	}
-	if filepath.Clean(resolved) == filepath.Clean(base) || !identifier.PathUnder(resolved, base) {
-		return "", errors.New(skillDocContainment)
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", errors.New(skillDocContainment)
-	}
-	if info.IsDir() {
-		return "", fmt.Errorf("use_skill: companion doc %q is a directory", doc)
-	}
-	return resolved, nil
-}
-
-func missingCompanionDoc(doc string) error {
-	return fmt.Errorf("use_skill: companion doc %q is not present in the skill directory", doc)
-}
-
-// isSymlink reports whether path itself is a symbolic link.
-func isSymlink(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode()&os.ModeSymlink != 0
-}
-
-// hasDocSymlink reports whether any existing component of doc beneath dir is a
-// symbolic link.
-func hasDocSymlink(dir, doc string) bool {
+// hasConfinedDocSymlink reports whether any component of doc beneath dir is a
+// symbolic link, judged only through the environment's read admission.
+func hasConfinedDocSymlink(cenv execenv.FileStater, dir, doc string) bool {
 	current := dir
 	for part := range strings.SplitSeq(doc, "/") {
 		current = filepath.Join(current, part)
-		if info, err := os.Lstat(current); err != nil {
+		entry, err := cenv.LstatPath(current)
+		if err != nil {
 			return false
-		} else if info.Mode()&os.ModeSymlink != 0 {
+		}
+		if entry.Mode&os.ModeSymlink != 0 {
 			return true
 		}
 	}

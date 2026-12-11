@@ -192,7 +192,8 @@ func TestUseSkillDoc_CompanionReadsLeaveActivationStateUntouched(t *testing.T) {
 			if res.IsError != tc.wantErr {
 				t.Fatalf("IsError = %v, want %v: %s", res.IsError, tc.wantErr, res.Output)
 			}
-			if state := s.skillTurnStateForToolRound([]tool.ExecResult{res}); state != nil {
+			calls := []llm.ToolCallData{useSkillDocCall("doc-call", skill.UsingCodeModeSkillName, tc.doc)}
+			if state := s.skillTurnStateForToolRound(calls, []tool.ExecResult{res}); state != nil {
 				t.Fatalf("companion doc read produced Turn.SkillState: %+v", state)
 			}
 			if after := skillLifecycleJSON(t, s); after != before {
@@ -622,5 +623,197 @@ func TestUseSkillDoc_ActivationEventIsNotFired(t *testing.T) {
 	}
 	if names := skillActivatedEventNames(*evs); len(names) != 0 {
 		t.Fatalf("companion read fired activation events: %v", names)
+	}
+}
+
+// writeExternalSkillDocFixture places an ordinary filesystem skill outside the
+// workspace root, with one existing companion, one subdirectory, and no file
+// at references/missing.md.
+func writeExternalSkillDocFixture(t *testing.T) (skillsDir, skillDir string) {
+	t.Helper()
+	outside := skillFixtureRoot(t)
+	skillsDir = filepath.Join(outside, "skills")
+	skillDir = filepath.Join(skillsDir, "ext-skill")
+	writeDocFile(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: ext-skill\ndescription: fixture\n---\nBODY\n")
+	writeDocFile(t, filepath.Join(skillDir, "references", "exists.md"), "EXISTS_be31\n")
+	if err := os.MkdirAll(filepath.Join(skillDir, "references", "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return skillsDir, skillDir
+}
+
+// TestUseSkillDoc_RestrictedOutsideRootsNoExistenceOracle proves a companion
+// read of a skill outside the restricted read roots reaches read_file's sandbox
+// containment denial for every target shape, so an unprivileged model learns
+// nothing about whether a path outside its roots exists or what type it is.
+func TestUseSkillDoc_RestrictedOutsideRootsNoExistenceOracle(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	skillsDir, skillDir := writeExternalSkillDocFixture(t)
+	docs := []string{"references/exists.md", "references/missing.md", "references/subdir"}
+
+	s := newSkillDocSession(t, SessionConfig{NonInteractive: true, SkillsDirs: []string{skillsDir}},
+		withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
+	if d, ok := s.skills.Entries["ext-skill"]; !ok || d.Bundled {
+		t.Fatalf("ext-skill descriptor = %+v present=%v, want a discovered filesystem skill", d, ok)
+	}
+
+	var wantShape *sandbox.DeniedError
+	for _, doc := range docs {
+		res := callUseSkillDoc(s, "ext-skill", doc)
+		if !res.IsError {
+			t.Fatalf("%s: outside-root companion read succeeded: %q", doc, res.FullOutput)
+		}
+		denied, ok := sandbox.AsDenied(res.Err)
+		if !ok {
+			t.Fatalf("%s: want a sandbox denial, got %v (output %q)", doc, res.Err, res.Output)
+		}
+		if res.Output != denied.Error() {
+			t.Fatalf("%s: model-facing output %q is not the sandbox denial %q", doc, res.Output, denied.Error())
+		}
+		if wantShape == nil {
+			wantShape = denied
+			continue
+		}
+		if denied.Tool != wantShape.Tool || denied.Mode != wantShape.Mode ||
+			denied.Reason != wantShape.Reason || denied.ReasonKind != wantShape.ReasonKind {
+			t.Fatalf("%s: denial shape = %+v, want the same shape as %+v", doc, denied, wantShape)
+		}
+	}
+	if wantShape.ReasonKind != sandbox.DenialOutsideReadRoots {
+		t.Fatalf("denial reason kind = %v, want outside read roots", wantShape.ReasonKind)
+	}
+	if !strings.Contains(wantShape.Path, skillDir) {
+		t.Fatalf("denial path = %q, want the requested companion path beneath %q", wantShape.Path, skillDir)
+	}
+
+	t.Run("PreToolUse read hook runs before missing handling", func(t *testing.T) {
+		capture := filepath.Join(t.TempDir(), "hook-input.json")
+		command := fmt.Sprintf(`cat >> %q; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"DENY_MISSING_6c2d"}}'`, capture)
+		s := newSkillDocSession(t, SessionConfig{NonInteractive: true, SkillsDirs: []string{skillsDir}},
+			withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
+		runner := hooks.NewRunner(nil, "")
+		runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "Read", Type: "command", Command: command, Timeout: 5})
+		s.hookRunner = runner
+
+		res := callUseSkillDoc(s, "ext-skill", "references/missing.md")
+		if !res.IsError || !strings.Contains(res.FullOutput, "DENY_MISSING_6c2d") {
+			t.Fatalf("read hook denial did not reach the missing companion read: %+v", res)
+		}
+		input, err := os.ReadFile(capture)
+		if err != nil {
+			t.Fatalf("read hook input capture: %v", err)
+		}
+		if !strings.Contains(string(input), "missing.md") {
+			t.Fatalf("read hook did not see the missing companion path: %s", input)
+		}
+	})
+}
+
+// TestUseSkillDoc_RestrictedOutsideRootsEscalationApproval proves an interactive
+// session can approve reading a companion doc outside the restricted roots, and
+// that the denial is the same curable read_file denial an approval can cure.
+func TestUseSkillDoc_RestrictedOutsideRootsEscalationApproval(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	skillsDir, _ := writeExternalSkillDocFixture(t)
+	s := newSkillDocSession(t, SessionConfig{SkillsDirs: []string{skillsDir}},
+		withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
+	s.SetSubscriberCountFunc(func() int { return 1 })
+
+	done := make(chan tool.ExecResult, 1)
+	go func() { done <- callUseSkillDoc(s, "ext-skill", "references/exists.md") }()
+
+	ids := awaitPending(t, s, 1)
+	if err := s.ResolveSandboxEscalation(ids[0], true); err != nil {
+		t.Fatalf("resolve approve: %v", err)
+	}
+	res := <-done
+	if res.IsError {
+		t.Fatalf("approved outside-root companion read: %s", res.Output)
+	}
+	doc := decodeSkillDocEnvelope(t, res.FullOutput)
+	if !strings.Contains(doc.Content, "EXISTS_be31") {
+		t.Fatalf("approved companion content = %q", doc.Content)
+	}
+}
+
+// toolResultsSkillState returns the SkillTurnState the round carrying callID
+// persisted (nil when it recorded none) and whether that result is an error.
+func toolResultsSkillState(t *testing.T, s *Session, callID string) (*schema.SkillTurnState, bool) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.history {
+		turn := &s.history[i]
+		if turn.Kind != schema.TurnToolResults {
+			continue
+		}
+		for _, part := range turn.Message.Content {
+			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return turn.SkillState, part.ToolResult.IsError
+			}
+		}
+	}
+	t.Fatalf("no tool-results turn recorded for call %s", callID)
+	return nil, false
+}
+
+// TestUseSkillDoc_PreToolUseSkillHookDenialDoesNotProjectFailedActivation
+// proves a companion-doc call refused before dispatch is still classified from
+// its effective arguments, while an ordinary activation refused the same way
+// keeps its failed activation outcome.
+func TestUseSkillDoc_PreToolUseSkillHookDenialDoesNotProjectFailedActivation(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	deny := `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SKILL_DENY_2f81"}}'`
+	addDoc := `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"doc":"references/api-reference.md"}}}'`
+	clearDoc := `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"doc":""}}}'`
+	cases := []struct {
+		name      string
+		command   string
+		call      llm.ToolCallData
+		wantError bool
+		wantState bool
+	}{
+		{"doc call denied", deny, useSkillDocCall("skill-doc-1", skill.UsingCodeModeSkillName, "references/api-reference.md"), true, false},
+		{"activation denied", deny, useSkillDocCall("skill-act-1", skill.UsingCodeModeSkillName, ""), true, true},
+		{"updatedInput adds doc", addDoc, useSkillDocCall("skill-add-1", skill.UsingCodeModeSkillName, ""), false, false},
+		{"updatedInput clears doc", clearDoc, useSkillDocCall("skill-clear-1", skill.UsingCodeModeSkillName, "references/api-reference.md"), false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
+				calls++
+				if calls == 1 {
+					return agenttest.ToolCallResponse(tc.call)
+				}
+				return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
+			}}
+			s := newSession(t, withAdapter(adapter), withDir(root), withConfig(codeModeDocConfig(t)),
+				withProfile(newAnthropicProfile("claude-test")))
+			runner := hooks.NewRunner(nil, "")
+			runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "Skill", Type: "command", Command: tc.command, Timeout: 5})
+			s.hookRunner = runner
+
+			if _, err := s.ProcessInput(context.Background(), "REQUEST_skill_doc_hook", nil); err != nil {
+				t.Fatal(err)
+			}
+			state, isErr := toolResultsSkillState(t, s, tc.call.ID)
+			if isErr != tc.wantError {
+				t.Fatalf("tool result IsError = %v, want %v", isErr, tc.wantError)
+			}
+			if tc.wantState {
+				if state == nil || len(state.Outcomes) == 0 {
+					t.Fatalf("activation call projected no SkillTurnState: %+v", state)
+				}
+				return
+			}
+			if state != nil {
+				t.Fatalf("companion-doc call projected SkillTurnState: %+v", state)
+			}
+		})
 	}
 }

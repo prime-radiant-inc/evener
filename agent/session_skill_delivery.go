@@ -126,13 +126,23 @@ func envelopeCarriesIdentity(content string, identity schema.SkillContentIdentit
 }
 
 // skillTurnStateForToolRound builds the round's typed skill state from the
-// results' use_skill tool-state side channels and typed errors. A failed or
-// output-shaped execution records a failed outcome and never an obligation:
-// failed output shaping cannot leave a pending-success inventory record.
-func (s *Session) skillTurnStateForToolRound(results []tool.ExecResult) *schema.SkillTurnState {
+// calls' effective use_skill arguments and the results' tool-state side
+// channels and typed errors. A call that named a companion doc is not an
+// activation even when an outer hook refused it before dispatch, so it
+// projects no outcome. A failed or output-shaped execution records a failed
+// outcome and never an obligation: failed output shaping cannot leave a
+// pending-success inventory record.
+func (s *Session) skillTurnStateForToolRound(calls []llm.ToolCallData, results []tool.ExecResult) *schema.SkillTurnState {
 	var state *schema.SkillTurnState
-	for _, res := range results {
+	for i, res := range results {
 		if res.ToolName != "use_skill" {
+			continue
+		}
+		call := matchToolCallByID(calls, i, res.CallID)
+		// Effective arguments: a PreToolUse updatedInput rewrite once dispatch
+		// recorded it, else the call's own bytes (a call denied before dispatch
+		// records none).
+		if useSkillCallHasDoc(s.dispatchedToolArguments(call)) {
 			continue
 		}
 		var recorded skillToolState
@@ -181,6 +191,30 @@ func (s *Session) skillTurnStateForToolRound(results []tool.ExecResult) *schema.
 		state.Outcomes = append(state.Outcomes, outcome)
 	}
 	return state
+}
+
+func matchToolCallByID(calls []llm.ToolCallData, idx int, callID string) llm.ToolCallData {
+	if idx < len(calls) && (callID == "" || calls[idx].ID == callID) {
+		return calls[idx]
+	}
+	if callID != "" {
+		for _, c := range calls {
+			if c.ID == callID {
+				return c
+			}
+		}
+	}
+	return llm.ToolCallData{}
+}
+
+// useSkillCallHasDoc reports whether a use_skill call's effective arguments
+// named a companion doc, which routes the call to the doc reader rather than
+// activation.
+func useSkillCallHasDoc(raw []byte) bool {
+	var args struct {
+		Doc string `json:"doc"`
+	}
+	return len(raw) > 0 && json.Unmarshal(raw, &args) == nil && args.Doc != ""
 }
 
 // skillToolErrorCode maps a use_skill execution failure to its typed outcome

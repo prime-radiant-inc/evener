@@ -993,7 +993,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 	// Computed before the durable append: the round's use_skill executions carry
 	// their pending identity in the tool-state side channel (or a typed error),
 	// and it attaches to the recorded turn's SkillTurnState first.
-	skillState := s.skillTurnStateForToolRound(results)
+	skillState := s.skillTurnStateForToolRound(calls, results)
 	codeCalls, codeUsage, lastGenID := codeCallsAndUsageFromResults(results)
 	workspaceCommit := lastGenID != ""
 	if abortErr := s.withResponseSideEffects(ctx, func() {
