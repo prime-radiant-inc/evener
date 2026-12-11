@@ -4,7 +4,8 @@ import SwiftUI
 
 // The words for a session's state, in one place, so the Board, the banner
 // and a conversation say the same thing. Idle and shut-down sessions carry
-// no state word.
+// no state word; a waiting rest carries one, so it reads apart from a dead
+// idle.
 
 extension BoardState {
     /// The state word, or nil for a state that is shown without one.
@@ -17,6 +18,7 @@ extension BoardState {
         case .warning: Text("Warning", comment: "State word: the session raised a warning.")
         case .restartNeeded: Text("Restart needed", comment: "State word: the session must be restarted.")
         case .working: Text("Working", comment: "State word: the agent is working.")
+        case .waiting: Text("Waiting", comment: "State word: the session rests while something it owns will wake it.")
         case .idle, .shutDown: nil
         }
     }
@@ -27,7 +29,7 @@ extension BoardState {
         case .failed: .failed
         case .question, .approval, .awaitingAnswer, .warning, .restartNeeded: .needsYou
         case .working: .working
-        case .idle, .shutDown: nil
+        case .waiting, .idle, .shutDown: nil
         }
     }
 }
@@ -56,7 +58,7 @@ extension BoardRow {
             return Text("Raised a warning", comment: "Why a session needs the person: it raised a warning.")
         case .restartNeeded:
             return Text("Needs a restart", comment: "Why a session needs the person: it must be restarted.")
-        case .working, .idle, .shutDown:
+        case .working, .waiting, .idle, .shutDown:
             return Text(verbatim: "")
         }
     }

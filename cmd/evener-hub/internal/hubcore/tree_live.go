@@ -334,6 +334,7 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 		LastMessage:     lv.lastMessageFor(id),
 		Model:           lv.modelFor(id),
 		Manager:         lv.managerFor(id),
+		WakePending:     wakeSourceArmed(lv.liveMap[id]),
 	}
 }
 

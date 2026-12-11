@@ -18,6 +18,8 @@ import {
   summaryText,
   taskLine,
   usualPlace,
+  waitingOnSubagents,
+  waitingOnWatches,
   whyLine,
   workingActivity,
 } from "./liveAttention";
@@ -72,6 +74,19 @@ describe("a row's Board state (spec 13.1)", () => {
     [{ state: "warning", awaiting_answer: true }, false, "warning"],
     [{ state: "errored", awaiting_answer: true }, false, "failed"],
     [{ state: "errored", approval_pending: true }, false, "failed"],
+    // A rest that owns a wake source is waiting: the hub's own flag, or the
+    // job, watch and child counts an older hub already sends.
+    [{ state: "idle", wake_pending: true }, false, "waiting"],
+    [{ state: "idle", running_job_count: 1 }, false, "waiting"],
+    [{ state: "idle", armed_watch_count: 2 }, false, "waiting"],
+    [{ state: "awaiting", wake_pending: true }, false, "waiting"],
+    // A pending approval outranks any wake fact, and an in-flight turn keeps
+    // working beside one.
+    [{ state: "idle", wake_pending: true }, true, "approval"],
+    [{ state: "active", wake_pending: true }, false, "working"],
+    // A nonblocking warning keeps yielding to the live work behind it.
+    [{ state: "warning", running_job_count: 1 }, false, "working"],
+    [{ state: "warning", armed_watch_count: 1 }, false, "working"],
   ] as const)("%o, approval %s → %s", (over, approval, expected) => {
     expect(boardState(row("s", over), approval)).toBe(expected);
   });
@@ -110,10 +125,10 @@ describe("a row's Board state (spec 13.1)", () => {
   });
 
   it.each([
-    [{ state: "idle" }, false, "working"],
-    // Running children keep a finished turn Working.
-    [{ state: "awaiting" }, false, "working"],
-    [{ state: "idle", dormant: true }, false, "working"],
+    [{ state: "idle" }, false, "waiting"],
+    // Running children keep a finished turn from resting for good.
+    [{ state: "awaiting" }, false, "waiting"],
+    [{ state: "idle", dormant: true }, false, "waiting"],
     [{ state: "warning" }, false, "working"],
     [{ state: "warning", ask_pending: true }, false, "warning"],
     [{ state: "warning", approval_pending: true }, false, "warning"],
@@ -137,7 +152,7 @@ describe("a row's Board state (spec 13.1)", () => {
   });
 
   it.each([
-    [{ subagents: { running: 1, failed: 0, done: 0 } }, "working"],
+    [{ subagents: { running: 1, failed: 0, done: 0 } }, "waiting"],
     [{ subagents: { running: 0, failed: 1, done: 1 } }, "idle"],
     [{ state: "errored", subagents: { running: 0, failed: 1, done: 1 } }, "failed"],
     [{}, "idle"],
@@ -154,6 +169,7 @@ describe("a row's Board state (spec 13.1)", () => {
     ["warning", "Warning"],
     ["restartNeeded", "Restart needed"],
     ["working", "Working"],
+    ["waiting", "Waiting"],
     ["idle", "Idle"],
     ["shutDown", "Shut down"],
   ] as const)("names %s as %s", (state, word) => {
@@ -198,6 +214,22 @@ describe("Live bands (spec 7.1)", () => {
     ["shutDown", null],
   ] as const)("%s → %s", (state, band) => {
     expect(bandOf(state)).toBe(band);
+  });
+
+  it("bands a waiting rest with Idle, above the rows resting for good", () => {
+    expect(bandOf("waiting")).toBe("idle");
+    const live = [
+      row("dead-new", { state: "idle", turn_ended_at: at(9) }),
+      row("wait-old", { state: "idle", wake_pending: true, turn_ended_at: at(2) }),
+      row("dead-old", { state: "idle", turn_ended_at: at(1) }),
+      row("wait-new", { state: "idle", running_job_count: 1, turn_ended_at: at(8) }),
+    ];
+    expect(liveBands(live, [], never).idle.map((item) => [item.row.ref, item.state])).toEqual([
+      ["wait-new", "waiting"],
+      ["wait-old", "waiting"],
+      ["dead-new", "idle"],
+      ["dead-old", "idle"],
+    ]);
   });
 
   it("sorts Needs you by failed, then question or approval, then warning or restart-needed, then oldest first", () => {
@@ -530,6 +562,54 @@ describe("why lines on the fallbacks (spec 7.2, 18)", () => {
 
   it("has none for Idle", () => {
     expect(whyLine({ row: row("s"), state: "idle" })).toBeNull();
+  });
+
+  it("says what will wake a waiting rest, from the row's own evidence", () => {
+    // Subagents lead: a person can watch them finish.
+    const agents = row("s", {
+      state: "idle",
+      wake_pending: true,
+      subagents: { running: 2, failed: 0, done: 0 },
+      running_job_count: 1,
+      armed_watch_count: 3,
+    });
+    expect(whyLine({ row: agents, state: "waiting" })).toEqual({
+      kind: "subagents",
+      text: waitingOnSubagents(2),
+    });
+    // Then the running job's intent or command.
+    const stated = row("s", {
+      state: "idle",
+      running_job_count: 1,
+      running_job_intent: "Checking the rail's row tests.",
+      armed_watch_count: 3,
+    });
+    expect(whyLine({ row: stated, state: "waiting" })).toEqual({
+      kind: "job",
+      text: "Checking the rail's row tests.",
+    });
+    const bare = row("s", {
+      state: "idle",
+      running_job_count: 1,
+      running_job_command: "go test ./agent/...",
+    });
+    expect(whyLine({ row: bare, state: "waiting" })).toMatchObject({
+      kind: "job",
+      text: expect.stringContaining("go test ./agent/..."),
+    });
+    // Then the armed watch count.
+    const watched = row("s", { state: "idle", wake_pending: true, armed_watch_count: 2, watch_count: 5 });
+    expect(whyLine({ row: watched, state: "waiting" })).toEqual({
+      kind: "watches",
+      text: waitingOnWatches(2),
+    });
+    // A wake fact the row cannot name - the ordinary-subagent case the hub
+    // flags but the row counts no fields for - says only that it waits.
+    const unnamed = row("s", { state: "idle", wake_pending: true });
+    expect(whyLine({ row: unnamed, state: "waiting" })).toEqual({
+      kind: "state",
+      text: stateWord("waiting"),
+    });
   });
 
   it("says what a working session is doing with what the row carries", () => {

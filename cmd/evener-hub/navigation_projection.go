@@ -1659,6 +1659,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		ApprovalPending:   node.ApprovalPending,
 		ApprovalTool:      truncateNavigationBytes(node.ApprovalTool, maxNavigationIdentityBytes),
 		ApprovalTarget:    truncateNavigationRunes(node.ApprovalTarget, maxNavigationLabelRunes),
+		WakePending:       node.WakePending,
 		Question:          navigationQuestion(node.Question),
 		Failure:           navigationFailure(node.Failure),
 		LastMessage:       appwire.Excerpt(node.LastMessage, appwire.MaxMessageExcerptRunes),

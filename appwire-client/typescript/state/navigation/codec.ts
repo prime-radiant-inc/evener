@@ -225,6 +225,7 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     approval_pending: "optional",
     approval_tool: "optional",
     approval_target: "optional",
+    wake_pending: "optional",
     question: "optional",
     failure: "optional",
     last_message: "optional",
@@ -292,6 +293,7 @@ const ATTENTION_SUMMARY_KEYS = valueRecordKeys<AttentionSummary>({
   needsYou: "required",
   error: "required",
   working: "required",
+  waiting: "optional",
 });
 const SECTIONS_KEYS = valueRecordKeys<NavigationSections>(
   { live: "required", needs_you: "required", pin_sections: "required" },
@@ -393,6 +395,9 @@ function sessionFieldsValue(value: unknown): value is Record<string, unknown> & 
     optional(value.approval_pending, bool) &&
     optional(value.approval_tool, (item) => identity(item)) &&
     optional(value.approval_target, (item) => boundedString(item, 512)) &&
+    // The hub's own wake fact: a raw bool beside State, absent when the
+    // session owns nothing that can wake it and from an older hub.
+    optional(value.wake_pending, bool) &&
     optional(value.question, questionValue) &&
     optional(value.failure, failureValue) &&
     optional(value.last_message, (item) => boundedString(item, 200) && item !== "") &&
@@ -588,6 +593,7 @@ function manifestMetadata(value: Record<string, unknown>): boolean {
     !count(value.attentionSummary.needsYou) ||
     !count(value.attentionSummary.error) ||
     !count(value.attentionSummary.working) ||
+    !optional(value.attentionSummary.waiting, count) ||
     !knownKeys(value.sections, SECTIONS_KEYS) ||
     !descriptor(value.sections.live) ||
     !descriptor(value.sections.needs_you) ||

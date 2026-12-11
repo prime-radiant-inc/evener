@@ -1779,6 +1779,14 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// bound and the target to the label bound.
     public var approvalTool: String
     public var approvalTarget: String
+    /// WakePending is true while the session's live entry owns anything that
+    /// can wake it: a running non-agent job, a live child, or an armed watch
+    /// on the row (the hub's one wake-source predicate). It is the raw fact
+    /// beside State — a working session carries it too — so a client derives
+    /// its resting presentation from the flag without re-deriving the
+    /// sources. Absent when the session owns nothing that can wake it, and
+    /// from an older hub.
+    public var wakePending: Bool
     /// Question is the first question of the session's pending ask (S1b). It
     /// is present only on a row that carries AskPending and whose daemon named
     /// the question.
@@ -1883,6 +1891,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         approvalPending: Bool = false,
         approvalTool: String = "",
         approvalTarget: String = "",
+        wakePending: Bool = false,
         question: NavigationQuestion? = nil,
         failure: NavigationFailure? = nil,
         lastMessage: String = "",
@@ -1923,6 +1932,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.approvalPending = approvalPending
         self.approvalTool = approvalTool
         self.approvalTarget = approvalTarget
+        self.wakePending = wakePending
         self.question = question
         self.failure = failure
         self.lastMessage = lastMessage
@@ -1965,6 +1975,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         case approvalPending = "approval_pending"
         case approvalTool = "approval_tool"
         case approvalTarget = "approval_target"
+        case wakePending = "wake_pending"
         case question
         case failure
         case lastMessage = "last_message"
@@ -2012,6 +2023,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.approvalPending = try container.decodeIfPresent(Bool.self, forKey: .approvalPending) ?? false
         self.approvalTool = try container.decodeIfPresent(String.self, forKey: .approvalTool) ?? ""
         self.approvalTarget = try container.decodeIfPresent(String.self, forKey: .approvalTarget) ?? ""
+        self.wakePending = try container.decodeIfPresent(Bool.self, forKey: .wakePending) ?? false
         self.question = try container.decodeIfPresent(NavigationQuestion.self, forKey: .question)
         self.failure = try container.decodeIfPresent(NavigationFailure.self, forKey: .failure)
         self.lastMessage = try container.decodeIfPresent(String.self, forKey: .lastMessage) ?? ""
@@ -2072,6 +2084,9 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         }
         if !self.approvalTarget.isEmpty {
             try container.encode(self.approvalTarget, forKey: .approvalTarget)
+        }
+        if self.wakePending {
+            try container.encode(self.wakePending, forKey: .wakePending)
         }
         try container.encodeIfPresent(self.question, forKey: .question)
         try container.encodeIfPresent(self.failure, forKey: .failure)
