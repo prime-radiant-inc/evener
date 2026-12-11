@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const publicationToken = "disposable-publication-token"
@@ -269,12 +270,31 @@ func startPublicationHubWithDeps(t *testing.T, path string, stderr io.Writer, de
 	served := make(chan struct{})
 	deps.serve = func(ctx context.Context, srv hubHTTPServer) error { close(served); return serveHub(ctx, srv) }
 	done := make(chan error, 1)
-	go func() { done <- runMain([]string{"--config", path}, stderr, deps) }()
+	go func() {
+		done <- runMain([]string{"--config", path}, stderr, deps)
+		close(done)
+	}()
+	// Cancel before joining, in this one cleanup: cleanups run last
+	// registered first, so this must free the goroutine itself — the
+	// t.Cleanup(cancel) above would otherwise run after the join. A boot
+	// whose serve wait expired is still working through startup, which
+	// does not watch ctx, and left running it keeps writing this
+	// package's launch, client-version, and bind-address globals with no
+	// edge the race detector can see. Closing done after the buffered
+	// send means the receive never blocks a body that already read the
+	// result, and holds cleanup until the goroutine returns — the
+	// binary's deadline backstops a worker that never does.
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
 	select {
 	case <-served:
 	case err := <-done:
 		t.Fatalf("hub failed startup: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("hub startup timed out")
 	}
 	report := endpointCommand(t, path)
@@ -288,7 +308,7 @@ func startPublicationHubWithDeps(t *testing.T, path string, stderr io.Writer, de
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(testwait.Budget(t)):
 			t.Error("hub shutdown timed out")
 		}
 	}
