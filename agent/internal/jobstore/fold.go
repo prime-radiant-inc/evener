@@ -1,9 +1,10 @@
 package jobstore
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/identifier"
@@ -14,9 +15,12 @@ import (
 // applies them in, without mutating the caller's slice.
 func orderedBySeq(events []Event) []Event {
 	sorted := append([]Event(nil), events...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Seq < sorted[j].Seq })
+	slices.SortStableFunc(sorted, EventSeqCompare)
 	return sorted
 }
+
+// EventSeqCompare orders events by their journal sequence.
+func EventSeqCompare(a, b Event) int { return cmp.Compare(a.Seq, b.Seq) }
 
 // Fold reconstructs the current JobRecord for each job by applying events in
 // seq order. The first job_finished for a job fixes its terminal_generation and
