@@ -408,9 +408,11 @@ one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
-row. A folded shell row keeps the first line of its command, up to 120 UTF-8
-bytes, so it still identifies the command offline. Opening the tool can cache
-its full detail separately.
+row. A folded shell row keeps the first line of its command. A skill row keeps
+the skill name and any companion document path; a memory read keeps its target
+path. Each label field holds up to 120 UTF-8 bytes and works offline. A
+compaction whose detail was omitted still offers a disclosure. Opening it can
+fetch and cache the detail when connected.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
