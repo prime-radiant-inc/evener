@@ -379,10 +379,23 @@ func (o *OutputStore) syncMetaTickLocked() error {
 	if o.disableSync || o.synced {
 		return nil
 	}
-	if !o.lastMetaSync.IsZero() && time.Since(o.lastMetaSync) < o.metaSyncInterval {
+	if o.metaSyncWaitLocked() > 0 {
 		return nil
 	}
 	return o.persistMetaLocked()
+}
+
+// metaSyncWaitLocked is the remaining time before the next barrier may pay.
+// Appends and the publish timer share this deadline, so a barrier paid in
+// between cannot let the timer publish again inside the same interval.
+func (o *OutputStore) metaSyncWaitLocked() time.Duration {
+	if o.lastMetaSync.IsZero() {
+		return 0
+	}
+	if wait := o.metaSyncInterval - time.Since(o.lastMetaSync); wait > 0 {
+		return wait
+	}
+	return 0
 }
 
 // armMetaTimerLocked schedules the pending window's publish one interval after
@@ -392,7 +405,7 @@ func (o *OutputStore) armMetaTimerLocked() {
 	if o.disableSync || o.synced || o.closed || o.metaTimer != nil {
 		return
 	}
-	o.metaTimer = time.AfterFunc(o.metaSyncInterval, o.publishMetaOnTimer)
+	o.metaTimer = time.AfterFunc(o.metaSyncWaitLocked(), o.publishMetaOnTimer)
 }
 
 // publishMetaOnTimer pays the barrier for the window an append left pending.
@@ -403,6 +416,12 @@ func (o *OutputStore) publishMetaOnTimer() {
 	defer o.mu.Unlock()
 	o.metaTimer = nil
 	if o.closed || o.synced {
+		return
+	}
+	// A barrier paid since this timer was armed moved the deadline; wait out
+	// the remainder rather than publishing twice inside one interval.
+	if wait := o.metaSyncWaitLocked(); wait > 0 {
+		o.metaTimer = time.AfterFunc(wait, o.publishMetaOnTimer)
 		return
 	}
 	if err := o.persistMetaLocked(); err != nil {

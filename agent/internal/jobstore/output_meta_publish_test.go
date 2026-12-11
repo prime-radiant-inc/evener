@@ -195,6 +195,47 @@ func TestOutputAppendPublishesOnceTheIntervalElapses(t *testing.T) {
 	})
 }
 
+// A Flush between an append and the timer's fire moves the barrier deadline.
+// The timer must wait out the remainder of the new interval instead of paying
+// a second barrier shortly after the Flush merely because it was armed first.
+func TestOutputTimerKeepsTheBarrierDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "job.log")
+		store, err := OpenOutput(path, 0)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
+		store.metaSyncInterval = time.Second
+
+		time.Sleep(250 * time.Millisecond)
+		if _, err := store.Append([]byte("one")); err != nil {
+			t.Fatalf("append one: %v", err)
+		}
+		time.Sleep(650 * time.Millisecond)
+		if err := store.Flush(); err != nil {
+			t.Fatalf("flush: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := store.Append([]byte("two")); err != nil {
+			t.Fatalf("append two: %v", err)
+		}
+
+		// The append's timer was armed before the Flush; firing on that old
+		// deadline would publish "two" only 350ms after the Flush.
+		time.Sleep(350 * time.Millisecond)
+		assertPublishedTotal(t, path, int64(len("one")))
+
+		// The next barrier is a full interval after the Flush.
+		time.Sleep(800 * time.Millisecond)
+		assertPublishedTotal(t, path, int64(len("onetwo")))
+	})
+}
+
 // A compaction replaces the log, so it publishes the retained window at once:
 // no append's tick has to elapse before readers can resolve the new retained
 // start.
