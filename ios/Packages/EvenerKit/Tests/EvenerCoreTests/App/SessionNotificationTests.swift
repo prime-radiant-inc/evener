@@ -128,9 +128,11 @@ struct SessionNotificationTests {
         }
         await harness.app.sceneChanged(to: .inactive)
         let wanted = SessionEventKind.allCases.filter { $0 != off }
-        // Every kind happens, the one turned off too.
+        // Every kind happens, the one turned off too. A stop lasts only until
+        // its session's next turn, so kinds are gathered as they are raised.
+        var raised: Set<SessionEventKind> = []
         try await harness.advancing(until: "every kind is raised, and every wanted kind posted") {
-            let raised = Set((hub.events.causes ?? [:]).values.filter(\.active).map(\.kind))
+            raised.formUnion((hub.events.causes ?? [:]).values.filter(\.active).map(\.kind))
             return raised == Set(SessionEventKind.allCases) && wanted.allSatisfy { !notes.posted($0).isEmpty }
         }
         if let off { #expect(notes.posted(off).isEmpty) }
