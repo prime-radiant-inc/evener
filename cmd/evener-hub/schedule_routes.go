@@ -91,6 +91,9 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 		if req.Job == nil {
 			return appwire.ScheduleResponse{}, appwire.InvalidParams("job is required")
 		}
+		if strings.TrimSpace(req.Job.Sandbox) != "" {
+			return appwire.ScheduleResponse{}, appwire.InvalidParams("sandbox cannot be set through the Manager schedule tool")
+		}
 		view, err := svc.Create(ctx, scheduleJobInputFromWire(*req.Job, scheduleCreatedBy(caller)))
 		if err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
@@ -101,7 +104,12 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 		if req.Job == nil {
 			return appwire.ScheduleResponse{}, appwire.InvalidParams("job is required")
 		}
-		if err := svc.Update(ctx, req.ID, scheduleJobInputFromWire(*req.Job, scheduleCreatedBy(caller))); err != nil {
+		if strings.TrimSpace(req.Job.Sandbox) != "" {
+			return appwire.ScheduleResponse{}, appwire.InvalidParams("sandbox cannot be set through the Manager schedule tool")
+		}
+		input := scheduleJobInputFromWire(*req.Job, scheduleCreatedBy(caller))
+		input.PreserveSandbox = true
+		if err := svc.Update(ctx, req.ID, input); err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
 		}
 		resp.Updated = true

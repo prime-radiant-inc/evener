@@ -24,6 +24,7 @@ type JobInput struct { // fields accepted by Create and Update
 	KeepRuns                                                                          *int
 	Enabled                                                                           *bool
 	CreatedBy                                                                         string
+	PreserveSandbox                                                                   bool
 }
 
 type JobView struct { // read projection returned by List, Get, and Create
@@ -105,6 +106,12 @@ func (s *Service) Create(ctx context.Context, in JobInput) (JobView, error) {
 	if err := ctx.Err(); err != nil {
 		return JobView{}, err
 	}
+	if s.loop != nil {
+		if err := s.loop.acquirePass(ctx); err != nil {
+			return JobView{}, err
+		}
+		defer s.loop.releasePass()
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	now := s.now().Truncate(time.Second)
@@ -141,7 +148,14 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 		if in.Enabled != nil {
 			enabled = *in.Enabled
 		}
-		def, err := buildDefinition(id, in, enabled, existing.CreatedBy, existing.CreatedAt)
+		effectiveIn := in
+		if effectiveIn.PreserveSandbox && strings.TrimSpace(effectiveIn.Sandbox) == "" && existing.Sandbox != "" {
+			session := strings.TrimSpace(effectiveIn.Session)
+			if session == "" || session == SessionSticky || session == SessionFresh {
+				effectiveIn.Sandbox = existing.Sandbox
+			}
+		}
+		def, err := buildDefinition(id, effectiveIn, enabled, existing.CreatedBy, existing.CreatedAt)
 		if err != nil {
 			return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
 		}

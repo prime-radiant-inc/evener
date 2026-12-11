@@ -512,3 +512,85 @@ func TestScheduleRPCRefusesBridgeOrigin(t *testing.T) {
 		t.Fatalf("job mutated by bridge calls: listed=%+v err=%v", listed, err)
 	}
 }
+
+func TestScheduleManagerSandboxBoundary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	f := newScheduleRPCWebFixture(t, nil)
+	caller := appwire.ManagerView{Ref: "local:manager-1", Manager: true}
+
+	// Manager create must refuse an explicit sandbox override.
+	_, err := handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+		Action: appwire.ScheduleActionCreate,
+		Job: &appwire.ScheduleJobInput{
+			Name: "Relaxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+			Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "hi", Sandbox: schedule.SandboxOff,
+		},
+	})
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Manager create with sandbox = %v, want CodeInvalidParams", err)
+	}
+
+	// Operator-authored TOML with sandbox = "read-only" is preserved across Manager updates.
+	created, err := f.service.Create(ctx, schedule.JobInput{
+		Name: "Operator Sandboxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "v1", Sandbox: schedule.SandboxReadOnly,
+	})
+	if err != nil {
+		t.Fatalf("operator Create: %v", err)
+	}
+	jobID := created.Definition.ID
+
+	// Manager update supplying sandbox is refused and leaves operator sandbox intact.
+	_, err = handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+		Action: appwire.ScheduleActionUpdate,
+		ID:     jobID,
+		Job: &appwire.ScheduleJobInput{
+			Name: "Operator Sandboxed", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+			Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "v2", Sandbox: schedule.SandboxOff,
+		},
+	})
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Manager update with sandbox = %v, want CodeInvalidParams", err)
+	}
+
+	// Manager update omitting sandbox preserves the applicable operator-authored sandbox.
+	if _, err := handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+		Action: appwire.ScheduleActionUpdate,
+		ID:     jobID,
+		Job: &appwire.ScheduleJobInput{
+			Name: "Operator Sandboxed", Cron: "0 10 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+			Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "v2",
+		},
+	}); err != nil {
+		t.Fatalf("Manager update preserving sandbox: %v", err)
+	}
+	got, err := f.service.Get(ctx, jobID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Definition.Sandbox != schedule.SandboxReadOnly {
+		t.Fatalf("Sandbox after Manager update = %q, want %q", got.Definition.Sandbox, schedule.SandboxReadOnly)
+	}
+
+	// Manager update retargeting to an explicit session ref drops inapplicable sandbox cleanly.
+	if _, err := handleScheduleArm(ctx, f.web.schedules, caller, appwire.ScheduleRequest{
+		Action: appwire.ScheduleActionUpdate,
+		ID:     jobID,
+		Job: &appwire.ScheduleJobInput{
+			Name: "Operator Sandboxed", Cron: "0 10 * * *", Timezone: "UTC", Session: "local:sess_existing",
+			Prompt: "v3",
+		},
+	}); err != nil {
+		t.Fatalf("Manager update to explicit ref: %v", err)
+	}
+	got, err = f.service.Get(ctx, jobID)
+	if err != nil {
+		t.Fatalf("Get after explicit ref: %v", err)
+	}
+	if got.Definition.Sandbox != "" {
+		t.Fatalf("Sandbox after retarget to explicit ref = %q, want empty", got.Definition.Sandbox)
+	}
+}

@@ -1,5 +1,5 @@
 import type { ScheduleJobView, ScheduleListResponse, ScheduleRun } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -464,5 +464,35 @@ test("refreshes the schedule list when evener/hub/schedule/updated fires and uns
       params: { jobId: "job-push", reason: "deleted" },
     });
   });
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+});
+
+test("refreshes the schedule list when runNow fails with an ambiguous RequestTimeoutError", async () => {
+  let startedRun: ScheduleRun | undefined;
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "slow-fresh", activeRun: startedRun })],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/run_now", () => {
+    startedRun = {
+      runId: "run_started",
+      slot: "2026-12-11T02:00:00Z",
+      manual: true,
+      status: "running",
+      ref: "local:fresh-1",
+      startedAt: "2026-12-11T02:00:35Z",
+    };
+    throw new RequestTimeoutError("evener/hub/schedule/run_now timed out");
+  });
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+  await act(async () => {
+    await expect(result.current.runNow("slow-fresh")).rejects.toBeInstanceOf(RequestTimeoutError);
+  });
+  await waitFor(() => expect(result.current.state.jobs[0]?.activeRun?.runId).toBe("run_started"));
   expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
 });

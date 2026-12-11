@@ -40,6 +40,7 @@ func newHubSchedules(
 	store := schedule.NewStore(filepath.Join(dir, "state.json"))
 	adapter := newHubScheduleAdapter(cfg, sources, relays, operations, nil)
 	loop := schedule.NewLoop(dir, store, adapter)
+	loop.SetLogger(hubLogFor(cfg))
 	service := schedule.NewService(dir, store, loop)
 	if server != nil {
 		broadcast := func() { server.BroadcastAll(appwire.NotifyEvenerHubScheduleUpdated, appwire.EmptyParams{}) }

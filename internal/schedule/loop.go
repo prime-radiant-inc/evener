@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -36,9 +37,24 @@ type Loop struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	onChange func()
+	logger   *slog.Logger
 }
 
 func (l *Loop) SetOnChange(fn func()) { l.mu.Lock(); l.onChange = fn; l.mu.Unlock() }
+
+func (l *Loop) SetLogger(logger *slog.Logger) { l.mu.Lock(); l.logger = logger; l.mu.Unlock() }
+
+func (l *Loop) logTickError(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	l.mu.Lock()
+	logger := l.logger
+	l.mu.Unlock()
+	if logger != nil {
+		logger.Warn("schedule tick failed", "error", err)
+	}
+}
 func (l *Loop) notifyChange() {
 	l.mu.Lock()
 	fn := l.onChange
@@ -80,7 +96,7 @@ func (l *Loop) Stop() {
 
 func (l *Loop) run(ctx context.Context) {
 	defer close(l.done)
-	_ = l.Tick(ctx)
+	l.logTickError(ctx, l.Tick(ctx))
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
@@ -88,7 +104,7 @@ func (l *Loop) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = l.Tick(ctx)
+			l.logTickError(ctx, l.Tick(ctx))
 		}
 	}
 }
@@ -249,6 +265,9 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 		target, readErr := l.adapter.ReadTarget(ctx, ref)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if readErr != nil && !errors.Is(readErr, ErrTargetMissing) {
+			return readErr
 		}
 		needPoll := false
 		if readErr == nil && target.Exists {

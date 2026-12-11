@@ -46,10 +46,13 @@ func TestDefScheduleSchema(t *testing.T) {
 	if err := json.Unmarshal(root.Properties["job"], &job); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"name", "cron", "timezone", "session", "cwd", "model", "effort", "sandbox", "prompt", "grace", "max_run", "keep_runs", "enabled"} {
+	for _, key := range []string{"name", "cron", "timezone", "session", "cwd", "model", "effort", "prompt", "grace", "max_run", "keep_runs", "enabled"} {
 		if job.Properties[key] == nil {
 			t.Errorf("job.%s missing", key)
 		}
+	}
+	if job.Properties["sandbox"] != nil {
+		t.Errorf("job.sandbox must not be exposed on Manager schedule tool")
 	}
 
 	compiled, err := jsonschema.CompileString("https://evener.test/schedule.json", string(raw))
@@ -61,6 +64,7 @@ func TestDefScheduleSchema(t *testing.T) {
 		valid bool
 	}{
 		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","max_run":"45m","keep_runs":10}}`, true},
+		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","sandbox":"off"}}`, false},
 		{`{"action":"list","extra":true}`, false},
 		{`{"action":"create","job":{"unknown":"x"}}`, false},
 	} {

@@ -349,3 +349,64 @@ func TestDeleteRemovesStateEntryAndCancelPreservesKeepRunsAndOutcome(t *testing.
 		}
 	})
 }
+
+func TestCreateSerializesWithTickPass(t *testing.T) {
+	def := testDef("running-job")
+	js := &JobState{
+		LastSlot: baseNow,
+		ActiveRun: &Run{
+			RunID: "run_1", Slot: baseNow.Add(-2 * time.Minute), Ref: "local:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-2 * time.Minute),
+		},
+	}
+	svc, h := newService(t, &def, js)
+
+	inPoll := make(chan struct{})
+	releasePoll := make(chan struct{})
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) {
+		close(inPoll)
+		<-releasePoll
+		return RunStatus{Status: StatusSucceeded}, nil
+	}
+
+	tickDone := make(chan error, 1)
+	go func() { tickDone <- h.loop.Tick(context.Background()) }()
+	<-inPoll
+
+	createDone := make(chan error, 1)
+	var created JobView
+	go func() {
+		var err error
+		created, err = svc.Create(context.Background(), JobInput{
+			Name: "New Job", Cron: "0 9 * * *", Timezone: "UTC",
+			Model: "openai/gpt-5.2", CWD: "/tmp", Prompt: "hello",
+		})
+		createDone <- err
+	}()
+
+	select {
+	case err := <-createDone:
+		close(releasePoll)
+		<-tickDone
+		t.Fatalf("Service.Create completed while Tick held passSem (err=%v); state transaction raced Tick", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+
+	close(releasePoll)
+	if err := <-tickDone; err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if err := <-createDone; err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if st.Jobs["running-job"] == nil || st.Jobs["running-job"].ActiveRun != nil || len(st.Jobs["running-job"].Runs) != 1 {
+		t.Fatalf("running-job state = %+v, want completed run preserved", st.Jobs["running-job"])
+	}
+	if st.Jobs[created.Definition.ID] == nil {
+		t.Fatalf("new job %q missing from state.json", created.Definition.ID)
+	}
+}

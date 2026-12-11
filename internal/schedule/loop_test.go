@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -488,5 +489,130 @@ func TestPreDispatchTargetMissingCountsTowardFailStreakAndAutoPauses(t *testing.
 	js := h.stateFor(t, "missing-explicit")
 	if js.FailStreak != failStreakLimit || js.PausedBy != PausedByFailStreak {
 		t.Fatalf("state after 5th pre-dispatch target_missing = %+v, want FailStreak=%d PausedBy=%q", js, failStreakLimit, PausedByFailStreak)
+	}
+}
+
+func TestStartedAtUsesPostDispatchClock(t *testing.T) {
+	def := testDef("fresh-slow-launch")
+	def.Session = SessionFresh
+	def.MaxRun = time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) {
+		// Simulate 25s daemon startup before the turn is admitted.
+		h.ad.now = h.ad.now.Add(25 * time.Second)
+		return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+	}
+
+	run, err := h.loop.RunNow(h.ctx, def)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	wantStart := baseNow.Add(25 * time.Second)
+	if !run.StartedAt.Equal(wantStart) {
+		t.Fatalf("StartedAt = %v, want post-dispatch %v", run.StartedAt, wantStart)
+	}
+
+	// At pre-dispatch + 1m (only 35s after admission), max_run must not interrupt.
+	h.ad.now = baseNow.Add(time.Minute)
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("interrupted early before full max_run elapsed: %+v", h.ad.interrupts)
+	}
+
+	// At post-dispatch + 1m, max_run must interrupt.
+	h.ad.now = wantStart.Add(time.Minute)
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts at post-dispatch+max_run = %d, want 1", len(h.ad.interrupts))
+	}
+}
+
+func TestCancelPreservesActiveRunOnTransientReadError(t *testing.T) {
+	def := testDef("remote-job")
+	js := &JobState{
+		LastSlot: baseNow.Add(-time.Hour),
+		ActiveRun: &Run{
+			RunID: "run_remote", Slot: baseNow.Add(-time.Minute), Ref: "box-a:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	}
+	h := newHarness(t, def, js)
+	svc := NewService(h.dir, h.store, h.loop)
+
+	h.ad.targets["box-a:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	h.ad.readErr = errors.New("remote host box-a disconnected")
+
+	// Delete while remote host is unreachable must return the error and keep ActiveRun for orphan cleanup.
+	if err := svc.Delete(h.ctx, "remote-job"); err == nil {
+		t.Fatal("Delete succeeded while remote ReadTarget failed transiently, want error")
+	}
+	cur := h.stateFor(t, "remote-job")
+	if cur == nil || cur.ActiveRun == nil || cur.ActiveRun.RunID != "run_remote" {
+		t.Fatalf("state after transient Delete failure = %+v, want ActiveRun preserved", cur)
+	}
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("interrupts while offline = %d, want 0", len(h.ad.interrupts))
+	}
+
+	// Once remote host reconnects, Tick's orphan cleanup retries and interrupts the active run.
+	h.ad.readErr = nil
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts after reconnect = %d, want 1", len(h.ad.interrupts))
+	}
+	cur = h.stateFor(t, "remote-job")
+	if cur == nil || cur.ActiveRun != nil || len(cur.Runs) != 1 || cur.Runs[0].Status != StatusCancelled {
+		t.Fatalf("state after orphan cleanup = %+v, want settled cancelled run", cur)
+	}
+}
+
+type capturingLogHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (*capturingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *capturingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *capturingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capturingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *capturingLogHandler) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.records)
+}
+
+func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	handler := &capturingLogHandler{}
+	h.loop.SetLogger(slog.New(handler))
+
+	// Corrupt state.json so the initial background tick returns a non-cancel error.
+	if err := os.WriteFile(filepath.Join(h.dir, "state.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.loop.Start(context.Background())
+
+	deadline := time.Now().Add(2 * time.Second)
+	for handler.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if handler.count() == 0 {
+		h.loop.Stop()
+		t.Fatal("expected background tick error to be logged")
+	}
+
+	// Stopping the loop cancels its context; shutdown cancellation must not emit another warning.
+	beforeStop := handler.count()
+	h.loop.Stop()
+	if got := handler.count(); got != beforeStop {
+		t.Fatalf("log records after Stop = %d, want %d (shutdown cancellation should be suppressed)", got, beforeStop)
 	}
 }

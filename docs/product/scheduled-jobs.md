@@ -58,7 +58,7 @@ as warnings and skipped by the dispatch loop until fixed).
 | `cwd` | For `sticky`/`fresh` | — | Working directory for newly created sessions. |
 | `model` | For `sticky`/`fresh` | — | Provider-qualified model ID (for example `anthropic/claude-sonnet-4-5`). |
 | `effort` | No | — | Optional reasoning effort for newly created sessions. |
-| `sandbox` | No (forbidden on explicit refs) | launch default | Optional sandbox override for newly created sessions; omitted inherits `launch.toml`. |
+| `sandbox` | No (operator TOML only; forbidden on explicit refs) | launch default | Optional sandbox override for newly created sessions in operator-authored TOML files; omitted inherits `launch.toml`. Not writable through the Manager `schedule` tool (Manager updates preserve applicable operator-authored `sandbox`). |
 | `prompt` | Yes | — | Prompt sent as a user turn on each fire. |
 | `grace` | No | `6h` | Maximum lateness (minimum `1m`) before a due slot records `missed` instead of firing. |
 | `max_run` | No | `45m` | Maximum run duration (minimum `1m`) before the hub interrupts the active turn. |

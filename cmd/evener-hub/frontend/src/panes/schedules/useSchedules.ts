@@ -1,5 +1,11 @@
 import type { ScheduleJobView, ScheduleRun } from "@evener/appwire-client";
-import { friendlyErrorMessage, mutationErrorData, WireError } from "@evener/appwire-client";
+import {
+  ConnectionClosedError,
+  friendlyErrorMessage,
+  mutationErrorData,
+  RequestTimeoutError,
+  WireError,
+} from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionStore, useConnectionStore } from "../../stores/connection";
 
@@ -84,27 +90,29 @@ export function useSchedules(): UseSchedulesResult {
     return response.runs ?? [];
   }, []);
 
-  const runNow = useCallback(
-    async (id: string): Promise<ScheduleRun> => {
-      const reqClient = requireClient();
-      let response: Awaited<ReturnType<typeof reqClient.request<"evener/hub/schedule/run_now">>>;
-      try {
-        response = await reqClient.request("evener/hub/schedule/run_now", { id });
-      } catch (err) {
-        refreshIfNotFound(reqClient, err);
-        throw err;
+  const runNow = useCallback(async (id: string): Promise<ScheduleRun> => {
+    const reqClient = requireClient();
+    let response: Awaited<ReturnType<typeof reqClient.request<"evener/hub/schedule/run_now">>>;
+    try {
+      response = await reqClient.request("evener/hub/schedule/run_now", { id });
+    } catch (err) {
+      if (
+        connectionStore.getState().client === reqClient &&
+        (isNotFoundError(err) || err instanceof RequestTimeoutError || err instanceof ConnectionClosedError)
+      ) {
+        setRequestSeq((seq) => seq + 1);
       }
-      if (connectionStore.getState().client !== reqClient) return response.run;
-      generationRef.current += 1;
-      setState((prev) => ({
-        ...prev,
-        jobs: prev.jobs.map((job) => (job.id === id ? { ...job, activeRun: response.run } : job)),
-      }));
-      setRequestSeq((seq) => seq + 1);
-      return response.run;
-    },
-    [refreshIfNotFound],
-  );
+      throw err;
+    }
+    if (connectionStore.getState().client !== reqClient) return response.run;
+    generationRef.current += 1;
+    setState((prev) => ({
+      ...prev,
+      jobs: prev.jobs.map((job) => (job.id === id ? { ...job, activeRun: response.run } : job)),
+    }));
+    setRequestSeq((seq) => seq + 1);
+    return response.run;
+  }, []);
 
   const setEnabled = useCallback(
     async (id: string, enabled: boolean): Promise<void> => {

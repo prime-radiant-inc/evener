@@ -77,6 +77,7 @@ import {
   consumeRoutedSessionFocus,
   focusRoutedSession,
   openNestedSessionWithOwner,
+  openSchedulesPrimary,
   openTopLevelSession,
   requestRoutedSessionFocus,
 } from "./sessionPlacement";
@@ -457,7 +458,7 @@ function openRouteAsPane(
     return;
   }
   if (route.type === "schedules") {
-    workspaceStore.getState().replacePrimary("schedules", route.params);
+    openSchedulesPrimary(route.params);
     return;
   }
   workspaceStore.getState().openPane("welcome", {});

@@ -40,10 +40,11 @@ func (l *Loop) dispatchJob(ctx context.Context, def Definition, js *JobState, sl
 			instanceID = target.InstanceID
 		}
 	}
-	run := Run{RunID: NewRunID(), Slot: slot, Manual: manual, Status: StatusRunning, Ref: targetRef, StartedAt: now}
+	run := Run{RunID: NewRunID(), Slot: slot, Manual: manual, Status: StatusRunning, Ref: targetRef}
 	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID)
 	if err == nil {
-		return l.adopt(def, run, landed, now)
+		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
+		return l.adopt(def, run, landed, startedAt)
 	}
 	if ctx.Err() != nil {
 		return Run{}, ctx.Err()

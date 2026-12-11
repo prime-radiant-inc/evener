@@ -65,12 +65,7 @@ func DefSchedule() llm.ToolDefinition {
 							"type":        "string",
 							"description": "Absolute working directory; required unless session names an existing ref.",
 						},
-						"prompt": map[string]any{"type": "string"},
-						"sandbox": map[string]any{
-							"type":        "string",
-							"enum":        []string{"off", "read-only"},
-							"description": "Optional; absent inherits launch.toml.",
-						},
+						"prompt":    map[string]any{"type": "string"},
 						"grace":     map[string]any{"type": "string"},
 						"max_run":   map[string]any{"type": "string"},
 						"keep_runs": map[string]any{"type": "integer"},
@@ -112,7 +107,6 @@ type scheduleToolArgs struct {
 		Effort   string `json:"effort"`
 		CWD      string `json:"cwd"`
 		Prompt   string `json:"prompt"`
-		Sandbox  string `json:"sandbox"`
 		Grace    string `json:"grace"`
 		MaxRun   string `json:"max_run"`
 		KeepRuns *int   `json:"keep_runs"`
@@ -143,7 +137,7 @@ func decodeScheduleToolRequest(args map[string]any) (appwire.ScheduleRequest, er
 		req.Job = &appwire.ScheduleJobInput{
 			Name: job.Name, Cron: job.Cron, Timezone: job.Timezone, Session: job.Session,
 			Model: job.Model, Effort: job.Effort, CWD: job.CWD, Prompt: job.Prompt,
-			Sandbox: job.Sandbox, Grace: job.Grace, MaxRun: job.MaxRun,
+			Grace: job.Grace, MaxRun: job.MaxRun,
 			KeepRuns: job.KeepRuns, Enabled: job.Enabled,
 		}
 	}

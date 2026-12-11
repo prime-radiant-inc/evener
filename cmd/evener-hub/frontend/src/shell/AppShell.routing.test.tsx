@@ -2862,3 +2862,58 @@ test("navigating to /schedules mounts the schedules pane as main and leaves clea
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("settings"));
   expect(window.location.pathname).toBe("/settings");
 });
+
+test("opening /schedules retains the open conversation pane lifetime and staged composer work on return", async () => {
+  const client = navClient();
+  const ref = "local:conv-with-draft";
+  installLocation({
+    generation_id: "generation_test",
+    revision: 1,
+    ref,
+    top_level_ref: ref,
+    top_level: true,
+    project_key: "proj",
+    tier: "live",
+    session: {
+      ref,
+      host_id: "local",
+      session_id: "conv-with-draft",
+      title: "Draft conversation",
+      project: "proj",
+      state: "idle",
+      kind: "root",
+      live: true,
+      children: [],
+    },
+  });
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  window.history.replaceState({}, "", `/s/${encodeURIComponent(ref)}`);
+
+  render(<AppShell client={client} />);
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref }));
+  const convPane = workspaceStore.getState().mainPane();
+  if (!convPane) throw new Error("expected open conversation pane");
+  const lifetime = conversationPaneLifetime(convPane);
+  act(() => {
+    lifetime.composer?.editText("draft with staged attachment");
+  });
+
+  act(() => {
+    navigate("/schedules");
+  });
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("schedules"));
+  expect(workspaceStore.getState().panes).toContain(convPane);
+  expect(lifetime.alive).toBe(true);
+  expect(conversationPaneLifetime(convPane)).toBe(lifetime);
+
+  act(() => {
+    navigate(`/s/${encodeURIComponent(ref)}`);
+  });
+  await waitFor(() => expect(workspaceStore.getState().mainPane()).toBe(convPane));
+  expect(lifetime.alive).toBe(true);
+  expect(lifetime.composer?.getSnapshot().text).toBe("draft with staged attachment");
+});
