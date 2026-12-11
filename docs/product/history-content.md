@@ -409,6 +409,9 @@ doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
 row. Opening the tool can cache its full detail separately.
+For a task update, the row keeps up to 160 bytes of its folded label. Readers
+can see a status change or a new note offline; successful read-only calls and
+calls that only repeat the current status stay hidden.
 
 A background-held outline session keeps its slim outline in memory while the
 body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized
