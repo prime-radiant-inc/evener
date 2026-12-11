@@ -10,6 +10,7 @@ import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
 import { parseArgs, str } from "./toolCallText";
+import { liveCodeCallRaw } from "./toolEvidence";
 
 export { comparePositions } from "./model";
 export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
@@ -656,12 +657,15 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
 }
 
 // A tool's execution state laid over its in-progress history item: running
-// output, status and held images. The item keeps its id and version.
+// output, status, held images, and a running code cell's live phase raw. The
+// item keeps its id and version.
 function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemModel {
   const source = settledWriteArguments(overlayItem);
+  const liveRaw = liveCodeCallRaw({ toolName: item.toolName, raw: overlayItem.item.raw });
   return copyItemTextPresence(item, {
     ...item,
     ...(source === undefined ? {} : { argumentsJSON: source }),
+    ...(liveRaw === undefined ? {} : { raw: liveRaw }),
     output: overlayItem.item.output ?? item.output,
     status: overlayItem.item.status ?? item.status,
     outputImages: outputImagesToItemImages(overlayItem.item.outputImages) ?? item.outputImages,

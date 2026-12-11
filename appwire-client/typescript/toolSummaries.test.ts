@@ -1113,3 +1113,124 @@ test("an outlined step keeps a target only its stripped arguments could have nam
     }),
   ).toBe("agent/tree.go");
 });
+
+// A run_code step's line is its stated intent (or the phase the cell last
+// entered), followed by what the decoded code-call evidence says it did.
+const RUN_CODE_RAW = {
+  code_call: {
+    outer_call_id: "call_code_1",
+    result_ordinal: 0,
+    status: "completed",
+    duration_ms: 1400,
+    phases: [
+      { phase: "load", timestamp_ms: 1700000000000 },
+      { phase: "verify", timestamp_ms: 1700000000500 },
+    ],
+    tool_calls: [
+      { tool: "read_file", intent: "Reading config", ok: true, duration_ms: 12 },
+      { tool: "grep", ok: true, duration_ms: 9 },
+      { tool: "shell", ok: false, duration_ms: 8 },
+    ],
+    llm_calls: [
+      { actual_route: "openai/gpt-mini", status: "ok", total_tokens: 195 },
+      { intent: "Checking the patch", status: "error" },
+    ],
+    agent_calls: [{ delegate_id: "dlg_1", agent_type: "reviewer", status: "completed" }],
+  },
+};
+
+test("counts a run_code step under the code family", () => {
+  expect(toolFamily("run_code")).toBe("code");
+});
+
+test("says a run_code step as its intent and the work its decoded evidence records", () => {
+  const step = {
+    toolName: "run_code",
+    argumentsJSON: JSON.stringify({ code: "return 1" }),
+    description: "Inspect the settle path",
+    raw: RUN_CODE_RAW,
+  };
+  expect(toolStepWords(step)).toEqual({
+    verb: "Ran code: Inspect the settle path",
+    detail: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+  });
+  expect(toolStepSummary(step)).toBe(
+    "Ran code: Inspect the settle path · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+  );
+});
+
+test("falls back to the cell's latest phase when a run_code step states no intent", () => {
+  const step = { toolName: "run_code", raw: RUN_CODE_RAW };
+  expect(toolStepSummary(step)).toBe("Ran code: verify · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+  expect(toolStepProgress(step)).toBe("Running code: verify");
+});
+
+test("a run_code summary counts omitted records after the retained work", () => {
+  const step = {
+    toolName: "run_code",
+    raw: { code_call: { omitted_calls: 2, tool_calls: [{ tool: "read_file", ok: true }] } },
+  };
+  expect(toolStepWords(step)).toEqual({ verb: "Ran code", detail: "1 tool, 2 records omitted" });
+});
+
+test("says a run_code step with neither intent nor evidence as plain words", () => {
+  expect(toolStepSummary({ toolName: "run_code" })).toBe("Ran code");
+  expect(toolStepProgress({ toolName: "run_code" })).toBe("Running code");
+  // A raw state from a daemon before code-call evidence existed.
+  expect(toolStepSummary({ toolName: "run_code", raw: { ok: true } })).toBe("Ran code");
+});
+
+test("a stated intent wins over the recorded phase, with no counts before evidence arrives", () => {
+  expect(toolStepProgress({ toolName: "run_code", description: "Load the rows" })).toBe("Running code: Load the rows");
+  expect(toolStepSummary({ toolName: "run_code", description: "Load the rows" })).toBe("Ran code: Load the rows");
+});
+
+test("a stripped run_code row reads the same from its outline summary", () => {
+  // An outlined row has no raw state: the indexed summary carries the phase
+  // and counts the full row derived from code_call.
+  const step = {
+    toolName: "run_code",
+    outlineMeta: {
+      summaryTarget: "verify",
+      summaryDetail: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: verify · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+  expect(toolStepProgress(step)).toBe("Running code: verify");
+});
+
+test("an outlined run_code row's legacy tool-name target is not read as a phase", () => {
+  // Outlines written before run_code indexed a phase used the tool name as the
+  // generic target. That placeholder must not surface as "Ran code: run_code".
+  const step = {
+    toolName: "run_code",
+    outlineMeta: {
+      summaryTarget: "run_code",
+      summaryDetail: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+  expect(toolStepProgress(step)).toBe("Running code");
+});
+
+test("code-call evidence outranks the indexed outline summary", () => {
+  const step = {
+    toolName: "run_code",
+    raw: RUN_CODE_RAW,
+    outlineMeta: {
+      summaryTarget: "load",
+      summaryDetail: "9 tools",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: verify · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+});
+
+test("a stated intent outranks the outlined phase", () => {
+  const step = {
+    toolName: "run_code",
+    description: "Inspect the settle path",
+    outlineMeta: { summaryTarget: "verify" },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: Inspect the settle path");
+  expect(toolStepProgress(step)).toBe("Running code: Inspect the settle path");
+});

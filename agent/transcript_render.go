@@ -3,13 +3,13 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1682,12 +1682,12 @@ func writeUnpairedResults(b *strings.Builder, idx *resultIndex, opt renderOpts) 
 		return
 	}
 	// Stable order by the result's owning seq, then call ID, for determinism.
-	sort.Slice(ids, func(i, j int) bool {
-		a, c := idx.byCallID[ids[i]], idx.byCallID[ids[j]]
-		if a.ownerSeq != c.ownerSeq {
-			return a.ownerSeq < c.ownerSeq
+	slices.SortFunc(ids, func(a, b string) int {
+		left, right := idx.byCallID[a], idx.byCallID[b]
+		if c := cmp.Compare(left.ownerSeq, right.ownerSeq); c != 0 {
+			return c
 		}
-		return ids[i] < ids[j]
+		return cmp.Compare(a, b)
 	})
 
 	b.WriteString("\n## Tool results without a shown call\n")

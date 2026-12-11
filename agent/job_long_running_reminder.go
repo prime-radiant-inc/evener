@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -246,12 +245,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 // attention identities, while a retry of the SAME notice keeps the ID it was
 // built with and deduplicates against its own row.
 func longRunningJobsNotification(jobs []*jobstore.JobRecord, finalJobIDs []string, goalHoldJobIDs map[string]bool, now time.Time, deliveryID string) jobNotification {
-	sort.Slice(jobs, func(i, j int) bool {
-		if !jobs[i].StartedAt.Equal(jobs[j].StartedAt) {
-			return jobs[i].StartedAt.Before(jobs[j].StartedAt)
-		}
-		return jobs[i].JobID < jobs[j].JobID
-	})
+	slices.SortFunc(jobs, compareJobRecordsOldestFirst)
 	var b strings.Builder
 	if len(goalHoldJobIDs) > 0 {
 		fmt.Fprintf(&b, "%d shell job(s) are still running while an active goal is waiting. If one is stuck or unexpected, stop it with job_stop.", len(jobs))

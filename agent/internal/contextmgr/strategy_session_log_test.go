@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -37,7 +36,7 @@ func TestSessionLogStrategy_Tools_Empty(t *testing.T) {
 func TestSessionLogStrategy_ManageContext_SessionLogCheckpointAtHighPressure(t *testing.T) {
 	client := llm.NewClient()
 	profile := testOpenAIProfileWithContextWindow(1000)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	// Set thresholds so checkpoint triggers but not summarize.
 	cm.CheckpointThreshold = 0.01
@@ -140,7 +139,7 @@ func TestSessionLogStrategy_ManageContext_SessionLogCheckpointAtHighPressure(t *
 func TestSessionLogStrategy_CheckpointExcludesFailedAppend(t *testing.T) {
 	client := llm.NewClient()
 	profile := testOpenAIProfileWithContextWindow(1000)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	base := t.TempDir()
 	blockedDir := filepath.Join(base, "blocked")
@@ -197,7 +196,7 @@ func TestSessionLogStrategy_AfterAction_CallsForkSummarizeAndAppendsToLog(t *tes
 	logPath := filepath.Join(dir, "test.log.jsonl")
 
 	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, cheapmodel.New(client)),
+		cm:      NewManager(profile, client, newAuxCaller(client)),
 		log:     mustNewSessionLog(t, logPath),
 		session: &fakeStrategyHost{profile: profile},
 	}
@@ -254,7 +253,7 @@ func TestSessionLogStrategy_AfterAction_SurfacesLLMErrorWithoutAppending(t *test
 	logPath := filepath.Join(dir, "test.log.jsonl")
 
 	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, cheapmodel.New(client)),
+		cm:      NewManager(profile, client, newAuxCaller(client)),
 		log:     mustNewSessionLog(t, logPath),
 		session: &fakeStrategyHost{profile: profile},
 	}
@@ -431,7 +430,7 @@ func TestSessionLogStrategy_SessionLogCheckpoint_ContainsTranscriptRecoveryPoint
 	logPath := filepath.Join(dir, "test.log.jsonl")
 
 	const sessionID = "sess-abc-123"
-	cm := NewManager(nil, nil, cheapmodel.New(nil))
+	cm := NewManager(nil, nil, newAuxCaller(nil))
 	cm.Meta.AvailableTranscriptTools = []string{"read_transcript", "find_session_transcripts"}
 	sls := &SessionLogStrategy{
 		cm:      cm,
@@ -503,7 +502,7 @@ func TestSessionLogCheckpoint_AttentionResolutionDoesNotConsumeRecentSlots(t *te
 func TestSessionLogStrategy_FiresOnCompactionTurn_Checkpoint(t *testing.T) {
 	client := llm.NewClient()
 	profile := testOpenAIProfileWithContextWindow(1000)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	cm.CheckpointThreshold = 0.0001
 	cm.SummarizeThreshold = 2.0 // Disable layer 4.
 	cm.PreserveRecentTurns = 2
@@ -563,7 +562,7 @@ func TestSessionLogStrategy_FiresOnCompactionTurn_Summarize(t *testing.T) {
 	client.Register(f)
 
 	profile := testOpenAIProfileWithContextWindow(minSummarizingWindow)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	// All thresholds very low so all layers fire.
 	cm.CheckpointThreshold = 0.0001
 	cm.SummarizeThreshold = 0.0001

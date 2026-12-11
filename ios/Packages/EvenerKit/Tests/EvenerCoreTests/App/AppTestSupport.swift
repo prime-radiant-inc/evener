@@ -53,6 +53,8 @@ final class AppHarness {
     let keyValues = InMemoryKeyValueStore(["hubs.installed": "yes"])
     let credentials: InMemoryHubCredentialStore
     let saved: [SavedHub]
+    /// The demo hub behind each saved hub, by the saved hub's id.
+    let demos: [UUID: DemoHub]
     let app: AppModel
     private let dependencies: AppDependencies
 
@@ -77,6 +79,7 @@ final class AppHarness {
             demos[hub.id] = DemoHub(scenario: scenario, clock: clock)
         }
         saved = hubs
+        self.demos = demos
         credentials = InMemoryHubCredentialStore(hubs: hubs)
         var dependencies = AppDependencies(
             credentials: credentials,
@@ -95,8 +98,8 @@ final class AppHarness {
         app = AppModel(dependencies: dependencies)
     }
 
-    /// A second launch of the app on the same phone: the same hubs, stores
-    /// and demo hubs, with its own notifications.
+    /// Another app on this one's persistence, saved hubs and demo hubs, as
+    /// the app is after a relaunch, with notifications of its own.
     func relaunched(notifications: RecordingNotifications? = nil) -> AppModel {
         var next = dependencies
         next.notifications = notifications

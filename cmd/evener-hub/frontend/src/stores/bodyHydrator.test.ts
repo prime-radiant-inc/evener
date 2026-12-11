@@ -635,6 +635,69 @@ describe("normalizeItemToOutline", () => {
     expect(layered.outputImages).toEqual([{ src: "blob:live-frame", name: "live.png" }]);
   });
 
+  test("layerHydratedItem keeps a running code cell's live phase raw", () => {
+    const recordedBody = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "run_code",
+        callId: "call_code",
+        argumentsJson: JSON.stringify({ code: "const settled = 1;" }),
+        output: "recorded output",
+        status: "completed",
+        raw: { code_call: { phases: [{ phase: "done" }] } },
+      }),
+    );
+    const hydrator = new BodyHydrator({
+      client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
+      incarnation: "inc-1",
+    });
+    hydrator.remember([recordedBody]);
+    const liveRaw = { code_call: { phases: [{ phase: "scan" }] } };
+    const liveOverlayRow: ItemModel = {
+      ...normalizeItemToOutline(recordedBody),
+      overlayKey: "tool:call_code",
+      raw: liveRaw,
+      output: "live streaming output",
+      status: "inProgress",
+    };
+
+    const layered = layerHydratedItem(liveOverlayRow, hydrator);
+    expect(layered.raw).toEqual(liveRaw);
+    expect(layered.argumentsJSON).toBe(JSON.stringify({ code: "const settled = 1;" }));
+    expect(layered.output).toBe("live streaming output");
+    expect(layered.status).toBe("inProgress");
+  });
+
+  test("layerHydratedItem keeps a non-code overlay raw off the hydrated body", () => {
+    const recordedRaw = { code_call: { phases: [{ phase: "done" }] } };
+    const recordedBody = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "run_shell_command",
+        callId: "call_shell",
+        argumentsJson: JSON.stringify({ command: "make test" }),
+        output: "recorded output",
+        status: "completed",
+        raw: recordedRaw,
+      }),
+    );
+    const hydrator = new BodyHydrator({
+      client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
+      incarnation: "inc-1",
+    });
+    hydrator.remember([recordedBody]);
+    const liveOverlayRow: ItemModel = {
+      ...normalizeItemToOutline(recordedBody),
+      overlayKey: "tool:call_shell",
+      raw: { code_call: { phases: [{ phase: "scan" }] } },
+      output: "live streaming output",
+      status: "inProgress",
+    };
+
+    const layered = layerHydratedItem(liveOverlayRow, hydrator);
+    expect(layered.raw).toEqual(recordedRaw);
+  });
+
   test("automatic body reads held by a typing landing run after release", async () => {
     const { hydrator, calls } = makeHydrator();
     hydrator.holdFetches();

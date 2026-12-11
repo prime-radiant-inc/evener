@@ -8,7 +8,6 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/llm"
 )
 
@@ -219,7 +218,7 @@ func TestDifferentSummaryFailureSignatureWarnsAgain(t *testing.T) {
 func TestSummaryFailureRepeatLatchConcurrentAccess(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
-	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 	emptyReply := &diagnostic.SummaryFailure{Terminal: diagnostic.SummaryAttempt{Route: "session", Kind: "rejected_output", Reason: "empty_reply", Status: 429, Attempts: 3}}
 	outputLimit := &diagnostic.SummaryFailure{Terminal: diagnostic.SummaryAttempt{Route: "session", Kind: "rejected_output", Reason: "output_limit", Status: 500, Attempts: 1}}
 
@@ -257,7 +256,7 @@ func TestSummaryFailureRepeatLatchConcurrentAccess(t *testing.T) {
 func TestSummaryFailureRepeatLatchDistinguishesRouteRole(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()
-	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 	cheapFailure := &diagnostic.SummaryFailure{Terminal: diagnostic.SummaryAttempt{
 		Provider: "openai", Model: "shared-summary-model", Route: "cheap",
 		Kind: "rejected_output", Reason: "empty_reply", Status: 429, Attempts: 1,
@@ -283,7 +282,7 @@ func TestSummaryFailureRepeatLatchKeysOnThePublishedRecord(t *testing.T) {
 	}}
 	newManager := func() *Manager {
 		client := llm.NewClient()
-		return NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+		return NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 	}
 	t.Run("stage", func(t *testing.T) {
 		t.Parallel()

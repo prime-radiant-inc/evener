@@ -195,6 +195,19 @@ its contents. The outbox records that identifier in the same write as the
 message. If clearing the draft fails, reopening recognizes the handoff even
 after the row settles. Typing the same message again starts a new submission.
 
+The Swift composer takes a message before the app has read the session on
+the current connection: on first open, and after a reconnect, a resync or a
+return from the background. Send records it at once as a provisional outbox
+row against the identity the phone shows (a held thread, else the saved
+checkpoint, else the bare ref) and the transcript shows it as sending. It
+holds every later message on its session until the mutation runtime's own
+settle read binds it: the read's identity, and the verb the composer's send
+gate chooses from the read's status and capabilities (send, queue behind the
+working agent, or resume). A message written against an instance that has
+since restarted, or that the session cannot take, never leaves the phone; it
+waits with the refused messages, saying why, for the person to edit or
+discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader
 closes it. Choosing Later keeps the items available from the Board.

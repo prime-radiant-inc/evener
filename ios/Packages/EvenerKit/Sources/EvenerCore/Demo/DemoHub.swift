@@ -34,16 +34,26 @@ public actor DemoHub {
     private var driver: Task<Void, Never>?
     private var driverDeadline: Duration?
     private var driverToken = 0
+    /// Whether conversation reads wait for `answerHeldConversationRead()`.
+    private var holdsConversationReads: Bool
+    /// Conversation reads that arrived while held, oldest first.
+    private var heldReads: [(frame: DemoIncomingFrame, connection: Int)] = []
 
-    /// - Parameter speaking: the protocol the hub speaks, set against this
-    ///   app's own. A hub on another version refuses the handshake as a real
-    ///   one does (internal/appserver/server.go:382-390), which is how the
-    ///   app's "needs an update" states are reached without a second build.
+    /// - Parameters:
+    ///   - speaking: the protocol the hub speaks, set against this app's own.
+    ///     A hub on another version refuses the handshake as a real one does
+    ///     (internal/appserver/server.go:382-390), which is how the app's
+    ///     "needs an update" states are reached without a second build.
+    ///   - holdingConversationReads: conversation reads go unanswered, as on
+    ///     a slow hub, until `answerHeldConversationRead()` or
+    ///     `stopHoldingConversationReads()`.
     public init(
         scenario: DemoScenario = .standard,
         clock: any ConnectionClock = ContinuousConnectionClock(),
-        speaking: DemoProtocol = .same
+        speaking: DemoProtocol = .same,
+        holdingConversationReads: Bool = false
     ) {
+        holdsConversationReads = holdingConversationReads
         self.clock = clock
         let (seconds, attoseconds) = clock.now().components
         let elapsedMs = Int(seconds) * 1000 + Int(attoseconds / 1_000_000_000_000_000)
@@ -131,6 +141,41 @@ public actor DemoHub {
 
     private func receive(_ text: String, from id: Int) {
         guard let frame = try? JSONDecoder().decode(DemoIncomingFrame.self, from: Data(text.utf8)) else { return }
+        if holdsConversationReads, frame.method == WireMethod.evenerThreadHistoryRead.name
+            || frame.method == WireMethod.threadRead.name {
+            heldReads.append((frame, id))
+            return
+        }
+        answer(frame, from: id)
+    }
+
+    // MARK: Slow conversation reads
+
+    /// Holds every conversation read that arrives from now on unanswered.
+    public func holdConversationReads() {
+        holdsConversationReads = true
+    }
+
+    /// How many conversation reads wait for an answer.
+    public var heldConversationReads: Int { heldReads.count }
+
+    /// Answers the oldest held conversation read, as of now; false when none
+    /// waits. A read whose connection has closed is dropped unanswered.
+    @discardableResult
+    public func answerHeldConversationRead() -> Bool {
+        guard !heldReads.isEmpty else { return false }
+        let (frame, id) = heldReads.removeFirst()
+        if sockets[id] != nil { answer(frame, from: id) }
+        return true
+    }
+
+    /// Answers every held conversation read in order, and holds no more.
+    public func stopHoldingConversationReads() {
+        holdsConversationReads = false
+        while answerHeldConversationRead() {}
+    }
+
+    private func answer(_ frame: DemoIncomingFrame, from id: Int) {
         // Catch the world up to now first, so the answer reflects the clock.
         world.advance()
         flush()

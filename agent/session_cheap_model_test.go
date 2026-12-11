@@ -18,7 +18,7 @@ import (
 // TestCheapModelRefusalIsLearnedOnceForTheWholeSession is the wiring proof for
 // the cheap-model fallback: web_fetch and the context manager share one caller,
 // so a refusal learned by one is respected by the other. The policy itself is
-// tested in agent/internal/cheapmodel.
+// tested in agent/internal/singlecall.
 func TestCheapModelRefusalIsLearnedOnceForTheWholeSession(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

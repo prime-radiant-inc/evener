@@ -236,6 +236,7 @@ public final class HubScope {
         SessionScopeContext(
             session: session, display: transcriptDisplay, threads: threads, mutations: mutations, persistence: persistence,
             cache: conversationCache, cacheAccess: cacheAccess,
+            reach: { [weak self] in self?.reach ?? .connecting },
             boardRow: { [weak self] ref in self?.row(for: ref) },
             hostSource: { [weak self] host in self?.board.manifest?.sources.first { $0.id == host } },
             imageData: { [weak self] src in

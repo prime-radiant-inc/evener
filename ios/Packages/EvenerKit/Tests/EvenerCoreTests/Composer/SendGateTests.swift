@@ -179,6 +179,30 @@ struct SendQueueGateTests {
         }
     }
 
+    @Test(arguments: anyNonRestart)
+    func nativeSendResumesFirstThenQueuesBehindItsOwnResumeWhereItCan(_ status: String) {
+        for send in [true, false] {
+            for queue in [true, false] {
+                for connected in [true, false] {
+                    let first = sendQueueGate(
+                        statusType: status, capabilities: caps(send: send, queue: queue),
+                        hasPendingSend: false, connected: connected, recovery: .sendResumes, policy: .native
+                    )
+                    #expect(first == SendQueueDecision(.send, .recoverySend))
+                    // A second Send behind this phone's own resume-and-send
+                    // would be a second turn/start the daemon refuses.
+                    let behind = sendQueueGate(
+                        statusType: status, capabilities: caps(send: send, queue: queue),
+                        hasPendingSend: true, connected: connected, recovery: .sendResumes, policy: .native
+                    )
+                    let liveOrActive = (idleSnapshot + activeStatuses).contains(status)
+                    let expected = queue || !liveOrActive ? SendQueueDecision(.queue, .queue) : SendQueueDecision(.none, .queueUnavailable)
+                    #expect(behind == expected)
+                }
+            }
+        }
+    }
+
     @Test func restartRequiredWinsOverEveryRecoveryFaceAndConnectivity() {
         for recovery in [SendQueueRecovery.none, .blocked, .sendResumes, .foldedResume, .explicitResume] {
             for connected in [true, false] {

@@ -41,6 +41,16 @@ func outlineParityCases() []outlineParityCase {
 	longWatchRaw := `{"watches":[{"watch_id":"watch_1","watching":true,"source":"self","condition":"output_match: done","deliveries":2,"note":"wait"}],` +
 		`"recent_watches":[{"watch_id":"watch_2","watching":false,"end_reason":"fired","condition":"after_seconds: 60","deliveries":1}],` +
 		`"blob":"` + strings.Repeat("x", 3000) + `"}`
+	// More than outlineCommandRawLimit: the strip clears raw, leaving only the
+	// outline summary for the row's counts and latest phase.
+	longCodeRaw := `{"code_call":{` +
+		`"status":"completed",` +
+		`"phases":[{"phase":"load","timestamp_ms":1},{"phase":"verify","timestamp_ms":2}],` +
+		`"tool_calls":[{"tool":"read_file","ok":true},{"tool":"shell","ok":false},{"tool":"grep","ok":true}],` +
+		`"llm_calls":[{"actual_route":"openai/gpt-mini","status":"ok"},{"intent":"Checking","status":"error"}],` +
+		`"agent_calls":[{"delegate_id":"dlg_1","status":"completed"}],` +
+		`"omitted_calls":2},` +
+		`"padding":"` + strings.Repeat("p", 3000) + `"}`
 	var readOutput strings.Builder
 	for line := 1; line <= 40; line++ {
 		readOutput.WriteString("     line ")
@@ -194,6 +204,21 @@ func outlineParityCases() []outlineParityCase {
 				Raw:           json.RawMessage(longWatchRaw),
 				Status:        "completed",
 				Position:      &appwire.ThreadItemPosition{Entry: 6, Item: 0},
+				Version:       2,
+			},
+		},
+		{
+			name: "run_code phase and counts survive the strip",
+			item: appwire.ThreadItem{
+				ID:            "item_run_code",
+				TurnID:        "turn_1",
+				Type:          "commandExecution",
+				ToolName:      "run_code",
+				ArgumentsJSON: `{"code":"return 1"}`,
+				Output:        "42",
+				Raw:           json.RawMessage(longCodeRaw),
+				Status:        "completed",
+				Position:      &appwire.ThreadItemPosition{Entry: 13, Item: 0},
 				Version:       2,
 			},
 		},

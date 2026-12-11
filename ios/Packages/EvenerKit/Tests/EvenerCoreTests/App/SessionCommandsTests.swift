@@ -94,8 +94,8 @@ struct SessionCommandsTests {
         try await settled("the harness permission is on offer") {
             scope.acpPermissions.pending.map(\.requestId) == ["req-1"]
         }
-        // The scope derives its attention a hop after the thread changes.
-        try await settled("the session says it needs the person") { scope.attention == .approval }
+        // Attention follows the thread a turn after the permission does.
+        try await settled("the session needs the person") { scope.attention == .approval }
 
         // A slash names one of the harness's own commands, never an Evener
         // session command: the text goes out as the prompt it is.

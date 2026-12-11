@@ -3,13 +3,10 @@
 package skill
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -18,11 +15,10 @@ import (
 
 // FuzzSkillDiscoveryProgram drives the complete local-skill lifecycle through
 // a real temporary filesystem: root-to-cwd discovery, ordered extra-directory
-// shadowing, and bundled-skill caching. The
-// execution-environment boundary is a scripted FakeEnv, so Git root lookup is
-// deterministic and never launches Git. It does not contact a provider, start
-// a process, or touch files outside t.TempDir and the package-owned temporary
-// bundled-skill directories.
+// shadowing, and direct discovery and loading of the embedded bundled skills.
+// The execution-environment boundary is a scripted FakeEnv, so Git root lookup
+// is deterministic and never launches Git. It does not contact a provider,
+// start a process, or touch files outside t.TempDir.
 func FuzzSkillDiscoveryProgram(f *testing.F) {
 	f.Add(uint8(0), "root body", "---\nname: only-name\n---\n")
 	f.Add(uint8(1), "body with\nmultiple lines", "not frontmatter")
@@ -132,80 +128,19 @@ func FuzzSkillDiscoveryProgram(f *testing.F) {
 			t.Fatalf("Discover absent cwd = %v, want no skills", got)
 		}
 
-		firstDir, err := EmbeddedSkillsDir()
-		if err != nil {
-			t.Fatalf("EmbeddedSkillsDir first: %v", err)
-		}
-		secondDir, err := EmbeddedSkillsDir()
-		if err != nil || firstDir != secondDir {
-			t.Fatalf("EmbeddedSkillsDir cache = %q, %q, %v", firstDir, secondDir, err)
-		}
-		if info, err := os.Stat(firstDir); err != nil || !info.IsDir() {
-			t.Fatalf("EmbeddedSkillsDir output = %q, %v", firstDir, err)
-		}
-
-		cachedSkills := map[string]SkillMeta{}
-		ScanSkillsDir(firstDir, cachedSkills)
-		if len(cachedSkills) == 0 {
-			t.Fatal("EmbeddedSkillsDir holds no discoverable skills")
-		}
-		for cachedName, cachedMeta := range cachedSkills {
-			if _, err := loadSkillBody(cachedMeta); err != nil {
-				t.Fatalf("Load bundled %q: %v", cachedName, err)
+		bundledSkills := 0
+		for bundledName, descriptor := range Discover(nil, DiscoverOptions{HomeDir: t.TempDir()}).Entries {
+			if !descriptor.Bundled {
+				continue
 			}
-			break
-		}
-
-		original := map[string]SkillMeta{"copy": {Name: "copy", Description: "copy", SkillFile: rawPath}}
-		clone := cloneSkillMetaMap(original)
-		clone["copy"] = SkillMeta{Name: "mutated"}
-		if original["copy"].Name != "copy" {
-			t.Fatal("cloneSkillMetaMap exposed the original map")
-		}
-
-		// A publish failure must be reported rather than hand back a stale or
-		// empty cache: point the materializer at a base that cannot be used.
-		// The restore is registered as cleanup so a t.Fatal above cannot leave
-		// the globals pointing at this case's temporary directory.
-		savedBase := embeddedSkillsBaseDir
-		saved := saveEmbeddedSkillsCache()
-		t.Cleanup(func() {
-			restoreEmbeddedSkillsCache(saved)
-			embeddedSkillsBaseDir = savedBase
-		})
-		embeddedSkillsBaseDir = func() (string, error) { return filepath.Join(root, "missing-base"), nil }
-		embeddedSkillsCache.mu.Lock()
-		if embeddedSkillsCache.lease != nil {
-			_ = embeddedSkillsCache.lease.Release()
-		}
-		embeddedSkillsCache.dir = ""
-		embeddedSkillsCache.digest = ""
-		embeddedSkillsCache.skills = nil
-		embeddedSkillsCache.verified = false
-		embeddedSkillsCache.lease = nil
-		embeddedSkillsCache.leasedDir = ""
-		_, cacheErr := ensureEmbeddedSkillsLocked()
-		embeddedSkillsCache.mu.Unlock()
-		if cacheErr == nil {
-			t.Fatal("shared-cache publish failure was not reported")
-		}
-		// The bundled skills survive the failure: resolution serves the
-		// process-lifetime extraction instead of nothing. A platform that refuses
-		// its process root (Windows) fails closed instead, so its harness case
-		// asserts only the reported publish failure above.
-		if !processCopyRootRefused(os.TempDir()) {
-			processDir, err := EmbeddedSkillsDir()
-			if err != nil {
-				t.Fatalf("EmbeddedSkillsDir publish failure: %v", err)
-			}
-			processSkills := map[string]SkillMeta{}
-			ScanSkillsDir(processDir, processSkills)
-			if len(processSkills) == 0 {
-				t.Fatalf("EmbeddedSkillsDir publish failure holds no skills in %q", processDir)
+			bundledSkills++
+			if _, err := skillProgramLoadDescriptor(descriptor); err != nil {
+				t.Fatalf("Load bundled %q: %v", bundledName, err)
 			}
 		}
-
-		skillProgramAssertExtractionFailures(t)
+		if bundledSkills == 0 {
+			t.Fatal("discovery found no bundled skills")
+		}
 	})
 }
 
@@ -213,18 +148,22 @@ func FuzzSkillDiscoveryProgram(f *testing.F) {
 // bundled set, keyed by catalog name.
 func skillProgramDiscover(t *testing.T, env execenv.ExecutionEnvironment, extraDirs ...string) map[string]SkillMeta {
 	t.Helper()
-	bundledDir, err := EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
-	}
 	out := map[string]SkillMeta{}
 	for name, d := range Discover(env, DiscoverOptions{ExtraDirs: extraDirs}).Entries {
-		if d.Unavailable || strings.HasPrefix(d.Meta.SkillFile, bundledDir+string(filepath.Separator)) {
+		if d.Unavailable || d.Bundled {
 			continue
 		}
 		out[name] = d.Meta
 	}
 	return out
+}
+
+func skillProgramLoadDescriptor(descriptor Descriptor) (string, error) {
+	loaded, _, err := Load(descriptor)
+	if err != nil {
+		return "", err
+	}
+	return loaded.Body, nil
 }
 
 func skillProgramLimit(s string) string {
@@ -297,52 +236,4 @@ func skillProgramNames(skills map[string]SkillMeta) []string {
 		names = append(names, name)
 	}
 	return names
-}
-
-// skillProgramAssertExtractionFailures exercises failures at the filesystem
-// boundary through the narrow dependency accepted by extractEmbeddedSkills.
-// Every temporary directory is under t.TempDir, and the failure cases prove the
-// extractor removes a partially created destination before returning.
-func skillProgramAssertExtractionFailures(t *testing.T) {
-	t.Helper()
-
-	if _, err := extractEmbeddedSkills(fstest.MapFS{}, func(string, string) (string, error) {
-		return "", errors.New("temp directory fault")
-	}); err == nil {
-		t.Fatal("extractEmbeddedSkills succeeded after MkdirTemp failure")
-	}
-
-	assertCleaned := func(label string, source fs.FS) {
-		t.Helper()
-		parent := t.TempDir()
-		var dest string
-		_, err := extractEmbeddedSkills(source, func(_, pattern string) (string, error) {
-			var makeErr error
-			dest, makeErr = os.MkdirTemp(parent, pattern)
-			return dest, makeErr
-		})
-		if err == nil {
-			t.Fatalf("extractEmbeddedSkills %s failure succeeded", label)
-		}
-		if _, statErr := os.Stat(dest); !os.IsNotExist(statErr) {
-			t.Fatalf("extractEmbeddedSkills %s left %q behind: %v", label, dest, statErr)
-		}
-	}
-
-	assertCleaned("walk", skillProgramWalkFaultFS{})
-	assertCleaned("read", skillProgramReadFaultFS{FS: fstest.MapFS{
-		"SKILL.md": &fstest.MapFile{Data: []byte("embedded skill")},
-	}})
-}
-
-type skillProgramWalkFaultFS struct{}
-
-func (skillProgramWalkFaultFS) Open(string) (fs.File, error) {
-	return nil, errors.New("walk fault")
-}
-
-type skillProgramReadFaultFS struct{ fs.FS }
-
-func (skillProgramReadFaultFS) ReadFile(string) ([]byte, error) {
-	return nil, errors.New("read fault")
 }

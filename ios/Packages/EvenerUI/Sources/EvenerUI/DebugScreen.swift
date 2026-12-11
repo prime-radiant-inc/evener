@@ -7,6 +7,7 @@ import EvenerCore
 import EvenerDesign
 import HubPairing
 import Observation
+import Synchronization
 import UniformTypeIdentifiers
 #endif
 
@@ -82,11 +83,15 @@ private struct DebugScreenReplacement: ViewModifier {
 ///   nothing read from or written to the Keychain, user defaults or disk.
 /// - `-reach <state>`: run, fresh, with one saved hub the app cannot talk
 ///   to, to look at what it says then. `unreachable` never answers,
+///   `lost` answers the first connection and drops it when the first conversation is left,
 ///   `refused` refuses the credential, `app-update` is a hub one protocol
 ///   version ahead of this app, and `hub-update` one behind.
 /// - `-notifications <permission>`: run as if iOS said `undetermined`,
 ///   `allowed` or `denied` about notifications, without asking iOS and
 ///   without showing any. Asking, when undetermined, is answered allowed.
+/// - `-lateReads <seconds>`: run fresh, and the demo hub answers every
+///   conversation read that arrives in its first `<seconds>` only once they
+///   have passed, as a slow hub would.
 struct DebugLaunch {
     private var demo: DemoScenario?
     private var session: String?
@@ -95,6 +100,7 @@ struct DebugLaunch {
     private var alert = false
     private var reach: String?
     private var permission: NotificationPermission?
+    private var lateReads: Double?
     private var clipboardURLs: [URL] = []
     /// The app model is built on stores that live in memory only.
     private var startsFresh = false
@@ -123,6 +129,7 @@ struct DebugLaunch {
                 case "denied": permission = .denied
                 default: break
                 }
+            case "-lateReads": lateReads = value().flatMap(Double.init)
             case "-clipboardURL":
                 if let address = value(), let url = URL(string: address) { clipboardURLs.append(url) }
             default: break
@@ -134,12 +141,33 @@ struct DebugLaunch {
     /// What the app model is built from when the arguments ask for anything
     /// but the app as it ships; nil otherwise.
     @MainActor var dependencies: AppDependencies? {
-        guard startsFresh || reach != nil else { return nil }
+        guard startsFresh || reach != nil || lateReads != nil else { return nil }
         var dependencies = AppDependencies.fresh
+        if let lateReads {
+            dependencies.makeDemo = { scenario in
+                let demo = DemoHub(scenario: scenario, holdingConversationReads: true)
+                Task {
+                    try? await Task.sleep(for: .seconds(lateReads))
+                    await demo.stopHoldingConversationReads()
+                }
+                return demo
+            }
+        }
         struct NoAnswer: Error {}
         switch reach {
         case "unreachable":
             dependencies.connect = Self.connect { throw NoAnswer() }
+        case "lost":
+            // Answers the first connection, and drops it when the first
+            // conversation is left, so that conversation is saved on the phone
+            // and the hub is gone for good.
+            let demo = DemoHub(scenario: .standard)
+            let answered = Mutex(false)
+            dependencies.connect = Self.connect {
+                let again = answered.withLock { (seen: inout Bool) in defer { seen = true }; return seen }
+                if again { throw NoAnswer() }
+                return HubLostAfterLeavingConversation(try await demo.dialer())
+            }
         case "refused":
             dependencies.connect = Self.connect { throw WireTransportError.unauthorized }
         case "app-update":
@@ -332,5 +360,32 @@ private final class ScriptedNotifications: SessionNotifications {
     func withdraw(_ ids: [String]) {}
     func delivered() async -> [String] { [] }
     func setBadge(_ count: Int) {}
+}
+#endif
+
+#if DEBUG
+/// A socket to the demo hub that closes itself just after the person leaves
+/// the first conversation, once it is saved, so the hub is gone when they
+/// come back to it.
+private final class HubLostAfterLeavingConversation: WireTransport {
+    private let inner: any WireTransport
+    private let dropped = Mutex(false)
+
+    init(_ inner: any WireTransport) { self.inner = inner }
+
+    func send(_ frame: Data) async throws {
+        let text = String(decoding: frame, as: UTF8.self)
+        let isLeaving = text.contains(WireMethod.threadUnsubscribe.name)
+        if isLeaving, !dropped.withLock({ (seen: inout Bool) in defer { seen = true }; return seen }) {
+            Task { [inner] in
+                try? await Task.sleep(for: .milliseconds(500))
+                await inner.close()
+            }
+        }
+        try await inner.send(frame)
+    }
+
+    func receive() async throws -> Data { try await inner.receive() }
+    func close() async { await inner.close() }
 }
 #endif

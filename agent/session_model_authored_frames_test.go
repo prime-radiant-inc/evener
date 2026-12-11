@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -262,7 +261,7 @@ func TestExpandHistoryEscapesModelAuthoredBodiesInsideCompactionArtifact(t *test
 	client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant(summaryReply)}
 	}))
-	cm := contextmgr.NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := contextmgr.NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	var produced []schema.Turn
 	cm.OnCompactionTurn = func(turn schema.Turn) {
@@ -396,7 +395,7 @@ func TestExpandHistoryEscapesSummarizerProseAfterACheckpointFoldsIt(t *testing.T
 	client := llm.NewClient()
 	responses := []func(llm.Request) llm.Response{summarize, summarize, summarize, summarize, summarize}
 	client.Register(newFakeAdapter("openai", responses...))
-	cm := contextmgr.NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := contextmgr.NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 1
 	var produced []schema.Turn
 	cm.OnCompactionTurn = func(turn schema.Turn) {

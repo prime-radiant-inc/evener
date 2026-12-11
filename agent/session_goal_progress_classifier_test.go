@@ -111,7 +111,7 @@ func goalReadFileCall(id, path string) llm.ToolCallData {
 }
 
 // wireGoalClassifier attaches a scripted cheap-model progress evaluator adapter
-// to sess so tests exercising stall blocking drive the real cheapmodel path.
+// to sess so tests exercising stall blocking drive the real singlecall path.
 func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
 	steps := make([]func(llm.Request) llm.Response, len(verdicts))
 	for i, v := range verdicts {

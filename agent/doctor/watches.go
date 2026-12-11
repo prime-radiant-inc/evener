@@ -162,7 +162,7 @@ type watchReportFolds struct {
 // update settles it, and an older pending update never replaces a newer one).
 func foldWatchReport(events []jobstore.Event) watchReportFolds {
 	ordered := append([]jobstore.Event(nil), events...)
-	slices.SortStableFunc(ordered, func(a, b jobstore.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	slices.SortStableFunc(ordered, jobstore.EventSeqCompare)
 
 	fold := watchReportFolds{
 		registry:     make(map[string]*jobstore.WatchRecord),
