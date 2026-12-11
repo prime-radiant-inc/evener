@@ -489,9 +489,10 @@ public final class AppModel {
     // MARK: Notifications
 
     /// A settled Board's events: the banner while the app is in front, a
-    /// notification otherwise. What the first Board after a reconnect
-    /// raises happened while the app was away; a person in front of the
-    /// app finds it on the Board, so it raises no banner.
+    /// notification otherwise. What the first Board after a launch or a
+    /// return from the background raises happened while the app was away;
+    /// a person in front of the app finds it on the Board, so it raises no
+    /// banner.
     private func sessionEventsChanged(_ changes: SessionEventChanges, catchingUp: Bool, on scope: HubScope) {
         if !changes.ended.isEmpty { notifications?.withdraw(changes.ended) }
         if activity == .active {

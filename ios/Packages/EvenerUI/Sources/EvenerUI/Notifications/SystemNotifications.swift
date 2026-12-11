@@ -73,7 +73,9 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
     }
 
     public func setBadge(_ count: Int) {
-        enqueue { center in try? await center.setBadgeCount(count) }
+        // Not one of the ordered requests: the center may never answer a
+        // badge change, and nothing waits on one.
+        center.setBadgeCount(count, withCompletionHandler: nil)
     }
 
     private func enqueue(_ request: @escaping @MainActor (UNUserNotificationCenter) async -> Void) {
@@ -90,21 +92,27 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
 
     // MARK: UNUserNotificationCenterDelegate
 
-    /// The app posts nothing while it is in front, where the banner is the
-    /// alert; one that lands as the app comes forward waits in the list.
+    /// The app posts only while it is not active, yet iOS asks here when
+    /// the app is still on screen under Control Center or the app switcher:
+    /// a notification it posted is meant to be seen.
     public nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.list]
+        [.banner, .list, .sound]
     }
 
+    /// UIKit requires the completion on the main thread: the async form of
+    /// this method completes elsewhere, and UIKit aborts the app.
     public nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-    ) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let target = SessionEventTarget(userInfo: response.notification.request.content.userInfo)
-        else { return }
-        await received(target)
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
+        let target = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            ? SessionEventTarget(userInfo: response.notification.request.content.userInfo) : nil
+        Task { @MainActor in
+            if let target { received(target) }
+            completionHandler()
+        }
     }
 }
 

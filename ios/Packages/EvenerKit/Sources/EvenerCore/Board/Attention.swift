@@ -44,24 +44,6 @@ public enum BoardBand: Hashable, Sendable, CaseIterable {
     case idle
 }
 
-/// An active background turn can briefly interrupt the same unanswered request.
-/// Its row shows Working while the outstanding alert retains its original state.
-struct BoardAlertBaseline {
-    private var previous: [String: BoardState]?
-
-    func contains(_ row: BoardRow) -> Bool { previous?[row.ref] == row.state }
-
-    mutating func update(_ bands: BoardBands) -> [BoardRow] {
-        let fresh = previous.map { before in bands.needsYou.filter { before[$0.ref] != $0.state } } ?? []
-        var current = Dictionary(uniqueKeysWithValues: bands.needsYou.map { ($0.ref, $0.state) })
-        for row in bands.working where row.summary.awaitingAnswer && previous?[row.ref] == .awaitingAnswer {
-            current[row.ref] = .awaitingAnswer
-        }
-        previous = current
-        return fresh
-    }
-}
-
 /// The facts around a wire state that decide its class.
 struct AttentionFacts {
     var askPending = false

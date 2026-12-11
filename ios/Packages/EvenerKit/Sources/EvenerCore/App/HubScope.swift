@@ -89,11 +89,12 @@ public final class HubScope {
     /// The session events of this hub, compared across settled Boards and
     /// kept between launches.
     @ObservationIgnored private(set) var events: SessionEventTracker
-    /// The first settled Board since the connection opened has not been
-    /// taken in yet: what it raises happened while the app was not looking.
+    /// The first settled Board since the scope started or came back from
+    /// the background has not been taken in yet: what it raises happened
+    /// while the app was not looking.
     @ObservationIgnored private var catchingUp = true
-    /// Every settled Board: what it raised and ended, and whether it is the
-    /// first since the connection opened. Queued alerts recheck on it too.
+    /// Every settled Board: what it raised and ended, and whether it is
+    /// that first one. Queued alerts recheck on it too.
     @ObservationIgnored var eventsChanged: (@MainActor (SessionEventChanges, _ catchingUp: Bool) -> Void)?
 
     private final class Entry {
