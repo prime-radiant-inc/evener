@@ -314,15 +314,22 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         const promoted = legacyExitCode(item.output);
         if (promoted !== undefined) outline.exitCode = promoted;
       }
+      // The task summary reads the request and the task rows; earn it in the
+      // pass that strips either input, unless a slim row already earned one.
+      const taskSummarySource =
+        item.toolName === "task_list" &&
+        (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit) ||
+          rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) &&
+        (meta.summaryDetail === undefined || (argsBytes > 0 && item.raw !== undefined));
+      if (taskSummarySource) {
+        meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+        metaChanged = true;
+      }
       let stripped = false;
       if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
         if (!meta.summaryTarget && toolFamily(item.toolName ?? "") === "shell") {
           const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
           meta.summaryTarget = truncateUTF8(line.trim(), SHELL_SUMMARY_LIMIT);
-          metaChanged = true;
-        } else if (toolDetail === "on-demand" && item.toolName === "task_list") {
-          // The server's task flag describes the request, including status reassertions.
-          meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
           metaChanged = true;
         }
         outline.argumentsJSON = "";
