@@ -472,7 +472,7 @@ function progressFor(
       return firstLine ? `Running ${firstLine}` : "Running a command";
     }
     case "code": {
-      const intent = statedIntentOf(step) ?? codeCallPhase(codeCallEvidence(step));
+      const intent = statedIntentOf(step) ?? runCodeOutline(step).phase;
       return intent ? `Running code: ${intent}` : "Running code";
     }
     case "fetch": {
@@ -578,12 +578,21 @@ export const delegateSummary = summaryOf(delegateWords);
 // The counts are the same line the phone's evidence and the web's drawer
 // show, so the surfaces cannot disagree about a call's shape.
 function runCodeWords(step: ToolStep): StepWords {
-  const evidence = codeCallEvidence(step);
-  const intent = statedIntentOf(step) ?? codeCallPhase(evidence);
-  return withDetail({ verb: intent ? `Ran code: ${intent}` : "Ran code" }, codeCallCounts(evidence));
+  const outline = runCodeOutline(step);
+  const intent = statedIntentOf(step) ?? outline.phase;
+  return withDetail({ verb: intent ? `Ran code: ${intent}` : "Ran code" }, outline.counts);
 }
 
 export const runCodeSummary = summaryOf(runCodeWords);
+
+// A run_code step's display facts: the full code-call evidence when the item
+// still carries it, otherwise the indexed outline summary a stripped row
+// keeps after its raw state is cleared.
+function runCodeOutline(step: ToolStep): { counts?: string; phase?: string } {
+  const evidence = codeCallEvidence(step);
+  if (evidence !== undefined) return { counts: codeCallCounts(evidence), phase: codeCallPhase(evidence) };
+  return { counts: step.outlineMeta?.summaryDetail, phase: step.outlineMeta?.summaryTarget };
+}
 
 export const readFileSummary = summaryOf(readFileWords);
 export const grepSummary = summaryOf(grepWords);

@@ -16,6 +16,7 @@ import {
   runCodeSummary,
   str,
   TOOL_BODY_MAX_CHARS,
+  tailSlice,
   words,
 } from "@evener/appwire-client";
 import { useState } from "react";
@@ -137,7 +138,7 @@ function CallActivity({ rows }: { rows: readonly CallRow[] }) {
   );
 }
 
-function RunCodeBody({ item }: ToolRenderProps) {
+function RunCodeBody({ item, live }: ToolRenderProps) {
   const [showSource, setShowSource] = useState(false);
   const evidence = codeCallEvidence(item);
   const source = str(parseArgs(item.argumentsJSON), "code") ?? "";
@@ -146,6 +147,9 @@ function RunCodeBody({ item }: ToolRenderProps) {
   const rows = evidence === undefined ? [] : callRows(evidence);
   const counts = evidence === undefined ? undefined : codeCallCounts(evidence);
   const duration = evidence?.durationMs === undefined ? undefined : formatToolDuration(evidence.durationMs);
+  // A running cell's freshest output is its tail; once settled, the reader
+  // reads it from the top.
+  const shownOutput = live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : clip(output, TOOL_BODY_MAX_CHARS);
   return (
     <div className={CLASS.body}>
       {(counts !== undefined || duration !== undefined) && (
@@ -178,7 +182,7 @@ function RunCodeBody({ item }: ToolRenderProps) {
       {rows.length > 0 && <CallActivity rows={rows} />}
       {output !== "" && (
         <div data-testid="run-code-output">
-          <CodeBlock text={clip(output, TOOL_BODY_MAX_CHARS)} copyText={output} copyLabel="Copy output" />
+          <CodeBlock text={shownOutput} copyText={output} copyLabel="Copy output" />
         </div>
       )}
     </div>

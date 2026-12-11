@@ -125,6 +125,29 @@ test("clips the final cell output at the shared body budget", () => {
   expect(clipped).not.toContain("TAIL-SENTINEL");
 });
 
+test("shows the newest output while live and the output head once settled", () => {
+  const Body = toolRendererFor("run_code").body!;
+  const output = `HEAD-${"x".repeat(TOOL_BODY_MAX_CHARS)}-TAIL-SENTINEL`;
+  const item = {
+    id: "item_1",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    output,
+    raw: CODE_CALL,
+  };
+  const { rerender } = render(<Body item={item} live />);
+  const liveText = screen.getByTestId("run-code-output").textContent ?? "";
+  expect(liveText).toContain("TAIL-SENTINEL");
+  expect(liveText).not.toContain("HEAD-");
+
+  rerender(<Body item={item} live={false} />);
+  const settledText = screen.getByTestId("run-code-output").textContent ?? "";
+  expect(settledText).toContain("HEAD-");
+  expect(settledText).not.toContain("TAIL-SENTINEL");
+});
+
 test("renders source and output for a run_code item from before code-call evidence", () => {
   const Body = toolRendererFor("run_code").body!;
   render(

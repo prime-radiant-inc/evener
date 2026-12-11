@@ -1176,3 +1176,39 @@ test("a stated intent wins over the recorded phase, with no counts before eviden
   expect(toolStepProgress({ toolName: "run_code", description: "Load the rows" })).toBe("Running code: Load the rows");
   expect(toolStepSummary({ toolName: "run_code", description: "Load the rows" })).toBe("Ran code: Load the rows");
 });
+
+test("a stripped run_code row reads the same from its outline summary", () => {
+  // An outlined row has no raw state: the indexed summary carries the phase
+  // and counts the full row derived from code_call.
+  const step = {
+    toolName: "run_code",
+    outlineMeta: {
+      summaryTarget: "verify",
+      summaryDetail: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: verify · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+  expect(toolStepProgress(step)).toBe("Running code: verify");
+});
+
+test("code-call evidence outranks the indexed outline summary", () => {
+  const step = {
+    toolName: "run_code",
+    raw: RUN_CODE_RAW,
+    outlineMeta: {
+      summaryTarget: "load",
+      summaryDetail: "9 tools",
+    },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: verify · 3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent");
+});
+
+test("a stated intent outranks the outlined phase", () => {
+  const step = {
+    toolName: "run_code",
+    description: "Inspect the settle path",
+    outlineMeta: { summaryTarget: "verify" },
+  };
+  expect(toolStepSummary(step)).toBe("Ran code: Inspect the settle path");
+  expect(toolStepProgress(step)).toBe("Running code: Inspect the settle path");
+});
