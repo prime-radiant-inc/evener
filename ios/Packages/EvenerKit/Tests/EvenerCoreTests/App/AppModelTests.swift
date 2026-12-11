@@ -410,6 +410,13 @@ struct AppModelTests {
     @Test func theLastHolderLeavingClosesTheScope() async throws {
         let (_, hub) = try await AppHarness.exploring(.idle)
         let ref = try #require(hub.board.bands.idle.first?.ref)
+        // A refresh read holds a share of the session's store while it is out.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await !hub.savedConversations().contains(where: { $0.ref == ref }) {
+            try #require(ContinuousClock.now < deadline, "the Board's refresh saves the session")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await settled("the refresh read let go") { hub.threads.store(for: ref) == nil }
 
         let first = hub.open(ref)
         let second = hub.open(ref)
