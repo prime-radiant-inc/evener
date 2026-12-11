@@ -96,6 +96,10 @@ type OutputStore struct {
 	// metaSyncInterval paces append barriers; lastMetaSync anchors that pace.
 	metaSyncInterval time.Duration
 	lastMetaSync     time.Time
+	// metaTimer publishes a window that an append left pending once the
+	// interval elapses, so a job that falls quiet still reaches readers
+	// outside this process.
+	metaTimer *time.Timer
 	// synced says the log's durable anchor describes every byte appended.
 	synced bool
 	closed bool
@@ -330,6 +334,7 @@ func (o *OutputStore) Append(b []byte) (int, error) {
 	if err := o.syncMetaTickLocked(); err != nil {
 		return n, err
 	}
+	o.armMetaTimerLocked()
 	return n, nil
 }
 
@@ -378,6 +383,31 @@ func (o *OutputStore) syncMetaTickLocked() error {
 		return nil
 	}
 	return o.persistMetaLocked()
+}
+
+// armMetaTimerLocked schedules the pending window's publish one interval after
+// the append that left it pending. Appends alone cannot bound a quiet job's
+// lag, so the timer publishes the last window even when nothing follows it.
+func (o *OutputStore) armMetaTimerLocked() {
+	if o.disableSync || o.synced || o.closed || o.metaTimer != nil {
+		return
+	}
+	o.metaTimer = time.AfterFunc(o.metaSyncInterval, o.publishMetaOnTimer)
+}
+
+// publishMetaOnTimer pays the barrier for the window an append left pending.
+// A failed write keeps the window pending for the next append, Flush, or Close
+// to report; the timer retries one interval later instead of spinning.
+func (o *OutputStore) publishMetaOnTimer() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.metaTimer = nil
+	if o.closed || o.synced {
+		return
+	}
+	if err := o.persistMetaLocked(); err != nil {
+		o.metaTimer = time.AfterFunc(o.metaSyncInterval, o.publishMetaOnTimer)
+	}
 }
 
 // Flush pays the barriers now instead of at the next tick. Job finalization
@@ -1725,6 +1755,10 @@ func (o *OutputStore) Close() error {
 	if flushErr != nil {
 		// The barrier is still owed, so the store stays open and retryable.
 		return flushErr
+	}
+	if o.metaTimer != nil {
+		o.metaTimer.Stop()
+		o.metaTimer = nil
 	}
 	o.closed = true
 	return o.f.Close()

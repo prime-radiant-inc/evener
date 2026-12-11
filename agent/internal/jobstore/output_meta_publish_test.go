@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/afero"
@@ -157,34 +158,41 @@ func TestOutputReadersSurviveASidecarAheadOfItsLog(t *testing.T) {
 // The tick bounds staleness: an append inside the interval does not publish,
 // and the first append after it publishes the whole log without a Flush.
 func TestOutputAppendPublishesOnceTheIntervalElapses(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job.log")
-	store, err := OpenOutput(path, 0)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
-			t.Errorf("close: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "job.log")
+		store, err := OpenOutput(path, 0)
+		if err != nil {
+			t.Fatalf("open: %v", err)
 		}
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
+		store.metaSyncInterval = time.Second
+		body := []byte("quiet\n")
+		if _, err := store.Append(body); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		assertPublishedTotal(t, path, 0)
+
+		// The job appends nothing more: the timer alone publishes its window
+		// once the interval elapses, so readers outside the process are never
+		// more than one interval behind a job that has fallen quiet.
+		time.Sleep(2 * time.Second)
+		assertPublishedTotal(t, path, int64(len(body)))
+
+		// Nothing is pending after that publish, so the store schedules no
+		// further tick and pays no second rewrite or fsync while it stays idle.
+		time.Sleep(2 * time.Second)
+		store.mu.Lock()
+		armed := store.metaTimer != nil
+		store.mu.Unlock()
+		if armed {
+			t.Fatal("a store with nothing pending left a publish timer armed")
+		}
+		assertPublishedTotal(t, path, int64(len(body)))
 	})
-	store.metaSyncInterval = time.Hour
-	if _, err := store.Append([]byte("first\n")); err != nil {
-		t.Fatalf("append first: %v", err)
-	}
-	assertPublishedTotal(t, path, 0)
-
-	// Age the pace without sleeping: the tick reads lastMetaSync, so moving it
-	// back is the interval elapsing.
-	store.lastMetaSync = time.Now().Add(-2 * time.Hour)
-	if _, err := store.Append([]byte("second\n")); err != nil {
-		t.Fatalf("append second: %v", err)
-	}
-	assertPublishedTotal(t, path, int64(len("first\nsecond\n")))
-
-	if _, err := store.Append([]byte("third\n")); err != nil {
-		t.Fatalf("append third: %v", err)
-	}
-	assertPublishedTotal(t, path, int64(len("first\nsecond\n")))
 }
 
 // A compaction replaces the log, so it publishes the retained window at once:
