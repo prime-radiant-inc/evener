@@ -454,6 +454,11 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 	if c.runStoppingLocked(child) {
 		return sendPlan{}, stopPendingRefusal(req.ChildID)
 	}
+	if aggregate := c.state[req.ChildID]; aggregate != nil && aggregate.Phase == delegatestore.PhaseStopping {
+		// A failed teardown leaves the aggregate stopping after the in-memory
+		// plan retired, so a follow-up must still wait for the stop to finish.
+		return sendPlan{}, stopPendingRefusal(req.ChildID)
+	}
 	if err := checkAfterRun(req.ChildID, req.AfterRun, child, c.runs); err != nil {
 		return sendPlan{}, err
 	}

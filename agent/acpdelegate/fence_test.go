@@ -31,10 +31,12 @@ type gatedStopDriver struct {
 	// closeFailures counts the close attempts for a child that must answer an
 	// error before the driver retires its vendor group.
 	closeFailures map[string]int
-	seen          []string
-	order         []string
-	spawned       chan string
-	closing       chan string
+	// sends counts the follow-up generations the driver was asked to run.
+	sends   map[string]int
+	seen    []string
+	order   []string
+	spawned chan string
+	closing chan string
 	// cancelHolds keeps a cancelled run open until the test releases it, so a
 	// stop in flight can be observed while the prompt still executes. Set it
 	// before the controller starts.
@@ -47,6 +49,7 @@ func newGatedStopDriver() *gatedStopDriver {
 		closes:        make(map[string]*runGate),
 		endings:       make(map[string]Ending),
 		closeFailures: make(map[string]int),
+		sends:         make(map[string]int),
 		spawned:       make(chan string, 8),
 		closing:       make(chan string, 8),
 	}
@@ -84,6 +87,9 @@ func (d *gatedStopDriver) Spawn(ctx context.Context, child Child) (Ending, error
 }
 
 func (d *gatedStopDriver) Send(ctx context.Context, child Child) (Ending, error) {
+	d.mu.Lock()
+	d.sends[child.ChildID]++
+	d.mu.Unlock()
 	return d.Spawn(ctx, child)
 }
 
@@ -166,6 +172,13 @@ func (d *gatedStopDriver) closesFor(childID string) int {
 		}
 	}
 	return count
+}
+
+// sendsFor reports how many follow-up generations the driver was asked to run.
+func (d *gatedStopDriver) sendsFor(childID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sends[childID]
 }
 
 func (d *gatedStopDriver) closeOrder() []string {
@@ -792,5 +805,35 @@ func TestStopChildRetriesTeardownAfterTheCloseFails(t *testing.T) {
 	}
 	if report.Text != "partial captured work" || !report.Truncated {
 		t.Fatalf("stopped run after the retry = %+v, want the settled captured report preserved", report)
+	}
+}
+
+// TestSendRefusesAChildWhoseTeardownFailed pins the admission fence a failed
+// permanent stop keeps: the aggregate is still stopping and resumable while
+// the process teardown is unfinished, so a follow-up must answer the typed
+// child_closed refusal and never reach the driver.
+func TestSendRefusesAChildWhoseTeardownFailed(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-send-after-failed-stop")
+	d.failClose(child.ChildID, 1)
+	if _, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second); err == nil {
+		t.Fatalf("StopChild(%s) succeeded despite the failed teardown", child.ChildID)
+	}
+	d.release(child.ChildID)
+
+	_, err := c.Send(context.Background(), SendRequest{
+		ChildID:   child.ChildID,
+		AfterRun:  child.Run,
+		Brief:     "must not start",
+		RequestID: "req-fence-send-after-failed-stop-retry",
+	})
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != RefusalChildClosed {
+		t.Fatalf("send after failed teardown = %v, want the typed %q refusal", err, RefusalChildClosed)
+	}
+	if sent := d.sendsFor(child.ChildID); sent != 0 {
+		t.Fatalf("driver ran %d follow-up generations after the failed teardown, want none", sent)
 	}
 }
