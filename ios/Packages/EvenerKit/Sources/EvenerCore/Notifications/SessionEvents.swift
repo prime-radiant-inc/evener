@@ -169,8 +169,10 @@ struct SessionEventTracker: Equatable {
     /// Takes in a settled Board. `complete` says Live has no page left to
     /// read, so a session missing from it has left the Board, unless its
     /// host is among `offlineHosts`, whose sessions the hub leaves out.
+    /// `readsSettled` says no Board read is out: until then the manifest
+    /// may not yet say which hosts are offline.
     mutating func update(
-        _ bands: BoardBands, complete: Bool, offlineHosts: Set<String> = []
+        _ bands: BoardBands, complete: Bool, offlineHosts: Set<String> = [], readsSettled: Bool = true
     ) -> SessionEventChanges {
         let rows = bands.needsYou + bands.working + bands.idle
         guard let before = causes else {
@@ -215,7 +217,7 @@ struct SessionEventTracker: Equatable {
         // Needs you is read whole, so a session that needed the person and
         // is missing has left the Board. Any other may sit on a Live page
         // not read yet. An offline host's sessions are left out, not gone.
-        for (ref, cause) in before where !present.contains(ref) && !offlineHosts.contains(cause.host)
+        for (ref, cause) in before where readsSettled && !present.contains(ref) && !offlineHosts.contains(cause.host)
             && (complete || cause.kind != .stopped)
         {
             end(ref)

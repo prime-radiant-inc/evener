@@ -446,6 +446,8 @@ public final class HubScope {
             _ = board.bands
             _ = board.loaded
             _ = board.needsYouLoaded
+            _ = board.reading
+            _ = board.manifest
             _ = board.retained
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -464,7 +466,8 @@ public final class HubScope {
         guard board.loaded, board.needsYouLoaded, !board.retained, !paused else { return }
         let before = events
         let offline = Set((board.manifest?.sources ?? []).filter { !$0.online }.map(\.id))
-        let changes = events.update(bands, complete: board.live.remaining == 0, offlineHosts: offline)
+        let changes = events.update(
+            bands, complete: board.live.remaining == 0, offlineHosts: offline, readsSettled: !board.reading)
         if events != before { events.save(to: persistence) }
         let first = catchingUp
         catchingUp = false

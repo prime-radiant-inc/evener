@@ -307,7 +307,11 @@ import Testing
         var tracker = tracker()
         _ = tracker.update(bands([row("remote:session") { $0.hostId = "remote"; $0.state = "active" }]), complete: true)
         let id = try #require(tracker.update(bands([question]), complete: true).raised.first).id
-        // The hub leaves an offline host's sessions out of Live.
+        // The hub leaves an offline host's sessions out of Live, and can
+        // say so before its manifest says the host is offline: while a read
+        // is out, a missing session is not yet known to be gone.
+        let early = tracker.update(bands([]), complete: true, readsSettled: false)
+        #expect(early.ended.isEmpty)
         let away = tracker.update(bands([]), complete: true, offlineHosts: ["remote"])
         #expect(away.ended.isEmpty)
         #expect(tracker.active == [id])

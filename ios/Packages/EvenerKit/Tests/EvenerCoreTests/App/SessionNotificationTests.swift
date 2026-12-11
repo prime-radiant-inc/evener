@@ -294,14 +294,20 @@ struct SessionNotificationTests {
         let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
         wire.reply(await wire.read(liveKey), NavFixture.response(liveKey, sessions: []))
         try await settled("Live has landed") { scope.board.loaded }
-        let question = NavFixture.session("local:asked", state: "awaiting") {
-            $0.live = true
-            $0.askPending = true
-            $0.turnEndedAt = "2026-12-01T10:00:00.000Z"
+        func question(_ ref: String) -> NavigationSessionSummary {
+            NavFixture.session(ref, state: "awaiting") {
+                $0.live = true
+                $0.askPending = true
+                $0.turnEndedAt = "2026-12-01T10:00:00.000Z"
+            }
         }
-        wire.reply(await wire.read(needsYouKey), NavFixture.response(needsYouKey, sessions: [question]))
-        try await settled("the request is on the Board") {
-            scope.board.bands.needsYou.contains { $0.ref == question.ref } && settledBoards > 0
+        // Needs you comes in two pages, a request on each.
+        wire.reply(await wire.read(needsYouKey),
+                   NavFixture.response(needsYouKey, sessions: [question("local:first")], remaining: 1))
+        let secondPage = NavigationResourceKey.section(.needsYou, offset: 1, limit: 50)
+        wire.reply(await wire.read(secondPage), NavFixture.response(secondPage, sessions: [question("local:second")]))
+        try await settled("both requests are on the Board") {
+            scope.board.bands.needsYou.count == 2 && settledBoards > 0
         }
         #expect(raised.isEmpty)
         await wire.close()
