@@ -1,7 +1,6 @@
 package hubcore
 
 import (
-	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -52,7 +51,7 @@ func promotedAttentionLevel(normalized string, askPending, pendingEscalation, aw
 // child's row carries them.
 func wakeSourceArmed(entry LiveEntry) bool {
 	for _, job := range entry.RunningJobs {
-		if strings.TrimSpace(job.JobType) == "delegate" || terminalJobStatus(job.Status) {
+		if isDelegateJob(job.JobType) || terminalJobStatus(job.Status) {
 			continue
 		}
 		return true
