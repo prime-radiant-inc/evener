@@ -191,6 +191,12 @@ type toolDeps struct {
 	stateDir  string
 	sessionID string
 
+	// flushLiveJobOutput publishes a job's output metadata when this process
+	// still runs the job, so a path-based transcript or artifact read observes
+	// bytes appended since the output store's last periodic barrier. A closed or
+	// out-of-process job has no live owner and needs no flush.
+	flushLiveJobOutput func(jobID string) error
+
 	// currentMeta returns the live SessionMeta of the current session, used as
 	// the render metadata when a transcript read resolves to the current session
 	// (a non-current session's meta is loaded from its meta.json instead).
@@ -429,6 +435,7 @@ func newToolDeps(s *Session) *toolDeps {
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,
+		flushLiveJobOutput:    s.flushLiveJobOutput,
 		currentMeta:           s.Meta,
 		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
 			if s.artifactStore == nil {
