@@ -145,6 +145,9 @@ type Controller struct {
 	// live reports the children whose vendor session this controller's own
 	// driver still holds open.
 	live map[string]bool
+	// closeFailed names the children whose driver teardown did not confirm the
+	// harness exit. A follow-up stays refused until a later stop retries it.
+	closeFailed map[string]bool
 	// resuming names the children whose follow-up admission is re-establishing
 	// a vendor session outside the lock, so two callers never resume at once.
 	resuming map[string]bool
@@ -243,6 +246,7 @@ func New(opts Options) (*Controller, error) {
 		admissions:     make(map[admissionKey]delegatestore.AdmissionRecorded),
 		interrupted:    make(map[string]struct{}),
 		live:           make(map[string]bool),
+		closeFailed:    make(map[string]bool),
 		resuming:       make(map[string]bool),
 		stopping:       make(map[string]*stopPlan),
 		stopQueue:      make(chan *stopPlan, delegateLifetimeLimit),
@@ -454,6 +458,9 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 	if c.runStoppingLocked(child) {
 		return sendPlan{}, stopPendingRefusal(req.ChildID)
 	}
+	if c.closeFailed[req.ChildID] {
+		return sendPlan{}, stopPendingRefusal(req.ChildID)
+	}
 	if aggregate := c.state[req.ChildID]; aggregate != nil && aggregate.Phase == delegatestore.PhaseStopping {
 		// A failed teardown leaves the aggregate stopping after the in-memory
 		// plan retired, so a follow-up must still wait for the stop to finish.
@@ -545,6 +552,9 @@ func (c *Controller) commitSend(req SendRequest, digest string, plan sendPlan) (
 		}
 	}
 	if c.runStoppingLocked(child) {
+		return Receipt{}, true, stopPendingRefusal(req.ChildID)
+	}
+	if c.closeFailed[req.ChildID] {
 		return Receipt{}, true, stopPendingRefusal(req.ChildID)
 	}
 	if running := c.runningLocked(); running >= delegateConcurrencyLimit {

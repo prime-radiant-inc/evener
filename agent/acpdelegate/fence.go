@@ -104,7 +104,7 @@ func (c *Controller) StopChild(ctx context.Context, childID string, maxWait time
 		c.mu.Unlock()
 		return c.waitStop(ctx, plan, maxWait)
 	}
-	if aggregate := c.state[childID]; aggregate != nil && !aggregate.Resumable {
+	if aggregate := c.state[childID]; aggregate != nil && !aggregate.Resumable && aggregate.PendingStopSeq == 0 && !c.closeFailed[childID] {
 		c.mu.Unlock()
 		return ChildStop{ChildID: childID, Status: string(delegatestore.PhaseClosed), Outcome: StopOutcomeAlreadyClosed}, nil
 	}
@@ -378,31 +378,45 @@ func (c *Controller) closeLiveChild(childID string) error {
 	}
 	if err := c.driver.Close(ctx, childID); err != nil {
 		c.reportError(err)
+		c.mu.Lock()
+		c.closeFailed[childID] = true
+		c.mu.Unlock()
 		return err
 	}
 	c.mu.Lock()
 	delete(c.live, childID)
+	delete(c.closeFailed, childID)
 	c.mu.Unlock()
 	return nil
 }
 
 // retireSpentChild closes a spent follow-up child once across the stop paths.
+// A stop or shutdown in flight owns the teardown, so this path stays out of
+// the way rather than racing the close it would duplicate.
 func (c *Controller) retireSpentChild(childID string, generation uint64) {
-	if generation >= delegateFollowupLimit {
-		_ = c.closeLiveChild(childID)
+	if generation < delegateFollowupLimit {
+		return
 	}
+	c.mu.Lock()
+	owned := c.shuttingDown || c.stopping[childID] != nil
+	c.mu.Unlock()
+	if owned {
+		return
+	}
+	_ = c.closeLiveChild(childID)
 }
 
 // ShutdownChildren closes every child this controller still lists. Each open
 // run settles as interrupted and its resumability closes, so a shutdown leaves
-// nothing to resume and no run without an outcome. A repeat shutdown finds
-// nothing resumable and does nothing.
+// nothing to resume and no run without an outcome. A stranded pending stop is
+// completed too, so the journal is not left with a pending sequence. A repeat
+// shutdown finds nothing left to close and does nothing.
 func (c *Controller) ShutdownChildren(_ context.Context) {
 	c.mu.Lock()
 	c.shuttingDown = true
 	order := make([]string, 0, len(c.order))
 	for _, childID := range c.order {
-		if aggregate := c.state[childID]; aggregate != nil && aggregate.Resumable {
+		if aggregate := c.state[childID]; aggregate != nil && (aggregate.Resumable || aggregate.PendingStopSeq != 0 || c.live[childID] || c.closeFailed[childID]) {
 			order = append(order, childID)
 		}
 	}
@@ -434,11 +448,15 @@ func (c *Controller) stopForShutdown(childID string) {
 		r.stopping = true
 		rec = r
 	}
+	requestSeq := uint64(0)
+	if aggregate := c.state[childID]; aggregate != nil {
+		requestSeq = aggregate.PendingStopSeq
+	}
 	c.mu.Unlock()
 	if rec != nil {
 		c.cancelAndSettleRun(rec, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent, true, false)
 	}
-	if err := c.closeStoppedChild(childID, 0); err != nil {
+	if err := c.closeStoppedChild(childID, requestSeq); err != nil {
 		c.reportError(err)
 	}
 }
