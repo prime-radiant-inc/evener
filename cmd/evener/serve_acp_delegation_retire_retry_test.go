@@ -3,16 +3,81 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 )
+
+// TestACPDelegateRetirePeer answers ACP initialize and session/new, then exits
+// when the controller closes its transport. It is a real process, so a retired
+// session's liveness is decided by the same signals production reads.
+func TestACPDelegateRetirePeer(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "retire-peer" {
+		return
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for {
+		var request struct {
+			ID     json.RawMessage
+			Method string
+		}
+		if err := in.Decode(&request); err != nil {
+			os.Exit(0)
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+		case "session/new":
+			result = acp.NewSessionResponse{SessionId: "vendor"}
+		case "session/shutdown":
+			return
+		default:
+			os.Exit(3)
+		}
+		if err := out.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result}); err != nil {
+			os.Exit(2)
+		}
+	}
+}
+
+// openRetiredPeerSession opens a real fixture session and closes it, so the
+// returned handle names a harness that has exited.
+func openRetiredPeerSession(t *testing.T, cwd string) *acpclient.Session {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestACPDelegateRetirePeer$", "--", "retire-peer")
+	cmd.Dir = cwd
+	cmd.Env = []string{}
+	session, err := acpclient.Open(ctx, cmd, cwd, "", nil, nil)
+	if err != nil {
+		t.Fatalf("open the fixture ACP session: %v", err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("close the fixture ACP session: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !exited(session.TransportDone()) || !exited(session.Done()) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fixture ACP session did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return session
+}
 
 // TestACPDelegateRetireRetriesAFailedSessionClose pins the retry contract a
 // stop depends on: a close that cannot confirm the harness exited keeps the
@@ -65,6 +130,9 @@ func TestACPDelegateRetireRetriesAFailedSessionClose(t *testing.T) {
 	if _, statErr := os.Stat(claimPath); statErr != nil {
 		t.Fatalf("failed close spent the vendor-group claim: %v", statErr)
 	}
+	if err := live.store.SetVendorID("probe"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("failed close left the archive store open: %v", err)
+	}
 
 	if err := driver.retire(childID, live); err != nil {
 		t.Fatalf("retried retire(%s): %v", childID, err)
@@ -78,4 +146,71 @@ func TestACPDelegateRetireRetriesAFailedSessionClose(t *testing.T) {
 	if _, statErr := os.Stat(claimPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("successful close kept the vendor-group claim: %v", statErr)
 	}
+}
+
+// TestACPDelegateResumeRetiresADeadResidentHandle pins the resume decision: a
+// handle whose harness already exited can never answer a follow-up, so resume
+// must retire it instead of reporting the child reachable.
+func TestACPDelegateResumeRetiresADeadResidentHandle(t *testing.T) {
+	stateDir, workingDir := t.TempDir(), t.TempDir()
+	const (
+		childID   = "dlg_retire_dead_resume"
+		sessionID = "child-retire-dead-resume"
+	)
+	session := openRetiredPeerSession(t, workingDir)
+	store, err := acpbridge.Open(stateDir, sessionID, "fixture", workingDir)
+	if err != nil {
+		t.Fatalf("acpbridge.Open: %v", err)
+	}
+	driver := newACPDelegateDriver(stateDir, workingDir)
+	live := &acpDelegateChild{sessionID: sessionID, session: session, store: store}
+	driver.mu.Lock()
+	driver.children[childID] = live
+	driver.mu.Unlock()
+	child := acpdelegate.Child{ChildID: childID, ChildSessionID: sessionID, Harness: "fixture", WorkingDir: workingDir}
+
+	resumed, err := driver.ResumeChild(t.Context(), child)
+	if resumed || err == nil {
+		t.Fatalf("ResumeChild reported the dead handle reachable: resumed=%v err=%v", resumed, err)
+	}
+	if driver.child(childID) != nil {
+		t.Fatalf("ResumeChild kept the dead resident handle")
+	}
+	if resumed, err := driver.ResumeChild(t.Context(), child); resumed || err == nil {
+		t.Fatalf("second ResumeChild reported the child reachable: resumed=%v err=%v", resumed, err)
+	}
+}
+
+// TestACPDelegateSendRefusesADeadResidentHandle pins the send decision: a
+// handle whose harness exited must be refused before the driver records a run,
+// never handed to the prompt path.
+func TestACPDelegateSendRefusesADeadResidentHandle(t *testing.T) {
+	stateDir, workingDir := t.TempDir(), t.TempDir()
+	const (
+		childID   = "dlg_retire_dead_send"
+		sessionID = "child-retire-dead-send"
+	)
+	session := openRetiredPeerSession(t, workingDir)
+	store, err := acpbridge.Open(stateDir, sessionID, "fixture", workingDir)
+	if err != nil {
+		t.Fatalf("acpbridge.Open: %v", err)
+	}
+	driver := newACPDelegateDriver(stateDir, workingDir)
+	live := &acpDelegateChild{sessionID: sessionID, session: session, store: store, observer: &acpDelegateObserver{store: store}}
+	driver.mu.Lock()
+	driver.children[childID] = live
+	driver.mu.Unlock()
+	child := acpdelegate.Child{ChildID: childID, ChildSessionID: sessionID, Harness: "fixture", WorkingDir: workingDir, Generation: 1}
+
+	ending, err := driver.Send(t.Context(), child)
+	if err == nil {
+		t.Fatalf("Send reported %+v on a dead handle", ending)
+	}
+	if ending.Status != acpdelegate.OutcomeFailed || ending.Reason != "unavailable" {
+		t.Fatalf("Send ending = %+v, want an unavailable failure", ending)
+	}
+	if _, recorded := store.Lookup(childID + "-run-1"); recorded {
+		t.Fatalf("Send started a run on a dead handle")
+	}
+	_ = store.Close()
 }

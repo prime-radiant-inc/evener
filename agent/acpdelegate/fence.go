@@ -409,8 +409,9 @@ func (c *Controller) retireSpentChild(childID string, generation uint64) {
 // ShutdownChildren closes every child this controller still lists. Each open
 // run settles as interrupted and its resumability closes, so a shutdown leaves
 // nothing to resume and no run without an outcome. A stranded pending stop is
-// completed too, so the journal is not left with a pending sequence. A repeat
-// shutdown finds nothing left to close and does nothing.
+// completed too, so the journal is not left with a pending sequence. A close
+// that cannot confirm the harness exited keeps the child retryable instead of
+// claiming it unreachable; a repeat shutdown closes what that attempt left.
 func (c *Controller) ShutdownChildren(_ context.Context) {
 	c.mu.Lock()
 	c.shuttingDown = true

@@ -411,6 +411,7 @@ func (c *Controller) Send(ctx context.Context, req SendRequest) (Receipt, error)
 	if resumeErr != nil || !resumed {
 		c.mu.Lock()
 		delete(c.resuming, req.ChildID)
+		c.closeFailed[req.ChildID] = true
 		_ = c.closeResumabilityLocked(req.ChildID, "resume_failed")
 		c.mu.Unlock()
 		return Receipt{}, &RefusalError{Code: RefusalNotResumable, Message: fmt.Sprintf("child %q could not resume its vendor session", req.ChildID)}

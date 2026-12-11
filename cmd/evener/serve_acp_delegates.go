@@ -87,6 +87,7 @@ type acpDelegateChild struct {
 	retireMu sync.Mutex
 	once     sync.Once
 	closeErr error
+	storeErr error
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
@@ -294,7 +295,7 @@ func (d *acpDelegateDriver) Spawn(ctx context.Context, child acpdelegate.Child) 
 // to end, with Spawn's error contract.
 func (d *acpDelegateDriver) Send(ctx context.Context, child acpdelegate.Child) (acpdelegate.Ending, error) {
 	live := d.child(child.ChildID)
-	if live == nil {
+	if live == nil || !d.ChildLive(child.ChildID) {
 		err := errors.New("acpdelegate: child has no resident vendor session")
 		return spawnFailed("unavailable", err), err
 	}
@@ -379,8 +380,15 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 // restarted. A failure to rebind is the typed resume_failed closure the
 // controller records, never a silent follow-up to a child nobody can reach.
 func (d *acpDelegateDriver) ResumeChild(ctx context.Context, child acpdelegate.Child) (bool, error) {
-	if d.child(child.ChildID) != nil {
-		return true, nil
+	if live := d.child(child.ChildID); live != nil {
+		if d.ChildLive(child.ChildID) {
+			return true, nil
+		}
+		// A handle whose harness exited can never answer a follow-up; retire it
+		// so the bind below can establish a reachable session.
+		if err := d.retire(child.ChildID, live); err != nil {
+			return false, err
+		}
 	}
 	// Negotiation honors the caller's deadline, but the resident session must
 	// outlive the request that folded its admission: the retirement watch
@@ -708,32 +716,32 @@ func (d *acpDelegateDriver) retireWhenDone(ctx context.Context, childID string, 
 }
 
 // retire closes one child, retrying on every call until a close confirms the
-// harness exited. A confirmed close retires the vendor-group claim and drops
-// the resident handle; a close that could not confirm exit keeps both, so a
-// later stop or shutdown can try again.
+// harness exited. The archive store closes exactly once regardless of the
+// close's outcome, so a failed close cannot leak it. A confirmed close retires
+// the vendor-group claim and drops the resident handle; a close that could not
+// confirm exit keeps both, so a later stop or shutdown can try again.
 func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error {
 	live.retireMu.Lock()
 	defer live.retireMu.Unlock()
-	if err := closeACPDelegateSession(live.session); err != nil {
-		live.closeErr = err
-		return err
+	closeErr := closeACPDelegateSession(live.session)
+	if closeErr == nil {
+		acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
+		d.mu.Lock()
+		if d.children[childID] == live {
+			delete(d.children, childID)
+		}
+		d.mu.Unlock()
 	}
-	live.closeErr = nil
-	acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
-	d.mu.Lock()
-	if d.children[childID] == live {
-		delete(d.children, childID)
-	}
-	d.mu.Unlock()
 	live.once.Do(func() {
 		// Wait for any active prompt goroutine (unblocked by session.Close) to
 		// flush observations and settle acp.json before closing the store.
 		live.runWG.Wait()
-		live.closeErr = live.store.Close()
+		live.storeErr = live.store.Close()
 		if d.worker != nil && !d.worker.shuttingDown.Load() {
 			d.worker.publishChild(live.sessionID, events.New(events.SessionEndData{}))
 		}
 	})
+	live.closeErr = errors.Join(closeErr, live.storeErr)
 	return live.closeErr
 }
 
