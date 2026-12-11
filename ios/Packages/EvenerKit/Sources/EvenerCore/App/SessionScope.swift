@@ -81,7 +81,7 @@ public final class SessionScope {
     @ObservationIgnored private var madeNotes = false
     @ObservationIgnored private var madePresentation = false
     @ObservationIgnored private var closed = false
-    @ObservationIgnored private var openedForReading = false
+    @ObservationIgnored private(set) var openedForReading = false
     @ObservationIgnored private var deleted = false
     @ObservationIgnored private var checkpointRead: Task<Void, Never>?
     @ObservationIgnored private var questionBodyRead: Task<Void, Never>?

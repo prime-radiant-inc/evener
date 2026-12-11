@@ -108,6 +108,22 @@ public final class ThreadStores {
         return ThreadStoreHandle(store: entry.store) { [weak self] in self?.release(ref) }
     }
 
+    /// A store of its own for `ref` that reads without subscribing and hears
+    /// no notification: one read, folded by the same code as a shared
+    /// store's, for an owner that keeps no live view. Start it, and close it
+    /// when done.
+    func unsubscribedStore(_ ref: String, checkpoint: Task<ConversationCheckpoint?, Never>?) -> ThreadStore {
+        ThreadStore(
+            ref: ref,
+            wire: wire,
+            history: subscriptions.history,
+            lease: UnsubscribedThreadReader(ref: ref, wire: wire, history: subscriptions.history),
+            clock: clock,
+            checkpoint: checkpoint,
+            diagnose: diagnose
+        )
+    }
+
     /// The open store for `ref`, if any.
     public func store(for ref: String) -> ThreadStore? {
         entries[ref]?.store

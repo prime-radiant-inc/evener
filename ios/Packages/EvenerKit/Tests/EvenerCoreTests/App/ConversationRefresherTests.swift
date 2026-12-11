@@ -1,0 +1,449 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import HubPairing
+import Testing
+@testable import EvenerCore
+
+/// A refresher over a scripted hub: a ref's history read is answered from
+/// `sessions`, as a delta when the read holds the current snapshot, and held
+/// while its ref is in `holding`.
+@MainActor
+private final class RefresherRig {
+    struct HubSessionState {
+        var turns: [Turn]
+        var length: Int
+        var instance = "inst_a"
+        var incarnation = "inc_a"
+    }
+
+    static let read = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead
+    let wire = FakeThreadWire()
+    let clock = ManualClock()
+    let stores: ThreadStores
+    let cache = ConversationCache(persistence: InMemoryPersistence())
+    let access: ConversationCache.Access
+    var sessions: [String: HubSessionState] = [:]
+    var holding: Set<String> = []
+    var failing: Set<String> = []
+    var bands = BoardBands()
+    var conversation: ThreadStoreHandle?
+    var refresher: ConversationRefresher!
+
+    init(outline: Bool = true) throws {
+        wire.offersHistoryOutlines = outline
+        stores = ThreadStores(wire: wire, clock: clock)
+        let hub = try SavedHub(name: "Hub", credential: HubCredential(address: "https://hub.test", token: "token"))
+        access = cache.bind(hub)
+        refresher = ConversationRefresher(
+            threads: stores, wire: wire, cache: cache, access: access, clock: clock,
+            bands: { [unowned self] in bands },
+            conversationReading: { [unowned self] in conversation?.store.isReading == true },
+            savedByView: { _ in false })
+        wire.responders[Self.read.name] = { [unowned self] call in
+            guard let params = try? call.decoded(ThreadReadParams.self) else { return .hold }
+            if failing.contains(params.ref) { return .failure(FakeWireError.scripted) }
+            if holding.contains(params.ref) { return .hold }
+            guard let answer = answer(params) else { return .hold }
+            return (try? JSONValue(encoding: answer)).map(FakeThreadWire.Answer.value) ?? .hold
+        }
+        stores.receive(.connected(generation: 1))
+    }
+
+    func answer(_ params: ThreadReadParams) -> ThreadHistoryReadResponse? {
+        guard let state = sessions[params.ref] else { return nil }
+        var answer = Kit.read(state.turns, incarnation: state.incarnation, length: state.length,
+                              requestGeneration: params.requestGeneration)
+        answer.thread.id = "thr_\(params.ref)"
+        answer.thread.evener.ref = params.ref
+        answer.thread.evener.instanceId = state.instance
+        if params.itemsView == "outline", let held = params.heldSnapshot, held == answer.snapshot {
+            answer.thread.turns = []
+            answer.changes = HistoryChanges()
+            answer.deltaOnly = true
+        }
+        return answer
+    }
+
+    /// Answers the held read at `index` from the scripted hub.
+    func resolve(_ index: Int) throws {
+        let params = try wire.calls[index].decoded(ThreadReadParams.self)
+        try wire.resolve(index, with: try #require(answer(params)))
+    }
+
+    func session(_ ref: String, turns: Int = 1, instance: String = "inst_a") {
+        let items = (0..<UInt(turns)).map { Kit.item("t_\(ref)_\($0)", $0) }
+        sessions[ref] = HubSessionState(
+            turns: items.enumerated().map { Kit.turn("t_\(ref)_\($0.offset)", UInt($0.offset) + 1, [$0.element]) },
+            length: turns, instance: instance)
+    }
+
+    static func row(_ ref: String, state: String, updated: Int, ask: Bool = false) -> BoardRow {
+        BoardClassifier().row(NavFixture.session(ref, state: state) { row in
+            row.updatedAt = DemoTime.rfc3339(updated)
+            row.askPending = ask
+            row.live = true
+        })
+    }
+
+    func reads(of ref: String? = nil) throws -> [ThreadReadParams] {
+        try wire.calls(to: Self.read.name).map { try $0.decoded(ThreadReadParams.self) }
+            .filter { ref == nil || $0.ref == ref }
+    }
+
+    func saved(_ ref: String) async -> ConversationCheckpoint? {
+        await cache.read(ref, for: access)
+    }
+
+    /// Moves the refresher's clock a second at a time until `condition` holds.
+    func advance(until what: String, _ condition: @escaping @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !(await condition()) {
+            if ContinuousClock.now >= deadline {
+                Issue.record("never settled while the clock advanced: \(what)")
+                throw NeverSettled()
+            }
+            clock.advance(by: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func newItem(_ ref: String) -> ThreadNotification {
+        let ordinal = UInt(sessions[ref]?.length ?? 0)
+        let turnID = "t_\(ref)_new"
+        let item = Kit.item(turnID, ordinal)
+        // A running turn: a frame that settles one owes a read by itself.
+        sessions[ref]?.turns.append(Kit.turn(turnID, ordinal + 1, [item], status: "inProgress"))
+        sessions[ref]?.length += 1
+        guard case .historyUpdated(var params) = Kit.updated([item], [Kit.turn(turnID, ordinal + 1, status: "inProgress")],
+                                                             length: sessions[ref]?.length ?? 0)
+        else { return Kit.updated([]) }
+        params.ref = ref
+        params.threadId = "thr_\(ref)"
+        return .historyUpdated(params)
+    }
+}
+
+@MainActor
+@Suite struct ConversationRefresherTests {
+    private typealias Rig = RefresherRig
+
+    @Test func openingTheAppSavesEveryBoardSessionAndANeverOpenedOnePaintsFromIt() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.standard)
+        let bands = hub.board.bands
+        let live = Set((bands.needsYou + bands.working).map(\.ref))
+        let recent = Set(bands.idle.map(\.ref))
+        try #require(!live.isEmpty && !recent.isEmpty)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while Set(await hub.savedConversations().map(\.ref)) != live.union(recent) {
+            try #require(ContinuousClock.now < deadline, "every Board session is saved, and nothing else")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        // Held live sessions share the conversation's stores; nothing else is held.
+        for ref in live { #expect(hub.threads.store(for: ref) != nil) }
+        for ref in recent { #expect(hub.threads.store(for: ref) == nil) }
+
+        // Away from the hub, so no read can answer: the copy alone paints it.
+        await harness.app.sceneChanged(to: .background)
+        let never = try #require(bands.idle.first?.ref)
+        let handle = hub.open(never)
+        defer { handle.release() }
+        try await settled("the saved copy is on screen") { !handle.scope.transcript.rows.isEmpty }
+        #expect(handle.scope.thread.model == nil)
+        #expect(handle.scope.transcript.showingSavedHistory)
+    }
+
+    @Test func aPassKeepsEveryLiveAndRecentSessionAndNothingElse() async throws {
+        let rig = try Rig()
+        for ref in ["n1", "w1", "i1", "i2", "x1"] { rig.session(ref) }
+        rig.bands.needsYou = [Rig.row("n1", state: "awaiting", updated: 4, ask: true)]
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 3)]
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2), Rig.row("i2", state: "idle", updated: 1)]
+
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+
+        #expect(report.subscribed == 2)
+        #expect(report.reads == 2)
+        #expect(report.refreshed == 2)
+        let reads = try rig.reads()
+        #expect(Set(reads.map(\.ref)) == ["n1", "w1", "i1", "i2"])
+        #expect(Set(reads.filter(\.subscribe).map(\.ref)) == ["n1", "w1"])
+        try await rig.advance(until: "every board session is saved") {
+            await rig.cache.marks(rig.access).keys.sorted() == ["i1", "i2", "n1", "w1"]
+        }
+    }
+
+    @Test func anUnchangedSessionCostsNoReadAndAChangedOneCostsOneDelta() async throws {
+        let rig = try Rig()
+        rig.session("i1")
+        rig.session("i2")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2), Rig.row("i2", state: "idle", updated: 1)]
+        #expect(await rig.refresher.refresh(until: nil, holding: true).refreshed == 2)
+
+        let unchanged = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(unchanged.reads == 0)
+        #expect(try rig.reads().count == 2)
+
+        rig.bands.idle[0] = Rig.row("i1", state: "idle", updated: 9)
+        let changed = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(changed.reads == 1)
+        #expect(changed.refreshed == 1)
+        let reread = try #require(try rig.reads(of: "i1").last)
+        #expect(try rig.reads().count == 3)
+        #expect(reread.heldSnapshot != nil)
+        #expect(reread.itemsView == "outline")
+        #expect(!reread.subscribe)
+        #expect(await rig.saved("i1")?.boardMark == ConversationMark(rig.bands.idle[0].summary))
+    }
+
+    @Test func aNeverOpenedSessionsCopyRestoresWithoutARead() async throws {
+        let rig = try Rig()
+        rig.session("i1", turns: 3)
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        let saved = try #require(await rig.saved("i1"))
+        // What a conversation opening on this copy paints before its read lands.
+        #expect(saved.turns.flatMap(\.items).count == 3)
+        #expect(saved.snapshot != nil)
+        #expect(!saved.cwd.isEmpty)
+    }
+
+    @Test func aHeldSessionsCopyFollowsItsFramesWithoutARead() async throws {
+        let rig = try Rig()
+        rig.session("w1")
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        try await rig.advance(until: "the held session is saved") { await rig.saved("w1") != nil }
+        let readsBefore = try rig.reads().count
+
+        rig.stores.receive(.notification(rig.newItem("w1")))
+        try await rig.advance(until: "the new item is saved") {
+            await rig.saved("w1")?.turns.contains { $0.id == "t_w1_new" } == true
+        }
+        #expect(try rig.reads().count == readsBefore)
+        // A held copy carries no Board mark: the row may be ahead of the frames.
+        #expect(await rig.saved("w1")?.boardMark == nil)
+    }
+
+    @Test func openingAHeldSessionJoinsItsSubscriptionAndClosingKeepsIt() async throws {
+        let rig = try Rig()
+        rig.session("w1")
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(try rig.reads(of: "w1").filter(\.subscribe).count == 1)
+
+        let opened = rig.stores.open("w1")
+        #expect(opened.store.model != nil)
+        #expect(try rig.reads(of: "w1").count == 1)
+        opened.release()
+        #expect(rig.wire.calls(to: WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe.name).isEmpty)
+        #expect(rig.stores.store(for: "w1") != nil)
+    }
+
+    @Test func aSessionLeavingWorkIsSavedReleasedAndReadOnceMore() async throws {
+        let rig = try Rig()
+        rig.session("w1")
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        try await rig.advance(until: "the held session is saved") { await rig.saved("w1") != nil }
+        rig.stores.receive(.notification(rig.newItem("w1")))
+
+        rig.bands.working = []
+        rig.bands.idle = [Rig.row("w1", state: "idle", updated: 2)]
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+
+        let unsubscribe = WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe.name
+        let unsubscribed = try #require(rig.wire.calls.firstIndex { $0.method == unsubscribe })
+        let lastRead = try #require(rig.wire.calls.lastIndex { $0.method == Rig.read.name })
+        #expect(unsubscribed < lastRead)
+        #expect(report.reads == 1)
+        #expect(try rig.reads(of: "w1").last?.subscribe == false)
+        let saved = try #require(await rig.saved("w1"))
+        #expect(saved.turns.contains { $0.id == "t_w1_new" })
+        #expect(saved.boardMark == ConversationMark(rig.bands.idle[0].summary))
+        #expect(rig.stores.store(for: "w1") == nil)
+    }
+
+    @Test func holdingASessionAnotherViewAlreadyReadSavesItWithoutARead() async throws {
+        let rig = try Rig()
+        rig.session("n1")
+        let card = rig.stores.open("n1")
+        defer { card.release() }
+        try await settled("the card's read landed") { card.store.model != nil && !card.store.isReading }
+        rig.bands.needsYou = [Rig.row("n1", state: "awaiting", updated: 1, ask: true)]
+
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await rig.saved("n1") == nil, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(await rig.saved("n1") != nil)
+        #expect(try rig.reads(of: "n1").count == 1)
+    }
+
+    @Test func subscriptionsAreCappedAndTheRestAreRead() async throws {
+        let rig = try Rig()
+        let refs = (0..<10).map { "w\($0)" }
+        for ref in refs { rig.session(ref) }
+        rig.bands.working = refs.enumerated().map { Rig.row($0.element, state: "active", updated: $0.offset) }
+
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+
+        let reads = try rig.reads()
+        let newest = Set(refs.suffix(ConversationRefresher.subscriptionLimit))
+        #expect(report.subscribed == ConversationRefresher.subscriptionLimit)
+        #expect(Set(reads.filter(\.subscribe).map(\.ref)) == newest)
+        #expect(Set(reads.filter { !$0.subscribe }.map(\.ref)) == Set(refs).subtracting(newest))
+    }
+
+    @Test func atMostTwoReadsAreInFlight() async throws {
+        let rig = try Rig()
+        let refs = (0..<5).map { "i\($0)" }
+        for ref in refs { rig.session(ref) }
+        rig.holding = Set(refs)
+        rig.bands.idle = refs.enumerated().map { Rig.row($0.element, state: "idle", updated: 10 - $0.offset) }
+        let pass = Task { await rig.refresher.refresh(until: nil, holding: false) }
+
+        try await settled("two reads are out") { rig.wire.heldCalls.count == 2 }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.wire.calls.count == 2)
+        #expect(try rig.reads().map(\.ref) == ["i0", "i1"])
+        try rig.resolve(0)
+        try await settled("the next read follows") { rig.wire.calls.count == 3 }
+        #expect(rig.wire.heldCalls.count == 2)
+        while let held = rig.wire.heldCalls.min() {
+            try rig.resolve(held)
+            try await settled("the queue moves") { !rig.wire.heldCalls.contains(held) }
+            for _ in 0..<5 { await Task.yield() }
+        }
+        #expect(await pass.value.refreshed == 5)
+    }
+
+    @Test func theOpenConversationsReadIsNeverQueuedBehindTheRefresher() async throws {
+        let rig = try Rig()
+        let refs = (0..<4).map { "i\($0)" }
+        for ref in refs + ["c1"] { rig.session(ref) }
+        rig.holding = Set(refs + ["c1"])
+        rig.bands.idle = refs.enumerated().map { Rig.row($0.element, state: "idle", updated: 10 - $0.offset) }
+        let pass = Task { await rig.refresher.refresh(until: nil, holding: false) }
+        try await settled("the refresher fills its slots") { rig.wire.heldCalls.count == 2 }
+
+        rig.conversation = rig.stores.open("c1")
+        try await settled("the conversation's read goes out at once") { rig.wire.heldCalls.count == 3 }
+        try rig.resolve(0)
+        for _ in 0..<20 { await Task.yield() }
+        // No refresher read starts while the conversation is reading.
+        #expect(rig.wire.calls.count == 3)
+        let conversationRead = try #require(rig.wire.calls.firstIndex {
+            (try? $0.decoded(ThreadReadParams.self))?.ref == "c1"
+        })
+        try rig.resolve(conversationRead)
+        try await settled("the conversation's read landed") { rig.conversation?.store.model != nil }
+        try await settled("the refresher resumes") { rig.wire.calls.count == 4 }
+        rig.holding = []
+        for held in rig.wire.heldCalls.sorted() { try rig.resolve(held) }
+        try await settled("the rest is read") { rig.wire.calls.count == 5 && rig.wire.heldCalls.isEmpty }
+        #expect(await pass.value.refreshed == 4)
+    }
+
+    @Test func aFailedReadKeepsTheCopyAndRetriesAfterTheBackoff() async throws {
+        let rig = try Rig()
+        rig.session("i1")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        let before = try #require(await rig.saved("i1"))
+
+        rig.failing = ["i1"]
+        _ = rig.newItem("i1")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2)]
+        rig.refresher.resume()
+        try await settled("the read failed") { (try? rig.reads(of: "i1").count) == 2 }
+        #expect(await rig.saved("i1") == before)
+
+        rig.refresher.schedulePass()
+        for _ in 0..<20 { await Task.yield() }
+        // Another trigger inside the backoff reads nothing.
+        #expect(try rig.reads(of: "i1").count == 2)
+        rig.failing = []
+        try await rig.advance(until: "the retry saves the change") {
+            await rig.saved("i1")?.turns.contains { $0.id == "t_i1_new" } == true
+        }
+        #expect(try rig.reads(of: "i1").count == 3)
+    }
+
+    @Test func leavingTheScreenCancelsReadsInFlight() async throws {
+        let rig = try Rig()
+        rig.session("i1")
+        rig.holding = ["i1"]
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        rig.refresher.resume()
+        try await settled("the read is out") { rig.wire.heldCalls.count == 1 }
+        await rig.refresher.suspend()
+        try rig.resolve(0)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await rig.cache.marks(rig.access).isEmpty)
+    }
+
+    @Test func aReconnectResubscribesHeldSessionsWithTheirSnapshots() async throws {
+        let rig = try Rig()
+        rig.session("w1")
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        rig.stores.receive(.connected(generation: 2))
+        try await settled("the held session rereads") { (try? rig.reads(of: "w1").count) == 2 }
+        let reread = try #require(try rig.reads(of: "w1").last)
+        #expect(reread.subscribe)
+        #expect(reread.heldSnapshot != nil)
+    }
+
+    @Test func anInstanceChangeReplacesTheCopy() async throws {
+        let rig = try Rig()
+        rig.session("i1", turns: 2, instance: "inst_a")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(await rig.saved("i1")?.instanceID == "inst_a")
+
+        rig.sessions["i1"] = .init(turns: [Kit.turn("u1", 1, [Kit.item("u1", 0)])], length: 1,
+                                   instance: "inst_b", incarnation: "inc_b")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+
+        let saved = try #require(await rig.saved("i1"))
+        #expect(saved.instanceID == "inst_b")
+        #expect(saved.turns.map(\.id) == ["u1"])
+    }
+
+    @Test func aHubWithoutOutlinesStillRefreshes() async throws {
+        let rig = try Rig(outline: false)
+        rig.session("i1")
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(report.refreshed == 1)
+        let read = try #require(try rig.reads(of: "i1").first)
+        #expect(read.itemsView == TurnItemsView.full.rawValue)
+        #expect(read.itemLimit == ThreadStore.itemPageSize)
+        #expect(await rig.saved("i1") != nil)
+    }
+
+    @Test func theDeadlinePassReturnsInTimeWithWhatItFinishedSaved() async throws {
+        let rig = try Rig()
+        rig.session("i0")
+        rig.session("i1")
+        rig.session("w1")
+        rig.holding = ["i1"]
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 3)]
+        rig.bands.idle = [Rig.row("i0", state: "idle", updated: 2), Rig.row("i1", state: "idle", updated: 1)]
+        let deadline = rig.clock.now() + .seconds(20)
+        let pass = Task { await rig.refresher.refresh(until: deadline, holding: false) }
+        try await settled("the slow read is out") { rig.wire.heldCalls.count == 1 }
+        try await settled("the others are saved") { rig.wire.calls.count == 3 }
+        rig.clock.advance(by: .seconds(20))
+        let report = await pass.value
+
+        #expect(!report.finished)
+        #expect(report.refreshed == 2)
+        // Unsubscribed only: the pass may outlive nothing it holds.
+        #expect(try rig.reads().allSatisfy { !$0.subscribe })
+        #expect(rig.stores.store(for: "w1") == nil)
+        #expect(Set(await rig.cache.marks(rig.access).keys) == ["i0", "w1"])
+    }
+}
