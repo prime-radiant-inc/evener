@@ -2358,12 +2358,12 @@ async function layOut(tree: ReactTestRenderer) {
 
 const writing = session("local:write", { title: "Write tests", state: "active", updated_at: minutesAgo(1) });
 
-it("keeps a later-page parent's Working pulse and quiet failure history through questions, refresh and reconnect", async () => {
+it("keeps a later-page parent's waiting rest and quiet failure history through questions, refresh and reconnect", async () => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
 	idleUnfolded(id);
-	// A parent whose child is still running rests idle (#4093); the child's
-	// work is what the row shows.
+	// A parent whose child is still running is a waiting rest (#4093): the
+	// child's work is what the row says, and the rest draws no signal.
 	const parent = session("local:parent", {
 		title: "Coordinate children",
 		state: "idle",
@@ -2381,11 +2381,11 @@ it("keeps a later-page parent's Working pulse and quiet failure history through 
 		expect(row.props.accessibilityLabel).not.toContain("1 failed");
 		expect(textsIn(row)).not.toContain("1 failed");
 	};
-	const assertWorking = () => {
+	const assertWaiting = () => {
 		const row = rowTitled(tree, parent.title);
-		expect(stateOf(tree, parent.title)).toBe("working");
-		expect(row.findAllByType(PulseMeter)).toHaveLength(1);
-		expect(row.props.accessibilityLabel).toContain("Waiting on 1 subagent");
+		expect(stateOf(tree, parent.title)).toBe("waiting");
+		expect(row.findAllByType(PulseMeter)).toEqual([]);
+		expect(row.props.accessibilityLabel).toContain(", Waiting,");
 		expect(textsIn(row)).toContain("1 running");
 		expect(
 			tree.root.findAllByType(BoardRow).find((node) => node.props.item.row.ref === parent.ref)?.props.item.row
@@ -2393,7 +2393,7 @@ it("keeps a later-page parent's Working pulse and quiet failure history through 
 		).toEqual({ running: 1, failed: 1, done: 0 });
 		assertQuietFailure();
 	};
-	assertWorking();
+	assertWaiting();
 	const refresh = async (sequence: number) => {
 		act(() =>
 			fake.invalidate(sequence, [
@@ -2417,19 +2417,19 @@ it("keeps a later-page parent's Working pulse and quiet failure history through 
 	shape.live = [[working], [parent]];
 	shape.needsYou = [];
 	await refresh(2);
-	assertWorking();
+	assertWaiting();
 	// An unchanged refresh must retain the later page's classification too.
 	await refresh(3);
-	assertWorking();
+	assertWaiting();
 	const beforeReconnect = fake.requests.length;
 	connect(id, null, "reconnecting");
 	rerender(tree, nav);
-	expect(stateOf(tree, parent.title)).toBe("working");
+	expect(stateOf(tree, parent.title)).toBe("waiting");
 	connect(id, fake.client, "ready");
 	rerender(tree, nav);
 	await settleMicrotasks();
 	await layOut(tree);
-	assertWorking();
+	assertWaiting();
 	expect(
 		fake.requests
 			.slice(beforeReconnect)

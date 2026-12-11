@@ -282,27 +282,45 @@ describe("a Board row (spec 7.2)", () => {
 		expect(symbols(pinned)).toContain("circle.fill");
 	});
 
-	it.each(["idle", "warning"])(
-		"a %s parent with mixed children keeps Working visuals and quiet failure history",
-		(state) => {
-			const parent = row({ state, subagents: { running: 1, failed: 1, done: 0 } });
-			const classified = { row: parent, state: boardState(parent, false) };
-			const live = mount({ item: classified, moving: true });
-			expect(pressable(live).props.accessibilityLabel).toContain("Fix Endless Provider Retry Loop, Working,");
-			expect(pressable(live).props.accessibilityLabel).toContain("Waiting on 1 subagent");
-			expect(pressable(live).props.accessibilityLabel).not.toContain("1 failed");
-			expect(live.root.findAllByType(PulseMeter)).toHaveLength(1);
-			expect(textWith(live, "1 failed")).toHaveLength(0);
-			expect(styleOf(textWith(live, "1 running")[0])).toMatchObject({ color: palette.inkMid });
-			const pinned = mount({ item: classified, moving: false, variant: "quiet" });
-			expect(pressable(pinned).props.accessibilityLabel).toContain("Working, 1 running");
-			expect(pressable(pinned).props.accessibilityLabel).not.toContain("1 failed");
-			expect(textWith(pinned, "1 failed")).toHaveLength(0);
-			expect(pinned.root.findAllByType(PulseMeter)).toEqual([]);
-			expect(pinned.root.findByType(StateMark).props.state).toBe("working");
-			expect(symbols(pinned)).toContain("circle.fill");
-		},
-	);
+	it("an idle parent with mixed children waits: no signal, the child's count, and quiet failure history", () => {
+		const parent = row({ state: "idle", subagents: { running: 1, failed: 1, done: 0 } });
+		const classified = { row: parent, state: boardState(parent, false) };
+		const live = mount({ item: classified, moving: true });
+		expect(pressable(live).props.accessibilityLabel).toContain("Fix Endless Provider Retry Loop, Waiting,");
+		expect(pressable(live).props.accessibilityLabel).toContain("Waiting on 1 subagent");
+		expect(pressable(live).props.accessibilityLabel).not.toContain("1 failed");
+		// A waiting rest is the idle presentation family: it draws no signal
+		// even while it moves; the row says what will wake it instead.
+		expect(live.root.findAllByType(PulseMeter)).toEqual([]);
+		expect(textWith(live, "1 failed")).toHaveLength(0);
+		expect(styleOf(textWith(live, "1 running")[0])).toMatchObject({ color: palette.inkMid });
+		const pinned = mount({ item: classified, moving: false, variant: "quiet" });
+		expect(pressable(pinned).props.accessibilityLabel).toContain("Waiting, 1 running");
+		expect(pressable(pinned).props.accessibilityLabel).not.toContain("1 failed");
+		expect(textWith(pinned, "1 failed")).toHaveLength(0);
+		expect(pinned.root.findAllByType(PulseMeter)).toEqual([]);
+		expect(pinned.root.findByType(StateMark).props.state).toBe("waiting");
+		expect(symbols(pinned)).toEqual([]);
+	});
+
+	it("a warning parent with mixed children keeps Working visuals and quiet failure history", () => {
+		const parent = row({ state: "warning", subagents: { running: 1, failed: 1, done: 0 } });
+		const classified = { row: parent, state: boardState(parent, false) };
+		const live = mount({ item: classified, moving: true });
+		expect(pressable(live).props.accessibilityLabel).toContain("Fix Endless Provider Retry Loop, Working,");
+		expect(pressable(live).props.accessibilityLabel).toContain("Waiting on 1 subagent");
+		expect(pressable(live).props.accessibilityLabel).not.toContain("1 failed");
+		expect(live.root.findAllByType(PulseMeter)).toHaveLength(1);
+		expect(textWith(live, "1 failed")).toHaveLength(0);
+		expect(styleOf(textWith(live, "1 running")[0])).toMatchObject({ color: palette.inkMid });
+		const pinned = mount({ item: classified, moving: false, variant: "quiet" });
+		expect(pressable(pinned).props.accessibilityLabel).toContain("Working, 1 running");
+		expect(pressable(pinned).props.accessibilityLabel).not.toContain("1 failed");
+		expect(textWith(pinned, "1 failed")).toHaveLength(0);
+		expect(pinned.root.findAllByType(PulseMeter)).toEqual([]);
+		expect(pinned.root.findByType(StateMark).props.state).toBe("working");
+		expect(symbols(pinned)).toContain("circle.fill");
+	});
 
 	it("draws a working row's meter from its activity read, and flat without one", () => {
 		const minutes = [0, 0, 1, 4, 9, 2, 5];
