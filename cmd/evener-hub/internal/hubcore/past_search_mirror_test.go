@@ -1,0 +1,260 @@
+package hubcore
+
+import (
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+)
+
+// searchContractIndex writes one session under a fresh projects root, builds
+// the index, and returns it with the session id.
+func searchContractIndex(t *testing.T, id, prompt string) (*PastIndex, string) {
+	t.Helper()
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "search")
+	writeMeta(t, project, schema.SessionMeta{
+		ID:             id,
+		OriginalPrompt: prompt,
+		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	return idx, id
+}
+
+// ftsStoredPrompt reads the prompt text the mirror holds for one session.
+func ftsStoredPrompt(t *testing.T, dbPath, id string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open %s: %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+	var prompt string
+	if err := db.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, id).Scan(&prompt); err != nil { //nolint:noctx
+		t.Fatalf("read mirrored prompt for %s: %v", id, err)
+	}
+	return prompt
+}
+
+func containsEntryID(entries []PastEntry, id string) bool {
+	for _, entry := range entries {
+		if entry.Row().ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// The trigram tokenizer indexes each 3-rune sequence, so a quoted phrase
+// matches its text anywhere inside a field. A word shorter than a trigram has
+// no token at all; the query then leaves the whole search to the resident-row
+// scan rather than silently dropping that word from an AND.
+func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
+	cases := []struct {
+		query string
+		want  string
+	}{
+		{"foo", `"foo"`},
+		{"Foo Bar", `"foo" AND "bar"`},
+		{"auth-service", `"auth" AND "service"`},
+		{" ui quick", ""},
+		{"ui", ""},
+		{"", ""},
+		{"!==", `"!=="`},
+		{"!=", ""},
+	}
+	for _, tc := range cases {
+		if got := pastFTSQuery(tc.query); got != tc.want {
+			t.Errorf("pastFTSQuery(%q) = %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}
+
+// The trigram mirror matches a substring inside a word: "thor" finds
+// "authorization", where the token-prefix index could not. This goes through
+// searchFTS directly so the assertion cannot be satisfied by the resident-row
+// scan.
+func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), "authorization token refresh")
+	results, ok := idx.searchFTS("thor")
+	if !ok {
+		t.Fatal("FTS unavailable for a trigram query")
+	}
+	if !containsEntryID(results, id) {
+		t.Fatalf("FTS did not find %q inside %q (results: %d)", "thor", "authorization token refresh", len(results))
+	}
+}
+
+// The mirror folds Latin diacritics through remove_diacritics, so a saved
+// accent keeps its text while a plain-ASCII search still finds it.
+func TestFTSFoldsDiacritics(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), "Réconciliation of accounts")
+	results, ok := idx.searchFTS("reconciliation")
+	if !ok {
+		t.Fatal("FTS unavailable for a diacritic query")
+	}
+	if !containsEntryID(results, id) {
+		t.Fatalf("FTS did not fold the diacritic (results: %d)", len(results))
+	}
+}
+
+// Folded text is recomposed before comparison: NFD leaves Hangul syllables
+// decomposed, so the two-syllable query 의사 would otherwise match a prefix of
+// 의상.
+func TestSearchFoldRecomposesHangulSyllables(t *testing.T) {
+	doctor := norm.NFD.String("의사")
+	costume := norm.NFD.String("의상")
+	if got := searchFold(doctor); got != norm.NFC.String("의사") {
+		t.Fatalf("searchFold(%q) = %q, want the NFC syllable", doctor, got)
+	}
+	if strings.Contains(searchFold(costume), searchFold(doctor)) {
+		t.Fatal("a decomposed 의사 became a substring prefix of 의상")
+	}
+}
+
+// A query made only of characters the word splitter discards yields no words,
+// but the trigram mirror still indexes those characters. Three or more of them
+// go to the mirror as one escaped literal so prompt text stays reachable.
+func TestFTSMatchesAPunctuationOnlyQueryBeyondTheTitlePrefix(t *testing.T) {
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + ` !== "quoted"`
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), prompt)
+	results, ok := idx.searchFTS("!==")
+	if !ok {
+		t.Fatal("FTS unavailable for a punctuation-only query")
+	}
+	if !containsEntryID(results, id) {
+		t.Fatalf("FTS did not find the punctuation-only query (results: %d)", len(results))
+	}
+}
+
+// An update that rewrites only the tail of a prompt keeps the leading text
+// unchanged; the delta must refresh the mirror's prompt so the new tail is
+// searchable and removed text is not.
+func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
+	header := strings.Repeat("header ", 40)
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "refresh")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "first-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	idx.UpdateMeta(id, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "second-tail", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"second-tail" {
+		t.Fatal("UpdateMeta did not apply the rewritten prompt")
+	}
+	results, ok := idx.searchFTS("second-tail")
+	if !ok || !containsEntryID(results, id) {
+		t.Fatalf("the mirror did not pick up the rewritten tail (ok=%v results=%d)", ok, len(results))
+	}
+	if results, ok := idx.searchFTS("first-tail"); ok && containsEntryID(results, id) {
+		t.Fatal("the mirror still answers text the rewrite removed")
+	}
+}
+
+// A repair rebuild reads no fresh prompt text, so it must recover the full
+// prompt from the session's meta and keep the mirror complete.
+func TestFTSRepairKeepsTheFullMirroredPrompt(t *testing.T) {
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	idx.mu.Lock()
+	idx.fts = false
+	idx.mu.Unlock()
+	if !containsEntryID(idx.Search("needle", 10, 0), id) {
+		t.Fatal("repair lost the beyond-title prompt")
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
+		t.Fatalf("repair rewrote the mirrored prompt to %q, want the full %d-byte prompt", got, len(prompt))
+	}
+}
+
+// A scan decodes each meta's prompt before the row is published; that decoded
+// text is what the rebuild must write, even when the entry it holds projects
+// something else.
+func TestFTSRebuildWritesTheScannedPrompt(t *testing.T) {
+	id := hubtest.SessionID(t)
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(t.TempDir(), "*"), dbPath))
+	entry := PastEntry{row: PastRow{ID: id, OriginalPrompt: "stale-prompt"}, StateDir: t.TempDir()}
+	if err := idx.rebuildFTS([]PastEntry{entry}, map[string]string{id: "fresh-prompt"}); err != nil {
+		t.Fatalf("rebuildFTS: %v", err)
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != "fresh-prompt" {
+		t.Fatalf("mirror prompt = %q, want the text the scan decoded", got)
+	}
+}
+
+// A mirror an earlier build created with the old tokenizer is replaced on the
+// first write, so an upgraded install gets substring search without a manual
+// step.
+func TestFTSMirrorReplacesAForeignTokenizer(t *testing.T) {
+	legacyDDLs := map[string]string{
+		"unicode61": `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
+id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED,
+tokenize='unicode61 remove_diacritics 2')`,
+		"trigram-without-diacritics": `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
+id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED,
+tokenize='trigram')`,
+	}
+	for name, ddl := range legacyDDLs {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			project := hubtest.ProjectDir(t, root, "foreign")
+			id := hubtest.SessionID(t)
+			writeMeta(t, project, schema.SessionMeta{
+				ID: id, OriginalPrompt: "Réconciliation of authorization records", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+			})
+			dbPath := filepath.Join(t.TempDir(), "index.db")
+			db, err := sql.Open("sqlite", dbPath)
+			if err != nil {
+				t.Fatalf("open legacy mirror: %v", err)
+			}
+			if _, err := db.Exec(ddl); err != nil { //nolint:noctx
+				_ = db.Close()
+				t.Fatalf("create legacy mirror: %v", err)
+			}
+			if _, err := db.Exec(`INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, '', '', '', '', 0)`, id); err != nil { //nolint:noctx
+				_ = db.Close()
+				t.Fatalf("seed legacy mirror: %v", err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatalf("close legacy mirror: %v", err)
+			}
+			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+			if _, err := idx.Rebuild(); err != nil {
+				t.Fatalf("Rebuild: %v", err)
+			}
+			results, ok := idx.searchFTS("reconciliation")
+			if !ok || !containsEntryID(results, id) {
+				t.Fatalf("legacy mirror was not replaced (ok=%v results=%d)", ok, len(results))
+			}
+			if results, ok := idx.searchFTS("thor"); !ok || !containsEntryID(results, id) {
+				t.Fatalf("rebuilt mirror does not substring-match (ok=%v results=%d)", ok, len(results))
+			}
+		})
+	}
+}
