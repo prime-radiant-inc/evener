@@ -131,6 +131,10 @@ public final class AppModel {
     /// screen from the background; no hub scope saves Board sessions until it does.
     @ObservationIgnored private var downloadsHeld = false
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var launching: Task<Void, Never>?
+    /// The latest withdrawal of ended notifications; each waits for the one
+    /// before.
+    @ObservationIgnored private var reconciling: Task<Void, Never>?
     @ObservationIgnored private var alertTimer: Task<Void, Never>?
     @ObservationIgnored private var nextAlertID = 0
     @ObservationIgnored private var alertEditors: Set<UUID> = []
@@ -144,8 +148,11 @@ public final class AppModel {
     /// The count on the app's icon, as last set.
     @ObservationIgnored private var badge: Int?
 
-    public init(dependencies: AppDependencies) {
+    /// - Parameter activity: where the scene stands at launch. iOS launches
+    ///   the app in the background, with no scene, for a background refresh.
+    public init(dependencies: AppDependencies, activity: SceneActivity = .active) {
         self.dependencies = dependencies
+        self.activity = activity
         let cache = dependencies.conversationCacheDirectory.map { ConversationCache(directory: $0) }
             ?? ConversationCache(persistence: dependencies.persistence)
         conversationCache = cache
@@ -176,10 +183,14 @@ public final class AppModel {
 
     // MARK: Launch
 
-    /// Reads the saved hubs and connects to the active one. Call it once, at
-    /// launch.
+    /// Reads the saved hubs and connects to the active one, unless the app
+    /// is in the background. A second call returns once the first has.
     public func start() async {
-        guard !started else { return }
+        if launching == nil { launching = Task { await launch() } }
+        await launching?.value
+    }
+
+    private func launch() async {
         started = true
         await hubs.load()
         followHubs()
@@ -233,6 +244,61 @@ public final class AppModel {
         case .inactive:
             break
         }
+    }
+
+    // MARK: Background refresh
+
+    /// How long one background refresh may take. iOS gives an app refresh
+    /// task up to 30 seconds and may end it sooner; the rest is margin.
+    public static let backgroundRefreshBudget: Duration = .seconds(20)
+    /// How long each hub has, within the budget, to answer and settle its
+    /// Board. A hub that does not is left for the next refresh.
+    public static let backgroundSettleBound: Duration = .seconds(8)
+
+    /// While the app is in the background, catches up with every paired hub
+    /// at once, the hub in use and the others alike: each connects, its
+    /// settled Board posts what changed since the app last looked and
+    /// withdraws what ended, the saved conversations that need it are
+    /// refreshed, and the connection closes again. Only the hub in use sets
+    /// the badge, as it does in front.
+    ///
+    /// Returns within `backgroundRefreshBudget`, and promptly once
+    /// cancelled, with every notification request handed to the system and
+    /// every saved record whole. In front it does nothing: the app is live.
+    public func refreshInBackground() async {
+        let clock = dependencies.clock
+        let deadline = clock.now() + Self.backgroundRefreshBudget
+        await start()
+        guard activity == .background, hubs.phase == .ready, !Task.isCancelled else { return }
+        let settleBy = min(deadline, clock.now() + Self.backgroundSettleBound)
+        let visiting = hubs.hubs.filter { $0.id != hub?.hub.id }.compactMap(visitingScope)
+        let scopes = (hub.map { [$0] } ?? []) + visiting
+        await withTaskGroup(of: Void.self) { group in
+            for scope in scopes {
+                group.addTask {
+                    await scope.start(inBackground: true)
+                    await scope.refreshInBackground(until: deadline, settleBy: settleBy)
+                }
+            }
+        }
+        for scope in visiting { scope.shutDown() }
+        reconcileNotifications()
+        await reconciling?.value
+        await notifications?.flush()
+    }
+
+    /// A scope for a paired hub that is not in use, for one background
+    /// refresh: it posts and withdraws that hub's notifications and leaves
+    /// the badge to the hub in use.
+    private func visitingScope(for saved: SavedHub) -> HubScope? {
+        guard let session = try? dependencies.connect(saved, dependencies.client) else { return nil }
+        let scope = HubScope(
+            hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
+            settings: settings, conversationCache: conversationCache)
+        scope.mutations.store.canWrite = { [hubs, id = saved.id] in hubs.acceptsOutboxWrites(for: id) }
+        scope.holdsDownloads = downloadsHeld
+        scope.eventsChanged = { [weak self] changes, _ in self?.notify(changes) }
+        return scope
     }
 
     // MARK: The demo
@@ -368,13 +434,10 @@ public final class AppModel {
         // owes another try if this one is refused too.
         reachChanged(of: next)
         if let selected = router.selectedSession { next.show(selected) }
+        // A hub that takes over while the app is in the background
+        // connects when the app comes back.
         let background = activity == .background
-        Task {
-            // A hub that takes over while the app is in the background
-            // connects when the app comes back.
-            if background { await next.suspend() }
-            await next.start()
-        }
+        Task { await next.start(inBackground: background) }
         openPendingTarget()
     }
 
@@ -506,14 +569,21 @@ public final class AppModel {
     /// a person in front of the app finds it on the Board, so it raises no
     /// banner.
     private func sessionEventsChanged(_ changes: SessionEventChanges, catchingUp: Bool, on scope: HubScope) {
-        if !changes.ended.isEmpty { notifications?.withdraw(changes.ended) }
         if activity == .active {
+            if !changes.ended.isEmpty { notifications?.withdraw(changes.ended) }
             offerAlerts(catchingUp ? [] : changes.raised.compactMap { $0.kind == .stopped ? nil : $0.row })
         } else {
-            for event in changes.raised where settings.notifies(event.kind) { notifications?.post(event) }
+            notify(changes)
         }
         setBadge(scope.board.bands.needsYou.count)
         if catchingUp { reconcileNotifications() }
+    }
+
+    /// Withdraws the notifications of the events that ended and posts those
+    /// raised whose kind the person wants.
+    private func notify(_ changes: SessionEventChanges) {
+        if !changes.ended.isEmpty { notifications?.withdraw(changes.ended) }
+        for event in changes.raised where settings.notifies(event.kind) { notifications?.post(event) }
     }
 
     private func setBadge(_ count: Int) {
@@ -539,7 +609,9 @@ public final class AppModel {
 
     private func withdrawNotifications(where ended: @escaping @MainActor (String) -> Bool) {
         guard let notifications else { return }
-        Task {
+        let previous = reconciling
+        reconciling = Task {
+            await previous?.value
             let stale = await notifications.delivered().filter(ended)
             if !stale.isEmpty { notifications.withdraw(stale) }
         }

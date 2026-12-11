@@ -51,6 +51,8 @@ final class RecordingNotifications: SessionNotifications {
 
     func setBadge(_ count: Int) { badges.append(count) }
 
+    func flush() async {}
+
     func posted(_ kind: SessionEventKind) -> [SessionEvent] { posted.filter { $0.kind == kind } }
 }
 

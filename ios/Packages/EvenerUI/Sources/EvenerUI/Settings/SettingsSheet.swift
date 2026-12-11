@@ -97,10 +97,13 @@ private struct NotificationSettings: View {
                     Text("When a session stops", comment: "Setting: notify when a working session finishes its turn.")
                 }
             } footer: {
-                Text(
-                    "Notifications arrive when iOS next lets Evener check, which can be a while after the app has been closed.",
-                    comment: "How promptly notifications arrive, under the notification settings.")
-                    .settingsCaption()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(
+                        "Notifications arrive when iOS next lets Evener check, which can be a while after the app has been closed.",
+                        comment: "How promptly notifications arrive, under the notification settings.")
+                        .settingsCaption()
+                    BackgroundRefreshNotice()
+                }
             }
             Section {
                 SettingToggle(isOn: $settings.holdAlerts, identifier: "settings.holdAlerts") {
@@ -164,6 +167,50 @@ private struct NotificationPermissionRow: View {
             .padding(.vertical, 4)
         case .allowed, nil:
             EmptyView()
+        }
+    }
+}
+
+/// Says so when iOS will not let Evener check in the background, which
+/// leaves notifications to the times Evener is open. Says nothing otherwise.
+private struct BackgroundRefreshNotice: View {
+    @State private var status = UIApplication.shared.backgroundRefreshStatus
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Group {
+            if lowPower {
+                Text("Low Power Mode turns off Background App Refresh, so notifications arrive only while Evener is open.",
+                     comment: "Under the notification settings, while Low Power Mode is on.")
+                    .settingsCaption()
+                    .accessibilityIdentifier("settings.notifications.backgroundRefreshOff")
+            } else if status != .available {
+                Text("Background App Refresh is off for Evener, so notifications arrive only while Evener is open.",
+                     comment: "Under the notification settings, when iOS will not run Evener in the background.")
+                    .settingsCaption()
+                    .accessibilityIdentifier("settings.notifications.backgroundRefreshOff")
+                // Someone else, such as a parent, controls a restricted
+                // setting; there is nothing for this person to open.
+                if status == .denied {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } label: {
+                        Text("Open iOS Settings", comment: "Settings button that opens Evener's settings in iOS, where Background App Refresh is.")
+                    }
+                    .accessibilityIdentifier("settings.notifications.openRefreshSettings")
+                }
+            }
+        }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.backgroundRefreshStatusDidChangeNotification) {
+                status = UIApplication.shared.backgroundRefreshStatus
+            }
+        }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange) {
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
         }
     }
 }

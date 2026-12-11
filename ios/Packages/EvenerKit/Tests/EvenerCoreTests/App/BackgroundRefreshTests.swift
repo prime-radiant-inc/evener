@@ -1,0 +1,305 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import HubPairing
+import Synchronization
+import Observation
+import Testing
+@testable import EvenerCore
+
+/// A background refresh: the app, in the background, connects to each paired
+/// hub, takes in one settled Board, posts what changed while it was away,
+/// refreshes the saved conversations with plain reads, and closes the
+/// connection again, all inside one deadline.
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct BackgroundRefreshTests {
+    /// Retries the demo's failed session while the app is in front and goes
+    /// to the background once it works again. The session asks for an
+    /// approval a little later, while the app is away.
+    private func retryTheFailedSessionAndLeave(_ harness: AppHarness, _ hub: HubScope) async throws -> String {
+        let ref = DemoHub.ref(of: .failed)
+        let card = try #require(hub.deck.cards.first { $0.ref == ref })
+        try await settled("the card becomes answerable") { card.isAnswerable }
+        #expect(card.retry())
+        try await settled("the retried session works") { !hub.board.bands.needsYou.contains { $0.ref == ref } }
+        await harness.app.sceneChanged(to: .background)
+        return ref
+    }
+
+    /// Opens the first saved hub in front and waits for its Board, so the
+    /// hub's record is seeded.
+    private func openInFront(_ harness: AppHarness) async throws -> HubScope {
+        await harness.app.start()
+        await harness.app.sceneChanged(to: .active)
+        let hub = try #require(harness.app.hub)
+        try await settled("the Board loads") {
+            hub.board.loaded && !hub.board.retained && hub.events.causes != nil
+                && hub.deck.cards.map(\.ref) == hub.board.bands.needsYou.map(\.ref)
+        }
+        return hub
+    }
+
+    private func isSuspended(_ session: HubSession) -> Bool {
+        if case .suspended = session.connectionState { return true }
+        return false
+    }
+
+    @Test func aNeedThatStartedWhileAwayIsPostedOnceAndTheBadgeFollows() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let hub = try await openInFront(harness)
+        let ref = try await retryTheFailedSessionAndLeave(harness, hub)
+        let postedInFront = notes.posted.count
+        // While the app is away the session works on and asks.
+        harness.clock.advance(by: .seconds(60))
+
+        await harness.app.refreshInBackground()
+
+        let raised = notes.posted.dropFirst(postedInFront)
+        #expect(raised.map(\.ref) == [ref])
+        #expect(raised.first?.state == .approval)
+        #expect(hub.board.bands.needsYou.contains { $0.ref == ref })
+        #expect(notes.badges.last == hub.board.bands.needsYou.count)
+        // The run leaves no connection open.
+        #expect(isSuspended(hub.session))
+        #expect(hub.reach == .paused)
+
+        // A second run right after finds nothing new.
+        await harness.app.refreshInBackground()
+        #expect(notes.posted.count == postedInFront + 1)
+        #expect(isSuspended(hub.session))
+    }
+
+    @Test func nothingChangedRaisesNothing() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let hub = try await openInFront(harness)
+        await harness.app.sceneChanged(to: .background)
+        let generation = hub.session.generation
+
+        await harness.app.refreshInBackground()
+
+        // It did read the hub again.
+        #expect(hub.session.generation > generation)
+        #expect(notes.posted.isEmpty)
+        #expect(notes.withdrawn.isEmpty)
+        #expect(isSuspended(hub.session))
+    }
+
+    @Test func aCauseResolvedWhileAwayIsWithdrawn() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let hub = try await openInFront(harness)
+        let ref = try await retryTheFailedSessionAndLeave(harness, hub)
+        harness.clock.advance(by: .seconds(60))
+        await harness.app.refreshInBackground()
+        let event = try #require(notes.posted.first { $0.ref == ref })
+        #expect(notes.shown.contains(event.id))
+
+        // Someone shuts the session down from another device while the app
+        // stays away.
+        let saved = harness.saved[0]
+        let demo = try #require(harness.demos[saved.id])
+        let other = try HubSession(
+            hub: saved, client: ClientInfo(name: "another-device", version: "1"), dial: demo.dialer, http: demo.http)
+        await other.start()
+        _ = try await other.call(.threadShutdown, ThreadShutdownParams(ref: ref))
+        await other.close()
+
+        await harness.app.refreshInBackground()
+        #expect(notes.withdrawn.contains(event.id))
+        #expect(!notes.shown.contains(event.id))
+        #expect(notes.posted.filter { $0.id == event.id }.count == 1)
+    }
+
+    @Test func theConversationLeftOpenIsNotExemptAndIsNotMarkedSeen() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.busy], notifications: notes)
+        harness.app.settings.stopAlerts = true
+        let hub = try await openInFront(harness)
+        // A session working its first turn, which ends while the app is away.
+        let ref = "\(DemoValue.localSource):\(DemoWorld.sessionID(title: "Backfill daily rollups for March", in: DemoProjects.orchard))"
+        #expect(hub.board.bands.working.contains { $0.ref == ref })
+        harness.app.router.open(ref)
+        try await settled("its conversation reads") { hub.conversation?.thread.model != nil }
+        await harness.app.sceneChanged(to: .background)
+
+        // Each background run reads the hub as it is after another stretch
+        // of the demo's time; the session's turn ends in one of them.
+        for _ in 0..<60 where !notes.posted.contains(where: { $0.ref == ref }) {
+            harness.clock.advance(by: .seconds(2))
+            await harness.app.refreshInBackground()
+        }
+
+        let stop = try #require(notes.posted.first { $0.ref == ref })
+        #expect(stop.kind == .stopped)
+        #expect(hub.conversation?.ref == ref)
+        // Nothing marked the reply seen: the row is still unread, and the
+        // stop stands through another run.
+        #expect(hub.board.bands.idle.first { $0.ref == ref }?.unseen == true)
+        await harness.app.refreshInBackground()
+        #expect(!notes.withdrawn.contains(stop.id))
+    }
+
+    @Test func everyPairedHubIsReadAndOnlyTheHubInUseSetsTheBadge() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard, .busy], notifications: notes)
+        harness.app.settings.stopAlerts = true
+        let hub = try await openInFront(harness)
+        let other = try #require(harness.saved.first { $0.id != hub.hub.id })
+        await harness.app.sceneChanged(to: .background)
+
+        // The first run seeds the other hub's record silently.
+        await harness.app.refreshInBackground()
+        #expect(!notes.posted.contains { $0.identity.hub == other.id })
+        #expect(SessionEventTracker(hub: other.id, persistence: harness.persistence).causes != nil)
+
+        // Its sessions work on while the app is away.
+        for _ in 0..<60 where !notes.posted.contains(where: { $0.identity.hub == other.id }) {
+            harness.clock.advance(by: .seconds(2))
+            await harness.app.refreshInBackground()
+        }
+        #expect(notes.posted.contains { $0.identity.hub == other.id })
+        #expect(notes.badges.last == hub.board.bands.needsYou.count)
+        #expect(harness.app.hub === hub)
+    }
+
+    @Test func anUnreachableHubCostsNoMoreThanItsBoundAndRaisesNothing() async throws {
+        let clock = ManualClock()
+        let notes = RecordingNotifications()
+        struct NoAnswer: Error {}
+        let harness = try AppHarness(saved: [.standard], appClock: clock, notifications: notes) { hub, client in
+            try HubSession(hub: hub, client: client, dial: { throw NoAnswer() }, http: RecordingHTTPClient(), clock: clock)
+        }
+        await harness.app.start()
+        await harness.app.sceneChanged(to: .background)
+        let hub = try #require(harness.app.hub)
+
+        let bound = clock.now() + AppModel.backgroundSettleBound
+        let run = Task { await harness.app.refreshInBackground() }
+        let ended = RunEnded(run)
+        try await settled("the run waits for the hub until its bound") { clock.hasSleeper(until: bound) }
+        #expect(!ended.value)
+        clock.advance(by: AppModel.backgroundSettleBound)
+        try await settled("the run ends at the bound") { ended.value }
+        #expect(notes.posted.isEmpty)
+        #expect(isSuspended(hub.session))
+    }
+
+    /// A hub that answers everything but conversation reads, so a background
+    /// run's refresh is still reading when its deadline or its expiry comes.
+    private func harnessWithHeldConversationReads(_ clock: ManualClock, _ notes: RecordingNotifications) throws
+        -> (AppHarness, DemoHub)
+    {
+        let demo = DemoHub(scenario: .standard, holdingConversationReads: true)
+        let harness = try AppHarness(saved: [.standard], appClock: clock, notifications: notes) { hub, client in
+            try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: clock)
+        }
+        return (harness, demo)
+    }
+
+    /// Starts a background run and returns once its Board has settled, so
+    /// what remains of the run is the refresh.
+    private func runUntilTheBoardSettles(_ harness: AppHarness, _ hub: HubScope) async throws -> Task<Void, Never> {
+        let generation = hub.session.generation
+        let run = Task { await harness.app.refreshInBackground() }
+        try await settled("the run's Board settles") {
+            hub.session.generation > generation && hub.board.loaded && !hub.board.retained && !hub.board.reading
+        }
+        return run
+    }
+
+    private func expectConsistentSavedState(_ harness: AppHarness, _ hub: HubScope) {
+        let saved = SessionEventTracker(hub: hub.hub.id, persistence: harness.persistence)
+        #expect(saved.causes == hub.events.causes)
+        #expect(isSuspended(hub.session))
+    }
+
+    @Test func theDeadlineStopsARefreshCleanly() async throws {
+        let clock = ManualClock()
+        let notes = RecordingNotifications()
+        let (harness, _) = try harnessWithHeldConversationReads(clock, notes)
+        let hub = try await openInFront(harness)
+        await harness.app.sceneChanged(to: .background)
+        let copies = await hub.savedConversations()
+
+        let started = clock.now()
+        let run = try await runUntilTheBoardSettles(harness, hub)
+        let ended = RunEnded(run)
+        #expect(!ended.value)
+        clock.advance(by: AppModel.backgroundRefreshBudget)
+        try await settled("the run ends at its deadline") { ended.value }
+        #expect(clock.now() - started == AppModel.backgroundRefreshBudget)
+        // Reads the deadline cut off leave the saved copies as they were.
+        #expect(await hub.savedConversations() == copies)
+        expectConsistentSavedState(harness, hub)
+    }
+
+    @Test func expiryEndsTheRunPromptly() async throws {
+        let clock = ManualClock()
+        let notes = RecordingNotifications()
+        let (harness, _) = try harnessWithHeldConversationReads(clock, notes)
+        let hub = try await openInFront(harness)
+        await harness.app.sceneChanged(to: .background)
+        let copies = await hub.savedConversations()
+
+        let started = clock.now()
+        let run = try await runUntilTheBoardSettles(harness, hub)
+        let ended = RunEnded(run)
+        run.cancel()
+        // It ends without waiting for any of its time to pass.
+        try await settled("the expired run ends") { ended.value }
+        #expect(clock.now() == started)
+        #expect(await hub.savedConversations() == copies)
+        expectConsistentSavedState(harness, hub)
+    }
+
+    @Test func anAppLaunchedInTheBackgroundConnectsOnlyForTheRun() async throws {
+        let first = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard], notifications: first)
+        let hub = try await openInFront(harness)
+        _ = try await retryTheFailedSessionAndLeave(harness, hub)
+        hub.shutDown()
+        harness.clock.advance(by: .seconds(60))
+
+        // iOS launches the app for a refresh with no scene at all.
+        let notes = RecordingNotifications()
+        let app = harness.relaunched(notifications: notes, inBackground: true)
+        await app.start()
+        let relaunched = try #require(app.hub)
+        try await settled("the hub scope starts") { relaunched.reach == .paused }
+        #expect(isSuspended(relaunched.session))
+
+        await app.refreshInBackground()
+        #expect(notes.posted.map(\.ref) == [DemoHub.ref(of: .failed)])
+        #expect(notes.badges.last == relaunched.board.bands.needsYou.count)
+        #expect(isSuspended(relaunched.session))
+    }
+
+    @Test func aRunInFrontDoesNothing() async throws {
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard], notifications: notes)
+        let hub = try await openInFront(harness)
+        let generation = hub.session.generation
+
+        await harness.app.refreshInBackground()
+
+        #expect(hub.session.generation == generation)
+        #expect(hub.reach == .connected)
+    }
+}
+
+/// Whether a background run has returned, observable so a test can wait on it.
+@MainActor
+@Observable
+private final class RunEnded {
+    private(set) var value = false
+
+    init(_ run: Task<Void, Never>) {
+        Task { [weak self] in
+            await run.value
+            self?.value = true
+        }
+    }
+}

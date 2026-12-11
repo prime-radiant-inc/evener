@@ -95,6 +95,11 @@ final class ManualClock: SessionClock {
         for sleeper in due { sleeper.continuation.resume() }
     }
 
+    /// Whether a task is asleep on this clock until exactly `deadline`.
+    func hasSleeper(until deadline: Duration) -> Bool {
+        state.withLock { $0.sleepers.values.contains { $0.deadline == deadline } }
+    }
+
     /// How many tasks are asleep on this clock now.
     var sleeperCount: Int {
         state.withLock { $0.sleepers.count }

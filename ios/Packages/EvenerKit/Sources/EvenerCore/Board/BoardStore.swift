@@ -129,7 +129,7 @@ public final class BoardStore {
     /// to check.
     @ObservationIgnored private var organizationBinding = 0
     /// The connection generation the Board last bound.
-    @ObservationIgnored private var boundGeneration = 0
+    @ObservationIgnored private(set) var boundGeneration = 0
 
     /// The Board for `session`, which supplies the connection and the
     /// clock, with archive changes journaled in `persistence`, the device's

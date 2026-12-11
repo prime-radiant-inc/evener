@@ -27,4 +27,7 @@ public protocol SessionNotifications: AnyObject {
     /// The identities of the notifications on show.
     func delivered() async -> [String]
     func setBadge(_ count: Int)
+    /// Returns once every post and withdrawal asked for so far has reached
+    /// the system, so an app about to be suspended leaves none half-made.
+    func flush() async
 }

@@ -100,8 +100,15 @@ public final class HubScope {
     @ObservationIgnored private(set) var events: SessionEventTracker
     /// The first settled Board since the scope started or came back from
     /// the background has not been taken in yet: what it raises happened
-    /// while the app was not looking.
-    @ObservationIgnored private var catchingUp = true
+    /// while the app was not looking. A background refresh waits on it.
+    private var catchingUp = true
+    /// A background refresh holds the connection open while the app stays
+    /// in the background: Boards are taken in, but nothing comes to the front.
+    @ObservationIgnored private var connectedInBackground = false
+    /// The connection generation before the background refresh connected:
+    /// the Board must bind a newer one before what it shows is news.
+    @ObservationIgnored private var generationBeforeBackgroundRefresh = 0
+    @ObservationIgnored private var backgroundRefresh: Task<Void, Never>?
     /// Every settled Board: what it raised and ended, and whether it is
     /// that first one. Queued alerts recheck on it too.
     @ObservationIgnored var eventsChanged: (@MainActor (SessionEventChanges, _ catchingUp: Bool) -> Void)?
@@ -349,9 +356,15 @@ public final class HubScope {
 
     /// Starts everything that follows the connection, and connects unless
     /// the app is in the background, where `resume()` will.
-    func start() async {
+    /// - Parameter inBackground: the app is in the background, so the scope
+    ///   starts as `suspend()` leaves it.
+    func start(inBackground: Bool = false) async {
         guard !started, !closed else { return }
         started = true
+        if inBackground {
+            paused = true
+            reach = .paused
+        }
         board.start()
         keyboardShortcuts.start()
         mutations.start()
@@ -362,6 +375,8 @@ public final class HubScope {
         followBoard()
         if paused {
             board.pause()
+            // A background refresh saves nothing either while downloads are held.
+            if holdsDownloads { await refresher.downloadsCleared() }
         } else {
             refresher.resume(holdingDownloads: holdsDownloads)
             await session.start()
@@ -390,6 +405,11 @@ public final class HubScope {
     func resume() async {
         guard paused, !closed else { return }
         paused = false
+        // A background refresh still running hands the connection over.
+        if let run = backgroundRefresh {
+            run.cancel()
+            await run.value
+        }
         retrySavedWork()
         connectionChanged()
         refresher.resume()
@@ -398,11 +418,81 @@ public final class HubScope {
         if let conversation { cameToFront(conversation) }
     }
 
+    /// One background refresh while the app stays in the background: connect,
+    /// take in one settled Board (its events go out through `eventsChanged`
+    /// as a catch-up), save fresh copies of the conversations that need them
+    /// with plain reads, and close the connection again. Nothing comes to the
+    /// front, so the open conversation marks nothing seen.
+    ///
+    /// Returns by `deadline` on the session clock, and gives up on the hub
+    /// once `settleBy` passes without a settled Board. Cancelled, it stops at
+    /// once. Either way the connection is closed and every saved record is
+    /// whole: the event record is saved with each Board it takes in, and a
+    /// read that is cut off leaves its saved copy as it was. A return to the
+    /// front meanwhile ends the run and keeps the connection.
+    func refreshInBackground(until deadline: Duration, settleBy: Duration) async {
+        guard started, paused, !closed, backgroundRefresh == nil else { return }
+        let run = Task { await runInBackground(until: deadline, settleBy: settleBy) }
+        backgroundRefresh = run
+        await withTaskCancellationHandler {
+            await run.value
+        } onCancel: {
+            run.cancel()
+        }
+        backgroundRefresh = nil
+    }
+
+    private func runInBackground(until deadline: Duration, settleBy: Duration) async {
+        connectedInBackground = true
+        generationBeforeBackgroundRefresh = session.generation
+        catchingUp = true
+        await session.resume()
+        board.resume()
+        if await boardSettles(by: settleBy), !Task.isCancelled {
+            _ = await refresher.refresh(until: deadline, holding: false)
+        }
+        connectedInBackground = false
+        guard paused, !closed else { return }
+        board.pause()
+        // What the conversations' own stores and the held sessions read
+        // meanwhile is saved before the connection goes.
+        await refresher.suspend()
+        for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
+        guard paused, !closed else { return }
+        catchingUp = true
+        await session.suspend()
+    }
+
+    /// Whether a settled Board is taken in before `deadline`.
+    private func boardSettles(by deadline: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await self.caughtUp() }
+            group.addTask { [clock = session.clock] in
+                try? await clock.sleep(until: deadline)
+                return false
+            }
+            let settled = await group.next() ?? false
+            group.cancelAll()
+            return settled
+        }
+    }
+
+    /// Returns true once a settled Board is taken in, false when cancelled first.
+    private func caughtUp() async -> Bool {
+        do {
+            try await waitUntil { !self.catchingUp }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Another hub took over: every session scope closes, every store stops
     /// and the connection is closed. Nothing of this hub acts afterwards.
     func shutDown() {
         guard !closed else { return }
         closed = true
+        backgroundRefresh?.cancel()
         launch.retire()
         notice?.cancel()
         notice = nil
@@ -489,7 +579,11 @@ public final class HubScope {
         let bands = board.bands
         deck.sync(with: bands.needsYou)
         // Rows kept from an earlier connection say nothing about now.
-        guard board.loaded, !board.retained, !paused else { return }
+        guard board.loaded, !board.retained else { return }
+        if paused {
+            // Rows read before the app left the front say nothing about now.
+            guard connectedInBackground, board.boundGeneration > generationBeforeBackgroundRefresh else { return }
+        }
         refresher.schedulePass()
         guard board.needsYouLoaded else { return }
         let before = events

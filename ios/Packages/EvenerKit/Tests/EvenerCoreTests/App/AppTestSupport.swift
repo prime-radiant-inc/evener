@@ -100,10 +100,12 @@ final class AppHarness {
 
     /// Another app on this one's persistence, saved hubs and demo hubs, as
     /// the app is after a relaunch, with notifications of its own.
-    func relaunched(notifications: RecordingNotifications? = nil) -> AppModel {
+    /// `inBackground` launches it as iOS does for a background refresh: with
+    /// no scene, so nothing ever tells it the scene is in front.
+    func relaunched(notifications: RecordingNotifications? = nil, inBackground: Bool = false) -> AppModel {
         var next = dependencies
         next.notifications = notifications
-        return AppModel(dependencies: next)
+        return AppModel(dependencies: next, activity: inBackground ? .background : .active)
     }
 
     /// An app running on the demo hub, its Board loaded.
