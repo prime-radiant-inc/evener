@@ -2779,11 +2779,16 @@ describe("outline review regressions", () => {
   });
 
   it.each([
-    { first: "cache", replacement: false },
-    { first: "hub", replacement: false },
-    { first: "cache", replacement: true },
-    { first: "hub", replacement: true },
-  ])("reopens older pages with $first first and explicit replacement $replacement", async ({ first, replacement }) => {
+    { first: "cache", replacement: false, retained: "complete" },
+    { first: "hub", replacement: false, retained: "complete" },
+    { first: "cache", replacement: false, retained: "deeper" },
+    { first: "hub", replacement: false, retained: "deeper" },
+    { first: "cache", replacement: true, retained: "complete" },
+    { first: "hub", replacement: true, retained: "complete" },
+    { first: "cache", replacement: true, retained: "deeper" },
+    { first: "hub", replacement: true, retained: "deeper" },
+  ])("reopens older pages $first first, $retained cache, replacement $replacement", async (row) => {
+    const { first, replacement, retained } = row;
     const indexedDB = new IDBFactory();
     const firstTab = new IndexedDBTranscriptCachePort({ indexedDB });
     setTranscriptCachePortForTests(firstTab);
@@ -2807,6 +2812,7 @@ describe("outline review regressions", () => {
       client.on("thread/read", () => latest);
       client.on("thread/turns/list", () => ({
         data: [turnFixture("turn_1", [olderItem])],
+        ...(retained === "deeper" ? { nextCursor: "older-2" } : {}),
         bootGeneration: "1",
         epoch: 1,
         snapshot: { incarnation: INCARNATION, length: 40 },
@@ -2851,12 +2857,19 @@ describe("outline review regressions", () => {
     await settleOutlineWritesForTests();
 
     const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
+    const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
+    const expectedComplete = !replacement && retained === "complete";
     const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
+    const offline = await openCachedOutline(undefined, REF);
     expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
     expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
-    const offline = await openCachedOutline(undefined, REF);
+    expect(reloaded?.meta.cachedHeader?.olderCursor).toBe(expectedCursor);
+    expect(reloaded?.meta.outlineComplete).toBe(expectedComplete);
     const offlineIds = (offline?.model?.history?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
     expect(offlineIds).toEqual(expected);
+    expect(offline?.model?.olderCursor).toBe(expectedCursor);
+    expect(offline?.model?.olderFrontier).toBe(expectedCursor ?? "none");
+    expect(offline?.model?.history?.outlineComplete).toBe(expectedComplete);
   });
 
   it("reuses a prefetched older page when only a newer live watermark prevented caching it", async () => {
