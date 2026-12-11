@@ -1,5 +1,9 @@
-In Chat, tap the action count between messages to see what the agent did. Switch to Intent to read those actions by default. Tap any intent to open that call in place. Tools adds the command or target, Activity shows results, and Full includes recorded thinking.
+You can send a message as soon as a conversation opens, even before it finishes loading. It goes out once the session is ready, and if the session changed in the meantime the message comes back to your draft.
 
-Open the sections menu on a conversation to jump straight to its agents, jobs, tasks, or other session details.
+Switch a conversation to Intent and open an action count. The agent's thoughts now sit in that list among its actions, in the order they happened. Tap a thought to read it with its formatting: lists, bold, italics and code show as written.
+
+On the Board, a session that has finished its turn but still has a background job, a watch or a subagent running now rests in Idle as waiting, with a line saying what it waits on. The "Saved on this iPhone" banner appears only when the hub can't be reached.
+
+Open Session info from the Board or a conversation to rename the session or edit its goal. Use Find to search a tool result already on your phone: the matching call opens in the transcript. Tap + inside the composer to attach a photo or file. In a long conversation, scroll back to hide the title and toward the latest message to bring it back.
 
 Evener requires iOS 27.1 or later.
