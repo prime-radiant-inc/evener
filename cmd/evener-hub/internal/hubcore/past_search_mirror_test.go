@@ -66,6 +66,8 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"foo", `"foo"`},
 		{"Foo Bar", `"foo" AND "bar"`},
 		{"auth-service", `"auth" AND "service"`},
+		{"work/repo", `"work/repo"`},
+		{"site work/repo", `"site" AND "work/repo"`},
 		{" ui quick", ""},
 		{"ui", ""},
 		{"", ""},
@@ -91,6 +93,35 @@ func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
 	}
 	if !containsEntryID(results, id) {
 		t.Fatalf("FTS did not find %q inside %q (results: %d)", "thor", "authorization token refresh", len(results))
+	}
+}
+
+// A slash term names a path fragment, so the trigram mirror keeps it as one
+// literal phrase. Splitting it into words would make "work/repo" match
+// "/work/monorepo", whose path contains both words but not the fragment.
+func TestSearchKeepsASlashTermLiteral(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "slash")
+	repo := hubtest.SessionID(t)
+	monorepo := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: repo, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/repo"}, OriginalPrompt: "first session",
+		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: monorepo, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/monorepo"}, OriginalPrompt: "second session",
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	results := idx.Search("work/repo", 10, 0)
+	if !containsEntryID(results, repo) {
+		t.Fatal("the literal path fragment did not find its session")
+	}
+	if containsEntryID(results, monorepo) {
+		t.Fatal("a path fragment matched a longer path with the same words")
 	}
 }
 

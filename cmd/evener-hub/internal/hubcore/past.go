@@ -1429,27 +1429,43 @@ func ftsQuery(q string) string {
 
 // pastFTSQuery is q as a match over the trigram-tokenized past mirror: every
 // word of it as a quoted phrase, all required, so each word matches anywhere
-// inside a field. A word shorter than a trigram produces no token at all, and
+// inside a field. A term containing a slash names a path fragment, so it stays
+// one literal phrase: splitting "work/repo" into words would let it match
+// "/work/monorepo". A word shorter than a trigram produces no token at all, and
 // dropping it would silently turn an AND into a narrower search of the other
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
 	trimmed := searchFold(strings.TrimSpace(q))
-	tokens := pastSearchTokens(trimmed)
-	if len(tokens) == 0 {
-		// Punctuation-only text still has trigrams, and the full-prompt scan
-		// this replaced matched it; send it as one escaped literal. A one- or
-		// two-rune query has no trigram and stays with the resident scan.
-		if utf8.RuneCountInString(trimmed) < 3 {
-			return ""
+	parts := []string{}
+	for term := range strings.FieldsSeq(trimmed) {
+		if strings.ContainsRune(term, '/') {
+			if utf8.RuneCountInString(term) < 3 {
+				return ""
+			}
+			parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
+			continue
 		}
-		return `"` + strings.ReplaceAll(trimmed, `"`, `""`) + `"`
+		tokens := pastSearchTokens(term)
+		if len(tokens) == 0 {
+			// Punctuation-only text still has trigrams, and the full-prompt
+			// scan this replaced matched it; send it as one escaped literal. A
+			// one- or two-rune query has no trigram and stays with the resident
+			// scan.
+			if utf8.RuneCountInString(term) < 3 {
+				return ""
+			}
+			parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
+			continue
+		}
+		for _, token := range tokens {
+			if utf8.RuneCountInString(token) < 3 {
+				return ""
+			}
+			parts = append(parts, `"`+token+`"`)
+		}
 	}
-	parts := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		if utf8.RuneCountInString(token) < 3 {
-			return ""
-		}
-		parts = append(parts, `"`+token+`"`)
+	if len(parts) == 0 {
+		return ""
 	}
 	return strings.Join(parts, " AND ")
 }
