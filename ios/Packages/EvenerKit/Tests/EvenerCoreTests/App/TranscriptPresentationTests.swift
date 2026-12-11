@@ -757,6 +757,46 @@ struct TranscriptPresentationTests {
         #expect(presentation.readingPassage == nil)
     }
 
+    @Test func findOpensTheClosedGroupThatHidesAMatchingThoughtAndFoldsItAgain() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the transcript uses Intent") { presentation.arrangedVerbosity == .intent }
+
+        func block(_ id: String) -> TranscriptBlock? { presentation.blocks.first { $0.id == id } }
+        func isOpen(_ id: String) -> Bool? {
+            switch block(id)?.content {
+            case .actionGroup(_, let open), .row(_, let open): open
+            default: nil
+            }
+        }
+        // A thought the demo's working session lists inside an action group.
+        let member = try #require(presentation.blocks.first { block in
+            guard block.memberOf != nil, case .row(let row, _) = block.content, case .activity(let activity) = row.content
+            else { return false }
+            return activity.family == .reasoning && activity.thought?.isEmpty == false
+        })
+        let group = try #require(member.memberOf)
+        guard case .row(let row, _) = member.content, case .activity(let activity) = row.content,
+              let needle = activity.thought else { return }
+        presentation.toggle(group)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
+
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: group)
+
+        #expect(isOpen(group) == true)
+        #expect(isOpen(member.id) == true)
+        #expect(presentation.find?.currentBlockID == member.id)
+        presentation.endFind(keepingPassage: false)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
+    }
+
     @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {
         let (harness, scope) = try await longConversation()
         let presentation = scope.presentation

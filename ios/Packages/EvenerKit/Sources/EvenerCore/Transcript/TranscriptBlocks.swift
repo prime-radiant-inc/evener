@@ -32,8 +32,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// failure, images, a time marker. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// A run of ordinary tool actions. While it is open, the actions
-        /// follow as `.step` blocks.
+        /// A stretch of a turn's ordinary tool calls and the thoughts among
+        /// them; `count` is the calls. While it is open, its members follow
+        /// in order: each call as a `.step` block, each thought as a `.row`.
         case actionGroup(count: Int, isOpen: Bool)
         /// One call of a run.
         case step(TranscriptRow, isOpen: Bool)
@@ -57,6 +58,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public var position: ThreadItemPosition? = nil
     public let content: Content
     public let lead: Lead
+    /// The id of the open action group that lists this block; nil for a
+    /// block outside one.
+    var memberOf: String? = nil
 
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
@@ -149,21 +153,30 @@ extension TranscriptBlock {
             group = joins
         }
 
-        for row in rows {
-            if !dividerPlaced, row.turnId == dividerTurnId {
-                dividerPlaced = true
-                blocks.append(
-                    TranscriptBlock(id: "seen", rowKey: nil, turnId: dividerTurnId, content: .seenDivider, lead: lead(nil)))
-                group = nil
+        func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
+            if step.isFailedStep {
+                append(
+                    step.key,
+                    .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
+                    row: step, joins: .other)
+            } else {
+                append(
+                    step.key,
+                    .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
+                    row: step, joins: .machinery(step.turnId))
             }
+            lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
+        }
+
+        func appendRow(_ row: TranscriptRow) {
             let first = blocks.count
             switch row.content {
             case .question:
                 // The question dock shows it.
-                continue
+                return
             case .assistant:
                 let key = row.key
-                guard let content = reply(key) else { continue }
+                guard let content = reply(key) else { return }
                 let markdown = content.rows
                 for (index, markdownRow) in markdown.enumerated() {
                     append(
@@ -172,44 +185,8 @@ extension TranscriptBlock {
                         row: row, joins: .reply(key))
                 }
             case .run(let run):
-                func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
-                    if step.isFailedStep {
-                        append(
-                            step.key,
-                            .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
-                            row: step, joins: .other)
-                    } else {
-                        append(
-                            step.key,
-                            .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
-                            row: step, joins: .machinery(row.turnId))
-                    }
-                    lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
-                }
-                if verbosity.arrangesActionGroups {
-                    for span in actionSpans(in: run) {
-                        guard let first = span.steps.first else { continue }
-                        guard let id = span.id else {
-                            appendStep(first, opensDetails: verbosity.stepDetailsOpenByDefault)
-                            continue
-                        }
-                        let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
-                        append(
-                            id, .actionGroup(count: span.steps.count, isOpen: open), row: first,
-                            joins: .machinery(row.turnId))
-                        let group = blocks.count - 1
-                        if open {
-                            for step in span.steps { appendStep(step, opensDetails: false) }
-                        } else {
-                            for step in span.steps {
-                                lastBlock[step.transcriptKey ?? step.id] = group
-                            }
-                        }
-                    }
-                } else {
-                    for step in run.steps {
-                        appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
-                    }
+                for step in run.steps {
+                    appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
                 }
             case .activity(let activity):
                 let opens = activity.family == .reasoning
@@ -231,6 +208,36 @@ extension TranscriptBlock {
                     joins: .message(row.transcriptKey ?? row.id))
             }
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
+        }
+
+        for arranged in arrangedRows(rows, verbosity: verbosity) {
+            let head = arranged.firstRow
+            if !dividerPlaced, head.turnId == dividerTurnId {
+                dividerPlaced = true
+                blocks.append(
+                    TranscriptBlock(id: "seen", rowKey: nil, turnId: dividerTurnId, content: .seenDivider, lead: lead(nil)))
+                group = nil
+            }
+            switch arranged {
+            case .row(let row):
+                appendRow(row)
+            case .step(let step):
+                appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
+            case .group(let id, let members, let calls):
+                let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
+                append(id, .actionGroup(count: calls, isOpen: open), row: head, joins: .machinery(head.turnId))
+                let header = blocks.count - 1
+                for member in members {
+                    guard open else {
+                        // A closed group stands for everything it hides.
+                        lastBlock[member.transcriptKey ?? member.id] = header
+                        continue
+                    }
+                    let first = blocks.count
+                    if member.isThought { appendRow(member) } else { appendStep(member, opensDetails: false) }
+                    for index in first..<blocks.count { blocks[index].memberOf = id }
+                }
+            }
         }
 
         // Each warning after the item it arrived after. The last place is
@@ -277,7 +284,7 @@ extension TranscriptBlock {
     }
 
     private func leading(_ lead: Lead) -> TranscriptBlock {
-        TranscriptBlock(id: id, rowKey: rowKey, turnId: turnId, content: content, lead: lead)
+        TranscriptBlock(id: id, rowKey: rowKey, turnId: turnId, content: content, lead: lead, memberOf: memberOf)
     }
 
     /// What a block belongs to, for deciding whether the next one continues
@@ -317,43 +324,85 @@ extension TranscriptRow {
     }
 }
 
-/// A stretch of a run's calls that stands together: either an action group,
-/// or one call that stays a row of its own.
-struct ActionSpan {
-    var steps: [TranscriptRow]
-    /// The group's disclosure id; nil for a call that stands alone.
-    var id: String?
+/// A row of the transcript, or a stretch of them, as a level lays it out.
+enum ArrangedRow {
+    /// A row shown as it is.
+    case row(TranscriptRow)
+    /// A call of a run, on a line of its own.
+    case step(TranscriptRow)
+    /// An action group: a stretch of a turn's ordinary calls and the
+    /// thoughts among them, in order. `calls` counts only the calls.
+    case group(id: String, members: [TranscriptRow], calls: Int)
+
+    var firstRow: TranscriptRow {
+        switch self {
+        case .row(let row), .step(let row): row
+        case .group(_, let members, _): members[0]
+        }
+    }
 }
 
-/// The id an action group stands under: the run's key for the first group,
-/// which stays put as calls arrive, and its first call's key after that.
+/// The id an action group stands under: the key of its first call's run
+/// while that call leads the run, and that call's own key otherwise. Both
+/// stay put as calls and thoughts arrive, and a thought before the first
+/// call does not change it.
 func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }
 
-/// A run's calls split into the stretches the named levels arrange. At Chat
-/// and Intent, consecutive ordinary calls make one action group; a failed or
-/// non-ordinary call, or a result message that is not a logical action, stands
-/// on its own.
-func actionSpans(in run: Run) -> [ActionSpan] {
-    var spans: [ActionSpan] = []
-    var actions: [TranscriptRow] = []
-    func flush() {
-        guard !actions.isEmpty else { return }
-        let id = spans.isEmpty ? actionGroupID(run.key) : actionGroupID(actions[0].key)
-        spans.append(ActionSpan(steps: actions, id: id))
-        actions.removeAll(keepingCapacity: true)
-    }
-    for step in run.steps {
-        if step.isOrdinaryAction {
-            actions.append(step)
+/// `rows` as `verbosity` lays them out. Where action groups are arranged,
+/// each unbroken stretch of a turn's thoughts and ordinary calls that holds a
+/// call is one group. Anything else ends a stretch: a reply, a message, a
+/// notice, a failed or non-ordinary call, a call that is a row of its own,
+/// the end of the turn. A stretch of thoughts alone leaves them rows of their
+/// own, and a lone call where groups start open is a line of its own, since
+/// an open header would say nothing the line does not.
+func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [ArrangedRow] {
+    guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
+    var arranged: [ArrangedRow] = []
+    // The stretch so far, how many calls it holds, and its id once a call
+    // has joined it.
+    var stretch: [TranscriptRow] = []
+    var calls = 0
+    var id: String?
+    func close() {
+        if let id {
+            if stretch.count == 1, verbosity.actionGroupOpensByDefault {
+                arranged.append(.step(stretch[0]))
+            } else {
+                arranged.append(.group(id: id, members: stretch, calls: calls))
+            }
         } else {
-            flush()
-            spans.append(ActionSpan(steps: [step], id: nil))
+            arranged += stretch.map(ArrangedRow.row)
+        }
+        stretch = []
+        calls = 0
+        id = nil
+    }
+    for row in rows {
+        if let last = stretch.last, last.turnId != row.turnId { close() }
+        if row.isThought {
+            stretch.append(row)
+            continue
+        }
+        guard case .run(let run) = row.content else {
+            close()
+            arranged.append(.row(row))
+            continue
+        }
+        for (index, step) in run.steps.enumerated() {
+            guard step.isOrdinaryAction else {
+                close()
+                arranged.append(.step(step))
+                continue
+            }
+            if id == nil { id = actionGroupID(index == 0 ? run.key : step.key) }
+            stretch.append(step)
+            calls += 1
         }
     }
-    flush()
-    return spans
+    close()
+    return arranged
 }
 
 extension TranscriptRow {
@@ -361,6 +410,18 @@ extension TranscriptRow {
     fileprivate var isOrdinaryAction: Bool {
         guard case .activity(let activity) = content else { return false }
         return activity.family == .tool && activity.state != .failed && isOrdinaryToolName(activity.toolName)
+    }
+
+    /// A thought, settled or cut short by its turn, which an action group
+    /// lists among its calls.
+    fileprivate var isThought: Bool {
+        switch content {
+        case .activity(let activity): return activity.family == .reasoning
+        case .failure(let failure):
+            if case .thought = failure.kind { return true }
+            return false
+        default: return false
+        }
     }
 }
 

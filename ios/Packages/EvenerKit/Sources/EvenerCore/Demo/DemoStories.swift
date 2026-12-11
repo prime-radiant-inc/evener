@@ -95,6 +95,32 @@ extension DemoWorld {
                                            id: session.delegates[0].row.delegateId, child: survey.id,
                                            "Survey retry call sites"),
                       ]),
+            // Thoughts and calls with no prose between them: one stretch of
+            // machinery, which Intent lists under one action group.
+            DemoRound(thinking: "While the survey runs, check what a delivery calls its endpoint; the budget keys on it.",
+                      tools: [
+                        DemoTools.grep("EndpointID", in: "internal/dispatch", glob: "*.go", "Find the endpoint key",
+                                       """
+                                       internal/dispatch/delivery.go:14:\tEndpointID string
+                                       internal/dispatch/queue.go:38:\tkey := d.EndpointID + "/" + d.ID
+
+                                       """),
+                        DemoTools.read("internal/dispatch/retry.go", "Read the retry scheduler", """
+                        func (s *Scheduler) ScheduleRetry(d Delivery) error {
+                        \tif d.Attempt >= s.maxAttempts {
+                        \t\treturn s.deadLetters.Put(d)
+                        \t}
+                        \tdelay := backoff.Next(d.Attempt)
+                        \treturn s.queue.EnqueueAt(d.Next(), time.Now().Add(delay))
+                        }
+
+                        """),
+                      ]),
+            DemoRound(thinking: "Endpoint IDs are stable strings, so the budget can be a map of sliding windows.",
+                      tools: [
+                        DemoTools.grep("SlidingWindow", in: "internal", glob: "*.go",
+                                       "Look for a sliding window to reuse", ""),
+                      ]),
             DemoRound(preface: [Self.delegateReport(
                 id: session.delegates[0].row.delegateId, name: "retry-survey",
                 text: "Four retry call sites. Only dispatch.Scheduler.ScheduleRetry retries webhooks; the others are email, probes and dead-letter replay.")],
