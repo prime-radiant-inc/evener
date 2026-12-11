@@ -1601,19 +1601,33 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 	}
 }
 
-func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
-	t.Parallel()
+// inlineBlockedFollowUp is an inline delegate whose first generation completes
+// at once and whose agents.send resume blocks until its run context ends.
+type inlineBlockedFollowUp struct {
+	root         *Session
+	delegateID   string
+	childBlocked chan struct{}
+	childStopped chan struct{}
+}
+
+// inlineWaitObservation records what an inline wait was given: its explicit
+// duration and whether its context carried a deadline.
+type inlineWaitObservation struct {
+	duration time.Duration
+	deadline bool
+}
+
+func newInlineBlockedFollowUp(t *testing.T, outerCallID, cellID string) *inlineBlockedFollowUp {
+	t.Helper()
 	childBlocked := make(chan struct{})
 	childStopped := make(chan struct{})
 	adapter := &inlineBlockingAdapter{
 		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			// Generation 1 (agents.run): complete immediately.
 			func(context.Context, llm.Request) (llm.Response, error) {
-				return agenttest.ToolCallResponse(llm.ToolCallData{
-					ID:        "gen1-comm",
-					Name:      "communicate",
-					Arguments: json.RawMessage(`{"message":"gen1 done","next":"send_and_end_turn"}`),
-				}), nil
+				return communicateOutputResponse("gen1-comm", "gen1 done", nil), nil
 			},
+			// Generation 2 (agents.send): block until the run context ends.
 			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
 				close(childBlocked)
 				<-ctx.Done()
@@ -1622,30 +1636,141 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 			},
 		},
 	}
-
 	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
 		cfg.CodeMode = true
 	})
-	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-send-timeout", "cell-send-timeout", codemode.BridgeAgentRunRequest{
+	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 		Prompt: "first gen",
 	})
 	if err != nil {
 		t.Fatalf("agents.run: %v", err)
 	}
+	return &inlineBlockedFollowUp{
+		root:         root,
+		delegateID:   runRes.DelegateID,
+		childBlocked: childBlocked,
+		childStopped: childStopped,
+	}
+}
 
-	_, sendErr := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), "outer-send-timeout", "cell-send-timeout", codemode.BridgeAgentSendRequest{
-		DelegateID: runRes.DelegateID,
+func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
+	t.Parallel()
+	const outerCallID = "outer-send-timeout"
+	const cellID = "cell-send-timeout"
+	const timeoutMS = 80
+	fixture := newInlineBlockedFollowUp(t, outerCallID, cellID)
+	observed := make(chan inlineWaitObservation, 1)
+	fixture.root.cfg.testOnly.delegateInlineWaitReady = func(waitCtx context.Context, duration time.Duration) {
+		_, deadline := waitCtx.Deadline()
+		observed <- inlineWaitObservation{duration: duration, deadline: deadline}
+	}
+
+	_, sendErr := fixture.root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+		DelegateID: fixture.delegateID,
 		Message:    "second gen",
-		TimeoutMS:  80,
+		TimeoutMS:  timeoutMS,
 	})
 	if !errors.Is(sendErr, context.DeadlineExceeded) {
 		t.Fatalf("agents.send error = %v, want context.DeadlineExceeded", sendErr)
 	}
 	select {
-	case <-childStopped:
+	case observation := <-observed:
+		if !observation.deadline {
+			t.Fatal("explicit opts.timeout_ms did not give the inline wait context a deadline")
+		}
+		if want := time.Duration(timeoutMS) * time.Millisecond; observation.duration != want {
+			t.Fatalf("explicit opts.timeout_ms applied %s, want %s", observation.duration, want)
+		}
+	// TRIPWIRE: the inline wait starts as soon as the scripted child runs; 10s only fires if no wait was registered.
+	case <-time.After(10 * time.Second):
+		t.Fatal("agents.send with an explicit timeout did not enter an inline wait")
+	}
+	select {
+	case <-fixture.childStopped:
 	// TRIPWIRE: the expired per-call timeout stops the follow-up generation before Send returns; 5s only fires if leaked.
 	case <-time.After(5 * time.Second):
 		t.Fatal("expired agents.send opts.timeout_ms left the follow-up generation running")
+	}
+}
+
+// TestInlineDelegate_SendWaitCeiling proves agents.send with opts.timeout_ms
+// omitted parks on the cell context alone, the way agents.run does, and that
+// an explicit value above codemode.MaxTimeoutMS is still clamped to it.
+func TestInlineDelegate_SendWaitCeiling(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		timeoutMS    int
+		wantDuration time.Duration
+		wantDeadline bool
+	}{
+		{name: "omitted waits on the cell context", wantDuration: 0, wantDeadline: false},
+		{name: "above max clamps", timeoutMS: codemode.MaxTimeoutMS + 60_000, wantDuration: time.Duration(codemode.MaxTimeoutMS) * time.Millisecond, wantDeadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const outerCallID = "outer-send-wait-ceiling"
+			const cellID = "cell-send-wait-ceiling"
+			fixture := newInlineBlockedFollowUp(t, outerCallID, cellID)
+			observed := make(chan inlineWaitObservation, 1)
+			fixture.root.cfg.testOnly.delegateInlineWaitReady = func(waitCtx context.Context, duration time.Duration) {
+				_, deadline := waitCtx.Deadline()
+				observed <- inlineWaitObservation{duration: duration, deadline: deadline}
+			}
+
+			cellCtx, cancelCell := context.WithCancel(context.Background())
+			defer cancelCell()
+			sendDone := make(chan error, 1)
+			go func() {
+				_, sendErr := fixture.root.codeAgents.Send(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+					DelegateID: fixture.delegateID,
+					Message:    "second gen",
+					TimeoutMS:  tc.timeoutMS,
+				})
+				sendDone <- sendErr
+			}()
+
+			select {
+			case <-fixture.childBlocked:
+			// TRIPWIRE: scripted in-process child starts immediately; 10s only fires on hang.
+			case <-time.After(10 * time.Second):
+				t.Fatal("follow-up generation did not start")
+			}
+			var observation inlineWaitObservation
+			select {
+			case observation = <-observed:
+			// TRIPWIRE: the inline wait starts once the child is launched; 10s only fires on hang.
+			case <-time.After(10 * time.Second):
+				t.Fatal("agents.send did not enter an inline wait")
+			}
+			if observation.duration != tc.wantDuration {
+				t.Fatalf("opts.timeout_ms=%d applied a %s wait deadline, want %s", tc.timeoutMS, observation.duration, tc.wantDuration)
+			}
+			if observation.deadline != tc.wantDeadline {
+				t.Fatalf("opts.timeout_ms=%d wait context deadline = %v, want %v", tc.timeoutMS, observation.deadline, tc.wantDeadline)
+			}
+
+			// Neither case ends on its own in the test: an omitted ceiling
+			// waits for the cell context, and the clamped 30-minute ceiling is
+			// far beyond it.
+			cancelCell()
+			select {
+			case sendErr := <-sendDone:
+				if !errors.Is(sendErr, context.Canceled) {
+					t.Fatalf("agents.send error after cell cancellation = %v, want context.Canceled", sendErr)
+				}
+			// TRIPWIRE: cancelCell ends the cell context immediately; 10s only fires if the wait ignores it.
+			case <-time.After(10 * time.Second):
+				t.Fatal("agents.send did not return when the cell context ended")
+			}
+			fixture.root.codeAgents.TeardownCell(context.Background(), cellID)
+			select {
+			case <-fixture.childStopped:
+			// TRIPWIRE: TeardownCell stops the blocked follow-up generation; 5s only fires if leaked.
+			case <-time.After(5 * time.Second):
+				t.Fatal("TeardownCell did not stop the blocked follow-up generation")
+			}
+		})
 	}
 }
 

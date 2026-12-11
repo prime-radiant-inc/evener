@@ -150,8 +150,17 @@ func (s *Session) releaseFinishedGeneration(lease delegateLease, runtime *Sessio
 	}
 }
 
+// send resumes delegateID with message. An inline agents.send supplies its
+// send spec through ctx: it waits for the generation's reply even when
+// maxWaitMS is zero, in which case only ctx bounds the wait, matching
+// agents.run with no timeout. A direct delegate_send with maxWaitMS zero
+// steers a running delegate instead, and a positive maxWaitMS bounds the wait.
 func (runtime delegateRuntime) send(ctx context.Context, delegateID, message string, maxWaitMS int) delegateSendOutcome {
 	s := runtime.owner
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
+	if sendSpec != nil {
+		maxWaitMS = sendSpec.waitMS
+	}
 	failed := func(err error) delegateSendOutcome {
 		return delegateSendOutcome{result: sendMessageFailed(delegateID, withBusyReason(err))}
 	}
@@ -175,7 +184,8 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			observe()
 		}
 	}
-	if maxWaitMS == 0 {
+	inline := sendSpec != nil || maxWaitMS > 0
+	if !inline {
 		if plans, steerErr := s.delegateController.Steer(ctx, actor, delegateID, message); steerErr == nil {
 			_ = s.executeDelegateMutationPlans(plans)
 			name := ""
@@ -294,7 +304,6 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		}
 	}
 	var (
-		sendSpec        *inlineDelegateSendSpec
 		releaseCodeSlot func()
 		slotTransferred bool
 	)
@@ -303,8 +312,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			releaseCodeSlot()
 		}
 	}()
-	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
-		sendSpec = spec
+	if sendSpec != nil {
 		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
 			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
 			if !ok {
@@ -317,7 +325,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		}
 	}
 	var waiter *delegateInlineWaiter
-	if maxWaitMS > 0 {
+	if inline {
 		waiter, err = s.delegateController.RegisterInlineWaiter(reservation)
 		if err != nil {
 			return abortStart(err)
@@ -596,18 +604,18 @@ func descriptorProvenance(descriptor delegatestore.Descriptor) *provenance.Causa
 }
 
 // waitInline waits for the inline waiter to resolve, bounded by maxWaitMS when
-// positive.
+// positive; with maxWaitMS zero only ctx bounds the wait.
 func (runtime delegateRuntime) waitInline(ctx context.Context, waiter *delegateInlineWaiter, maxWaitMS int) delegateInlineResolution {
 	s := runtime.owner
+	waitDuration := time.Duration(maxWaitMS) * time.Millisecond
 	waitCtx := ctx
 	if maxWaitMS > 0 {
 		var cancel context.CancelFunc
-		waitDuration := time.Duration(maxWaitMS) * time.Millisecond
 		waitCtx, cancel = context.WithTimeout(ctx, waitDuration)
 		defer cancel()
-		if observe := s.cfg.testOnly.delegateInlineWaitReady; observe != nil {
-			observe(waitCtx, waitDuration)
-		}
+	}
+	if observe := s.cfg.testOnly.delegateInlineWaitReady; observe != nil {
+		observe(waitCtx, waitDuration)
 	}
 	return s.delegateController.waitForDelegateInline(waitCtx, waiter)
 }
