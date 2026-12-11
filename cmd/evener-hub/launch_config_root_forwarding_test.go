@@ -262,6 +262,7 @@ func TestHubLaunchConfigRoot(t *testing.T) {
 
 	t.Run("unset with no resolvable root disables the user layer", func(t *testing.T) {
 		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "")
 		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
 			t.Fatal(err)
 		}
