@@ -7,7 +7,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -67,7 +66,7 @@ func TestSummarizeFoldCapsKeepRunesWhole(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	profile := testOpenAIProfileWithContextWindow(1_000_000)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	history := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User(multibyteRun("", 2000))),

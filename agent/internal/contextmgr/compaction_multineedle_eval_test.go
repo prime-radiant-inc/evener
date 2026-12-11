@@ -35,7 +35,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
@@ -238,7 +237,7 @@ func managerForModel(t *testing.T, client *llm.Client, model string) *Manager {
 	if err != nil {
 		t.Fatalf("Resolve openai/%s: %v", model, err)
 	}
-	return NewManager(prof, client, cheapmodel.New(client))
+	return NewManager(prof, client, newAuxCaller(client))
 }
 
 // retention returns the fraction of the case's facts present in out.

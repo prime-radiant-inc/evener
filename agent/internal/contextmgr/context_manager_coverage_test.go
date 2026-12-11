@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -16,7 +15,7 @@ import (
 // the system-prompt budget, and Remaining is the window minus that.
 func TestEstimateUsage_NoPriorMeasurement(t *testing.T) {
 	const window = 1_000_000
-	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, cheapmodel.New(nil))
+	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, newAuxCaller(nil))
 	history := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("write a parser for the config file")},
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("Sure, here is the plan.")},
@@ -41,7 +40,7 @@ func TestEstimateUsage_NoPriorMeasurement(t *testing.T) {
 // the window, and Remaining must floor at 0 rather than go negative.
 func TestEstimateUsage_RemainingClampedToZero(t *testing.T) {
 	const window = 1_000
-	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, cheapmodel.New(nil))
+	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, newAuxCaller(nil))
 	m := cm.EstimateUsage(nil, window*8)
 	if m.Used <= window {
 		t.Fatalf("Used = %d, want > window %d for this case", m.Used, window)
@@ -58,7 +57,7 @@ func TestApplyThresholdScale(t *testing.T) {
 	const eps = 1e-9
 
 	t.Run("scales every threshold, no clamp needed", func(t *testing.T) {
-		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, cheapmodel.New(nil))
+		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
 		ApplyThresholdScale(cm, 0.5)
 		for _, c := range []struct {
 			name string
@@ -76,7 +75,7 @@ func TestApplyThresholdScale(t *testing.T) {
 	})
 
 	t.Run("clamps thresholds below the 0.20 floor", func(t *testing.T) {
-		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, cheapmodel.New(nil))
+		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
 		ApplyThresholdScale(cm, 0.25) // 0.75*0.25=0.1875 -> floor, 0.95*0.25=0.2375 stays
 		if d := cm.WarnThreshold - 0.20; d > eps || d < -eps {
 			t.Errorf("Warn = %v, want clamped to 0.20", cm.WarnThreshold)
@@ -88,7 +87,7 @@ func TestApplyThresholdScale(t *testing.T) {
 
 	for _, scale := range []float64{0, 1.0} {
 		t.Run("no-op", func(t *testing.T) {
-			cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, cheapmodel.New(nil))
+			cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
 			ApplyThresholdScale(cm, scale)
 			if cm.CheckpointThreshold != DefaultCompactAt || cm.SummarizeThreshold != 0.95 {
 				t.Errorf("scale %v changed thresholds: checkpoint=%v sum=%v", scale, cm.CheckpointThreshold, cm.SummarizeThreshold)
@@ -100,17 +99,17 @@ func TestApplyThresholdScale(t *testing.T) {
 // TestHasClient covers the HasClient predicate (gremlins flagged
 // context_manager.go:1057 as not covered).
 func TestHasClient(t *testing.T) {
-	if NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, cheapmodel.New(nil)).HasClient() {
+	if NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil)).HasClient() {
 		t.Error("HasClient() = true for a nil client, want false")
 	}
-	if !NewManager(testProfile("openai", "gpt-5.2", 1_000), llm.NewClient(), cheapmodel.New(llm.NewClient())).HasClient() {
+	if !NewManager(testProfile("openai", "gpt-5.2", 1_000), llm.NewClient(), newAuxCaller(llm.NewClient())).HasClient() {
 		t.Error("HasClient() = false with a client, want true")
 	}
 }
 
 // TestElicitNote_RequiresClient covers the no-client guard in ElicitNote.
 func TestElicitNote_RequiresClient(t *testing.T) {
-	cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, cheapmodel.New(nil))
+	cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err == nil {
 		t.Fatal("ElicitNote with no client: want an error")
 	}
@@ -130,7 +129,7 @@ func TestElicitNote_Success(t *testing.T) {
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	history := []schema.Turn{
 		{Kind: schema.TurnToolResults, Message: llm.ToolResultNamed("c1", "shell", "API key is secret-token-XYZ", false)},
@@ -173,7 +172,7 @@ func TestElicitNote_FallsBackAcrossModels(t *testing.T) {
 	client.Register(active)
 
 	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/claude-haiku-4-5-20251001")
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	got, err := cm.ElicitNote(context.Background(), []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("do the thing")},
@@ -202,7 +201,7 @@ func TestElicitNoteRemembersARefusedCheapModel(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(cheap)
 	client.Register(active)
-	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, cheapmodel.New(client))
+	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, newAuxCaller(client))
 
 	for range 2 {
 		if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
@@ -234,7 +233,7 @@ func TestElicitNoteDoesNotRepeatARouteTheCheapCallerAlreadyRan(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(cheap)
 	client.Register(active)
-	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, cheapmodel.New(client))
+	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, newAuxCaller(client))
 
 	// First call latches the cheap refusal by succeeding on the session model.
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {

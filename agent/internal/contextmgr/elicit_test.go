@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -34,7 +33,7 @@ func TestElicitNote_ListsLoadedSkills(t *testing.T) {
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	got, err := cm.ElicitNote(context.Background(),
 		[]schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("work in progress")}},
@@ -63,7 +62,7 @@ func TestElicitNote_NoLoadedSkillsOmitsSelectionProtocol(t *testing.T) {
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
 		t.Fatalf("ElicitNote: %v", err)

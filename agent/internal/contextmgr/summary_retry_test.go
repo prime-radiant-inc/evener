@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -40,7 +39,7 @@ var (
 )
 
 func retryTestManager(client *llm.Client, profile *provider.Profile) *Manager {
-	return NewManager(profile, client, cheapmodel.New(client))
+	return NewManager(profile, client, newAuxCaller(client))
 }
 
 // A summarizer reply that fails local validation is one bad sample, not a
@@ -279,7 +278,7 @@ func TestForkSummarizeDoesNotResampleACutOffReply(t *testing.T) {
 		return cutOffReply, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	_, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	_, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err == nil {
 		t.Fatal("cut-off fork reply accepted, want a failure")
 	}
@@ -401,7 +400,7 @@ func TestForkSummarizeRetriesAnUnparseableReply(t *testing.T) {
 		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"ran","outcome":"success"}`)}, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	entry, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	entry, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err != nil {
 		t.Fatalf("forkSummarize: %v", err)
 	}
@@ -425,7 +424,7 @@ func TestForkSummarizeErrorCarriesNoReplyText(t *testing.T) {
 		return llm.Response{Message: llm.Assistant(canary)}, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	_, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	_, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err == nil {
 		t.Fatal("unparseable replies accepted, want a failure")
 	}
@@ -498,7 +497,7 @@ func TestSummarizationFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T
 	}
 }
 
-// When forkSummarize's cheap route triggers the zero-tool wire guard, cheapmodel
+// When forkSummarize's fast route triggers the zero-tool wire guard, singlecall
 // falls back to the session model with RequireNoTools preserved so session-log
 // summaries keep recording.
 func TestForkSummarizeFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T) {
@@ -516,7 +515,7 @@ func TestForkSummarizeFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T
 		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"ran","outcome":"success"}`)}, nil
 	})
 	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
-	entry, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	entry, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err != nil {
 		t.Fatalf("forkSummarize: %v", err)
 	}

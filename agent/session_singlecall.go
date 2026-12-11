@@ -12,8 +12,8 @@ import (
 
 // completeSingleShot executes one clean, zero-tool, history-free single-shot
 // completion routed through the session's active provider configuration and
-// shared cheap-model refusal cache. It always records billed token usage on
-// contextMgr (even when local schema validation fails) and never updates
+// shared auxiliary-caller refusal cache. It always records billed token usage
+// on contextMgr (even when local schema validation fails) and never updates
 // context-pressure input measurements (RecordInputTokensFor).
 func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
 	if s == nil {
@@ -40,18 +40,8 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 		}
 	}
 
-	caller := singlecall.New(singlecall.Config{
-		Client:         s.client,
-		Profile:        s.currentProfile,
-		Cheap:          s.cheap,
-		DefaultModel:   s.cfg.CodeLLMModel,
-		ResolveRoute:   s.resolveSingleCallRoute,
-		AdmitAttempt:   admitAttempt,
-		AdapterTimeout: s.providerAdapterTimeout,
-		ApplyMetadata:  s.applyModelRequestMetadata,
-		Now:            s.sclock().Now,
-	})
-	res := caller.Query(ctx, req)
+	req.AdmitAttempt = admitAttempt
+	res := s.auxLLM.Query(ctx, req)
 	if hasSingleCallUsage(res.Usage) {
 		if s.contextMgr != nil {
 			s.contextMgr.AddUsage(res.Usage)

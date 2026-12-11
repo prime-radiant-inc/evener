@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -107,7 +108,7 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 		// fail open so oversized pasted plans keep running without false stalls.
 		return goal.ProgressVerdict{Status: goal.ProgressUncertain}, nil
 	}
-	if s.cheap == nil {
+	if s.auxLLM == nil {
 		return goal.ProgressVerdict{}, errors.New("goal progress evaluator: cheap caller unavailable")
 	}
 	profile := s.currentProfile()
@@ -144,11 +145,11 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 		},
 	}
 
-	resp, err := s.cheap.Complete(callCtx, profile, req)
+	completion, err := s.auxLLM.Complete(callCtx, profile, singlecall.CompleteRequest{Request: req})
 	if err != nil {
 		return goal.ProgressVerdict{}, err
 	}
-	return parseGoalProgressVerdict(resp.Text())
+	return parseGoalProgressVerdict(completion.Response.Text())
 }
 
 func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, history []schema.Turn, loopDetected bool) string {
