@@ -2011,7 +2011,15 @@ func (e listOwnershipError) Unwrap() error { return e.err }
 // renders (kspb's nodeTitle), rather than SessionDisplayName's bare-ID last
 // resort, which is unreadable in a one-line title.
 func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
-	title = schema.SessionDisplayName(row.Meta())
+	return pastThreadTitleFromMeta(row, row.Meta())
+}
+
+// pastThreadTitleFromMeta is pastRowThreadTitle over metadata the caller has
+// already decoded. A retained row carries only the prompt's title projection,
+// so a healthy full read takes the title from its meta; the list and degraded
+// paths keep the row's bounded prefix.
+func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (title, name string) {
+	title = schema.SessionDisplayName(meta)
 	name = title
 	if name == "" || name == strings.TrimSpace(row.ID) {
 		name = hubcore.ShortID(strings.TrimSpace(row.ID))
@@ -2304,6 +2312,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		return appwire.Thread{}, err
 	}
 	row := entry.Row()
+	thread.Preview, thread.Name = pastThreadTitleFromMeta(row, meta)
 	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
 	if branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}

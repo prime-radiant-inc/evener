@@ -1171,9 +1171,9 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		// The projection can be equal while the prompt changed: compaction
 		// rewrites OriginalPrompt, and its first 200 runes can stay identical.
-		// Treat a scan decode as the authority for its id. Repair and eviction
-		// publish no fresh text for unchanged rows, so they keep reusing the
-		// stored prompt below.
+		// Treat a scan decode as the authority for its id. A row the scan did
+		// not decode keeps its mirrored text: its metadata did not move, so
+		// there is no newer text to find.
 		for rank, e := range next {
 			fresh, decoded := prompts[e.row.ID]
 			if !decoded {
@@ -1191,7 +1191,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 			if err != nil {
 				return err
 			}
-			if stored != fresh {
+			if stored != searchFold(fresh) {
 				removals = append(removals, e.row.ID)
 				inserts = append(inserts, insert{entry: e, rank: rank})
 			}
@@ -1204,7 +1204,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		// re-inserted, and an unchanged prompt must survive that cycle.
 		promptByID := make(map[string]string, len(inserts))
 		for _, in := range inserts {
-			prompt, err := resolveFTSPrompt(tx, in.entry, prompts)
+			prompt, err := resolveFTSPrompt(in.entry, prompts)
 			if err != nil {
 				return err
 			}
@@ -1332,19 +1332,13 @@ func (i *PastIndex) Close() error {
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if len(prompts) != len(entries) {
-			// A repair or eviction has fresh text for only some rows. Collect
-			// the mirrored text in one pass before the whole-table delete, so
-			// every unchanged row keeps its prompt without a per-row read or a
-			// decode; an id the mirror does not hold is decoded now.
-			stored, err := ftsPrompts(tx)
-			if err != nil {
-				return err
-			}
+			// A repair or eviction has fresh text for only some rows. A row the
+			// scan did not decode is verified against its own metadata before
+			// the whole-table delete: compaction can rewrite the prompt after
+			// the last scan, so the mirror's stored copy may predate it.
 			merged := make(map[string]string, len(entries))
 			for _, entry := range entries {
 				if prompt, ok := prompts[entry.row.ID]; ok {
-					merged[entry.row.ID] = prompt
-				} else if prompt, ok := stored[entry.row.ID]; ok {
 					merged[entry.row.ID] = prompt
 				}
 			}
@@ -1352,7 +1346,7 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) e
 				if _, ok := merged[entry.row.ID]; ok {
 					continue
 				}
-				prompt, err := resolveFTSPrompt(tx, entry, merged)
+				prompt, err := resolveFTSPrompt(entry, merged)
 				if err != nil {
 					return err
 				}
@@ -1376,53 +1370,21 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
 		row := entry.row
-		if _, err := stmt.Exec(row.ID, row.Name, prompts[row.ID], row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
+		if _, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompts[row.ID]), searchFold(row.WorkingDir), entry.StateDir, rank); err != nil { //nolint:noctx
 			return err
 		}
 	}
 	return nil
 }
 
-// ftsPrompts reads the prompt text the mirror currently holds, keyed by id, in
-// one pass. A whole-table repair uses it to keep unchanged prompts before the
-// rewrite deletes the rows that hold them.
-func ftsPrompts(tx *sql.Tx) (map[string]string, error) {
-	rows, err := tx.Query(`SELECT id, original_prompt FROM past_sessions_fts`) //nolint:noctx
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	prompts := make(map[string]string)
-	for rows.Next() {
-		var id, prompt string
-		if err := rows.Scan(&id, &prompt); err != nil {
-			return nil, err
-		}
-		prompts[id] = prompt
-	}
-	return prompts, rows.Err()
-}
-
-// resolveFTSPrompt returns the full prompt to mirror for entry. prompts carries
-// one a decode just read — the authority when the meta was re-read, because
-// compaction can rewrite OriginalPrompt under an unchanged title prefix.
-// Otherwise the mirror's row holds the last text written for the id: a scan
-// refreshes every meta whose identity moved, so a row whose meta did not move
-// has no newer text to find, and a warm repair or eviction reuses the stored
-// text rather than paying another decode. An id the mirror lacks is decoded,
-// and a decode failure falls back to the title prefix the row retains rather
-// than failing the whole publish.
-func resolveFTSPrompt(tx *sql.Tx, entry PastEntry, prompts map[string]string) (string, error) {
+// resolveFTSPrompt returns the full prompt to mirror for an entry the current
+// scan did not decode. The session metadata is the authority: compaction can
+// rewrite OriginalPrompt after the last scan, so a repair never trusts the
+// mirror's stored copy. A decode failure falls back to the title prefix the row
+// retains rather than failing the whole publish.
+func resolveFTSPrompt(entry PastEntry, prompts map[string]string) (string, error) {
 	if prompt, ok := prompts[entry.row.ID]; ok {
 		return prompt, nil
-	}
-	var stored string
-	err := tx.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, entry.row.ID).Scan(&stored) //nolint:noctx
-	if err == nil {
-		return stored, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
 	}
 	if entry.row.PromptPrefix == "" {
 		return "", nil

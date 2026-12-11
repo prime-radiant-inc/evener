@@ -2,6 +2,7 @@ package hubcore
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -167,6 +168,22 @@ func TestSearchFoldRecomposesHangulSyllables(t *testing.T) {
 	}
 }
 
+// The mirror's stored text must be folded the way the query is: a decomposed
+// (NFD) prompt has to match its composed (NFC) spelling. Three syllables keep
+// the term long enough for the mirror; two-syllable terms take the resident
+// fallback, so they cannot pin the mirror's insert-side folding.
+func TestFTSFindsComposedHangulInDecomposedStoredText(t *testing.T) {
+	decomposed := norm.NFD.String("의사상")
+	composed := norm.NFC.String("의사상")
+	if decomposed == composed {
+		t.Fatal("fixture spellings are identical; the test cannot exercise folding")
+	}
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), decomposed)
+	if results := idx.Search(composed, 10, 0); !containsEntryID(results, id) {
+		t.Fatal("FTS did not fold the decomposed Hangul stored in the mirror")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as one escaped literal so prompt text stays reachable.
@@ -259,14 +276,17 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	}
 }
 
-// A repair rebuild that still has the mirrored text reuses it: no fresh scan
-// covers the row, so the mirror's stored prompt is the newest text the index
-// knows and a second decode would only repeat it.
-func TestFTSRepairReusesTheMirrorsStoredPrompt(t *testing.T) {
-	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-before-repair"
+// A mid-process repair has no fresh scan text for the row: a compaction can
+// rewrite the prompt after the last scan, leaving the mirror's stored copy
+// behind. The repair must re-read the metadata rather than trust that copy, or
+// text the compaction removed stays searchable after the repair.
+func TestFTSRepairRereadsTheMetadataInsteadOfTheMirror(t *testing.T) {
+	header := strings.Repeat("filler words before the interesting part ", 40)
+	prompt := header + "старыйщвост"
+	changed := header + "новыйщвост"
 	id := hubtest.SessionID(t)
 	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "repair-reuse")
+	project := hubtest.ProjectDir(t, root, "repair-reread")
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
@@ -276,7 +296,7 @@ func TestFTSRepairReusesTheMirrorsStoredPrompt(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
-		ID: id, OriginalPrompt: strings.Repeat("filler words before the interesting part ", 40) + "needle-after-repair",
+		ID: id, OriginalPrompt: changed,
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
 	previous := loadSessionMetaForRebuild
@@ -289,14 +309,63 @@ func TestFTSRepairReusesTheMirrorsStoredPrompt(t *testing.T) {
 	idx.mu.Lock()
 	idx.fts = false
 	idx.mu.Unlock()
-	if !containsEntryID(idx.Search("needle-before-repair", 10, 0), id) {
-		t.Fatal("repair did not keep the mirrored prompt")
+	if results := idx.Search("новыйщвост", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("repair kept the mirror's stored text; the newest prompt is not searchable")
 	}
-	if got := rereads.Load(); got != 0 {
-		t.Fatalf("repair decoded %d metas, want 0 while the mirror holds the row", got)
+	if results := idx.Search("старыйщвост", 10, 0); containsEntryID(results, id) {
+		t.Fatal("repair still serves text the compaction removed")
 	}
-	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
-		t.Fatalf("repair rewrote the mirrored prompt to %q, want the stored text", got)
+	if got := rereads.Load(); got == 0 {
+		t.Fatal("repair did not re-read the session metadata it no longer trusts")
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != changed {
+		t.Fatalf("mirror prompt = %q, want the reread prompt", got)
+	}
+}
+
+// A publish that fails after the scan decoded a compacted prompt must not leave
+// the pre-compaction text in the mirror through the repair that follows: the
+// repair has no fresh scan text for the row and must re-read its metadata.
+func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
+	header := strings.Repeat("filler words before the interesting part ", 40)
+	prompt := header + "прежнийщвост"
+	changed := header + "свежийщвост"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair-failed-publish")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: changed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	// Break the next publish, then rebuild over the rewritten meta: the write
+	// loses its SQLite handle, publishFTS drops the baseline and marks the
+	// mirror stale.
+	origOpen := idx.openDB
+	idx.mu.Lock()
+	idx.openDB = func(_, _ string) (*sql.DB, error) { return nil, errors.New("db unavailable") }
+	idx.mu.Unlock()
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	idx.mu.Lock()
+	idx.openDB = origOpen
+	markedStale := !idx.fts
+	idx.mu.Unlock()
+	if !markedStale {
+		t.Fatal("a failed publish left the mirror healthy; the repair gate cannot see the loss")
+	}
+	if results := idx.Search("свежийщвост", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("repair reused the mirror's stale text after a failed publish")
+	}
+	if results := idx.Search("прежнийщвост", 10, 0); containsEntryID(results, id) {
+		t.Fatal("search still answers text the failed publish should have replaced")
 	}
 }
 
