@@ -413,11 +413,18 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testAThoughtOpensInPlaceAndFoldsAgain() {
+        // The working session's one thought is Markdown: a lead paragraph
+        // and a list of three items. Full opens thoughts.
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity("full")
         let thought = scrollBack(to: "transcript.row.thought")
-        waitFor(first("transcript.opened", in: thought))
+        let opened = waitFor(first("transcript.opened", in: thought))
         shot("transcript-thought-open")
+
+        // It is set as Markdown: each paragraph and list item is a row of
+        // its own, from the line's own margin.
+        waitUntil("the opened thought holds the Markdown view's rows") { opened.staticTexts.count >= 4 }
+        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX, thought.buttons.firstMatch.frame.minX, accuracy: 2)
 
         thought.buttons.firstMatch.tap()
         waitUntilGone(first("transcript.opened", in: thought))
@@ -1092,7 +1099,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     private func setTranscriptVerbosity(_ preset: String) {
         tap("settings.verbosity")
-        let option = waitFor("settings.verbosity.\(preset)")
+        let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
         tap("BackButton")
