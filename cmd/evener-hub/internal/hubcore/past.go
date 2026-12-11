@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,6 +98,14 @@ type PastIndex struct {
 	// the mirror is absent, unknown, or stale. Guarded by ftsMu; only touched
 	// inside publishFTS.
 	published []PastEntry
+	// failedPrompts holds prompt text a publish read but could not write. The
+	// scan decoded those metas before the failure and memoized their file
+	// identities, so no later scan re-reads that text; every following publish
+	// merges this map (fresh scan prompts win on conflict) until one succeeds.
+	// Without it the mirror keeps the pre-rewrite prompt and search answers with
+	// text the session no longer has. Guarded by ftsMu; only touched inside
+	// publishFTS.
+	failedPrompts map[string]string
 	// ftsOwner is this PastIndex instance's random identity and ftsSeq counts
 	// its successful FTS writes; lastSeq is the seq of the most recent one.
 	// Together (owner, seq) is the baseline token stored in the dedicated
@@ -1057,6 +1066,16 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 		i.mu.Unlock()
 		return
 	}
+	// Prompts a failed publish read outlive that attempt: their metas are in the
+	// identity cache, so the scan will not decode them again. Publish them with
+	// this attempt, with fresh scan text winning on conflict, or the mirror
+	// keeps the old text.
+	if len(i.failedPrompts) > 0 {
+		merged := make(map[string]string, len(i.failedPrompts)+len(prompts))
+		maps.Copy(merged, i.failedPrompts)
+		maps.Copy(merged, prompts)
+		prompts = merged
+	}
 	healthy := i.fts
 	i.fts = false
 	i.mu.Unlock()
@@ -1074,11 +1093,19 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 	}
 	if err != nil {
 		// The table may now reflect neither snapshot, so drop the baseline and
-		// let the next publish (or Search's repair) do a full rewrite.
+		// let the next publish (or Search's repair) do a full rewrite. Keep the
+		// prompts this attempt read so that repair writes the new text.
+		if len(prompts) > 0 {
+			if i.failedPrompts == nil {
+				i.failedPrompts = make(map[string]string, len(prompts))
+			}
+			maps.Copy(i.failedPrompts, prompts)
+		}
 		i.published = nil
 		return
 	}
 	i.published = all
+	i.failedPrompts = nil
 	i.mu.Lock()
 	// Only call the mirror healthy while this snapshot is still the newest: a
 	// mutation that landed during the write leaves a newer snapshot unpublished,

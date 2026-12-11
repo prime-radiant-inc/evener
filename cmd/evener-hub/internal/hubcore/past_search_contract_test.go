@@ -2,6 +2,7 @@ package hubcore
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -559,5 +560,46 @@ id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED
 	results, ok := idx.searchFTS("reconciliation")
 	if !ok || !containsEntryID(results, id) {
 		t.Fatalf("unfolded trigram mirror was kept (ok=%v results=%d)", ok, len(results))
+	}
+}
+
+// A publish that fails after a scan decoded a rewritten prompt must not lose
+// that text: the scan memoized the meta's identity, so no later scan decodes it
+// again and a repair publishing from the mirror's stored copy would pin the
+// stale prompt.
+func TestFTSRepairKeepsThePromptAFailedPublishRead(t *testing.T) {
+	header := strings.Repeat("header words before the interesting part ", 10)
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "failed-prompt")
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "old-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+
+	// Rewrite the prompt and break the db for the publish that reads it.
+	origOpen := idx.openDB
+	idx.mu.Lock()
+	idx.openDB = func(_, _ string) (*sql.DB, error) { return nil, errors.New("db unavailable") }
+	idx.mu.Unlock()
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "new-tail", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild with failing db: %v", err)
+	}
+	idx.mu.Lock()
+	idx.openDB = origOpen
+	idx.mu.Unlock()
+
+	if results := idx.Search("new-tail", 10, 0); !containsEntryID(results, id) {
+		t.Error("the repair did not publish the prompt a failed publish read")
+	}
+	if results := idx.Search("old-tail", 10, 0); containsEntryID(results, id) {
+		t.Error("the repair kept text that was removed from the prompt")
 	}
 }
