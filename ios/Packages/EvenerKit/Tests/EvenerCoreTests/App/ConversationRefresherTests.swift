@@ -200,6 +200,50 @@ private final class RefresherRig {
         }
     }
 
+    @Test func clearingDownloadsHoldsUntilTheAppReturnsOrASessionIsOpened() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.standard)
+        let bands = hub.board.bands
+        let all = Set((bands.needsYou + bands.working + bands.idle).map(\.ref))
+        func saved() async -> Set<String> { Set(await hub.savedConversations().map(\.ref)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await saved() != all {
+            try #require(ContinuousClock.now < deadline, "every Board session is saved first")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        try await hub.clearDownloadedHistory()
+        #expect(await saved().isEmpty)
+        // The agents keep working and the Board keeps moving; nothing is saved again.
+        for _ in 0..<10 {
+            harness.clock.advance(by: .seconds(2))
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(await saved().isEmpty)
+
+        // Opening a session saves that session, as always.
+        let opened = try #require(bands.idle.first?.ref)
+        harness.app.router.open(opened)
+        let scope = try #require(hub.conversation)
+        try await settled("the opened session is read") { scope.thread.model != nil }
+        while await saved() != [opened] {
+            try #require(ContinuousClock.now < deadline + .seconds(30), "the opened session is saved")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(await saved() == [opened])
+
+        // Coming back to the app saves the Board's sessions again.
+        await harness.app.sceneChanged(to: .background)
+        await harness.app.sceneChanged(to: .active)
+        try await settled("the Board reloads") { hub.board.loaded && !hub.board.retained }
+        let now = Set((hub.board.bands.needsYou + hub.board.bands.working + hub.board.bands.idle).map(\.ref))
+        while await saved() != now.union([opened]) {
+            try #require(ContinuousClock.now < deadline + .seconds(60), "the Board's sessions are saved again")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
     @Test func anUnchangedSessionCostsNoReadAndAChangedOneCostsOneDelta() async throws {
         let rig = try Rig()
         rig.session("i1")

@@ -83,6 +83,8 @@ public final class ConversationRefresher {
     /// Sessions the hub refused to serve, by the row they were read under.
     private var unreadable: [String: ConversationMark] = [:]
     private var active = false
+    /// Set by `downloadsCleared()` until the next `resume()`.
+    private var savingStopped = false
     private var closed = false
     private var pass: Task<Void, Never>?
     private var passAgain = false
@@ -119,13 +121,40 @@ public final class ConversationRefresher {
         failures.removeAll()
         notBefore.removeAll()
         unreadable.removeAll()
+        if savingStopped {
+            savingStopped = false
+            for hold in holds.values { save(hold) }
+        }
         schedulePass()
+    }
+
+    /// The person cleared the downloaded conversations. Nothing is saved again
+    /// until the app next comes to the screen or launches: no pass runs and
+    /// no held session writes through, though holds stay subscribed. A
+    /// session the person opens is saved by its own view, as always. Returns
+    /// once no write of the refresher's is still on its way.
+    func downloadsCleared() async {
+        savingStopped = true
+        retry?.cancel()
+        retry = nil
+        let running = pass
+        running?.cancel()
+        await running?.value
+        for hold in holds.values {
+            if let pending = hold.pendingWrite {
+                pending.cancel()
+                hold.pendingWrite = nil
+                follow(hold.store.ref, hold)
+            }
+            await hold.write?.value
+            hold.lastSaved = nil
+        }
     }
 
     /// Something a pass reads changed: the connection, or the Board. Passes
     /// coalesce; one already running runs once more when it ends.
     func schedulePass() {
-        guard active, !closed else { return }
+        guard active, !closed, !savingStopped else { return }
         if pass != nil {
             passAgain = true
             return
@@ -187,6 +216,8 @@ public final class ConversationRefresher {
         let started = clock.now()
         var report = ConversationRefreshReport()
         awaitingRetry.removeAll()
+        // Cleared downloads stay cleared until the app next comes to the screen.
+        if savingStopped { return report }
         guard !closed, wire.isConnectionReady, let bands = bands() else {
             report.finished = false
             return report
@@ -433,6 +464,7 @@ public final class ConversationRefresher {
 
     @discardableResult
     private func save(_ hold: Hold) -> Task<Void, Never>? {
+        guard !savingStopped else { return nil }
         let store = hold.store
         let ref = store.ref
         if store.readFailure?.targetDeleted == true {

@@ -164,7 +164,10 @@ public final class HubScope {
         await conversationCache.list(cacheAccess)
     }
 
+    /// Clears every saved conversation. The Board's sessions are not saved
+    /// again until the app next comes to the screen or a session is opened.
     public func clearDownloadedHistory() async throws {
+        await refresher.downloadsCleared()
         try await conversationCache.clearDownloads()
         downloadedHistoryRevision += 1
     }

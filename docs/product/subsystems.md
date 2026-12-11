@@ -243,7 +243,9 @@ conversation costs an empty answer. Reading, opening details and searching fetch
 omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
-the open conversation. Find can continue through every page of
+the open conversation. After a clear, the Board’s sessions are not saved again
+until the app next returns to the screen or launches; a conversation the person
+opens is saved as before. Find can continue through every page of
 the conversation and navigate between occurrences in one tool result. Find
 and historical search open more room for the transcript by hiding the idle
 composer. Closing Find restores the draft and keeps the reading place.
