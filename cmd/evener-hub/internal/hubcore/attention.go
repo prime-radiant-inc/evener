@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -39,6 +40,37 @@ func attentionLevel(normalized string, askPending, approvalPending, awaitingAnsw
 // one without the other; see AttentionSummary's doc.
 func promotedAttentionLevel(normalized string, askPending, pendingEscalation, awaitingAnswer bool) string {
 	return attentionLevel(normalized, askPending, pendingEscalation, awaitingAnswer)
+}
+
+// wakeSourceArmed reports whether a live entry owns anything that can wake
+// its session: a non-terminal non-agent job (a managed background shell —
+// a detached shell leaves no job record, so nothing here can see one), a
+// live child (an active or awaiting child state, or a running tally), or an
+// armed watch on the session's own row. A child that rests idle or whose
+// state the daemon did not report never counts — liveness is not activity —
+// and ChildWatches never counts: those watches wake the child, and the
+// child's row carries them.
+func wakeSourceArmed(entry LiveEntry) bool {
+	for _, job := range entry.RunningJobs {
+		if strings.TrimSpace(job.JobType) == "delegate" || terminalJobStatus(job.Status) {
+			continue
+		}
+		return true
+	}
+	if entry.Subagents.Running > 0 {
+		return true
+	}
+	for _, state := range entry.RunningSubagentStates {
+		if state == appwire.ThreadStatusActive || state == appwire.ThreadStatusAwaiting {
+			return true
+		}
+	}
+	for _, watch := range entry.Watches {
+		if watch.Active {
+			return true
+		}
+	}
+	return false
 }
 
 // tierEligible reports whether a session belongs to the tier-eligible
@@ -130,6 +162,15 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 		}
 		state := NormalizeState(le.Status)
 		level := promotedAttentionLevel(state, le.PendingAsk, le.PendingEscalation, le.AwaitingAnswer)
+		// A resting session with an armed wake source is waiting, not idle:
+		// its turn ended, but something it owns will wake it
+		// (wakeSourceArmed), while no person is needed. Only an idle rest
+		// and a bare awaiting rest qualify — needs_you, error and working
+		// outrank waiting, and an ended or never-loaded session rests for
+		// good no matter what its last probe still listed.
+		if level == "idle" && (state == "idle" || state == "awaiting") && wakeSourceArmed(le) {
+			level = "waiting"
+		}
 		e := appwire.AttentionEntry{
 			ID:              le.SessionID,
 			Level:           level,
@@ -162,6 +203,8 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 			sum.Error++
 		case "working":
 			sum.Working++
+		case "waiting":
+			sum.Waiting++
 		}
 	}
 	return out, sum

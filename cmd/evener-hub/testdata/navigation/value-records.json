@@ -103,7 +103,8 @@
     "attentionSummary": {
       "needsYou": 4,
       "error": 1,
-      "working": 9
+      "working": 9,
+      "waiting": 2
     },
     "sections": {
       "live": {
