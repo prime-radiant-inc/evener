@@ -23,6 +23,7 @@ import {
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
+  taskMutationSummary,
   wireItemToModel,
 } from "@evener/appwire-client";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
@@ -49,6 +50,7 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
+const TASK_SUMMARY_LIMIT = 160;
 // The classifier fields a stripped systemMessage raw must keep so clients can
 // still tell what kind of event it was.
 const ESSENTIAL_RAW_FIELDS = ["warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"] as const;
@@ -310,6 +312,11 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
       }
       let stripped = false;
       if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
+        if (toolDetail === "on-demand" && item.toolName === "task_list") {
+          // The server's task flag describes the request, including status reassertions.
+          meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+          metaChanged = true;
+        }
         outline.argumentsJSON = "";
         stripped = true;
       }
