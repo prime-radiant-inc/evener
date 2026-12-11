@@ -73,17 +73,10 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if wait > 0 {
 		wait = int(clampJobBlockTimeout(wait).Milliseconds())
 	}
-	// Inline agents.send inside run_code supplies an explicit wait ceiling and
-	// capture slot via context so long-running resumed subagent turns are bounded
-	// by the cell timeout (or explicit opts.timeout_ms) rather than the 60s direct cap,
-	// and can unwrap StructuredResult with exact StructuredResultSource fidelity.
-	var sendSpec *inlineDelegateSendSpec
-	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
-		sendSpec = spec
-		if spec.waitMS > 0 {
-			wait = spec.waitMS
-		}
-	}
+	// Inline agents.send inside run_code supplies its send spec through
+	// context and can unwrap StructuredResult with exact StructuredResultSource
+	// fidelity.
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
 	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
 	if sendSpec != nil {
 		copied := outcome.result

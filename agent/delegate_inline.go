@@ -413,7 +413,7 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	}
 	h.mu.Unlock()
 
-	waitMS := codemode.MaxTimeoutMS
+	waitMS := 0
 	if req.TimeoutMS > 0 {
 		waitMS = min(req.TimeoutMS, codemode.MaxTimeoutMS)
 	}
@@ -422,10 +422,9 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 		intent = appwire.Excerpt(message, appwire.MaxIntentRunes)
 	}
 	rawArgs, err := json.Marshal(map[string]any{
-		"to":          target,
-		"message":     message,
-		"max_wait_ms": 1,
-		"intent":      intent,
+		"to":      target,
+		"message": message,
+		"intent":  intent,
 	})
 	if err != nil {
 		return codemode.BridgeAgentResult{}, fmt.Errorf("invalid_request: marshal delegate_send args: %w", err)
