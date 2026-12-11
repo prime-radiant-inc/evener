@@ -638,6 +638,30 @@ struct MutationRuntimeTests {
         #expect(sent.expectedInstanceId == "instance-1")
     }
 
+    @Test func twoMessagesRecordedBeforeTheReadOfASessionNeedingResumeStartOneTurnAndQueueBehindIt() async throws {
+        let runtime = try makeRuntime()
+        var resumed = false
+        // The hub's resume fence clears send and keeps the harness's queue.
+        let fenced = ThreadCapabilities(queue: true)
+        connection.on(.evenerThreadHistoryRead) { _ in
+            historyRead(resumeRequired: !resumed, capabilities: resumed ? self.takesInput : fenced)
+        }
+        connection.on(.threadResume) { _ in
+            resumed = true
+            return ThreadResumeResponse(thread: historyRead(capabilities: self.takesInput).thread)
+        }
+        answerStarts()
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        let first = try submitBeforeRead(runtime, "one")
+        let second = try submitBeforeRead(runtime, "two")
+        #expect(await settled { connection.calls(to: .turnQueue).count == 1 })
+        #expect(try connection.params(of: .threadResume) == [ThreadResumeParams(ref: testTarget.ref)])
+        #expect(connection.calls.map(\.method).filter { $0 == "turn/start" || $0 == "turn/queue" } == ["turn/start", "turn/queue"])
+        #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [first.clientMutationId])
+        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [second.clientMutationId])
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+    }
+
     @Test func aMessageRecordedBeforeTheReadResumesASessionThatNeedsIt() async throws {
         let runtime = try makeRuntime()
         var resumed = false

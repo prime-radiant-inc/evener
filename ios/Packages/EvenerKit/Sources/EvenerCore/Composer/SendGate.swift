@@ -103,15 +103,21 @@ public enum SendQueueRecovery: Hashable, Sendable {
     case blocked
 }
 
-/// Two honest client behavior differences.
+/// The honest client behavior differences.
 public struct SendQueuePolicy: Hashable, Sendable {
     /// Whether a plain send needs the hub's send capability.
     public var sendRequiresCapability: Bool
     /// What a shut-down session's first message is.
     public var shutDownAction: SendQueueAction
+    /// Whether a Send behind this client's own resume-and-send queues, as an
+    /// explicit resume's does, rather than being a second turn/start the
+    /// daemon refuses while the first turn runs.
+    public var queuesBehindOwnResume: Bool
 
-    public static let browser = SendQueuePolicy(sendRequiresCapability: false, shutDownAction: .send)
-    public static let native = SendQueuePolicy(sendRequiresCapability: true, shutDownAction: .resume)
+    public static let browser = SendQueuePolicy(
+        sendRequiresCapability: false, shutDownAction: .send, queuesBehindOwnResume: false)
+    public static let native = SendQueuePolicy(
+        sendRequiresCapability: true, shutDownAction: .resume, queuesBehindOwnResume: true)
 }
 
 /// The statuses of a session whose runtime is gone; a first message resumes
@@ -134,7 +140,9 @@ public func sendQueueGate(
     case .blocked:
         return SendQueueDecision(.none, .recoveryFenced)
     case .sendResumes:
-        return SendQueueDecision(.send, .recoverySend)
+        guard hasPendingSend, policy.queuesBehindOwnResume else { return SendQueueDecision(.send, .recoverySend) }
+        let availability = SendQueueAvailability(statusType: statusType, capabilities: capabilities, hasPendingSend: true)
+        return availability.canQueue ? SendQueueDecision(.queue, .queue) : SendQueueDecision(.none, .queueUnavailable)
     case .foldedResume:
         return hasPendingSend ? SendQueueDecision(.none, .pendingSendInFlight) : SendQueueDecision(.send, .resumeFolded)
     case .explicitResume:
