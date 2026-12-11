@@ -3,7 +3,6 @@ package hubcore
 import (
 	"os"
 	"reflect"
-	"sort"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -210,7 +209,7 @@ func TestLiveSessionRowsDerivesLiveRowsFromListing(t *testing.T) {
 		{PID: 1, SessionID: liveA},
 	})
 	want := []LiveSessionRow{{SessionID: liveA, PID: 1}, {SessionID: liveB, PID: 2}}
-	sort.Slice(want, func(i, j int) bool { return want[i].SessionID < want[j].SessionID })
+	SortLiveSessionRows(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LiveSessionRows = %+v, want %+v", got, want)
 	}

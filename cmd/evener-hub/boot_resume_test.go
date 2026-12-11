@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -113,7 +112,7 @@ func TestBootResumeCandidatesMatchesDaemonsThisBootFindsGone(t *testing.T) {
 		{SessionID: hardKilled, PID: 20},
 		{SessionID: tookPID, PID: 60},
 	}
-	sort.Slice(want, func(i, j int) bool { return want[i].SessionID < want[j].SessionID })
+	hubcore.SortLiveSessionRows(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bootResumeCandidates = %+v, want %+v", got, want)
 	}
