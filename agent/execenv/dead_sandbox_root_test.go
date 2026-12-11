@@ -161,13 +161,7 @@ func TestSandboxMutations_RefuseUnderDeadRootSpelledThroughSymlink(t *testing.T)
 	if err := os.MkdirAll(worktree, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -190,22 +184,14 @@ func TestSandboxMutations_MaskedPathUnderDeadRootKeepsMaskedDenial(t *testing.T)
 	if err := os.MkdirAll(secretDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{secretDir}},
-		sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{secretDir}}, sbTestHost(home), worktree)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 	if err := os.RemoveAll(worktree); err != nil {
 		t.Fatalf("remove sandbox root: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a dead root got the recovery error, want the masked denial: %v", err)
 	}
@@ -237,16 +223,10 @@ func TestSandboxMutations_LongerAliasGrantDoesNotHideDeadRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	worktree := filepath.Join(alias, "wt")
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
 	// Grant the broader parent through its longer alias spelling, ahead of the
 	// canonical workspace root.
-	rp.FileTool.WriteRoots = append([]string{alias}, rp.FileTool.WriteRoots...)
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env.Sandbox.FileTool.WriteRoots = append([]string{alias}, env.Sandbox.FileTool.WriteRoots...)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -286,17 +266,11 @@ func TestSandboxMutations_RefuseUnderDeadRootThroughMultiComponentLinkTarget(t *
 	if err := os.Symlink("middle/sub", cwd); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("nested/file.txt")
+	err := env.RemovePath("nested/file.txt")
 	if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under a dead root through a multi-component link target = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
@@ -326,15 +300,7 @@ func TestSandboxMutations_MaskedTargetUnderRecreatedSymlinkRootKeepsMaskedDenial
 	if err := os.MkdirAll(canonicalSecret, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
-		sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), worktree)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -349,7 +315,7 @@ func TestSandboxMutations_MaskedTargetUnderRecreatedSymlinkRootKeepsMaskedDenial
 	if err := os.Symlink(outside, filepath.Join(realParent, "wt", "secret")); err != nil {
 		t.Fatalf("plant masked-entry symlink: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a recreated symlink root got the recovery error: %v", err)
 	}
@@ -382,20 +348,14 @@ func TestSandboxMutations_RefuseUnderDeadRootWhenCwdIsSymlinkToRoot(t *testing.T
 	if err := os.Symlink(realRoot, cwd); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 	if err := os.RemoveAll(realRoot); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("nested/file.txt")
+	err := env.RemovePath("nested/file.txt")
 	if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under a dead root reached through a dangling cwd symlink = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
@@ -424,15 +384,7 @@ func TestSandboxMutations_MaskedTargetUnderDeadSubdirCwdKeepsMaskedDenial(t *tes
 	if err := os.MkdirAll(canonicalSecret, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
-		sbTestHost(home), sub)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(sub)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), sub)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -445,7 +397,7 @@ func TestSandboxMutations_MaskedTargetUnderDeadSubdirCwdKeepsMaskedDenial(t *tes
 	if err := os.Symlink(outside, canonicalSecret); err != nil {
 		t.Fatalf("plant masked-entry symlink: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a dead subdir cwd got the recovery error: %v", err)
 	}
@@ -481,20 +433,14 @@ func TestSandboxMutations_RefuseUnderDeadRootThroughCwdSymlinkChain(t *testing.T
 	if err := os.Symlink(intermediate, cwd); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 	if err := os.RemoveAll(realRoot); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("nested/file.txt")
+	err := env.RemovePath("nested/file.txt")
 	if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under a dead root reached through a symlink chain = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
@@ -521,16 +467,10 @@ func TestSandboxMutations_OverlappingGrantDoesNotHideDeadRoot(t *testing.T) {
 	if err := os.MkdirAll(worktree, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
 	// Add the live parent as a broader writable grant, ahead of the workspace so
 	// a first-match lookup would choose it.
-	rp.FileTool.WriteRoots = append([]string{realParent}, rp.FileTool.WriteRoots...)
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env.Sandbox.FileTool.WriteRoots = append([]string{realParent}, env.Sandbox.FileTool.WriteRoots...)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -567,20 +507,14 @@ func TestSandboxMutations_RefuseUnderDeadRootBelowDanglingAncestorSymlink(t *tes
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 	if err := os.RemoveAll(realRoot); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("nested/file.txt")
+	err := env.RemovePath("nested/file.txt")
 	if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under a dead root below a dangling ancestor symlink = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
@@ -613,15 +547,7 @@ func TestSandboxMutations_MaskedTargetUnderRecreatedRootInRootSymlinkKeepsMasked
 	}
 	canonicalSecret := filepath.Join(realRoot, "sub", "secret")
 	cwd := filepath.Join(base, "alias", "wt", "sub")
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
-		sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), cwd)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
@@ -636,7 +562,7 @@ func TestSandboxMutations_MaskedTargetUnderRecreatedRootInRootSymlinkKeepsMasked
 	if err := os.Symlink(outside, filepath.Join(realRoot, "sub")); err != nil {
 		t.Fatalf("plant in-root cwd-component symlink: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a recreated root with an in-root symlink got the recovery error: %v", err)
 	}
@@ -671,22 +597,14 @@ func TestSandboxMutations_MaskedTargetUnderDeadSymlinkRootKeepsMaskedDenial(t *t
 	if err := os.MkdirAll(canonicalSecret, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
-		sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), worktree)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 	if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a dead symlink-spelled root got the recovery error: %v", err)
 	}
@@ -766,18 +684,10 @@ func TestSandboxMutations_MaskedTargetUnderDeadSymlinkSpelledRootKeepsMaskedDeni
 	if err := os.Symlink(extra, alias); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(
-		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
-		sbTestHost(home), alias)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), alias)
 	// The writable root is the symlink spelling alone, so the root selection
 	// answers with /alias and the raw-spelling candidate is /alias/secret/...
-	rp.FileTool.WriteRoots = []string{alias}
-	env := NewLocalExecutionEnvironment(alias)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env.Sandbox.FileTool.WriteRoots = []string{alias}
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write (root fd capture): %v", err)
 	}
@@ -792,7 +702,7 @@ func TestSandboxMutations_MaskedTargetUnderDeadSymlinkSpelledRootKeepsMaskedDeni
 	if err := os.Symlink(outside, canonicalSecret); err != nil {
 		t.Fatalf("plant masked-entry symlink: %v", err)
 	}
-	err = env.RemovePath("secret/file.txt")
+	err := env.RemovePath("secret/file.txt")
 	if errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("masked target under a dead symlink-spelled root got the recovery error: %v", err)
 	}
@@ -828,16 +738,10 @@ func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	if err := os.Symlink(worktree, alias); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
 	// A second writable root that canonicalizes to the workspace root, ahead of
 	// it, so a first-match lookup for an equivalent spelling would choose it.
-	rp.FileTool.WriteRoots = append([]string{alias}, rp.FileTool.WriteRoots...)
-	env := NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env.Sandbox.FileTool.WriteRoots = append([]string{alias}, env.Sandbox.FileTool.WriteRoots...)
 	// A prior READ captures the primary root descriptor without going through
 	// the mutation guard, so only /real/wt is cached — the reviewer's condition.
 	if err := os.WriteFile(filepath.Join(worktree, "seed.txt"), []byte("seed"), 0o644); err != nil {
@@ -892,20 +796,14 @@ func TestSandboxMutations_RefuseUnderDeadRootThroughDotDotLinkTarget(t *testing.
 	if err := os.Symlink("middle/../wt", cwd); err != nil {
 		t.Fatal(err)
 	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
+	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
 	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
 		t.Fatalf("seed write (root fd capture): %v", err)
 	}
 	if err := os.RemoveAll(worktree); err != nil {
 		t.Fatalf("remove canonical root: %v", err)
 	}
-	err = env.RemovePath("nested/file.txt")
+	err := env.RemovePath("nested/file.txt")
 	if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under a dead root reached through a .. link target = %v, want ErrWorkingDirectoryUnavailable", err)
 	}

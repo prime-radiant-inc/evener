@@ -39,12 +39,65 @@ func resolvePolicy(t *testing.T, mode sandbox.Mode, home, cwd string) *sandbox.R
 	return &rp
 }
 
+// sbTestEnv arms a LocalExecutionEnvironment with policy resolved against
+// host over worktree, registering the environment's Cleanup. It stops at the
+// arm: everything the test does to the host before the call, or to the
+// resolved policy (through env.Sandbox) and the filesystem after it, stays
+// in the test.
+func sbTestEnv(t *testing.T, policy sandbox.SandboxPolicy, host sandbox.HostFacts, worktree string) *LocalExecutionEnvironment {
+	t.Helper()
+	rp, err := sandbox.Resolve(policy, host, worktree)
+	if err != nil {
+		t.Fatalf("Resolve(%v): %v", policy.Mode, err)
+	}
+	env := NewLocalExecutionEnvironment(worktree)
+	env.Sandbox = &rp
+	t.Cleanup(env.Cleanup)
+	return env
+}
+
 // realTempDir returns a fresh existing temp directory through its canonical
 // path, so sandbox tests do not accidentally include a host-system symlink such
 // as macOS /var in cases that are not testing symlink refusal.
 func realTempDir(t *testing.T) string {
 	t.Helper()
 	return evalSym(t, t.TempDir())
+}
+
+// sbWorktree makes the fresh fake home and project worktree beneath it that
+// the environment builders below root their sandboxes at. The worktree is
+// not a git repo, so the whole tree is the read/write root without
+// git-metadata carve-outs.
+func sbWorktree(t *testing.T) (home, worktree string) {
+	t.Helper()
+	home = realTempDir(t)
+	worktree = filepath.Join(home, "project")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home, worktree
+}
+
+// sandboxedEnv builds a LocalExecutionEnvironment rooted at a fresh worktree
+// beneath a fake home, carrying the resolved policy for mode. This is the
+// internal-construction path the M2 plan mandates for testing enforcement (the
+// user --sandbox flag is feature-gated off until M5, so a policy can only reach
+// the environment by direct construction).
+func sandboxedEnv(t *testing.T, mode sandbox.Mode) (env *LocalExecutionEnvironment, home, worktree string) {
+	t.Helper()
+	home, worktree = sbWorktree(t)
+	env = sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, sbTestHost(home), worktree)
+	return env, home, worktree
+}
+
+// sandboxedEnvWithDenylist is sandboxedEnv with an extra (non-hidden) denylisted
+// directory folded into the policy, so tests can exercise masked-path skipping
+// independently of grepNative's separate hidden-dotfile skip.
+func sandboxedEnvWithDenylist(t *testing.T, mode sandbox.Mode, extraDeny ...string) (env *LocalExecutionEnvironment, home, worktree string) {
+	t.Helper()
+	home, worktree = sbWorktree(t)
+	env = sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode, DenylistAdd: extraDeny}, sbTestHost(home), worktree)
+	return env, home, worktree
 }
 
 // newSB builds a sandboxFS for mode over a fresh worktree beneath a fake home,
