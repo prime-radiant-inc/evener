@@ -583,7 +583,7 @@ public final class HubScope {
         // Rows kept from an earlier connection say nothing about now.
         guard board.loaded, !board.retained else { return }
         if paused {
-            // Rows read before the app left the front say nothing about now.
+            // Out of front, only a Board a background refresh bound counts.
             guard connectedInBackground, board.boundGeneration > generationBeforeBackgroundRefresh else { return }
         }
         refresher.schedulePass()
