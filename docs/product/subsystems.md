@@ -236,13 +236,28 @@ compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
 for inline catalog commands, skills and attachment markers. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
-URLs and text until the user adds them to a draft. Recent conversations share a
-100 MB on-device history budget. With outline support the online subscription
-revalidates the saved history. Reading, opening details and searching fetch
+URLs and text until the user adds them to a draft. Saved conversations share a
+100 MB on-device history budget. While the app is on screen and connected it
+keeps a saved copy of every Needs-you, Working and Recent session on the Board,
+opened or not, so any of them opens painted from the phone. Up to eight live
+sessions, most recently active first, keep a background subscription through
+the same shared lease their conversation joins, and their frames are written
+through to the saved copy a second after they arrive. Every other session is
+read once, releasing any subscription the read takes, when it has no copy or
+its Board row moved since the copy was saved; a live session that comes to rest is saved, released and read
+once more. Refresh reads wait while the open conversation reads and keep at
+most two in flight; a held session rereads after a reconnect as any open
+conversation does, which the hub serves alongside the conversation's read. A
+held session keeps its subscription while it stays live, and one whose history
+the hub refuses is read again only when its row moves. With outline support
+each subscribing or refreshing read sends the held snapshot, so an unchanged
+conversation costs an empty answer. Reading, opening details and searching fetch
 omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
-the open conversation. Find can continue through every page of
+the open conversation. After a clear, the Board’s sessions are not saved again
+until the app next returns to the screen or launches; a conversation the person
+opens is saved as before. Find can continue through every page of
 the conversation and navigate between occurrences in one tool result. Find
 and historical search open more room for the transcript by hiding the idle
 composer. Closing Find restores the draft and keeps the reading place.
