@@ -65,6 +65,8 @@ public final class ConversationRefresher {
         let handle: ThreadStoreHandle
         var pendingWrite: Task<Void, Never>?
         var lastSaved: ConversationCheckpoint?
+        /// The write of `lastSaved`, until it has finished.
+        var write: Task<Void, Never>?
         var store: ThreadStore { handle.store }
 
         init(handle: ThreadStoreHandle) {
@@ -134,8 +136,15 @@ public final class ConversationRefresher {
                 _ = await self.refresh(until: nil, holding: true)
                 guard self.passAgain else { break }
             }
-            self?.pass = nil
-            self?.scheduleRetry()
+            guard let self else { return }
+            self.pass = nil
+            // A return to the screen while this cancelled pass wound down
+            // asked for a pass that no later trigger may bring.
+            if self.active, self.passAgain {
+                self.schedulePass()
+            } else {
+                self.scheduleRetry()
+            }
         }
     }
 
@@ -214,8 +223,8 @@ public final class ConversationRefresher {
                 awaitingRetry.insert(ref)
                 continue
             }
-            // A view's store follows the session and saves its own copy.
-            if threads.store(for: ref) != nil { continue }
+            // A view reading the session saves its own copy.
+            if savedByView(ref) { continue }
             if unreadable[ref] == ConversationMark(row.summary) { continue }
             let saved = marks[ref]
             let current = saved.map { $0 == ConversationMark(row.summary) } ?? false
@@ -318,8 +327,8 @@ public final class ConversationRefresher {
     }
 
     private func read(_ ref: String, mark: ConversationMark, title: String) async -> ReadOutcome {
-        // A view's store follows the session already and saves its own copy.
-        if threads.store(for: ref) != nil { return .skipped }
+        // A view reading the session saves its own copy.
+        if savedByView(ref) { return .skipped }
         let openings = threads.openings(of: ref)
         let store = threads.unsubscribedStore(ref, checkpoint: cache.load(ref, for: access))
         defer { store.close() }
@@ -413,21 +422,24 @@ public final class ConversationRefresher {
     }
 
     @discardableResult
-    private func save(_ hold: Hold) -> Task<Bool, Never>? {
+    private func save(_ hold: Hold) -> Task<Void, Never>? {
         let store = hold.store
         let ref = store.ref
         if store.readFailure?.targetDeleted == true {
             hold.lastSaved = nil
-            return Task { [cache, access] in
-                await cache.forget(ref, for: access)
-                return true
-            }
+            return Task { [cache, access] in await cache.forget(ref, for: access) }
         }
         guard !savedByView(ref), var record = store.conversationCheckpoint else { return nil }
         if record.title.isEmpty, let title = bands().flatMap({ Self.row(ref, in: $0) })?.title { record.title = title }
-        guard record != hold.lastSaved else { return nil }
+        guard record != hold.lastSaved else { return hold.write }
         hold.lastSaved = record
-        return cache.schedule(record, for: access)
+        let scheduled = cache.schedule(record, for: access)
+        let write = Task { [weak hold] in
+            // A copy that could not be written is written again by the next save.
+            if !(await scheduled.value), hold?.lastSaved == record { hold?.lastSaved = nil }
+        }
+        hold.write = write
+        return write
     }
 
     /// Saves now what a pending write would have saved, and waits for it.
@@ -437,7 +449,9 @@ public final class ConversationRefresher {
             hold.pendingWrite = nil
             follow(hold.store.ref, hold)
         }
-        _ = await save(hold)?.value
+        await save(hold)?.value
+        // A save that failed while this one waited is tried once more.
+        if hold.lastSaved == nil { await save(hold)?.value }
     }
 
     private static func row(_ ref: String, in bands: BoardBands) -> BoardRow? {

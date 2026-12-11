@@ -2,6 +2,7 @@ import AppWire
 import AppWireTypes
 import Foundation
 import HubPairing
+import Synchronization
 import Testing
 @testable import EvenerCore
 
@@ -21,7 +22,7 @@ private final class RefresherRig {
     let wire = FakeThreadWire()
     let clock = ManualClock()
     let stores: ThreadStores
-    let cache = ConversationCache(persistence: InMemoryPersistence())
+    let cache: ConversationCache
     let access: ConversationCache.Access
     var sessions: [String: HubSessionState] = [:]
     var holding: Set<String> = []
@@ -29,9 +30,12 @@ private final class RefresherRig {
     var failure: any Error = FakeWireError.scripted
     var bands = BoardBands()
     var conversation: ThreadStoreHandle?
+    /// Sessions a view has open for reading, which save their own copy.
+    var savingViews: Set<String> = []
     var refresher: ConversationRefresher!
 
-    init(outline: Bool = true) throws {
+    init(outline: Bool = true, persistence: any Persistence = InMemoryPersistence()) throws {
+        cache = ConversationCache(persistence: persistence)
         wire.offersHistoryOutlines = outline
         stores = ThreadStores(wire: wire, clock: clock)
         let hub = try SavedHub(name: "Hub", credential: HubCredential(address: "https://hub.test", token: "token"))
@@ -40,7 +44,7 @@ private final class RefresherRig {
             threads: stores, wire: wire, cache: cache, access: access, clock: clock,
             bands: { [unowned self] in bands },
             conversationReading: { [unowned self] in conversation?.store.isReading == true },
-            savedByView: { _ in false })
+            savedByView: { [unowned self] in savingViews.contains($0) })
         wire.responders[Self.read.name] = { [unowned self] call in
             guard let params = try? call.decoded(ThreadReadParams.self) else { return .hold }
             if failing.contains(params.ref) { return .failure(failure) }
@@ -358,11 +362,35 @@ private final class RefresherRig {
         rig.session("c1")
         let view = rig.stores.open("c1")
         defer { view.release() }
+        rig.savingViews = ["c1"]
         try await settled("the view's read landed") { view.store.model != nil && !view.store.isReading }
         rig.bands.idle = [Rig.row("c1", state: "idle", updated: 1)]
         let report = await rig.refresher.refresh(until: nil, holding: true)
         #expect(report.reads == 0)
         #expect(try rig.reads(of: "c1").count == 1)
+    }
+
+    @Test func aSessionOnlyACardHoldsIsStillSaved() async throws {
+        let rig = try Rig()
+        rig.session("f1")
+        // A Needs-you card's scope holds the store but never saves a copy.
+        let card = rig.stores.open("f1")
+        defer { card.release() }
+        try await settled("the card's read landed") { card.store.model != nil && !card.store.isReading }
+        rig.bands.idle = [Rig.row("f1", state: "idle", updated: 1)]
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(report.refreshed == 1)
+        #expect(await rig.saved("f1") != nil)
+    }
+
+    @Test func aHeldCopyWhoseWriteFailedIsSavedWhenTheAppLeaves() async throws {
+        let rig = try Rig(persistence: FirstManifestWriteFails())
+        rig.session("w1")
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(await rig.saved("w1") == nil)
+        await rig.refresher.suspend()
+        #expect(await rig.saved("w1") != nil)
     }
 
     @Test func atMostTwoReadsAreInFlight() async throws {
@@ -376,15 +404,18 @@ private final class RefresherRig {
         try await settled("two reads are out") { rig.wire.heldCalls.count == 2 }
         for _ in 0..<20 { await Task.yield() }
         #expect(rig.wire.calls.count == 2)
-        #expect(try rig.reads().map(\.ref) == ["i0", "i1"])
+        #expect(Set(try rig.reads().map(\.ref)) == ["i0", "i1"])
         try rig.resolve(0)
         try await settled("the next read follows") { rig.wire.calls.count == 3 }
         #expect(rig.wire.heldCalls.count == 2)
-        while let held = rig.wire.heldCalls.min() {
+        // Each read that lands lets exactly one more out.
+        for expected in 4...5 {
+            let held = try #require(rig.wire.heldCalls.min())
             try rig.resolve(held)
-            try await settled("the queue moves") { !rig.wire.heldCalls.contains(held) }
-            for _ in 0..<5 { await Task.yield() }
+            try await settled("read \(expected) follows") { rig.wire.calls.count == expected }
+            #expect(rig.wire.heldCalls.count == 2)
         }
+        for held in rig.wire.heldCalls.sorted() { try rig.resolve(held) }
         #expect(await pass.value.refreshed == 5)
     }
 
@@ -516,4 +547,22 @@ private final class RefresherRig {
         #expect(rig.stores.store(for: "w1") == nil)
         #expect(Set(await rig.cache.marks(rig.access).keys) == ["i0", "w1"])
     }
+}
+
+
+/// Persistence whose first conversation manifest write fails, as a full disk would.
+private final class FirstManifestWriteFails: Persistence {
+    private let failed = Mutex(false)
+    private let backing = InMemoryPersistence()
+
+    func save<T: Encodable>(_ value: T, forKey key: String) throws {
+        let fails = key.contains(".manifest.") && failed.withLock { failed in
+            defer { failed = true }
+            return !failed
+        }
+        if fails { throw CocoaError(.fileWriteOutOfSpace) }
+        try backing.save(value, forKey: key)
+    }
+    func load<T: Decodable>(_ type: T.Type, forKey key: String) throws -> T? { try backing.load(type, forKey: key) }
+    func remove(forKey key: String) throws { try backing.remove(forKey: key) }
 }
