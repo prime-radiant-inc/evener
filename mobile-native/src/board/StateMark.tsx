@@ -22,6 +22,7 @@ const GLYPHS: Record<BoardState, Glyph | null> = {
 	working: { name: "circle.fill", tint: "alive", size: 8 },
 	// The blue dot, on any live row with something new, is BoardRow's unseen
 	// dot, not a state mark.
+	waiting: null,
 	idle: null,
 	shutDown: null,
 };
