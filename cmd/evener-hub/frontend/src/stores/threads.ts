@@ -41,6 +41,7 @@ import {
   acquireThreadSubscription,
   applyHistoryReadFailure,
   applyNotification,
+  applyReadModel,
   applyReadResponse,
   buildDehydratedComposerInput,
   buildDehydratedInput,
@@ -69,6 +70,7 @@ import {
   mutationErrorData,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
+  readDisposition,
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
@@ -4175,6 +4177,7 @@ async function readThreadHydration(
   // snapshot the client has not read yet cannot be claimed as what it holds.
   let wireAnswered = false;
   let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
+  let paintedPreview: ThreadModel | undefined;
   let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
   // The pane holds paging and opening placement while a tracked cached open
   // runs: the rows it paints have no bodies yet, and geometry cannot tell that
@@ -4225,6 +4228,7 @@ async function readThreadHydration(
     }
     if (tracked) putThreadModel(ref, restored);
     else putWatchedThreadModel(ref, restored);
+    if (pending.baseModel === undefined) paintedPreview = restored;
     hydrateOmittedAskUser(ref, restored);
   };
   let displayedPreview: ThreadModel | undefined;
@@ -4435,7 +4439,13 @@ async function readThreadHydration(
   // and retire the replacement's holds.
   const sourceBootGeneration = liveBootGeneration(response.bootGeneration);
   return {
-    model: cutModel,
+    model:
+      !discardHeldHistory &&
+      paintedPreview?.history &&
+      readDisposition(paintedPreview.history, response) === "merge" &&
+      (historyFallback(response) || response.snapshot?.length === paintedPreview.history.length)
+        ? applyReadModel(paintedPreview, cutModel, response.changes)
+        : cutModel,
     response,
     fixtureNotifications,
     sourceBootGeneration,

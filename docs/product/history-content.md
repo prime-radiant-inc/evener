@@ -447,8 +447,9 @@ The browser targets **512 MiB per origin**. After growth, an infrequent idle
 pass checks small per-session estimates. It drops cold sessions' optional
 detail by key range without loading the payloads. Reading a body never writes
 it back. Conversation has no time-based expiry. A quota denial can trigger
-early reclamation of whole cold sessions and a pause in optional writes; the
-live transcript remains usable.
+early reclamation of whole cold sessions and a pause in optional writes.
+If an outline write hits quota, its repair waits for that cleanup pass. The
+live transcript remains usable while storage recovers.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 An online session open starts the hub read without waiting for disk. A cached
@@ -456,10 +457,12 @@ page that arrives first can paint after a second fence check. A late page
 cannot displace newer history or cross a Clear or deletion. Only a window
 the client already holds can be a baseline for the hub request. An empty
 `deltaOnly` response confirms the held snapshot in place; a non-empty delta
-writes only the rows the hub names. A bounded recent window keeps verified
-older pages on disk when it confirms the same history. An explicit replacement
-or a different history starts a fresh outline. A terminal history error over a
-readable preview leaves the conversation on screen and ends its automatic retry.
+writes only the rows the hub names. A bounded window that confirms the same
+snapshot keeps older pages on disk. If those pages have painted, they and
+their scrollback cursor stay on screen. A saved-index fallback can add to that
+view. An authoritative replacement or a different snapshot starts a fresh
+outline on a cold open. A terminal history error over a readable preview leaves
+the conversation on screen and ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
