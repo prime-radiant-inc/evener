@@ -120,6 +120,9 @@ public final class AppModel {
     /// they load with is `hubBeforeDemo`, not a hub the person picked.
     @ObservationIgnored private var demoStartedBeforeHubsLoaded = false
     @ObservationIgnored private var activity = SceneActivity.active
+    /// The person cleared downloaded history since the app last came to the
+    /// screen from the background; no hub scope saves Board sessions until it does.
+    @ObservationIgnored private var downloadsHeld = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var alertTimer: Task<Void, Never>?
     @ObservationIgnored private var nextAlertID = 0
@@ -190,9 +193,11 @@ public final class AppModel {
 
     /// The scene moved between the foreground and the background.
     public func sceneChanged(to activity: SceneActivity) async {
+        let previous = self.activity
         self.activity = activity
         switch activity {
         case .active:
+            if previous == .background { downloadsHeld = false }
             if case .unavailable = hubs.phase { await hubs.load() }
             if let hub, hub.reach == .hubNeedsUpdate, !hub.isDemo {
                 // The hub may have been updated while the app was away.
@@ -320,6 +325,11 @@ public final class AppModel {
             guard let self, let next, self.hub === next else { return }
             router.followResume(from: source, to: destination)
             next.replaceRecentSession(source, with: destination)
+        }
+        // A clear covers every paired hub until the app next comes to the screen.
+        if !next.isDemo {
+            next.holdsDownloads = downloadsHeld
+            next.downloadsCleared = { [weak self] in self?.downloadsHeld = true }
         }
         next.attentionChanged = { [weak self, weak next] rows in
             guard let self, let next, self.hub === next else { return }

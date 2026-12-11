@@ -55,6 +55,15 @@ public final class HubScope {
     public let launch: LaunchStore
     public let transcriptDisplay: TranscriptDisplayStore
     public let deck = NeedsYouDeck()
+    /// Keeps the saved copies of the Board's live and recent sessions current.
+    @ObservationIgnored public private(set) lazy var refresher = ConversationRefresher(
+        threads: threads, wire: session, cache: conversationCache, access: cacheAccess, clock: session.clock,
+        bands: { [weak self] in
+            guard let board = self?.board, board.loaded, !board.retained else { return nil }
+            return board.bands
+        },
+        conversationReading: { [weak self] in self?.conversation?.thread.isReading == true },
+        savedByView: { [weak self] ref in self?.scopes[ref]?.scope.openedForReading == true })
 
     public func provisioning(for host: HostRow) -> HostProvisioning {
         HostProvisioning(session: session, host: host, persistence: persistence)
@@ -91,6 +100,11 @@ public final class HubScope {
     /// A settled Board supplies new attention rows and lets queued alerts
     /// recheck sessions that no longer need the person.
     @ObservationIgnored var attentionChanged: (@MainActor ([BoardRow]) -> Void)?
+    /// The person cleared the downloaded history on this scope.
+    @ObservationIgnored var downloadsCleared: (@MainActor () -> Void)?
+    /// Downloads were cleared since the app last came to the screen, so this
+    /// scope saves no Board session until it does. Set before `start()`.
+    @ObservationIgnored var holdsDownloads = false
 
     private final class Entry {
         let scope: SessionScope
@@ -155,7 +169,11 @@ public final class HubScope {
         await conversationCache.list(cacheAccess)
     }
 
+    /// Clears every saved conversation. The Board's sessions are not saved
+    /// again until the app next comes to the screen or a session is opened.
     public func clearDownloadedHistory() async throws {
+        await refresher.downloadsCleared()
+        downloadsCleared?()
         try await conversationCache.clearDownloads()
         downloadedHistoryRevision += 1
     }
@@ -339,6 +357,7 @@ public final class HubScope {
         if paused {
             board.pause()
         } else {
+            refresher.resume(holdingDownloads: holdsDownloads)
             await session.start()
         }
     }
@@ -353,6 +372,9 @@ public final class HubScope {
         conversation?.leftFront()
         alertBaseline = BoardAlertBaseline()
         if started { board.pause() }
+        // The refresher stops before the first wait, so a return to the front
+        // during these saves finds it stopped and starts it again.
+        await refresher.suspend()
         for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
         guard paused, !closed else { return }
         await session.suspend()
@@ -364,6 +386,7 @@ public final class HubScope {
         paused = false
         retrySavedWork()
         connectionChanged()
+        refresher.resume()
         await session.resume()
         board.resume()
         if let conversation { cameToFront(conversation) }
@@ -379,6 +402,7 @@ public final class HubScope {
         notice = nil
         show(nil)
         deck.close()
+        refresher.close()
         let open = scopes.values.map(\.scope)
         scopes.removeAll()
         for scope in open { scope.close() }
@@ -412,6 +436,7 @@ public final class HubScope {
             notice?.cancel()
             notice = nil
             reach = .connected
+            refresher.schedulePass()
         case .suspended, .connecting, .waitingToRetry, .closed:
             // A hub that needed an update says so until it answers.
             guard reach != .hubNeedsUpdate else { return }
@@ -458,5 +483,6 @@ public final class HubScope {
         guard board.loaded, !board.retained, !paused else { return }
         let fresh = alertBaseline.update(bands)
         attentionChanged?(fresh)
+        refresher.schedulePass()
     }
 }

@@ -1047,6 +1047,21 @@ identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub
 defaults.
 
+The Swift client keeps its saved conversations current without views. A live
+Board session it follows in the background holds a share of the thread
+subscription lease keyed by the session's requested ref, the same membership
+its conversation, a Needs-you card or a sheet joins; opening the session adds a
+holder and closing it removes one, so neither starts nor drops a second
+subscription. The background holder keeps only the thread model: no transcript
+projection, activity store or composer runs until a view holds the session. It
+lets go when the session leaves Needs-you and Working, after saving the final
+state, and every holder's subscription ends with the connection as before. A
+Recent session is read once through a share of the same lease, given up as soon
+as the read lands, so the subscription a hub registers for a read of a session
+with a live relay ends unless a view holds it. Saved snapshots and Board
+marks belong to the session's ref and instance; an answer from another instance
+replaces the saved copy instead of merging into it.
+
 ## Native activity histories
 
 The phone splits background jobs and subagents into two lists. Agents lists
