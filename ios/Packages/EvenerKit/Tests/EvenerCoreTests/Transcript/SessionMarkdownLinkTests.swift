@@ -34,6 +34,24 @@ import Testing
         #expect(linked.runs.compactMap { $0.link?.absoluteString } == [watch, "task:3"])
     }
 
+    @Test func aLinkedIDReadsAsTheEntitysTitleOrAShortHandle() throws {
+        let prose = MarkdownDocument.parse("Job \(job) is running, then \(agent), then \(watch).")
+        guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }
+        let linked = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker for forty seconds"])
+        let labels = linked.runs.filter { $0.link != nil }.map { String(linked[$0.range].characters) }
+        #expect(labels.first == "Ticker for forty seconds")
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job, agent, watch])
+        #expect(labels.dropFirst().allSatisfy { $0.count < 20 && !$0.contains(owner) })
+        let untitled = SessionEntityLink.linkingBareIDs(in: text, titles: [job: job])
+        let fallback = untitled.runs.first { $0.link?.absoluteString == job }.map { String(untitled[$0.range].characters) }
+        #expect(fallback?.contains(owner) == false)
+    }
+
+    @Test func theDemoReplyLinksSessionOwnsAJobThatLinksByItsId() {
+        let owner = DemoWorld.replyLinksSessionID
+        #expect(SessionEntityLink("job_\(owner)_000000000123") == .job(id: "job_\(owner)_000000000123", owner: owner))
+    }
+
     @Test @MainActor func destinationsKeepTheSourceAndRevealTheExactTask() async throws {
         let (harness, scopeHub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .working))

@@ -87,6 +87,22 @@ struct WorkingFileTests {
         ])
     }
 
+    @Test func aCodeSpanLinksOnlyWhenItNamesAFileWithAnExtension() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        func codeSpan(_ name: String) -> AttributedString {
+            var span = AttributedString(name)
+            span.inlinePresentationIntent = .code
+            return AttributedString("See ") + span + AttributedString(".")
+        }
+        for file in ["ios/README.md", "notes.md", "cmd/main.go"] {
+            #expect(WorkingFile.linkingPaths(in: codeSpan(file), model: model).runs.contains { $0.link != nil })
+        }
+        for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "cmd/evener-hub", "ios/Makefile"] {
+            #expect(WorkingFile.linkingPaths(in: codeSpan(notFile), model: model).runs.allSatisfy { $0.link == nil })
+        }
+    }
+
     @Test func theWorkingFileReadsAndExportsThroughItsOwningHub() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .working))

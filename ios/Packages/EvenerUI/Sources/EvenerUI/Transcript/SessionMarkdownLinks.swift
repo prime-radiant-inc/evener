@@ -14,13 +14,18 @@ private struct SessionMarkdownLinks: ViewModifier {
     let fromBoard: Bool
     @Environment(AppModel.self) private var app
     @State private var opening: Task<Void, Never>?
+    /// Keeps the session's jobs and agents loaded, so an id in prose can read as the title.
+    @State private var observations: [ActivityObservation] = []
 
     func body(content: Content) -> some View {
         content.environment(\.markdownLinks) { source in
             guard let scope else { return MarkdownLinks.externalOnly(source) }
             let model = scope.thread.model
             let files = model.map { WorkingFile.linkingPaths(in: source, model: $0) } ?? source
-            let linked = SessionEntityLink.linkingBareIDs(in: files)
+            var titles: [String: String] = [:]
+            for job in scope.activity.jobs.rows { titles[job.jobId] = shellJobTitle(job) }
+            for delegate in scope.delegates.delegates.rows { titles[delegate.delegateId] = subagentTitle(delegate) }
+            let linked = SessionEntityLink.linkingBareIDs(in: files, titles: titles)
             return MarkdownLinks.keepingLinks(in: linked) { url in
                 if MarkdownLinks.isExternal(url) || SessionEntityLink(url.absoluteString) != nil { return true }
                 return model.flatMap { WorkingFile(url: url, model: $0) } != nil
@@ -37,7 +42,15 @@ private struct SessionMarkdownLinks: ViewModifier {
             } else { return .discarded }
             return .handled
         })
-        .onDisappear { opening?.cancel() }
+        .onAppear {
+            if let scope, observations.isEmpty {
+                observations = [scope.activity.observe(.jobs), scope.delegates.observe(.delegates)]
+            }
+        }
+        .onDisappear {
+            opening?.cancel()
+            observations = []
+        }
     }
 }
 
