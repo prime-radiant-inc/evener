@@ -4199,6 +4199,113 @@ export interface SandboxEscalationResolved {
   escalationId: string;
 }
 
+export interface ScheduleDeleteParams {
+  id: string;
+}
+
+export interface ScheduleJobInput {
+  name?: string;
+  cron?: string;
+  timezone?: string;
+  session?: string;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  prompt?: string;
+  sandbox?: string;
+  grace?: string;
+  maxRun?: string;
+  keepRuns?: number;
+  enabled?: boolean;
+}
+
+export interface ScheduleJobView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cron: string;
+  timezone: string;
+  session: string;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  prompt: string;
+  sandbox?: string;
+  grace: string;
+  maxRun: string;
+  keepRuns: number;
+  createdBy: string;
+  createdAt?: string;
+  nextOccurrences?: string[];
+  targetSession?: string;
+  failStreak?: number;
+  pausedBy?: string;
+  activeRun?: ScheduleRun;
+  lastRun?: ScheduleRun;
+}
+
+export interface ScheduleListResponse {
+  jobs: ScheduleJobView[];
+  warnings?: string[];
+  schedulesDir?: string;
+}
+
+export interface ScheduleRequest {
+  action: string;
+  id?: string;
+  job?: ScheduleJobInput;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ScheduleResponse {
+  action: string;
+  list?: ScheduleListResponse;
+  job?: ScheduleJobView;
+  run?: ScheduleRun;
+  runs?: ScheduleRunsResponse;
+  updated?: boolean;
+  deleted?: boolean;
+}
+
+export interface ScheduleRun {
+  runId: string;
+  slot: string;
+  manual?: boolean;
+  status: string;
+  reason?: string;
+  sessionId?: string;
+  instanceId?: string;
+  ref?: string;
+  turnId?: string;
+  startedAt?: string;
+  endedAt?: string;
+  error?: string;
+}
+
+export interface ScheduleRunNowParams {
+  id: string;
+}
+
+export interface ScheduleRunNowResponse {
+  run: ScheduleRun;
+}
+
+export interface ScheduleRunsParams {
+  id: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ScheduleRunsResponse {
+  runs: ScheduleRun[];
+}
+
+export interface ScheduleSetEnabledParams {
+  id: string;
+  enabled: boolean;
+}
+
 export interface SearchHit {
   /**
    * TranscriptKey and Position name the transcript item the message is, as
@@ -4816,6 +4923,7 @@ export interface SessionOperationRequest {
   steer?: TurnSteerParams;
   control?: SessionControlRequest;
   stop?: SessionStopRequest;
+  schedule?: ScheduleRequest;
 }
 
 export interface SessionOperationResponse {
@@ -4835,6 +4943,7 @@ export interface SessionOperationResponse {
   steer?: TurnSteerResponse;
   control?: SessionControlResponse;
   stop?: SessionStopResponse;
+  schedule?: ScheduleResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
@@ -6137,6 +6246,12 @@ export interface ThreadReasoningEffortSetParams {
 export interface ThreadResumeParams {
   ref?: string;
   sessionId?: string;
+  /**
+   * Automatic marks an automation-initiated resume (such as a scheduled
+   * job). The receiving hub enforces the Force-Stop ResumeRequired fence
+   * instead of treating the request as an explicit user resume.
+   */
+  automatic?: boolean;
 }
 
 export interface ThreadResumeResponse {
@@ -6659,6 +6774,17 @@ export interface TurnStartParams {
   input?: InputItem[];
   expectedAskRevision?: number;
   expectedAskBootGeneration?: string;
+  /**
+   * RequireIdle marks an automated start (such as a scheduled or repair run)
+   * that must execute only when the target session is completely idle and
+   * unfenced. When set, the owning hub uses automatic resume for cold or
+   * retiring targets without clearing Force-Stop or ACP fences, and the
+   * target daemon atomically rejects the turn with ErrorTargetBusy if any
+   * active turn, draining interrupt, pending ask, awaiting answer,
+   * escalation, ACP permission, resting queue, or parked steering/whiteboard
+   * mutation exists.
+   */
+  requireIdle?: boolean;
 }
 
 export interface TurnStartResponse {
@@ -6890,6 +7016,11 @@ export const METHOD_NAMES = [
   "evener/update/check",
   "evener/update/apply",
   "evener/hub/restart",
+  "evener/hub/schedule/list",
+  "evener/hub/schedule/runs",
+  "evener/hub/schedule/set_enabled",
+  "evener/hub/schedule/run_now",
+  "evener/hub/schedule/delete",
   "evener/auth/status",
   "evener/auth/test",
   "evener/auth/login/start",
@@ -7057,6 +7188,7 @@ export const NOTIFICATION_NAMES = [
   "evener/marketplace/updated",
   "evener/plugin/updated",
   "evener/notices/changed",
+  "evener/hub/schedule/updated",
   "evener/thread/resync",
   "evener/thread/activity/changed",
   "evener/task/updated",
@@ -7595,6 +7727,11 @@ export interface MethodTypes {
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };
   "evener/update/apply": { params: UpdateApplyParams; result: UpdateApplyResponse };
   "evener/hub/restart": { params: HubRestartParams; result: HubRestartResponse };
+  "evener/hub/schedule/list": { params: EmptyParams; result: ScheduleListResponse };
+  "evener/hub/schedule/runs": { params: ScheduleRunsParams; result: ScheduleRunsResponse };
+  "evener/hub/schedule/set_enabled": { params: ScheduleSetEnabledParams; result: EmptyResponse };
+  "evener/hub/schedule/run_now": { params: ScheduleRunNowParams; result: ScheduleRunNowResponse };
+  "evener/hub/schedule/delete": { params: ScheduleDeleteParams; result: EmptyResponse };
   "evener/auth/status": { params: AuthStatusParams; result: AuthStatusResponse };
   "evener/auth/test": { params: AuthTestParams; result: AuthTestResponse };
   "evener/auth/login/start": { params: AuthLoginStartParams; result: AuthLoginStartResponse };
@@ -7701,6 +7838,7 @@ export interface NotificationTypes {
   "evener/marketplace/updated": EmptyParams;
   "evener/plugin/updated": EmptyParams;
   "evener/notices/changed": NoticesListResponse;
+  "evener/hub/schedule/updated": EmptyParams;
   "evener/thread/resync": ThreadResyncParams;
   "evener/thread/activity/changed": SessionActivityChangedParams;
   "evener/task/updated": TaskUpdatedParams;

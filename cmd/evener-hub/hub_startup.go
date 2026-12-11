@@ -1071,6 +1071,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// web.hostManage loaded its records during buildWeb, so the remnant fence
 	// is bound before selection reads it.
 	startStartupHostReconnect(r, web)
+	// Scheduled-jobs loop: single goroutine started at boot (reconciles on its
+	// first pass) after startup host reconnect begins so configured remote peers
+	// are already reconnecting, and stopped cleanly on shutdown via background.Wait().
+	startScheduleLoop(ctx, web, goBackground)
 	// Live-model prefetch: fetch every instance's /models listing into the
 	// held registry once at startup, so the Providers sheet reads cached
 	// inventory instead of fetching on open. Once only: the hub never polls

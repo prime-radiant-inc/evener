@@ -366,7 +366,7 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 // upfront by default. Any other built-in tool in s.coreToolNames is deferred
 // to a minimal stub until loaded via tool_search or reactive schema disclosure,
 // unless preloaded by session role or SessionConfig.PreloadTools. Non-built-in
-// tools (MCP, plugin, Manager-only session_control, and custom caller tools)
+// tools (MCP, plugin, Manager-only session_control/schedule, and custom caller tools)
 // are always sent in full.
 var defaultPreloadedTools = map[string]bool{
 	"read_file":       true,
@@ -386,6 +386,7 @@ var defaultPreloadedTools = map[string]bool{
 	"update_goal":     true,
 	"tool_search":     true,
 	"session_control": true,
+	"schedule":        true,
 	"run_code":        true,
 }
 

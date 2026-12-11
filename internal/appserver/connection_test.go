@@ -3,6 +3,8 @@ package appserver
 import (
 	"context"
 	"testing"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // TestNotify pins that a handler's notification reaches the connection its
@@ -41,5 +43,46 @@ func TestNotify(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWithoutConnectionDetachesSubscriptionAndPreservesValues(t *testing.T) {
+	server := NewServer(ServerConfig{})
+	conn := server.NewConnection("conn-detach")
+	server.registerConnection(conn)
+
+	type markerKey struct{}
+	baseCtx, cancel := context.WithCancel(context.WithValue(context.Background(), markerKey{}, "keep"))
+	defer cancel()
+	withConn := context.WithValue(baseCtx, connectionContextKey{}, conn)
+	withConn = context.WithValue(withConn, requestIDContextKey{}, "req-1")
+
+	detached := WithoutConnection(withConn)
+	if got, _ := detached.Value(markerKey{}).(string); got != "keep" {
+		t.Fatalf("marker value = %q, want keep", got)
+	}
+	if err := SubscribeWithAdmission(detached, "local:thread-1", false); err != nil {
+		t.Fatalf("SubscribeWithAdmission(detached) = %v, want nil", err)
+	}
+	if got := server.SubscriberCount("local:thread-1"); got != 0 {
+		t.Fatalf("SubscriberCount = %d, want 0 after WithoutConnection", got)
+	}
+	cancel()
+	if detached.Err() == nil {
+		t.Fatal("detached context did not inherit cancellation")
+	}
+}
+
+func TestScheduleMethodsUseConcurrentDispatch(t *testing.T) {
+	for _, method := range []string{
+		appwire.MethodEvenerHubScheduleList,
+		appwire.MethodEvenerHubScheduleRuns,
+		appwire.MethodEvenerHubScheduleSetEnabled,
+		appwire.MethodEvenerHubScheduleRunNow,
+		appwire.MethodEvenerHubScheduleDelete,
+	} {
+		if !concurrentDispatchMethod(method) {
+			t.Fatalf("concurrentDispatchMethod(%q) = false, want true", method)
+		}
 	}
 }

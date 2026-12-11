@@ -1,0 +1,189 @@
+.content {
+  composes: stack4 from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: measureColumn from "../../styles/surface.module.css";
+}
+
+/* Keep Refresh reachable inside the pane body at every width, including mobile
+ * stack layouts where PaneScaffold hides its header row. */
+.paneActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.list {
+  composes: listReset from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: grouped from "../../styles/surface.module.css";
+  composes: groupedRows from "../../styles/surface.module.css";
+}
+
+.rowItem {
+  padding: var(--space-2);
+}
+
+.jobName {
+  font-weight: var(--font-weight-medium);
+}
+
+.metaLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-top: var(--space-1);
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.streak {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.streakLabel {
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) 0;
+}
+
+.jobDetails {
+  composes: stack1 from "../../styles/surface.module.css";
+  padding: var(--space-1) var(--space-2) 0;
+}
+
+.promptText {
+  margin: 0;
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+  overflow-wrap: anywhere;
+}
+
+.rowNotice {
+  padding: var(--space-1) var(--space-2) 0;
+}
+
+.runsSection {
+  padding: var(--space-1) var(--space-2) 0;
+}
+
+.runsBody {
+  composes: stack2 from "../../styles/surface.module.css";
+  padding-top: var(--space-1);
+}
+
+.runsList {
+  composes: listReset from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: stack1 from "../../styles/surface.module.css";
+}
+
+.runItem {
+  composes: stack1 from "../../styles/surface.module.css";
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+}
+
+.runMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.runId {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--ink-low);
+}
+
+.runError {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+  overflow-wrap: anywhere;
+}
+
+.sessionLink {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+
+.sessionLink:hover {
+  text-decoration: underline;
+}
+
+.sessionLink:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-chip);
+}
+
+.loadMore {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.loadingBox {
+  composes: grouped from "../../styles/surface.module.css";
+  padding: var(--space-4);
+}
+
+.blankState {
+  composes: stack4 from "../../styles/surface.module.css";
+}
+
+.exampleBlock {
+  text-align: start;
+}
+
+.warningList {
+  composes: stack1 from "../../styles/surface.module.css";
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+.warningRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.warningItem {
+  margin: 0;
+}

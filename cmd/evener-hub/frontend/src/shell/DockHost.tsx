@@ -33,7 +33,7 @@ import { PaneDocumentContext } from "./paneDocument";
 import { type PaneTitleCtx, paneFor } from "./paneRegistry";
 import { PaneVisibilityContext } from "./paneVisibility";
 import { refParam, sameParams } from "./routing";
-import { openTopLevelSession } from "./sessionPlacement";
+import { openSchedulesPrimary, openTopLevelSession } from "./sessionPlacement";
 import {
   cancelPaneFocus,
   type OpenPaneRecord,
@@ -680,6 +680,8 @@ export function DockHost() {
 
     if (routedPrimary?.type === "settings") {
       workspaceStore.getState().replacePrimary("settings", routedPrimary.params);
+    } else if (routedPrimary?.type === "schedules") {
+      openSchedulesPrimary(routedPrimary.params);
     } else if (routedPrimary?.type === "spawn") {
       workspaceStore.getState().replacePrimary("spawn", routedPrimary.params);
     } else if (routedPrimary?.type === "session") {

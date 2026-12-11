@@ -457,6 +457,7 @@ func admitSessionRecovery(ctx context.Context, cfg hubcore.WebConfig, message ap
 		return ctx
 	}
 	var rawRef, id string
+	var requireIdle bool
 	switch message.Request.Method {
 	case appwire.MethodThreadResume:
 		var params appwire.ThreadResumeParams
@@ -464,7 +465,13 @@ func admitSessionRecovery(ctx context.Context, cfg hubcore.WebConfig, message ap
 			return ctx
 		}
 		rawRef, id = params.Ref, strings.TrimSpace(params.Session)
-	case appwire.MethodTurnStart, appwire.MethodTurnSteer, appwire.MethodTurnInterrupt:
+	case appwire.MethodTurnStart:
+		var params appwire.TurnStartParams
+		if json.Unmarshal(message.Request.Params, &params) != nil {
+			return ctx
+		}
+		rawRef, id, requireIdle = params.Ref, strings.TrimSpace(params.ThreadID), params.RequireIdle
+	case appwire.MethodTurnSteer, appwire.MethodTurnInterrupt:
 		var params appwire.TurnInterruptParams
 		if json.Unmarshal(message.Request.Params, &params) != nil {
 			return ctx
@@ -517,7 +524,7 @@ func admitSessionRecovery(ctx context.Context, cfg hubcore.WebConfig, message ap
 		return ctx
 	}
 	admission := sessionRecoveryAdmission{sessionID: id, epoch: cfg.ResumeLocks.RecoveryState(id).Epoch}
-	if message.Request.Method == appwire.MethodTurnStart {
+	if message.Request.Method == appwire.MethodTurnStart && !requireIdle {
 		admission.admitResumeRequired = true
 	}
 	return context.WithValue(ctx, sessionRecoveryAdmissionKey{}, admission)

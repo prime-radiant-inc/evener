@@ -59,24 +59,32 @@ func savedHub(_ address: String = "https://hub.test:9180", token: String = "secr
     try SavedHub(name: "Test hub", credential: HubCredential(address: address, token: token))
 }
 
+/// How long a wait may go on before it is reported stuck: nil when the
+/// running test has a time limit, which ends a stuck wait by cancelling it,
+/// and two minutes for a test without one. Either way the bound is a backstop
+/// for a test that can no longer finish. It never decides whether slow work
+/// passes: a loaded host can take seconds over what an idle one takes in
+/// milliseconds, so the fact a wait names is the only judge.
+func waitBackstop() -> Duration? {
+    Test.current?.timeLimit == nil ? .seconds(120) : nil
+}
+
 /// Returns once `condition` holds, re-checking whenever an observable value
 /// it read changes.
 ///
-/// A wait can never hang a run: when `condition` still fails after `limit`
-/// of real time, this records an issue at the caller's line, naming
-/// `waitingFor` when given, and returns. It also returns, recording nothing,
-/// when its task is cancelled, which is how a test's time limit ends it. The
-/// default bound sits under the suites' one-minute limit, so a wait that
-/// fails is reported as itself rather than as a time-out.
+/// A wait can never hang a run. When its task is cancelled, which is how a
+/// test's time limit ends it, or `backstop` passes first, this records an
+/// issue at the caller's line, naming `waitingFor` when given, and returns.
+/// Only this helper's own tests pass a `backstop`.
 ///
 /// The condition is only looked at again when something it read through
 /// Observation changes. One that came to hold with no such change is
-/// reported at the bound too: it reads state this wait cannot see change,
-/// and a test must not pass by sitting out the bound.
+/// reported at the end too: it may read state this wait cannot see change,
+/// and a test must not pass by sitting out its time limit.
 @MainActor
 func eventually(
     _ waitingFor: String? = nil,
-    within limit: Duration = .seconds(30),
+    backstop limit: Duration? = waitBackstop(),
     fileID: String = #fileID,
     filePath: String = #filePath,
     line: Int = #line,
@@ -85,12 +93,14 @@ func eventually(
 ) async {
     if condition() { return }
     let waker = Waker()
-    // Ends the wait at the bound, however long nothing observable changes.
-    let bound = Task.detached {
-        try? await Task.sleep(for: limit)
-        waker.expire()
+    // Ends the wait at the backstop, however long nothing observable changes.
+    let bound = limit.map { limit in
+        Task.detached {
+            try? await Task.sleep(for: limit)
+            waker.expire()
+        }
     }
-    defer { bound.cancel() }
+    defer { bound?.cancel() }
     while !condition() {
         let round = waker.nextRound()
         await withTaskCancellationHandler {
@@ -105,18 +115,25 @@ func eventually(
         } onCancel: {
             waker.wake(round)
         }
-        if Task.isCancelled { return }
-        if waker.isExpired {
-            let outcome =
+        let outcome: String
+        if Task.isCancelled {
+            outcome =
                 condition()
-                ? "the condition came to hold without any observed change, so the wait saw it only at its bound of \(limit)"
-                : "the condition did not hold within \(limit)"
-            Issue.record(
-                "\(waitingFor.map { "\($0): " } ?? "")\(outcome)",
-                sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
-            )
-            return
+                ? "the condition held when the test's time limit ended the wait, but no change it observed had woken it"
+                : "the condition still did not hold at the test's time limit"
+        } else if waker.isExpired, let limit {
+            outcome =
+                condition()
+                ? "the condition came to hold without any observed change, so the wait saw it only at its backstop of \(limit)"
+                : "the condition still did not hold at the backstop of \(limit)"
+        } else {
+            continue
         }
+        Issue.record(
+            "\(waitingFor.map { "\($0): " } ?? "")\(outcome)",
+            sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column)
+        )
+        return
     }
 }
 
