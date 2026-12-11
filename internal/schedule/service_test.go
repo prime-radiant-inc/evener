@@ -410,3 +410,40 @@ func TestCreateSerializesWithTickPass(t *testing.T) {
 		t.Fatalf("new job %q missing from state.json", created.Definition.ID)
 	}
 }
+
+func TestUpdateLoweringKeepRunsTrimsHistoryWithoutEnableTransition(t *testing.T) {
+	def := testDef("trim-job")
+	def.KeepRuns = 5
+	lastSlot := baseNow.Add(-time.Hour)
+	js := &JobState{
+		LastSlot: lastSlot,
+		PausedBy: PausedByFailStreak,
+		Runs: []Run{
+			{RunID: "r5", Status: StatusSucceeded, EndedAt: baseNow.Add(-1 * time.Minute)},
+			{RunID: "r4", Status: StatusSucceeded, EndedAt: baseNow.Add(-2 * time.Minute)},
+			{RunID: "r3", Status: StatusSucceeded, EndedAt: baseNow.Add(-3 * time.Minute)},
+			{RunID: "r2", Status: StatusSucceeded, EndedAt: baseNow.Add(-4 * time.Minute)},
+			{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-5 * time.Minute)},
+		},
+	}
+	svc, h := newService(t, &def, js)
+
+	keep := 2
+	if err := svc.Update(context.Background(), "trim-job", JobInput{
+		Name: def.Name, Cron: def.Cron, Timezone: def.Timezone, Session: def.Session,
+		Model: def.Model, CWD: def.CWD, Prompt: def.Prompt, KeepRuns: &keep,
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	runs, err := svc.Runs(context.Background(), "trim-job", 20, 0)
+	if err != nil {
+		t.Fatalf("Runs: %v", err)
+	}
+	if len(runs) != 2 || runs[0].RunID != "r5" || runs[1].RunID != "r4" {
+		t.Fatalf("Runs after lowering keep_runs = %+v, want [r5 r4]", runs)
+	}
+	got := h.state(t)
+	if got.PausedBy != PausedByFailStreak || !got.LastSlot.Equal(lastSlot) {
+		t.Fatalf("state after trim = %+v, want PausedBy and LastSlot preserved", got)
+	}
+}

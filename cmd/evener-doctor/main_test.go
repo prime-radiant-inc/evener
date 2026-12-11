@@ -866,6 +866,99 @@ prompt = "check"
 	}
 }
 
+func TestRun_SchedulesUsesHubConfigStateGlobAndPrecedence(t *testing.T) {
+	emptyStateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", emptyStateHome)
+	t.Setenv("EVENER_STATE_DIR", "")
+
+	hubRoot := filepath.Join(t.TempDir(), "hub-state")
+	schedDir := filepath.Join(hubRoot, "schedules")
+	customBase := filepath.Join(t.TempDir(), "custom-buckets")
+	customBucket := filepath.Join(customBase, "proj-custom")
+	sid := identifier.MustNewSessionID()
+	for _, dir := range []string{schedDir, filepath.Join(customBucket, "sessions")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(customBucket, "sessions", sid+".meta.json"),
+		`{"id":"`+sid+`","model":"openai/gpt-5.2","env_info":{"working_dir":"/work/repo"},"config":{}}`+"\n")
+	mustWrite(t, filepath.Join(schedDir, "explicit.toml"), `
+id = "explicit"
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:`+sid+`"
+prompt = "ping"
+`)
+	hubCfgPath := filepath.Join(t.TempDir(), "hub.toml")
+	mustWrite(t, hubCfgPath,
+		fmt.Sprintf("hub_state_root = %q\nstate_glob = %q\n", hubRoot, filepath.Join(customBase, "*")))
+
+	// 1) Configured state_glob finds the local target without --state-dir.
+	var out, errb bytes.Buffer
+	if code := run([]string{"schedules", "--hub-config", hubCfgPath, "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules --hub-config exit %d, stderr=%s", code, errb.String())
+	}
+	var findings []schedule.Finding
+	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	for _, f := range findings {
+		if f.Condition == schedule.ConditionExplicitSessionMissing || f.Condition == schedule.ConditionSessionCheckUnavailable {
+			t.Fatalf("configured state_glob missed local target: %+v", findings)
+		}
+	}
+
+	// 2) Explicit --state-dir takes precedence over configured state_glob.
+	out.Reset()
+	errb.Reset()
+	overrideEmpty := t.TempDir()
+	if code := run([]string{"schedules", "--hub-config", hubCfgPath, "--state-dir", overrideEmpty, "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules --hub-config --state-dir exit %d, stderr=%s", code, errb.String())
+	}
+	findings = nil
+	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	foundMissing := false
+	for _, f := range findings {
+		if f.Condition == schedule.ConditionExplicitSessionMissing {
+			foundMissing = true
+		}
+	}
+	if !foundMissing {
+		t.Fatalf("--state-dir did not override state_glob: %+v", findings)
+	}
+
+	// 3) Uninspectable state_glob (bad pattern or relative path) reports session_check_unavailable instead of FAIL.
+	for _, badGlob := range []string{"[unclosed", "relative/projects/*"} {
+		badCfgPath := filepath.Join(t.TempDir(), "hub-bad.toml")
+		mustWrite(t, badCfgPath, fmt.Sprintf("hub_state_root = %q\nstate_glob = %q\n", hubRoot, badGlob))
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"schedules", "--hub-config", badCfgPath, "--json"}, &out, &errb); code != 0 {
+			t.Fatalf("schedules bad state_glob=%q exit %d, stderr=%s", badGlob, code, errb.String())
+		}
+		findings = nil
+		if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
+			t.Fatalf("invalid json: %v\n%s", err, out.String())
+		}
+		sawUnavailable := false
+		for _, f := range findings {
+			if f.Condition == schedule.ConditionExplicitSessionMissing {
+				t.Fatalf("bad state_glob=%q emitted false explicit_session_missing: %+v", badGlob, findings)
+			}
+			if f.Condition == schedule.ConditionSessionCheckUnavailable {
+				sawUnavailable = true
+			}
+		}
+		if !sawUnavailable {
+			t.Fatalf("bad state_glob=%q missing session_check_unavailable: %+v", badGlob, findings)
+		}
+	}
+}
+
 func TestRun_SchedulesDirAndStateDirFlags(t *testing.T) {
 	schedDir := t.TempDir()
 	stateDir := t.TempDir()

@@ -616,3 +616,53 @@ func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
 		t.Fatalf("log records after Stop = %d, want %d (shutdown cancellation should be suppressed)", got, beforeStop)
 	}
 }
+
+func TestTickSettlesActiveRunWhenDefinitionIsBroken(t *testing.T) {
+	t.Run("records_completion", func(t *testing.T) {
+		def := testDef("broken-active")
+		js := &JobState{
+			LastSlot: baseNow,
+			ActiveRun: &Run{
+				RunID: "run_1", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+				SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+			},
+		}
+		h := newHarness(t, def, js)
+		if err := os.WriteFile(filepath.Join(h.dir, "broken-active.toml"), []byte("not = [valid"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: appwire.TurnStatusCompleted}, nil }
+
+		mustTick(t, h)
+		got := h.stateFor(t, "broken-active")
+		if got == nil || got.ActiveRun != nil || len(got.Runs) != 1 || got.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("state after tick with broken TOML = %+v, want active run settled as succeeded", got)
+		}
+	})
+
+	t.Run("interrupts_after_default_max_run", func(t *testing.T) {
+		def := testDef("broken-timeout")
+		js := &JobState{
+			LastSlot: baseNow,
+			ActiveRun: &Run{
+				RunID: "run_2", Slot: baseNow.Add(-DefaultMaxRun - time.Minute), Ref: "local:s2",
+				SessionID: "s2", InstanceID: "i2", TurnID: "t2", Status: StatusRunning, StartedAt: baseNow.Add(-DefaultMaxRun - time.Minute),
+			},
+		}
+		h := newHarness(t, def, js)
+		if err := os.WriteFile(filepath.Join(h.dir, "broken-timeout.toml"), []byte("not = [valid"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2", ActiveTurnID: "t2"}
+		h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+
+		mustTick(t, h)
+		if len(h.ad.interrupts) != 1 {
+			t.Fatalf("interrupts for broken-TOML timed-out run = %d, want 1", len(h.ad.interrupts))
+		}
+		got := h.stateFor(t, "broken-timeout")
+		if got == nil || got.ActiveRun != nil || len(got.Runs) != 1 || got.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("state after broken-TOML timeout = %+v, want interrupted", got)
+		}
+	})
+}

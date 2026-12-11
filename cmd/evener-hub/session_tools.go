@@ -1600,7 +1600,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// archived session, not a live read that failed: serve its saved
 			// index without a live-read-failed fallback marker, and preserve
 			// the request's own view/limits/held snapshot when requested.
-			absenceConfirmed := rosterEstablishesAbsence(ctx, cfg, params)
+			// Check roster absence only when the caller needs the archived read
+			// shape or asked for ServingFacts; an ordinary saved fallback takes
+			// no roster snapshot.
+			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
+			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {

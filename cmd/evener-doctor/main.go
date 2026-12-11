@@ -626,6 +626,7 @@ func cmdPlugins(args []string, stdout, stderr io.Writer) int {
 // needs from hub.toml, keeping cmd/evener-doctor free of hub dependencies.
 type scheduleHubConfig struct {
 	HubStateRoot string `toml:"hub_state_root"`
+	StateGlob    string `toml:"state_glob"`
 }
 
 // cmdSchedules runs the read-only scheduled-jobs health check backed by
@@ -650,7 +651,7 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "schedules", errors.New("--hub-config and --schedules-dir are mutually exclusive"))
 	}
 
-	resolvedSchedulesDir, resolvedStateRoot, err := resolveScheduleDoctorPaths(*hubConfig, *schedulesDir, *stateDir)
+	resolvedSchedulesDir, resolvedStateRoot, resolvedStateGlob, err := resolveScheduleDoctorPaths(*hubConfig, *schedulesDir, *stateDir)
 	if err != nil {
 		return fail(stderr, "schedules", err)
 	}
@@ -658,6 +659,7 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 	findings, err := doctor.Schedules(context.Background(), doctor.SchedulesInput{
 		SchedulesDir: resolvedSchedulesDir,
 		StateRoot:    resolvedStateRoot,
+		StateGlob:    resolvedStateGlob,
 	})
 	if err != nil {
 		return fail(stderr, "schedules", err)
@@ -668,37 +670,40 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 	return writeText(stdout, doctor.RenderSchedules(findings))
 }
 
-func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag string) (schedulesDir, stateRoot string, err error) {
+func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag string) (schedulesDir, stateRoot, stateGlob string, err error) {
 	if schedulesDirFlag != "" {
 		// Without --state-dir alongside --schedules-dir, keep stateRoot empty
 		// so session checks report unavailable instead of scanning ambient state.
-		return schedulesDirFlag, stateDirFlag, nil
+		return schedulesDirFlag, stateDirFlag, "", nil
 	}
 
 	cfg, err := readScheduleHubConfig(hubConfigFlag)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	hubStateRoot := strings.TrimSpace(cfg.HubStateRoot)
 	if hubStateRoot == "" {
 		hubStateRoot, err = userdirs.DefaultStateRoot()
 		if err != nil {
-			return "", "", fmt.Errorf("hub state root: %w", err)
+			return "", "", "", fmt.Errorf("hub state root: %w", err)
 		}
 	}
 	schedulesDir = filepath.Join(hubStateRoot, "schedules")
 
 	if stateDirFlag != "" {
-		return schedulesDir, stateDirFlag, nil
+		return schedulesDir, stateDirFlag, "", nil
+	}
+	if glob := strings.TrimSpace(cfg.StateGlob); glob != "" {
+		return schedulesDir, "", glob, nil
 	}
 	// Match evener-hub's default state home (XDG_STATE_HOME / ~/.local/state),
 	// ignoring EVENER_STATE_DIR which is a per-session bucket override.
 	stateRoot, err = userdirs.DefaultStateHome()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return schedulesDir, stateRoot, nil
+	return schedulesDir, stateRoot, "", nil
 }
 
 func readScheduleHubConfig(explicitPath string) (scheduleHubConfig, error) {

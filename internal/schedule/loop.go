@@ -133,12 +133,25 @@ func (l *Loop) Tick(ctx context.Context) error {
 	}
 	jobs := l.refreshDefinitions()
 	var errs []error
+	now := l.adapter.Now().UTC().Truncate(time.Second)
 	for _, jobID := range sortedKeys(st.Jobs) {
-		if js := st.Jobs[jobID]; js != nil && js.ActiveRun != nil {
-			if _, exists := jobs[jobID]; !exists && l.jobFileMissing(jobID) {
-				if err := l.cancelLocked(ctx, jobID); err != nil {
-					errs = append(errs, err)
-				}
+		js := st.Jobs[jobID]
+		if js == nil || js.ActiveRun == nil {
+			continue
+		}
+		if _, exists := jobs[jobID]; exists {
+			continue
+		}
+		if l.jobFileMissing(jobID) {
+			if err := l.cancelLocked(ctx, jobID); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if js.ActiveRun.Status == StatusRunning {
+			fallback := loadedJob{def: Definition{ID: jobID, MaxRun: DefaultMaxRun, KeepRuns: DefaultKeepRuns}}
+			if _, err := l.settleRunning(ctx, fallback, js, now); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
@@ -354,11 +367,13 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 		js = &JobState{}
 		st.Jobs[jobID] = js
 	}
-	if !fn(js) {
-		return js, false, nil
-	}
+	changed := fn(js)
 	if keepRuns > 0 && len(js.Runs) > keepRuns {
 		js.Runs = js.Runs[:keepRuns]
+		changed = true
+	}
+	if !changed {
+		return js, false, nil
 	}
 	if err := store.Save(st); err != nil {
 		return nil, false, err
