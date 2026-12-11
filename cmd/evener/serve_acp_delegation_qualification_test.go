@@ -115,8 +115,9 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 				t.Fatalf("%s follow-up ran in child pid %d, want the resident pid %d", harnessID, got, firstPID)
 			}
 
-			// Stop: delegate_stop cancels the running generation; the child
-			// stays resident for a later follow-up.
+			// Stop: delegate_stop cancels the running generation. It is the
+			// child's last, so the settlement closes its resumability and
+			// retires the process in the same stop.
 			delegationToolCall(t, session, 40, "delegate_stop", map[string]any{
 				"child_id": follow.ChildID, "after_run": follow.Run,
 				"request_id": "req-" + harnessID + "-3",
@@ -126,9 +127,14 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			if stopped.Outcome != "cancelled" || stopped.Reason != "parent_interrupt" {
 				t.Fatalf("%s stopped run = %q/%q, want cancelled/parent_interrupt", harnessID, stopped.Outcome, stopped.Reason)
 			}
+			if stopped.Resumable || stopped.Phase != string(appwire.DelegatePhaseClosed) {
+				t.Fatalf("%s spent child reports phase %q resumable %v after its last run stopped, want a closed child",
+					harnessID, stopped.Phase, stopped.Resumable)
+			}
 
-			// Restart: the worker stops under the production signal path and
-			// resumes from the same state directory.
+			// Restart: a bare SIGTERM retires the resident processes without
+			// closing a child's resumability, so the stop's closure stays the
+			// only one in the journal.
 			if err := proc.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatalf("%s signal the serve process: %v", harnessID, err)
 			}
@@ -140,8 +146,12 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			waitDelegationPeerExit(t, recordDir)
 
 			events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
-			if got := len(journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed")); got != 0 {
-				t.Fatalf("%s bare SIGTERM committed %d resumability closures, want none", harnessID, got)
+			closed := journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed")
+			if len(closed) != 1 {
+				t.Fatalf("%s journal holds %d resumability closures, want the single stop closure", harnessID, len(closed))
+			}
+			if got := journalString(t, journalObject(t, closed[0], "resumability_closed"), "reason"); got != "followup_limit" {
+				t.Fatalf("%s stop closure reason = %q, want %q", harnessID, got, "followup_limit")
 			}
 
 			resumedProc := startDelegationServe(t, f, "--resume", entry.SessionID)
@@ -169,7 +179,7 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 
 			// Both stop verbs still reach a recovered child: the single-run
 			// verb sees its latest run settled, and the owned-delegate stop
-			// closes the resumable child for good.
+			// reports the closed child a previous stop already retired.
 			if status := delegationStopStatus(t, session, 62, map[string]any{
 				"child_id": child.ChildID, "after_run": follow.Run,
 				"request_id": "req-" + harnessID + "-4",
@@ -180,8 +190,8 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s recovered owned-delegate stop: %v", harnessID, err)
 			}
-			if response.Job == nil || response.Job.Status != "closed" || response.Job.Outcome != "stopped" {
-				t.Fatalf("%s recovered stop receipt = %+v, want closed/stopped", harnessID, response.Job)
+			if response.Job == nil || response.Job.Status != "closed" || response.Job.Outcome != "already_closed" {
+				t.Fatalf("%s recovered stop receipt = %+v, want closed/already_closed", harnessID, response.Job)
 			}
 			requireDelegationChildClosed(t, f, child, recordDir)
 		})

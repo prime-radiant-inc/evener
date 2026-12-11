@@ -304,37 +304,11 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 		return err
 	}
 	if s.child != nil {
-		meta, err := verifyChildLineage(stateDir, id, header, *s.child)
-		if err != nil {
-			return err
-		}
-		if err := s.saveChildArchiveMeta(meta); err != nil {
+		if _, err := verifyChildLineage(stateDir, id, header, *s.child); err != nil {
 			return err
 		}
 	}
 	return s.recover(entries)
-}
-
-// childArchiveMetaName is the identity record a hosted child's archive carries
-// beside its owner journal. A reader scoped to the child's own directory names
-// the session, its parent and its harness from it without reaching into the
-// parent's flat session files.
-const childArchiveMetaName = "meta.json"
-
-// saveChildArchiveMeta mirrors the child's persisted session metadata into its
-// session directory. The flat metadata stays authoritative; this copy is
-// rewritten from it, so a fresh archive and a recovered one carry the same
-// facts.
-func (s *Store) saveChildArchiveMeta(meta schema.SessionMeta) error {
-	raw, err := json.Marshal(meta)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(s.journalPath)
-	if err := fsatomic.Write(filepath.Join(dir, childArchiveMetaName), raw, 0o600); err != nil {
-		return err
-	}
-	return fsatomic.SyncDir(dir)
 }
 
 // verifyChildLineage proves a hosted child's archive still carries the lineage

@@ -167,17 +167,20 @@ func TestServeACPDelegationSecretsLeakNowhere(t *testing.T) {
 	}
 
 	// The child's own archive exists and is clean, so the walk above was not
-	// vacuous.
+	// vacuous. Its session metadata is the flat canonical file every reader
+	// uses, not a copy inside the archive directory.
+	childSessionID := delegationChildSessionID(t, child)
 	childDir := delegationChildDir(t, f.state, child)
-	for _, name := range []string{"acp.json", "meta.json"} {
-		if _, err := os.Stat(filepath.Join(childDir, name)); err != nil {
-			t.Fatalf("child archive %s missing from %s: %v", name, childDir, err)
-		}
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); err != nil {
+		t.Fatalf("child archive acp.json missing from %s: %v", childDir, err)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(f.state, childSessionID)); err != nil {
+		t.Fatalf("child session meta missing: %v", err)
 	}
 	if _, err := os.Stat(schema.SessionDelegateJournalPath(f.state, entry.SessionID)); err != nil {
 		t.Fatalf("the delegates journal is missing: %v", err)
 	}
-	if _, err := os.Stat(schema.SessionTranscriptPath(f.state, delegationChildSessionID(t, child))); err != nil {
+	if _, err := os.Stat(schema.SessionTranscriptPath(f.state, childSessionID)); err != nil {
 		t.Fatalf("the child transcript is missing: %v", err)
 	}
 }

@@ -1166,10 +1166,9 @@ func toolErrorAnswer(err error) reviewmcp.Answer {
 }
 
 // The delegate read contract: one page is at most 32 KiB on a UTF-8 rune
-// boundary, and the manifest lists at most 64 children newest first.
+// boundary, and the manifest lists every child newest first.
 const (
 	delegateReadPageBytes = 32 << 10
-	delegateManifestRows  = 64
 	// delegateReadWaitMSMax bounds a read's wait: a longer request answers at
 	// the ceiling rather than holding the call open.
 	delegateReadWaitMSMax = 5000
@@ -1450,14 +1449,10 @@ func (s *acpMCPService) answerDelegateRead(ctx context.Context, w http.ResponseW
 	writeMCPAnswer(w, toolResultAnswer(answer))
 }
 
-// delegateManifest lists each child's latest run newest first, within the row
-// bound.
+// delegateManifest lists each child's latest run newest first. A parent admits
+// at most four children, so the answer is never truncated.
 func (s *acpMCPService) delegateManifest(controller *acpdelegate.Controller) delegateManifestAnswer {
 	reports := controller.Children()
-	truncated := len(reports) > delegateManifestRows
-	if truncated {
-		reports = reports[:delegateManifestRows]
-	}
 	rows := make([]delegateManifestRow, 0, len(reports))
 	for _, report := range reports {
 		rows = append(rows, delegateManifestRow{
@@ -1467,7 +1462,7 @@ func (s *acpMCPService) delegateManifest(controller *acpdelegate.Controller) del
 			Outcome: report.Outcome, Reason: report.Reason,
 		})
 	}
-	return delegateManifestAnswer{Children: rows, Truncated: truncated}
+	return delegateManifestAnswer{Children: rows, Truncated: false}
 }
 
 // encodeDelegateCursor seals one page position under the run it belongs to, so

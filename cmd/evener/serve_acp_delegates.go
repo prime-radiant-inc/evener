@@ -240,7 +240,7 @@ func (d *acpDelegateDriver) CheckAdmission(_ context.Context, harness string) (a
 	if err != nil {
 		return "", err
 	}
-	if !found || !entry.Installed {
+	if !found || !entry.Installed || !entry.Registered {
 		return acpdelegate.LaunchNotInstalled, nil
 	}
 	if entry.LaunchBlocked {

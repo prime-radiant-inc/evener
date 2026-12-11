@@ -156,8 +156,6 @@ type Controller struct {
 	wg        sync.WaitGroup
 	closed    bool
 	closedCh  chan struct{}
-	// revision orders the transition frames published by this controller.
-	revision uint64
 }
 
 type childRecord struct {
@@ -384,7 +382,6 @@ type sendPlan struct {
 	receipt    Receipt
 	generation uint64
 	input      Child
-	resume     bool
 }
 
 // Send admits one follow-up generation under an existing child. The replay and
@@ -495,7 +492,6 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 			return sendPlan{}, &RefusalError{Code: RefusalConcurrencyLimit, Message: fmt.Sprintf("child %q is already admitting a follow-up", req.ChildID)}
 		}
 		c.resuming[req.ChildID] = true
-		plan.resume = true
 		return plan, nil
 	}
 	receipt, err := c.commitSendLocked(req, digest, plan, child)
@@ -786,14 +782,7 @@ func (c *Controller) runChild(child Child) {
 		c.reportError(settleErr)
 		return
 	}
-	if child.Generation >= delegateFollowupLimit {
-		c.mu.Lock()
-		delete(c.live, child.ChildID)
-		c.mu.Unlock()
-		if closeErr := c.driver.Close(context.Background(), child.ChildID); closeErr != nil {
-			c.reportError(fmt.Errorf("acpdelegate: close spent child %s: %w", child.ChildID, closeErr))
-		}
-	}
+	c.retireSpentChild(child.ChildID, child.Generation)
 }
 
 // settle commits one run's settlement batch: prepared packet, finish with its
@@ -817,7 +806,7 @@ func (c *Controller) settle(child Child, ending Ending, closeReason string) erro
 	}
 	if rec.stopping && ending.Status != OutcomeCompleted {
 		// A parent-requested stop owns this run's settlement and its resumability.
-		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason)
+		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason, "followup_limit")
 	}
 	packet, outcome, disposition := terminalFor(ending, c.now())
 	deliveryID := runDeliveryID(child.ChildID, child.Generation)
@@ -933,7 +922,6 @@ func (c *Controller) publishTransitionsLocked(stamped []delegatestore.Event) {
 			continue
 		}
 		seen[event.DelegateID] = struct{}{}
-		c.revision++
 		c.onTransition(c.transitionDataLocked(event.DelegateID, child))
 	}
 }
@@ -955,27 +943,34 @@ func (c *Controller) transitionDataLocked(delegateID string, child *childRecord)
 	}
 	phase := string(child.phase)
 	data := events.DelegateUpdatedData{
-		RunGeneration:      child.generation,
-		DelegateID:         delegateID,
-		OwnerSessionID:     rootSessionID,
-		RootSessionID:      rootSessionID,
-		ChildSessionID:     descriptor.ChildSessionID,
-		ChildRef:           descriptor.TranscriptRef,
-		TranscriptRef:      descriptor.TranscriptRef,
-		ParentDelegateID:   descriptor.ParentDelegateID,
-		Type:               "delegate",
-		Lifecycle:          lifecycle,
-		Phase:              phase,
-		Status:             lifecycle,
-		Resumable:          child.resumable,
-		ProjectionRevision: c.revision,
-		Task:               descriptor.Task,
-		Description:        descriptor.Description,
-		AgentType:          descriptor.AgentType,
-		OriginTurnID:       descriptor.OriginTurnID,
+		RunGeneration:    child.generation,
+		DelegateID:       delegateID,
+		OwnerSessionID:   rootSessionID,
+		RootSessionID:    rootSessionID,
+		ChildSessionID:   descriptor.ChildSessionID,
+		ChildRef:         descriptor.TranscriptRef,
+		TranscriptRef:    descriptor.TranscriptRef,
+		ParentDelegateID: descriptor.ParentDelegateID,
+		Type:             "delegate",
+		Lifecycle:        lifecycle,
+		Phase:            phase,
+		Status:           lifecycle,
+		Resumable:        child.resumable,
+		Task:             descriptor.Task,
+		Description:      descriptor.Description,
+		AgentType:        descriptor.AgentType,
+		OriginTurnID:     descriptor.OriginTurnID,
 	}
-	if aggregate := c.state[delegateID]; aggregate != nil && !aggregate.Resumable {
-		data.NotResumableReason = aggregate.NotResumableReason
+	if aggregate := c.state[delegateID]; aggregate != nil {
+		// The pushed frame and delegates/list read the one folded aggregate:
+		// the journal's projection revision and run start are the shared source.
+		data.ProjectionRevision = aggregate.ProjectionRevision
+		if !aggregate.Resumable {
+			data.NotResumableReason = aggregate.NotResumableReason
+		}
+		if !aggregate.RunStartedAt.IsZero() {
+			data.RunStartedAt = aggregate.RunStartedAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	rec := child.runs[child.generation]
 	if rec == nil {

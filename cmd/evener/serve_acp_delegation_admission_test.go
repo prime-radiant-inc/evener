@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/acpprofile"
 )
 
 // delegationReadAnswerRaw relays one delegate_read with caller-chosen
@@ -253,6 +254,71 @@ func TestServeACPDelegationLifetimeLimitRefusesFifthChild(t *testing.T) {
 	})
 	if code != "lifetime_limit" {
 		t.Fatalf("fifth lifetime start refusal code = %q, want %q", code, "lifetime_limit")
+	}
+}
+
+// TestServeACPDelegationDisabledManagedHarnessRefusesWithoutSpendingSlot pins
+// the managed-harness admission gate: a harness whose executable is installed
+// but which is disabled in Settings is not launchable, so delegate_start
+// refuses not_installed before it writes a receipt or spends one of the
+// parent's four lifetime child slots.
+func TestServeACPDelegationDisabledManagedHarnessRefusesWithoutSpendingSlot(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.installPiAdapter("acp-wire-peer")
+	if err := acpprofile.Enable(f.root, "pi"); err != nil {
+		t.Fatalf("enable the installed pi adapter: %v", err)
+	}
+	// The executable stays installed; only the Settings registration goes away.
+	if err := acpprofile.Disable(f.root, "pi"); err != nil {
+		t.Fatalf("disable the installed pi adapter: %v", err)
+	}
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"pi\"]\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	held := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, held.Turn)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	if code := delegationToolErrorCode(t, session, 10, "delegate_start", map[string]any{
+		"harness": "pi", "name": "disabled-pi",
+		"brief": "a disabled harness must never start", "request_id": "req-disabled-pi",
+	}); code != "not_installed" {
+		t.Fatalf("disabled managed harness refusal code = %q, want %q", code, "not_installed")
+	}
+	manifest := readDelegationManifest(t, session, 11)
+	if len(manifest.Children) != 0 {
+		t.Fatalf("the refused start left %d child row(s) in the manifest, want none: %+v", len(manifest.Children), manifest.Children)
+	}
+	if _, err := os.Stat(schema.SessionDelegateJournalPath(f.state, entry.SessionID)); err == nil {
+		events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+		if created := journalEventsOfKind(events, "", "delegate_created"); len(created) != 0 {
+			t.Fatalf("the refused start journaled %d child creation(s), want none: %v", len(created), created)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat the delegates journal: %v", err)
+	}
+
+	// Enabling the same installed adapter makes it launchable; the refused
+	// start spent neither a receipt nor a slot, so this is the parent's first.
+	if err := acpprofile.Enable(f.root, "pi"); err != nil {
+		t.Fatalf("re-enable the pi adapter: %v", err)
+	}
+	started := startDelegation(t, session, 12, map[string]any{
+		"harness": "pi", "name": "enabled-pi",
+		"brief": "an enabled managed harness", "request_id": "req-enabled-pi",
+	})
+	waitDelegationSettled(t, session, 13, started.Run)
+	manifest = readDelegationManifest(t, session, 14)
+	if len(manifest.Children) != 1 || manifest.Children[0].ChildID != started.ChildID {
+		t.Fatalf("the enabled start left manifest rows %+v, want the one child %q", manifest.Children, started.ChildID)
+	}
+	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+	if created := journalEventsOfKind(events, started.ChildID, "delegate_created"); len(created) != 1 {
+		t.Fatalf("the enabled start journaled %d child creations, want exactly 1: %v", len(created), created)
 	}
 }
 

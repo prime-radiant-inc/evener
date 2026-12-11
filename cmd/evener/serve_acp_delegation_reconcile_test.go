@@ -54,10 +54,8 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 	if err := os.RemoveAll(childDir); err != nil {
 		t.Fatalf("drop the child archive: %v", err)
 	}
-	for _, name := range []string{"acp.json", "meta.json"} {
-		if _, err := os.Stat(filepath.Join(childDir, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("child %s survived the simulated crash: %v", name, err)
-		}
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("child archive acp.json survived the simulated crash: %v", err)
 	}
 
 	f.writeHarnesses(rootRow() + children())
@@ -71,11 +69,13 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 	initializeMCPHelper(t, session)
 
 	// The reload rebuilds the archive under the bare child session id, never
-	// the dlg_ child identity.
-	for _, name := range []string{"acp.json", "meta.json"} {
-		if _, err := os.Stat(filepath.Join(childDir, name)); err != nil {
-			t.Fatalf("reconciled child %s: %v", name, err)
-		}
+	// the dlg_ child identity. Session metadata stays in the flat canonical
+	// file every reader uses.
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); err != nil {
+		t.Fatalf("reconciled child acp.json: %v", err)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(f.state, childSessionID)); err != nil {
+		t.Fatalf("reconciled child session meta: %v", err)
 	}
 	meta, err := schema.LoadSessionMeta(f.state, childSessionID)
 	if err != nil {

@@ -199,7 +199,7 @@ func (c *Controller) fenceStoppedRun(childID string) (uint64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent); err != nil {
+	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent, delegatestore.ReasonStoppedByParent); err != nil {
 		return 0, false, err
 	}
 	return stamped[0].Seq, true, nil
@@ -311,7 +311,8 @@ func (c *Controller) StopLatestRun(_ context.Context, childID string) (bool, err
 	return true, nil
 }
 
-// stopOpenRun drives one open run's cancel to completion, then settles it.
+// stopOpenRun drives one open run's cancel to completion, then settles it. A
+// stopped last generation also retires the spent child.
 func (c *Controller) stopOpenRun(rec *runRecord, status delegatestore.OutcomeStatus, reason string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 	defer cancel()
@@ -321,19 +322,41 @@ func (c *Controller) stopOpenRun(rec *runRecord, status delegatestore.OutcomeSta
 	select {
 	case <-rec.done:
 	case <-ctx.Done():
-		// A driver that never answers its cancel is closed.
+		// A driver that never answers its cancel is closed, and retired here so
+		// no later settlement closes it a second time.
 		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 		defer closeCancel()
+		c.mu.Lock()
+		delete(c.live, rec.childID)
+		c.mu.Unlock()
 		if err := c.driver.Close(closeCtx, rec.childID); err != nil {
 			c.reportError(err)
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if rec.settled {
+	if !rec.settled {
+		if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason, "followup_limit"); err != nil {
+			c.reportError(err)
+		}
+	}
+	c.mu.Unlock()
+	c.retireSpentChild(rec.childID, rec.generation)
+}
+
+// retireSpentChild closes a spent follow-up child once across the stop paths.
+// The caller that retires it from the live index closes its runtime.
+func (c *Controller) retireSpentChild(childID string, generation uint64) {
+	if generation < delegateFollowupLimit {
 		return
 	}
-	if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason); err != nil {
+	c.mu.Lock()
+	retired := c.live[childID]
+	delete(c.live, childID)
+	c.mu.Unlock()
+	if !retired {
+		return
+	}
+	if err := c.driver.Close(context.Background(), childID); err != nil {
 		c.reportError(err)
 	}
 }
@@ -375,7 +398,7 @@ func (c *Controller) stopForShutdown(childID string) {
 		return
 	}
 	if rec := child.runs[child.generation]; rec != nil && !rec.settled {
-		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason); err != nil {
+		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason, delegatestore.ReasonStoppedByParent); err != nil {
 			c.reportError(err)
 			c.mu.Unlock()
 			return
@@ -401,10 +424,21 @@ func (c *Controller) stopForShutdown(childID string) {
 }
 
 // settleStoppedRunLocked commits one open run's settlement and its delivery
-// acknowledgement. The caller holds the mutex.
-func (c *Controller) settleStoppedRunLocked(childID string, generation uint64, status delegatestore.OutcomeStatus, reason string) error {
+// acknowledgement. A stopped last generation closes the child's resumability in
+// the same batch. The caller holds the mutex.
+func (c *Controller) settleStoppedRunLocked(childID string, generation uint64, status delegatestore.OutcomeStatus, reason, closeReason string) error {
 	finished, ack := stoppedRunEvents(childID, generation, status, reason, c.now())
-	return c.appendLocked(finished, ack)
+	events := []delegatestore.Event{finished}
+	if generation >= delegateFollowupLimit {
+		if aggregate := c.state[childID]; aggregate != nil && aggregate.Resumable {
+			events = append(events, delegatestore.Event{
+				Kind:               delegatestore.EventDelegateResumabilityClosed,
+				DelegateID:         childID,
+				ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: closeReason},
+			})
+		}
+	}
+	return c.appendLocked(append(events, ack)...)
 }
 
 // stoppedRunEvents builds the settlement pair a parent-requested stop commits:

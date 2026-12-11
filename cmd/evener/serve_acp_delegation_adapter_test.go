@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -28,6 +29,9 @@ var managedAdapterRows = []struct{ id, command string }{
 // A missing adapter skips with its own name; the default suite never substitutes
 // a stand-in for a real installation.
 func TestServeACPDelegationInstalledAdapterOpensSession(t *testing.T) {
+	if os.Getenv("EVENER_LIVE_TESTS") != "1" {
+		t.Skip("set EVENER_LIVE_TESTS=1 to qualify installed ACP adapters on this host")
+	}
 	const (
 		grantName  = "EVENER_MCP_GRANT"
 		grantValue = "adapter-qualification-grant-4c2b"

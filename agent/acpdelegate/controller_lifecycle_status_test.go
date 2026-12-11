@@ -2,6 +2,7 @@ package acpdelegate
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,4 +67,73 @@ func TestTransitionKeepsLifecycleRunningWhileStopping(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// TestTransitionPublishesTheFoldedProjection pins the pushed frame's revision
+// source: a transition carries the delegate journal's folded
+// ProjectionRevision and RunStartedAt, the same values delegates/list reads,
+// never a controller-local counter or an empty run start.
+func TestTransitionPublishesTheFoldedProjection(t *testing.T) {
+	d := newGatedStopDriver()
+	var mu sync.Mutex
+	frames := make(map[string][]events.DelegateUpdatedData)
+	opts := controllerOptions(t, d)
+	opts.OnTransition = func(data events.DelegateUpdatedData) {
+		mu.Lock()
+		frames[data.DelegateID] = append(frames[data.DelegateID], data)
+		mu.Unlock()
+	}
+	c, err := New(opts)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := c.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+	t.Cleanup(d.releaseAll)
+
+	child := startGated(t, c, d, "req-projection")
+
+	// Each committed batch publishes its frames after the whole batch is
+	// folded, so the frames a batch added all carry the aggregate revision the
+	// journal holds once that batch is durable.
+	assertFramesMatchAggregate := func(step string, from int) int {
+		t.Helper()
+		c.mu.Lock()
+		aggregate := c.state[child.ChildID]
+		var revision uint64
+		var runStartedAt string
+		if aggregate != nil {
+			revision = aggregate.ProjectionRevision
+			if !aggregate.RunStartedAt.IsZero() {
+				runStartedAt = aggregate.RunStartedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		c.mu.Unlock()
+		if aggregate == nil || runStartedAt == "" {
+			t.Fatalf("%s: child %s aggregate carries no run start", step, child.ChildID)
+		}
+		mu.Lock()
+		captured := append([]events.DelegateUpdatedData(nil), frames[child.ChildID]...)
+		mu.Unlock()
+		if len(captured) == from {
+			t.Fatalf("%s: child %s published no new transitions", step, child.ChildID)
+		}
+		for _, frame := range captured[from:] {
+			if frame.ProjectionRevision != revision {
+				t.Fatalf("%s: pushed frame revision = %d, want the journal's folded %d", step, frame.ProjectionRevision, revision)
+			}
+			if frame.RunStartedAt != runStartedAt {
+				t.Fatalf("%s: pushed run_started_at = %q, want the journal's %q", step, frame.RunStartedAt, runStartedAt)
+			}
+		}
+		return len(captured)
+	}
+	seen := assertFramesMatchAggregate("after admission", 0)
+
+	d.releaseRun(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseIdle)
+	assertFramesMatchAggregate("after settlement", seen)
 }
