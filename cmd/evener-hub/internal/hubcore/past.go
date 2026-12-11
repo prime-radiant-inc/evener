@@ -1310,7 +1310,7 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) e
 }
 
 // ftsPrompt returns the full prompt text the mirror should hold for entry.
-// prompts carries the text a scan or meta update decoded just now and wins.
+// prompts carries the text a scan, meta update, or probe decoded just now and wins.
 // Otherwise MetaFor re-reads the session's meta, the repair path's source when
 // no fresh text was decoded; the row's projected prompt is the last resort.
 func ftsPrompt(entry PastEntry, prompts map[string]string) string {
@@ -1492,17 +1492,22 @@ func isASCII(s string) bool {
 	return true
 }
 
+// matches applies the same folded substring test to every searchable field.
+// The resident scan answers short queries the trigram mirror cannot tokenize,
+// so it must fold diacritics and recompose the same way the mirror does;
+// otherwise the two paths disagree on the same query.
 func matches(row PastRow, lowerQ string) bool {
-	if strings.Contains(strings.ToLower(row.Name), lowerQ) {
+	q := searchFold(lowerQ)
+	if strings.Contains(searchFold(row.Name), q) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(row.OriginalPrompt), lowerQ) {
+	if strings.Contains(searchFold(row.OriginalPrompt), q) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(row.ID), lowerQ) {
+	if strings.Contains(searchFold(row.ID), q) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(row.WorkingDir), lowerQ) {
+	if strings.Contains(searchFold(row.WorkingDir), q) {
 		return true
 	}
 	return false
@@ -2029,7 +2034,10 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	i.publishAndSignal(all, nil, gen)
+	// The probe decoded entry from disk; hand its prompt to the publisher so the
+	// mirror reflects the row this fold installs instead of re-reading a file
+	// that may have moved since the probe.
+	i.publishAndSignal(all, map[string]string{entry.row.ID: entry.row.OriginalPrompt}, gen)
 	return true
 }
 

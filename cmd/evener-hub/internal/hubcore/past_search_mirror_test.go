@@ -208,6 +208,86 @@ func TestFTSRebuildWritesTheScannedPrompt(t *testing.T) {
 	}
 }
 
+// The resident scan answers every query the mirror cannot tokenize, so it must
+// fold text the same way the mirror does: a short query still finds an accented
+// title, and a decomposed syllable stays distinct from a longer one that
+// contains it byte for byte.
+func TestSearchFoldsTheResidentFallback(t *testing.T) {
+	t.Run("short query and accented title", func(t *testing.T) {
+		id := hubtest.SessionID(t)
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "fold")
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		if results := idx.Search("re", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a short query did not find an accented title")
+		}
+	})
+
+	t.Run("decomposed hangul stays distinct", func(t *testing.T) {
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "fold")
+		doctor := hubtest.SessionID(t)
+		costume := hubtest.SessionID(t)
+		writeMeta(t, project, schema.SessionMeta{
+			ID: doctor, OriginalPrompt: norm.NFD.String("의사"), UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		writeMeta(t, project, schema.SessionMeta{
+			ID: costume, OriginalPrompt: norm.NFD.String("의상"), UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		results := idx.Search(norm.NFD.String("의사"), 10, 0)
+		if !containsEntryID(results, doctor) {
+			t.Fatal("the decomposed query did not find its own session")
+		}
+		if containsEntryID(results, costume) {
+			t.Fatal("a decomposed 의사 matched 의상")
+		}
+	})
+}
+
+// A Find probe decodes the row it later folds in. The mirror must publish that
+// row's text rather than read the file again: a meta that changed between probe
+// and publish would otherwise put text in the mirror that the installed row does
+// not contain, and the two search paths would disagree.
+func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "folded")
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: "probe body first-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx.afterFindProbe = func() {
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, OriginalPrompt: "probe body second-tail",
+			UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+		})
+	}
+	defer func() { idx.afterFindProbe = nil }()
+	if _, ok := idx.Find(id); !ok {
+		t.Fatal("Find did not fold the probed session")
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != "probe body first-tail" {
+		t.Fatalf("mirror prompt = %q, want the text the fold installed", got)
+	}
+	if results := idx.Search("second-tail", 10, 0); containsEntryID(results, id) {
+		t.Fatal("the mirror answered text the installed row does not contain")
+	}
+}
+
 // A mirror an earlier build created with the old tokenizer is replaced on the
 // first write, so an upgraded install gets substring search without a manual
 // step.
