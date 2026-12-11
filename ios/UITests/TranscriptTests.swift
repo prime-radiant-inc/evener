@@ -269,6 +269,28 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// The reminder about quiet shell jobs opens nothing, so its row is the
+    /// only place its job listing can be read: it shows every line.
+    func testANotificationThatOpensNothingShowsAllItSays() throws {
+        launch("-demo", "-session", "long")
+        let transcript = waitFor("transcript")
+        scrollBack(to: "transcript.reportDetail")
+        var reminder: XCUIElement?
+        for _ in 0..<8 where reminder == nil {
+            waitUntilStill(transcript, "the transcript is at rest")
+            reminder = onScreen(NSPredicate(format: "identifier == %@", "transcript.notification"))
+                .first { $0.buttons.count == 0 && $0.frame.maxY <= readableArea().maxY }
+            if reminder == nil { drag(transcript, by: -160) }
+        }
+        let row = try XCTUnwrap(reminder, "no notification without a destination is on screen")
+        let words = try XCTUnwrap(row.staticTexts.allElementsBoundByIndex.max { $0.label.count < $1.label.count })
+        let lines = words.label.components(separatedBy: "\n").count
+        XCTAssertGreaterThan(lines, 2)
+        // A line of the supporting style is more than 15 points tall.
+        XCTAssertGreaterThanOrEqual(words.frame.height, CGFloat(lines) * 15, "the reminder's words are cut short")
+        shot("notification-without-destination")
+    }
+
     func testNotificationsKeepTheirTargetsAtTheLargestTextSize() {
         launch("-demo", "-session", "long",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")

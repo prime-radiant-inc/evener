@@ -1070,6 +1070,12 @@ extension DemoWorld {
                     """),
                     Self.jobEnded(repeated),
                     Self.jobEnded(lint),
+                    Self.silentJobsReminder("""
+                    2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+                    unexpected, stop it with job_stop.
+                    - job_4c19e0aa71d2: running 38m, last output 12m ago: go run ./tools/receiver -secret test
+                    - job_9b02f6d3e845: running 21m, last output 11m ago: tail -f /var/log/receiver/webhooks.log
+                    """),
                     Self.legacyDelegateReport(id: auditID, name: "replay-budget-audit", message: """
                     Replays bypass the per-endpoint retry limit. The bulk path in `deadletter/replay.go` posts \
                     every letter straight to the receiver, and nothing throttles it.
@@ -1169,6 +1175,19 @@ extension DemoWorld {
         return ThreadItem(
             type: DemoValue.steering,
             text: "<delegate-notification delegate_id=\"\(id)\" name=\"\(name)\" status=\"completed\">\(json)</delegate-notification>",
+            status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
+    }
+
+    /// The reminder about shell jobs that have gone quiet, which names no
+    /// job or watch of its own (agent/job_long_running_reminder.go).
+    static func silentJobsReminder(_ note: String) -> ThreadItem {
+        ThreadItem(
+            type: DemoValue.steering,
+            text: """
+                <job-notification job_id="" event="watch" job_type="" description="" status="watch" reason="long_running_jobs" intent="" output_bytes="0">
+                \(note)
+                </job-notification>
+                """,
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 

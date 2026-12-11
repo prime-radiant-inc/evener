@@ -218,7 +218,8 @@ struct NotificationCard: View {
                             detailTakesTouches: true) {
                 EmptyView()
             } detail: {
-                ReportDetail(words: words, proseLines: 4, excerptLines: 3, isAgentProse: true)
+                ReportDetail(words: words, proseLines: 4, excerptLines: 3, isAgentProse: true,
+                             opensMore: action != nil)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transcript.agentReport")
@@ -237,7 +238,8 @@ struct NotificationCard: View {
                 }
             } detail: {
                 if words.subject == nil {
-                    ReportDetail(words: words, proseLines: 2, excerptLines: 2, isAgentProse: false)
+                    ReportDetail(words: words, proseLines: 2, excerptLines: 2, isAgentProse: false,
+                                 opensMore: action != nil)
                 }
             }
         }
@@ -513,6 +515,9 @@ private struct ReportDetail: View {
     /// Whether the words are an agent's Markdown, whose links open and whose
     /// text can be selected.
     let isAgentProse: Bool
+    /// Whether the row's title opens a place that holds the rest. A row that
+    /// opens nothing (the reminder about quiet jobs) shows all it says.
+    let opensMore: Bool
 
     var body: some View {
         if let body = words.body {
@@ -521,7 +526,7 @@ private struct ReportDetail: View {
                 else { Text(verbatim: body).textStyle(.supporting) }
             }
             .foregroundStyle(Theme.inkSecondary)
-            .lineLimit(proseLines)
+            .lineLimit(opensMore ? proseLines : nil)
             // Anything else leaves a touch to the targets it lies over.
             .allowsHitTesting(isAgentProse)
         }
@@ -537,7 +542,7 @@ private struct ReportDetail: View {
             Text(verbatim: excerpt)
                 .textStyle(.code)
                 .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(excerptLines)
+                .lineLimit(opensMore ? excerptLines : nil)
                 .allowsHitTesting(false)
         }
     }
