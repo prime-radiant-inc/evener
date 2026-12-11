@@ -1436,6 +1436,15 @@ func ftsQuery(q string) string {
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
 	trimmed := searchFold(strings.TrimSpace(q))
+	if len(pastSearchTokens(trimmed)) == 0 {
+		// Punctuation-only text is one literal phrase even when it contains
+		// spaces: "{ }" describes an empty block, not two brace terms. Text
+		// shorter than a trigram stays with the resident scan.
+		if utf8.RuneCountInString(trimmed) < 3 {
+			return ""
+		}
+		return `"` + strings.ReplaceAll(trimmed, `"`, `""`) + `"`
+	}
 	parts := []string{}
 	for term := range strings.FieldsSeq(trimmed) {
 		if strings.ContainsRune(term, '/') {
@@ -1509,7 +1518,8 @@ func isASCII(s string) bool {
 }
 
 // matches applies the same folded, per-term substring test the mirror uses:
-// every whitespace-separated term must appear in some searchable field. The
+// every whitespace-separated term must appear in some searchable field, and a
+// punctuation-only query is one literal substring with its spaces kept. The
 // resident scan answers queries with a word too short for the trigram mirror,
 // and the mirror ANDs words, so requiring the whole query as one contiguous
 // string would make "ui flicker" miss "UI rendering flicker". Splitting on
@@ -1519,9 +1529,11 @@ func isASCII(s string) bool {
 // decomposed syllable is not a prefix of a longer one.
 func matches(row PastRow, query string) bool {
 	folded := searchFold(strings.TrimSpace(query))
-	terms := strings.Fields(folded)
-	if len(terms) == 0 {
+	var terms []string
+	if len(pastSearchTokens(folded)) == 0 {
 		terms = []string{folded}
+	} else {
+		terms = strings.Fields(folded)
 	}
 	fields := [...]string{
 		searchFold(row.Name),

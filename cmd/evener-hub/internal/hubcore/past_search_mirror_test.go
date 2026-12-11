@@ -68,6 +68,7 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"auth-service", `"auth" AND "service"`},
 		{"work/repo", `"work/repo"`},
 		{"site work/repo", `"site" AND "work/repo"`},
+		{"{ }", `"{ }"`},
 		{" ui quick", ""},
 		{"ui", ""},
 		{"", ""},
@@ -122,6 +123,19 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 	}
 	if containsEntryID(results, monorepo) {
 		t.Fatal("a path fragment matched a longer path with the same words")
+	}
+}
+
+// Whitespace inside a punctuation-only query does not make it two terms.
+// "{ }" describes an empty block, so it must match that literal text and not a
+// prompt that happens to contain each brace somewhere.
+func TestSearchKeepsAPunctuationQueryContiguous(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), "Explain { value }")
+	if results := idx.Search("{ value }", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("the literal punctuation phrase did not match")
+	}
+	if results := idx.Search("{ }", 10, 0); containsEntryID(results, id) {
+		t.Fatal("an empty block matched a prompt with text between the braces")
 	}
 }
 
