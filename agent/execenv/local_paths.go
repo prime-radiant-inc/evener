@@ -169,81 +169,77 @@ func filteredEnvWithPolicy(policy EnvVarPolicy, extra map[string]string) []strin
 	return filteredEnvWithSource(policy, extra, os.Environ())
 }
 
+// filteredEnvWithSource returns the child environment a policy builds from the
+// inherited environment and extra. The policy decides which inherited entries
+// survive; layerCommandEnv applies the shared replacement and explicit-entry
+// rules, so the spawn path and the cached base cannot drift apart.
 func filteredEnvWithSource(policy EnvVarPolicy, extra map[string]string, inherited []string) []string {
+	return layerCommandEnv(policy, inheritedEnvForPolicy(policy, inherited), extra)
+}
+
+func filteredEnv(extra map[string]string) []string {
+	return filteredEnvWithSource(EnvPolicyDefault, extra, os.Environ())
+}
+
+// inheritedEnvForPolicy selects the inherited entries a policy keeps. An entry
+// without "=" is kept only by EnvPolicyAll: the policed policies cannot name it,
+// and the default policy has always discarded it.
+func inheritedEnvForPolicy(policy EnvVarPolicy, inherited []string) []string {
 	switch policy {
 	case EnvPolicyAll:
-		out := make([]string, 0, len(inherited)+len(extra))
-		for _, kv := range inherited {
-			k, _, ok := strings.Cut(kv, "=")
-			if ok {
-				if _, overridden := extra[k]; overridden {
-					continue
-				}
-			}
-			out = append(out, kv)
-		}
-		for k, v := range extra {
-			out = append(out, k+"="+v)
-		}
-		return out
+		return inherited
 	case EnvPolicyNone:
-		out := make([]string, 0, len(extra))
-		for k, v := range extra {
-			out = append(out, k+"="+v)
-		}
-		return out
+		return nil
 	case EnvPolicyCoreOnly:
 		core := make(map[string]bool, len(coreEnvVars))
 		for _, v := range coreEnvVars {
 			core[v.Name] = true
 		}
-		out := []string{}
+		out := make([]string, 0, len(inherited))
+		for _, kv := range inherited {
+			if k, _, ok := strings.Cut(kv, "="); ok && core[k] {
+				out = append(out, kv)
+			}
+		}
+		return out
+	default: // EnvPolicyDefault
+		out := make([]string, 0, len(inherited))
 		for _, kv := range inherited {
 			k, _, ok := strings.Cut(kv, "=")
-			if !ok || !core[k] {
-				continue
-			}
-			if _, overridden := extra[k]; overridden {
+			if !ok || sandbox.IsSecretEnvName(k) {
 				continue
 			}
 			out = append(out, kv)
 		}
-		for k, v := range extra {
-			out = append(out, k+"="+v)
-		}
 		return out
-	default: // EnvPolicyDefault
-		return filteredEnvFrom(extra, inherited)
 	}
 }
 
-func filteredEnv(extra map[string]string) []string {
-	return filteredEnvFrom(extra, os.Environ())
-}
-
-// filteredEnvFrom scrubs secret-named vars from inherited, then layers extra
-// on top. A key present in extra always wins over the SAME key in inherited
-// (skipped rather than duplicated) so a caller-supplied override — e.g. the
-// login-shell PATH or the always-on scratch vars — replaces the inherited
-// value instead of appending a second, shadowing entry.
-func filteredEnvFrom(extra map[string]string, inherited []string) []string {
-	deny := sandbox.IsSecretEnvName
-	out := []string{}
-	for _, kv := range inherited {
-		k, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		if deny(k) {
-			continue
-		}
-		if _, overridden := extra[k]; overridden {
-			continue
+// layerCommandEnv copies base and layers the caller's explicit entries over it.
+// A key present in extra replaces the base's entry (skipped rather than
+// duplicated), so a caller-supplied override — e.g. the login-shell PATH or the
+// always-on scratch vars — replaces the inherited value instead of appending a
+// second, shadowing entry. Under the default policy a secret-named extra key is
+// dropped; the core-only and all policies pass explicitly supplied entries
+// through, secret-named or not, and restrict only which inherited entries they
+// keep.
+//
+// The result is always non-nil: an empty non-nil Env tells os/exec to start the
+// child with an empty environment, while a nil Env means "inherit this
+// process's", which would bypass EnvPolicyNone entirely.
+func layerCommandEnv(policy EnvVarPolicy, base []string, extra map[string]string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, overridden := extra[k]; overridden {
+				continue
+			}
 		}
 		out = append(out, kv)
 	}
+	filterSecrets := policy == EnvPolicyDefault
 	for k, v := range extra {
-		if deny(k) {
+		if filterSecrets && sandbox.IsSecretEnvName(k) {
 			continue
 		}
 		out = append(out, k+"="+v)

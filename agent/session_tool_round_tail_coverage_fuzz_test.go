@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -37,10 +38,10 @@ func toolRoundTailSession(t *testing.T, adapter *agenttest.FakeAdapter) *Session
 	t.Helper()
 	client := llm.NewClient()
 	client.Register(adapter)
-	// The text-only gpt-5.2-codex row: a session model that sees tool-result
+	// The positively text-only o3-mini row: a session model that sees tool-result
 	// images natively skips image descriptions by default, and this fixture
 	// is about the round's tail behavior around the describing call.
-	s, err := NewSession(client, NewOpenAIProfile("gpt-5.2-codex"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	s, err := NewSession(client, NewOpenAIProfile("o3-mini"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
@@ -168,7 +169,7 @@ func FuzzSessionToolRoundTailCoverage(f *testing.F) {
 			s.cfg.EnableLoopDetection = &enabled
 			s.cfg.LoopDetectionWindow = 2
 			calls := []llm.ToolCallData{{ID: "loop", Name: "tail_read", Arguments: []byte(`{}`)}}
-			sigs := []string{"tail_read:" + shortHash([]byte(`{}`))}
+			sigs := []string{"tail_read:" + shorthash.Sum([]byte(`{}`))}
 			var sigFailed []bool
 			if _, err := s.injectPostToolSteering(context.Background(), calls, nil, &sigs, &sigFailed); err != nil {
 				t.Fatalf("loop steering: %v", err)
@@ -182,7 +183,7 @@ func FuzzSessionToolRoundTailCoverage(f *testing.F) {
 			// Both accumulators are reset together: injectPostToolSteering reads
 			// them as one window, so letting them drift here would mask exactly
 			// the misalignment the failure-loop rule depends on.
-			sigs = []string{"tail_read:" + shortHash([]byte(`{}`))}
+			sigs = []string{"tail_read:" + shorthash.Sum([]byte(`{}`))}
 			sigFailed = []bool{false}
 			if _, err := s.injectPostToolSteering(ctx, calls, nil, &sigs, &sigFailed); !errors.Is(err, context.Canceled) {
 				t.Fatalf("loop warning cancellation = %v", err)

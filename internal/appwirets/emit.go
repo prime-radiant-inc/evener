@@ -3,22 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/internal/appwiregen"
 )
 
 // generatedHeader marks types.gen.ts as generated so editors and reviewers
@@ -36,18 +29,6 @@ var (
 	timeTimeType             = reflect.TypeFor[time.Time]()
 	navigationTargetKindType = reflect.TypeFor[appwire.NavigationTargetKind]()
 )
-
-// stringEnum is a Go string type whose closed value set the generator emits as
-// a runtime catalog (constName) plus the type derived from it (typeName), and
-// which typeExpr then references by name wherever a field has that Go type.
-// A Go enum joins the wire contract by adding a row; a new value in its All
-// list reaches TypeScript on the next generate.
-type stringEnum struct {
-	goType    reflect.Type
-	constName string
-	typeName  string
-	values    []string
-}
 
 // keyedWireTypes names the wire interfaces whose field lists the client's
 // cache validators check unknown keys against. Each is emitted in
@@ -82,27 +63,6 @@ var keyedWireTypes = []string{
 	"Turn",
 }
 
-var stringEnums = []stringEnum{
-	{reflect.TypeFor[appwire.LifecycleClass](), "LIFECYCLE_CLASSES", "LifecycleClass", appwire.AllLifecycleClasses()},
-	{reflect.TypeFor[appwire.MachineKind](), "MACHINE_KINDS", "MachineKind", appwire.AllMachineKinds()},
-	{reflect.TypeFor[appwire.SessionState](), "SESSION_STATES", "SessionState", appwire.AllSessionStates()},
-	{reflect.TypeFor[appwire.JobStatus](), "JOB_STATUSES", "JobStatus", appwire.AllJobStatuses()},
-	{reflect.TypeFor[appwire.DelegatePhase](), "DELEGATE_PHASES", "DelegatePhase", appwire.AllDelegatePhases()},
-	{reflect.TypeFor[appwire.DelegateRunStatus](), "DELEGATE_RUN_STATUSES", "DelegateRunStatus", appwire.AllDelegateRunStatuses()},
-	{reflect.TypeFor[appwire.DelegateOutcome](), "DELEGATE_OUTCOMES", "DelegateOutcome", appwire.AllDelegateOutcomes()},
-	{reflect.TypeFor[appwire.GoalStatus](), "GOAL_STATUSES", "GoalStatus", appwire.AllGoalStatuses()},
-	{reflect.TypeFor[appwire.OperationState](), "OPERATION_STATES", "OperationState", appwire.AllOperationStates()},
-	{reflect.TypeFor[appwire.SessionActivityScope](), "SESSION_ACTIVITY_SCOPES", "SessionActivityScope", []string{string(appwire.SessionActivityScopeSession), string(appwire.SessionActivityScopeSubtree)}},
-	{reflect.TypeFor[appwire.SessionActivityResource](), "SESSION_ACTIVITY_RESOURCES", "SessionActivityResource", []string{string(appwire.SessionActivityResourceSummary), string(appwire.SessionActivityResourceDelegates), string(appwire.SessionActivityResourceJobs), string(appwire.SessionActivityResourceWatches)}},
-	{reflect.TypeFor[appwire.SessionSourceState](), "SESSION_SOURCE_STATES", "SessionSourceState", []string{string(appwire.SessionSourceAnswered), string(appwire.SessionSourceAttemptedFailed), string(appwire.SessionSourceNotSelected), string(appwire.SessionSourceSkippedUnattached)}},
-	{reflect.TypeFor[appwire.SessionWatchState](), "SESSION_WATCH_STATES", "SessionWatchState", []string{string(appwire.SessionWatchStateArmed), string(appwire.SessionWatchStateEnded), string(appwire.SessionWatchStateUnknown)}},
-	{reflect.TypeFor[appwire.ThreadProbeState](), "THREAD_PROBE_STATES", "ThreadProbeState", []string{string(appwire.ThreadProbeStateFresh), string(appwire.ThreadProbeStateRetained)}},
-	{reflect.TypeFor[appwire.ThreadItemEventKind](), "THREAD_ITEM_EVENT_KINDS", "ThreadItemEventKind", appwire.AllThreadItemEventKinds},
-	{reflect.TypeFor[appwire.TaskStatus](), "TASK_STATUSES", "TaskStatus", appwire.AllTaskStatuses},
-	{reflect.TypeFor[appwire.TranscriptLevel](), "TRANSCRIPT_LEVELS", "TranscriptLevel", appwire.AllTranscriptLevels},
-	{reflect.TypeFor[appwire.TranscriptHookExitDetail](), "TRANSCRIPT_HOOK_EXIT_DETAILS", "TranscriptHookExitDetail", appwire.AllTranscriptHookExitDetails},
-}
-
 // isOpaqueStruct reports whether t is a struct-kind type the registry must
 // not walk into and independently register — today, only time.Time (its
 // fields are encoding/json-invisible implementation detail: unexported wall/
@@ -124,7 +84,7 @@ type rawField struct {
 	optional bool // omitempty
 	// doc is the Go doc comment above the field, verbatim lines joined by
 	// "\n", or "" when the field is undocumented. reflect.Type carries no
-	// comments, so fieldDoc reads it back out of the Go source.
+	// comments, so appwiregen.FieldDoc reads it back out of the Go source.
 	doc string
 }
 
@@ -166,180 +126,10 @@ func rawFieldsOf(t reflect.Type) []rawField {
 			// omitempty one is. The two differ in what they send for an empty
 			// slice, not in whether the key can be missing.
 			optional: strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero"),
-			doc:      fieldDoc(t.PkgPath(), t.Name(), f.Name),
+			doc:      appwiregen.FieldDoc(t.PkgPath(), t.Name(), f.Name),
 		})
 	}
 	return out
-}
-
-// modulePath is this module's import-path prefix. The catalog's wire types all
-// live in this module (appwire, hubapi, events), so packageDir can turn a
-// reflect.Type's PkgPath into a source directory.
-const modulePath = "primeradiant.com/evener"
-
-// parsedFieldDocs caches parsed doc comments per package import path: type
-// name -> field Go name -> comment text. A present key with a nil value is a
-// package whose comments were already looked for and are simply absent (or
-// unreadable), so a miss is not re-parsed. Parsing is lazy and one package is
-// read at most once per process, which keeps EmitCatalog deterministic.
-var parsedFieldDocs = map[string]map[string]map[string]string{}
-
-// fieldDoc returns the doc comment text for a struct field, or "" when the
-// field, type, or package has none. pkgPath, typeName, and fieldName come from
-// reflection, so a type defined in a test's own package (pkgPath "main") has no
-// source under the module and resolves to "" — undocumented test types must
-// keep emitting byte-identically.
-func fieldDoc(pkgPath, typeName, fieldName string) string {
-	if pkgPath == "" || typeName == "" {
-		return ""
-	}
-	docs, ok := parsedFieldDocs[pkgPath]
-	if !ok {
-		docs = parsePackageFieldDocs(pkgPath)
-		parsedFieldDocs[pkgPath] = docs
-	}
-	return docs[typeName][fieldName]
-}
-
-// parsePackageFieldDocs parses every non-test .go file in pkgPath's directory
-// and records the doc comment on each named struct's fields. A package that
-// cannot be located or read yields an empty map rather than an error: a missing
-// comment is not a codegen failure.
-func parsePackageFieldDocs(pkgPath string) map[string]map[string]string {
-	dir, ok := packageDir(pkgPath)
-	if !ok {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	result := map[string]map[string]string{}
-	fset := token.NewFileSet()
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments)
-		if err != nil {
-			continue
-		}
-		collectStructFieldDocs(file, result)
-	}
-	return result
-}
-
-// collectStructFieldDocs records field.Doc from every named struct type
-// declaration in file. Embedded fields carry no names of their own, so their
-// flattened fields take their comment from the embedded type's own declaration
-// during rawFieldsOf's recursion.
-func collectStructFieldDocs(file *ast.File, result map[string]map[string]string) {
-	for _, decl := range file.Decls {
-		genDecl, ok := decl.(*ast.GenDecl)
-		if !ok || genDecl.Tok != token.TYPE {
-			continue
-		}
-		for _, spec := range genDecl.Specs {
-			typeSpec, ok := spec.(*ast.TypeSpec)
-			if !ok {
-				continue
-			}
-			structType, ok := typeSpec.Type.(*ast.StructType)
-			if !ok || structType.Fields == nil {
-				continue
-			}
-			for _, field := range structType.Fields.List {
-				if field.Doc == nil {
-					continue
-				}
-				fields := result[typeSpec.Name.Name]
-				if fields == nil {
-					fields = map[string]string{}
-					result[typeSpec.Name.Name] = fields
-				}
-				for _, name := range field.Names {
-					fields[name.Name] = commentText(field.Doc)
-				}
-			}
-		}
-	}
-}
-
-// commentText flattens a comment group to its text, one line per source line,
-// dropping the "//" or "/* */" markers and the conventional leading space.
-func commentText(group *ast.CommentGroup) string {
-	var lines []string
-	for _, comment := range group.List {
-		if text, ok := strings.CutPrefix(comment.Text, "//"); ok {
-			lines = append(lines, strings.TrimPrefix(text, " "))
-			continue
-		}
-		text := strings.TrimSuffix(strings.TrimPrefix(comment.Text, "/*"), "*/")
-		for line := range strings.SplitSeq(text, "\n") {
-			lines = append(lines, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "*")))
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// packageDir resolves a module import path to its source directory.
-func packageDir(pkgPath string) (string, bool) {
-	if pkgPath != modulePath && !strings.HasPrefix(pkgPath, modulePath+"/") {
-		return "", false
-	}
-	root, ok := moduleRoot()
-	if !ok {
-		return "", false
-	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(pkgPath, modulePath), "/")
-	return filepath.Join(root, filepath.FromSlash(rel)), true
-}
-
-// moduleRoot finds the directory of this module's go.mod. It walks up from the
-// working directory first: that path is always real, whereas this file's own
-// compiled-in path is module-relative under `-trimpath` (a build flag this
-// repo's shard runner forwards), which would make a runtime.Caller-only
-// resolver silently find no sources and strip every JSDoc comment.
-func moduleRoot() (string, bool) {
-	if wd, err := os.Getwd(); err == nil {
-		if root, ok := findModuleRoot(wd); ok {
-			return root, true
-		}
-	}
-	_, file, _, ok := runtime.Caller(0)
-	if !ok || !filepath.IsAbs(file) {
-		return "", false
-	}
-	return findModuleRoot(filepath.Dir(file))
-}
-
-// findModuleRoot walks up from dir to the nearest directory whose go.mod
-// declares this module, so a nested module on the way up (the repo has one
-// under agent/) is skipped rather than mistaken for the root.
-func findModuleRoot(dir string) (string, bool) {
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	for {
-		if data, err := os.ReadFile(filepath.Join(dir, "go.mod")); err == nil && declaresModule(data) {
-			return dir, true
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", false
-		}
-		dir = parent
-	}
-}
-
-func declaresModule(goMod []byte) bool {
-	for line := range strings.SplitSeq(string(goMod), "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "module" && fields[1] == modulePath {
-			return true
-		}
-	}
-	return false
 }
 
 // writeFieldDoc emits doc as an indented JSDoc block above a field, or nothing
@@ -405,7 +195,7 @@ func typeExpr(t reflect.Type) string {
 }
 
 func isStringEnum(t reflect.Type) bool {
-	return slices.ContainsFunc(stringEnums, func(e stringEnum) bool { return e.goType == t })
+	return slices.ContainsFunc(appwiregen.StringEnums, func(e appwiregen.StringEnum) bool { return e.GoType == t })
 }
 
 func navigationTargetKindTypeExpr() string {
@@ -554,29 +344,6 @@ func (r *registry) discover(t reflect.Type) {
 	}
 }
 
-// deriveName synthesizes a PascalCase TS type name from a wire name (e.g.
-// "thread/started") and a suffix (e.g. "Payload"): "ThreadStartedPayload".
-// Both "/" and "-" are word boundaries — "thread/reasoning-effort/set"
-// segments the same way the catalog's own ThreadReasoningEffortSetParams
-// does — since a "-" left in place would produce an invalid TS identifier
-// (subtraction is not valid inside `export interface Name {`). Used only
-// when a catalog entry has no dedicated Go type to name itself after —
-// today that is exactly the notifications with a nil Payload (an inline
-// object at the projector; see appwire.Notifications' doc comment).
-func deriveName(wireName, suffix string) string {
-	var b strings.Builder
-	for _, seg := range strings.FieldsFunc(wireName, isNameBoundary) {
-		b.WriteString(strings.ToUpper(seg[:1]))
-		b.WriteString(seg[1:])
-	}
-	b.WriteString(suffix)
-	return b.String()
-}
-
-func isNameBoundary(r rune) bool {
-	return r == '/' || r == '-'
-}
-
 // registerTopLevel registers a catalog entry's Params/Result/Payload value v
 // — nil for a notification with no dedicated Go type — into reg, using v's
 // own Go type name when it has one, else the wire-derived fallbackName, and
@@ -690,9 +457,9 @@ type notificationEntry struct {
 func EmitCatalog() string {
 	reg := newRegistry()
 	for _, v := range appwire.AllJobActivityTypes {
-		registerTopLevel(reg, v, deriveName("evener/jobs/tree", "Payload"))
+		registerTopLevel(reg, v, appwiregen.DeriveName("evener/jobs/tree", "Payload"))
 	}
-	for _, v := range navigationRESTRoots {
+	for _, v := range appwiregen.NavigationRESTRoots {
 		registerTopLevel(reg, v, "")
 	}
 
@@ -708,15 +475,15 @@ func EmitCatalog() string {
 			// router's marshaling value and has no interface of its own.
 			names := make([]string, 0, len(arms))
 			for _, arm := range arms {
-				names = append(names, registerTopLevel(reg, arm, deriveName(m.Name, "Result")))
+				names = append(names, registerTopLevel(reg, arm, appwiregen.DeriveName(m.Name, "Result")))
 			}
 			result = strings.Join(names, " | ")
 		} else {
-			result = registerTopLevel(reg, m.Result, deriveName(m.Name, "Result"))
+			result = registerTopLevel(reg, m.Result, appwiregen.DeriveName(m.Name, "Result"))
 		}
 		methods = append(methods, methodEntry{
 			name:   m.Name,
-			params: registerTopLevel(reg, m.Params, deriveName(m.Name, "Params")),
+			params: registerTopLevel(reg, m.Params, appwiregen.DeriveName(m.Name, "Params")),
 			result: result,
 		})
 	}
@@ -725,7 +492,7 @@ func EmitCatalog() string {
 	for _, n := range appwire.Notifications {
 		notifications = append(notifications, notificationEntry{
 			name:    n.Name,
-			payload: registerTopLevel(reg, n.Payload, deriveName(n.Name, "Payload")),
+			payload: registerTopLevel(reg, n.Payload, appwiregen.DeriveName(n.Name, "Payload")),
 		})
 	}
 
@@ -734,7 +501,7 @@ func EmitCatalog() string {
 	b.WriteString("\n")
 
 	names := append([]string(nil), reg.order...)
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		b.WriteString(emitInterface(name, reg.types[name]))
 		b.WriteString("\n")
@@ -753,8 +520,8 @@ func EmitCatalog() string {
 	}
 	writeNameCatalog(&b, "NOTIFICATION_NAMES", "NotificationName", notificationNames)
 
-	for _, e := range stringEnums {
-		writeNameCatalog(&b, e.constName, e.typeName, e.values)
+	for _, e := range appwiregen.StringEnums {
+		writeNameCatalog(&b, e.ConstName, e.TypeName, e.Values)
 	}
 	writeLifecycleMachines(&b)
 	writeNameCatalog(&b, "STEERING_KINDS", "SteeringKind", events.AllSteeringKinds)
@@ -777,21 +544,4 @@ func EmitCatalog() string {
 	b.WriteString("export type AnyNotification = { [K in NotificationName]: { method: K; params: NotificationTypes[K] } }[NotificationName];\n")
 
 	return b.String()
-}
-
-var navigationRESTRoots = []any{
-	hubapi.NavigationManifest{},
-	hubapi.NavigationSectionResource{},
-	hubapi.NavigationPinSectionCatalog{},
-	hubapi.NavigationProjectCatalog{},
-	hubapi.NavigationProjectResource{},
-	hubapi.NavigationProjectPage{},
-	hubapi.NavigationSessionLocation{},
-	hubapi.NavigationSessionSummary{},
-	hubapi.NavigationEntityRecord{},
-	hubapi.NavigationContainerOwner{},
-	hubapi.NavigationOrderContainer{},
-	hubapi.NavigationSnapshot{},
-	hubapi.NavigationDelta{},
-	appwire.NavigationMutation{},
 }

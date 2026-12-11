@@ -41,9 +41,11 @@ import {
 } from "./threadHydrationTestUtils";
 import {
   installHydrationRetrySchedulerForTests,
+  preserveRecoveryMutation,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
   threadsStore,
+  updateRecoveryMutation,
 } from "./threads";
 import { flushIndexedDBUntil } from "./threadsSessionActionsTestUtils";
 
@@ -1518,6 +1520,96 @@ describe("retry-safe mutation outbox integration", () => {
     response.reject(new RequestTimeoutError("response lost"));
   });
 
+  test("a durable send never records file mention identity", async () => {
+    const response = deferred<TurnStartResponse>();
+    const called = deferred<void>();
+    const fake = connectFakeClient("connecting");
+    fake.on("thread/read", () =>
+      readResponse("ref_a", {
+        evener: {
+          ref: "ref_a",
+          capabilities: { ...CAPABILITIES, skillInput: true },
+          queue: { revision: 0, clientMutationIds: [] },
+        },
+      }),
+    );
+    fake.on("turn/start", () => {
+      called.resolve();
+      return response.promise;
+    });
+    fake.emitReady();
+    await threadsStore.getState().ensureThread("ref_a");
+
+    const submitted = threadsStore.getState().send("ref_a", "see @docs/a.md /review ok", [], ["review"], undefined, [
+      { kind: "file", name: "@docs/a.md", offset: 4 },
+      { kind: "skill", name: "review", offset: 15 },
+    ]);
+    void submitted.catch(() => undefined);
+    await called.promise;
+    await submitted;
+
+    // File mention identity is editing-layer only: composerText already
+    // carries the inclusion, and a row that later lands in recovery must
+    // restore the mention as ordinary text, so the durable record keeps
+    // skill and command identities but never the pill.
+    const storage = new MutationOutboxIndexedDB();
+    const [record] = await storage.listOutbox("ref_a");
+    expect(record?.composerText).toBe("see @docs/a.md /review ok");
+    expect(record?.composerMentions).toEqual([{ kind: "skill", name: "review", offset: 15 }]);
+    response.reject(new RequestTimeoutError("response lost"));
+  });
+
+  test("a recovery edit and a stale-pane preserve never record file mention identity", async () => {
+    const ids = ["mutation-edit-files", "mutation-preserved-files"];
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => ids.shift() ?? "mutation-extra" });
+    const seeded = await storage.enqueueIntent({
+      targetRef: "ref_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input: [{ type: "text", text: "see @docs/a.md /review ok" }] },
+      attachments: [],
+      optimisticDisplay: { text: "see @docs/a.md /review ok" },
+      composerText: "see @docs/a.md /review ok",
+      composerMentions: [{ kind: "skill", name: "review", offset: 15 }],
+    });
+    await storage.transferToRecovery(seeded.clientMutationId, "rejected");
+    setMutationStorageForTests(storage);
+
+    const updated = await updateRecoveryMutation(
+      seeded.clientMutationId,
+      "ref_a",
+      "see @docs/x.md /review ok",
+      [],
+      ["review"],
+      undefined,
+      [
+        { kind: "file", name: "@docs/x.md", offset: 4 },
+        { kind: "skill", name: "review", offset: 14 },
+      ],
+      undefined,
+      undefined,
+      0,
+    );
+    expect(updated?.composerText).toBe("see @docs/x.md /review ok");
+    expect(updated?.composerMentions).toEqual([{ kind: "skill", name: "review", offset: 14 }]);
+
+    const base = await storage.getRecovery(seeded.clientMutationId);
+    if (!base) throw new Error("the edited record was not persisted");
+    const preserved = await preserveRecoveryMutation(
+      base,
+      "ref_a",
+      "see @docs/y.md /review ok",
+      [],
+      ["review"],
+      undefined,
+      [
+        { kind: "file", name: "@docs/y.md", offset: 4 },
+        { kind: "skill", name: "review", offset: 14 },
+      ],
+    );
+    expect(preserved?.composerText).toBe("see @docs/y.md /review ok");
+    expect(preserved?.composerMentions).toEqual([{ kind: "skill", name: "review", offset: 14 }]);
+  });
+
   test.each([true, false])(
     "activity and a pending outbox replay share alias membership; release activity first %s",
     async (activityFirst) => {
@@ -1989,12 +2081,12 @@ describe("retry-safe mutation outbox integration", () => {
     // first one, and handleReady's is the second, issued after the runtime
     // initializes - so this removes the race's variance, not its existence.
     const storage = new MutationOutboxIndexedDB();
-    const discovery = deferred<string[]>();
-    const realListTargetRefs = storage.listTargetRefs.bind(storage);
+    const discovery = deferred<{ targetRefs: string[]; hasWaitingWork: boolean }>();
+    const realScanTargetRefs = storage.scanTargetRefs.bind(storage);
     let scans = 0;
-    vi.spyOn(storage, "listTargetRefs").mockImplementation(() => {
+    vi.spyOn(storage, "scanTargetRefs").mockImplementation(() => {
       scans += 1;
-      return scans === 2 ? discovery.promise : realListTargetRefs();
+      return scans === 2 ? discovery.promise : realScanTargetRefs();
     });
     setMutationStorageForTests(storage);
 
@@ -2016,7 +2108,7 @@ describe("retry-safe mutation outbox integration", () => {
 
     // Releasing the scan resumes the dead generation. It may record the pin -
     // that is a storage fact - but it must put nothing on the wire.
-    discovery.resolve(["ref_a"]);
+    discovery.resolve({ targetRefs: ["ref_a"], hasWaitingWork: true });
     await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/queue"));
 
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);

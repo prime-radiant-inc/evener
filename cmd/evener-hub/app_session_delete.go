@@ -19,9 +19,10 @@ func registerSessionDeleteHandler(server *appserver.Server, handler sessionDelet
 }
 
 // sessionDelete removes one ended or confirmed-crashed local session without
-// touching project siblings. It reuses the project-deletion ownership and
-// cleanup machinery so both destructive paths share the same liveness,
-// reservation, artifact, and decision contracts.
+// touching project siblings; IncludeChildren additionally removes that
+// session's delegated ACP child transcripts. It reuses the project-deletion
+// ownership and cleanup machinery so both destructive paths share the same
+// liveness, reservation, artifact, and decision contracts.
 func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDeleteParams) (appwire.SessionDeleteResponse, error) {
 	ref, err := appwire.ParseRef(params.Ref)
 	if err != nil {
@@ -37,12 +38,47 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	if s.cfg.Past == nil {
 		return appwire.SessionDeleteResponse{}, appwire.InternalError("past index not configured")
 	}
-	pe, ok := s.cfg.Past.Find(threadID)
+	// A committed session-tree generation outlives its root's metadata: the
+	// retry must resume the remaining targets before the index decides whether
+	// the root still exists.
+	if record, ok := s.cfg.DeletionStore.DeletingSession(threadID); ok {
+		return s.resumeSessionDelete(ctx, record)
+	}
 
-	target := hubcore.DeletionTarget{Ref: localAppRef(threadID), ThreadID: threadID}
+	stateDirs := map[string]string{}
+	pe, indexed := s.cfg.Past.Find(threadID)
+	if indexed {
+		stateDirs[threadID] = pe.StateDir
+	} else if stateDir, ok, err := metaLessACPChildStateDir(ctx, s.cfg, threadID); err != nil {
+		return s.sessionDeleteResponse(ctx, nil, []projectDeleteSkip{{ID: threadID, Reason: err.Error()}}, "")
+	} else if ok {
+		pe.StateDir = stateDir
+		stateDirs[threadID] = stateDir
+		indexed = true
+	}
+	targets := []hubcore.DeletionTarget{{Ref: localAppRef(threadID), ThreadID: threadID}}
+	if params.IncludeChildren && indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
+		children, err := s.acpRootChildIDs(ctx, pe)
+		if err != nil {
+			return s.sessionDeleteResponse(ctx, nil, []projectDeleteSkip{{ID: threadID, Reason: err.Error()}}, "")
+		}
+		for _, childID := range children {
+			if childID == threadID {
+				continue
+			}
+			targets = append(targets, hubcore.DeletionTarget{Ref: localAppRef(childID), ThreadID: childID})
+			if stateDirs[childID] != "" {
+				continue
+			}
+			if child, ok := s.cfg.Past.Find(childID); ok {
+				stateDirs[childID] = child.StateDir
+			} else {
+				stateDirs[childID] = pe.StateDir
+			}
+		}
+	}
 	projectID := projectKeyForStateDir(pe.StateDir)
-	record := hubcore.DeletionRecord{Targets: []hubcore.DeletionTarget{target}}
-	stateDirs := map[string]string{threadID: pe.StateDir}
+	record := hubcore.DeletionRecord{Targets: targets}
 	release, ownerErr := s.acquireProjectDeletionOwnership(ctx, record, stateDirs)
 	if ownerErr != nil {
 		// A canceled or expired request must fail, as the fresh project-delete
@@ -63,7 +99,7 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	if err := ctx.Err(); err != nil {
 		return appwire.SessionDeleteResponse{}, err
 	}
-	if !ok {
+	if !indexed {
 		// The shared owner confirmed absence. A prior deletion's tombstone
 		// supplies the real bucket for retrying any unfinished artifact cleanup.
 		if stateDir := stateDirs[threadID]; stateDir != "" {
@@ -87,49 +123,80 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	// project-delete path does. A later read of this ref must settle as a
 	// terminal deletion instead of retrying an unavailable source; a failed
 	// cleanup leaves the fence in progress for the retry to finish.
-	fence, err := s.cfg.DeletionStore.BeginSession(projectID, target)
+	var fence hubcore.DeletionRecord
+	if len(targets) > 1 {
+		fence, err = s.cfg.DeletionStore.BeginSessionTree(projectID, threadID, targets)
+	} else {
+		fence, err = s.cfg.DeletionStore.BeginSession(projectID, targets[0])
+	}
 	if err != nil {
 		return appwire.SessionDeleteResponse{}, appwire.InternalError("commit deletion fence: " + err.Error())
 	}
 
-	deleted, skip, decisionErrors := s.cleanupProjectDeletionTargetAndDecisions(pe.StateDir, threadID)
-	if !deleted {
-		// The sweep may refuse after the metadata is already gone (a later
-		// rendezvous/log removal failed). Only a session whose metadata still
-		// exists is intact and resumable; that one must not stay fenced as a
-		// terminal deletion. Once the metadata is gone the deletion is
-		// effectively done, so its fence stays authoritative.
-		if sessionMetaFilePresent(pe.StateDir, threadID) {
-			if abandonErr := s.cfg.DeletionStore.Abandon(fence.ProjectID, fence.Generation); abandonErr != nil {
-				skip.Reason += "; abandon deletion fence: " + abandonErr.Error()
-			}
-		}
-		return s.sessionDeleteResponse(ctx, nil, []projectDeleteSkip{*skip}, projectID)
-	}
-
-	rebuilt, err := rebuildProjectDeletionPast(s.cfg.Past)
-	if err != nil {
-		decisionErrors = append(decisionErrors, "past index rebuild error: "+err.Error())
-	}
-	s.refreshRosterAfterDeletion(ctx)
-	if s.cfg.Inputs != nil {
-		s.cfg.Inputs.Bump()
-	}
-	if s.cfg.PokeAttention != nil {
-		s.cfg.PokeAttention()
-	}
-	if !rebuilt {
-		s.navigation.Invalidate(navigationChangeHint{})
-	}
-	if len(decisionErrors) > 0 {
-		return appwire.SessionDeleteResponse{}, appwire.InternalError(strings.Join(decisionErrors, "; "))
-	}
-	if err := s.cfg.DeletionStore.MarkDeleted(fence.ProjectID, fence.Generation); err != nil {
-		return appwire.SessionDeleteResponse{}, appwire.InternalError("commit deleted state: " + err.Error())
+	result := s.cleanupProjectDeletion(ctx, fence, stateDirs)
+	if len(result.DecisionErrors) > 0 {
+		return appwire.SessionDeleteResponse{}, appwire.InternalError(strings.Join(result.DecisionErrors, "; "))
 	}
 	release()
 	release = nil
-	return s.sessionDeleteResponse(ctx, []string{threadID}, nil, projectID)
+	return s.sessionDeleteResponse(ctx, result.Deleted, result.Skipped, projectID)
+}
+
+// resumeSessionDelete finishes a committed session-tree generation whose root
+// metadata may already be gone. Ownership and cleanup follow the same contracts
+// the fresh path uses, so the retry removes only what it can still own.
+func (s *WebServer) resumeSessionDelete(ctx context.Context, record hubcore.DeletionRecord) (appwire.SessionDeleteResponse, error) {
+	if s.cfg.DeletionStore == nil {
+		return appwire.SessionDeleteResponse{}, appwire.InternalError("deletion store is not configured")
+	}
+	if s.deletionStoreErr != nil {
+		return appwire.SessionDeleteResponse{}, appwire.InternalError("load deletion state: " + s.deletionStoreErr.Error())
+	}
+	release, ownerErr := s.acquireProjectDeletionOwnership(ctx, record, nil)
+	if ownerErr != nil {
+		if err := ctx.Err(); err != nil {
+			return appwire.SessionDeleteResponse{}, err
+		}
+		return s.sessionDeleteResponse(ctx, nil, []projectDeleteSkip{ownershipSkip(ownerErr.ThreadID, ownerErr)}, record.ProjectID)
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return appwire.SessionDeleteResponse{}, err
+	}
+	result := s.cleanupProjectDeletion(ctx, record, nil)
+	if len(result.DecisionErrors) > 0 {
+		return appwire.SessionDeleteResponse{}, appwire.InternalError(strings.Join(result.DecisionErrors, "; "))
+	}
+	release()
+	release = nil
+	return s.sessionDeleteResponse(ctx, result.Deleted, result.Skipped, record.ProjectID)
+}
+
+// acpRootChildIDs is the set an ACP root's tree delete removes with it: every
+// session reachable through index lineage links and every child the root's
+// committed delegate journal owns.
+func (s *WebServer) acpRootChildIDs(ctx context.Context, root hubcore.PastEntry) ([]string, error) {
+	if s.cfg.Past == nil {
+		return nil, nil
+	}
+	rootID := root.Row().ID
+	entries, err := projectDeleteEntries(ctx, s.cfg.Past.All(), func(e hubcore.PastEntry) bool {
+		return e.Row().ID == rootID
+	})
+	if err != nil {
+		return nil, err
+	}
+	children := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if id := entry.Row().ID; id != rootID {
+			children = append(children, id)
+		}
+	}
+	return children, nil
 }
 
 func (s *WebServer) sessionDeleteResponse(

@@ -38,3 +38,24 @@ func TestStatFileModeTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestStatFileModePreservesSpecialBits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  uint32
+		want os.FileMode
+	}{
+		{"setuid", unix.S_IFREG | unix.S_ISUID | 0o755, os.ModeSetuid | 0o755},
+		{"setgid", unix.S_IFREG | unix.S_ISGID | 0o755, os.ModeSetgid | 0o755},
+		{"sticky dir", unix.S_IFDIR | unix.S_ISVTX | 0o777, os.ModeDir | os.ModeSticky | 0o777},
+		{"all special", unix.S_IFREG | unix.S_ISUID | unix.S_ISGID | unix.S_ISVTX | 0o755, os.ModeSetuid | os.ModeSetgid | os.ModeSticky | 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := statFileMode(tc.raw); got != tc.want {
+				t.Fatalf("statFileMode(%#o) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

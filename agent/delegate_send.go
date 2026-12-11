@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,8 +150,17 @@ func (s *Session) releaseFinishedGeneration(lease delegateLease, runtime *Sessio
 	}
 }
 
+// send resumes delegateID with message. An inline agents.send supplies its
+// send spec through ctx: it waits for the generation's reply even when
+// maxWaitMS is zero, in which case only ctx bounds the wait, matching
+// agents.run with no timeout. A direct delegate_send with maxWaitMS zero
+// steers a running delegate instead, and a positive maxWaitMS bounds the wait.
 func (runtime delegateRuntime) send(ctx context.Context, delegateID, message string, maxWaitMS int) delegateSendOutcome {
 	s := runtime.owner
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
+	if sendSpec != nil {
+		maxWaitMS = sendSpec.waitMS
+	}
 	failed := func(err error) delegateSendOutcome {
 		return delegateSendOutcome{result: sendMessageFailed(delegateID, withBusyReason(err))}
 	}
@@ -174,7 +184,8 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			observe()
 		}
 	}
-	if maxWaitMS == 0 {
+	inline := sendSpec != nil || maxWaitMS > 0
+	if !inline {
 		if plans, steerErr := s.delegateController.Steer(ctx, actor, delegateID, message); steerErr == nil {
 			_ = s.executeDelegateMutationPlans(plans)
 			name := ""
@@ -202,9 +213,29 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			return failed(steerErr)
 		}
 	}
+	var (
+		refundAgentRun func()
+		agentLaunched  bool
+	)
+	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+		refund, err := budget.ReserveAgentRun()
+		if err != nil {
+			return failed(err)
+		}
+		refundAgentRun = refund
+	}
+	defer func() {
+		if refundAgentRun != nil && !agentLaunched {
+			refundAgentRun()
+		}
+	}()
 	reservation, err := s.reserveStartAfterFinalization(ctx, actor, delegateID)
 	if err != nil {
 		return failed(err)
+	}
+	abortStart := func(cause error) delegateSendOutcome {
+		abortErr := s.delegateController.AbortStart(reservation)
+		return failed(errors.Join(cause, abortErr))
 	}
 	// Claim the send-start window by CHILD SESSION ID, here, BEFORE the durable
 	// commit rather than after it (#940). Claiming after CommitStart returned
@@ -219,8 +250,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	committedClaimHeld := false
 	if committedChildID != "" {
 		if !s.claimChildCommittedSendStart(committedChildID) {
-			_ = s.delegateController.AbortStart(reservation)
-			return failed(busyBecause(delegateBusyConcurrentSend))
+			return abortStart(busyBecause(delegateBusyConcurrentSend))
 		}
 		committedClaimHeld = true
 	}
@@ -268,18 +298,37 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	if committedChildID != "" {
 		if resident := s.subagents.get(committedChildID); resident != nil && resident.sess != nil {
 			if !s.takeSendDriveGuard(resident) {
-				_ = s.delegateController.AbortStart(reservation)
-				return failed(busyBecause(delegateBusyConcurrentSend))
+				return abortStart(busyBecause(delegateBusyConcurrentSend))
 			}
 			guarded = resident
 		}
 	}
+	var (
+		releaseCodeSlot func()
+		slotTransferred bool
+	)
+	defer func() {
+		if releaseCodeSlot != nil && !slotTransferred {
+			releaseCodeSlot()
+		}
+	}()
+	if sendSpec != nil {
+		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
+			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+			if !ok {
+				return abortStart(errCodeWorkerHeadroomExhausted)
+			}
+			releaseCodeSlot = rel
+		}
+		if err := s.delegateController.markReservationInlineOnly(reservation, sendSpec.cellID, sendSpec.outerCallID); err != nil {
+			return abortStart(err)
+		}
+	}
 	var waiter *delegateInlineWaiter
-	if maxWaitMS > 0 {
+	if inline {
 		waiter, err = s.delegateController.RegisterInlineWaiter(reservation)
 		if err != nil {
-			_ = s.delegateController.AbortStart(reservation)
-			return failed(err)
+			return abortStart(err)
 		}
 	}
 	started, err := s.delegateController.CommitStart(reservation)
@@ -430,7 +479,14 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		committedClaimHeld = false
 	}
 	s.launchSubagentRun(runCtx, sub, runCancel, message, descriptorProvenance(started.descriptor))
-	s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	agentLaunched = true
+	if sendSpec != nil && sendSpec.onCommitted != nil {
+		slotTransferred = true
+		sendSpec.onCommitted(started.descriptor, started.lease.generation, waiter, sub.sess, releaseCodeSlot)
+	}
+	if sendSpec == nil {
+		s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	}
 	result := sendMessageResult{
 		Target:              delegateID,
 		DelegateID:          delegateID,
@@ -484,6 +540,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 	}
 	if len(packet.StructuredResult) != 0 || packet.StructuredResultValid != nil {
 		result.StructuredResultValidSet = true
+		result.StructuredResultSource = packet.StructuredResultSource
 		if packet.StructuredResultValid != nil {
 			result.StructuredResultValid = *packet.StructuredResultValid
 		}
@@ -547,18 +604,18 @@ func descriptorProvenance(descriptor delegatestore.Descriptor) *provenance.Causa
 }
 
 // waitInline waits for the inline waiter to resolve, bounded by maxWaitMS when
-// positive.
+// positive; with maxWaitMS zero only ctx bounds the wait.
 func (runtime delegateRuntime) waitInline(ctx context.Context, waiter *delegateInlineWaiter, maxWaitMS int) delegateInlineResolution {
 	s := runtime.owner
+	waitDuration := time.Duration(maxWaitMS) * time.Millisecond
 	waitCtx := ctx
 	if maxWaitMS > 0 {
 		var cancel context.CancelFunc
-		waitDuration := time.Duration(maxWaitMS) * time.Millisecond
 		waitCtx, cancel = context.WithTimeout(ctx, waitDuration)
 		defer cancel()
-		if observe := s.cfg.testOnly.delegateInlineWaitReady; observe != nil {
-			observe(waitCtx, waitDuration)
-		}
+	}
+	if observe := s.cfg.testOnly.delegateInlineWaitReady; observe != nil {
+		observe(waitCtx, waitDuration)
 	}
 	return s.delegateController.waitForDelegateInline(waitCtx, waiter)
 }

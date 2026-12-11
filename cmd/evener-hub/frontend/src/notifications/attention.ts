@@ -13,7 +13,10 @@ export function levelFromState(state: string, facts: AttentionFacts = {}): Atten
   const attention = attentionState(state, facts);
   if (attentionNeedsYou(attention)) return "needs_you";
   switch (attention) {
+    // A waiting rest wakes on its own: still in flight, nothing for a person
+    // to act on.
     case "working":
+    case "waiting":
       return "working";
     case "failed":
       return "error";
@@ -28,6 +31,7 @@ export interface AttentionEntry {
   level: "needs_you" | "error";
   askPending: boolean;
   approvalPending: boolean;
+  awaitingAnswer: boolean;
   // The session rests awaiting with no question: an older daemon reported
   // that shape for a turn that ended asking for a reply. A plain reply rests
   // idle instead.
@@ -39,10 +43,15 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
   if (!rows) return snapshot;
   for (const row of rows) {
     const approvalPending = row.approval_pending === true;
+    const awaitingAnswer = row.awaiting_answer === true;
     // An approval blocks its turn mid-tool, so the row still reports
     // "active"; like the hub's promotedAttentionLevel, a pending approval
     // makes any row short of a failure need you.
-    const level = levelFromState(row.state, { askPending: row.ask_pending === true, approvalPending });
+    const level = levelFromState(row.state, {
+      askPending: row.ask_pending === true,
+      approvalPending,
+      awaitingAnswer,
+    });
     if (level !== "needs_you" && level !== "error") continue;
     snapshot.set(row.ref, {
       ref: row.ref,
@@ -50,7 +59,8 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
       level,
       askPending: row.ask_pending === true,
       approvalPending,
-      needsResponse: needsResponseRest(row.state, row.ask_pending === true),
+      awaitingAnswer,
+      needsResponse: needsResponseRest(row.state, row.ask_pending === true, awaitingAnswer),
     });
   }
   return snapshot;
@@ -58,13 +68,21 @@ export function snapshotFromNavigation(rows: readonly NavigationSessionSummary[]
 
 function isLoud(entry: AttentionEntry, loudScope: NotificationsLoudScopePref): boolean {
   return (
-    loudScope === "all" || entry.askPending || entry.approvalPending || entry.needsResponse || entry.level === "error"
+    loudScope === "all" ||
+    entry.askPending ||
+    entry.approvalPending ||
+    entry.awaitingAnswer ||
+    entry.needsResponse ||
+    entry.level === "error"
   );
 }
 
 // A session fires when it becomes loud: on entering the tier, or when a row
 // already in it turns into something the scope alerts for (a warning that
-// settles into a reply request). A row that stays loud never re-fires.
+// settles into a reply request, or an awaited-answer wait whose background
+// wake escalates directly into a newly pending approval or terminal failure
+// without an intermediate working sample). A row that stays at the same loud
+// condition never re-fires.
 export function detectFires(
   prev: Map<string, AttentionEntry>,
   next: Map<string, AttentionEntry>,
@@ -74,7 +92,14 @@ export function detectFires(
   for (const [ref, entry] of next) {
     if (!isLoud(entry, loudScope)) continue;
     const before = prev.get(ref);
-    if (before && isLoud(before, loudScope)) continue;
+    const awaitingEscalated =
+      before !== undefined &&
+      before.level === "needs_you" &&
+      before.awaitingAnswer &&
+      !before.approvalPending &&
+      !before.askPending &&
+      (entry.level === "error" || entry.approvalPending || entry.askPending);
+    if (before && isLoud(before, loudScope) && !awaitingEscalated) continue;
     fires.push(entry);
   }
   return fires;

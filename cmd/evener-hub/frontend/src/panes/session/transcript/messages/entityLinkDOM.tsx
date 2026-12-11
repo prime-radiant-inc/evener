@@ -65,8 +65,11 @@ export function enhanceEntityLinks(
     if (!parsed || !context.ownerRef) continue;
     const title = link.getAttribute("title") ?? undefined;
     const longToken = link.hasAttribute("data-long-token");
+    const text = link.textContent ?? "";
+    const hasLabel = text.trim() !== "";
     const host = doc.createElement("span");
     host.setAttribute("data-entity-host", "");
+    if (!hasLabel) host.setAttribute("data-find-source", text ? " " : "");
     link.before(host);
     link.remove();
     portals.push(
@@ -79,7 +82,7 @@ export function enhanceEntityLinks(
           title={title}
           longToken={longToken}
         >
-          {labelChildren(link)}
+          {hasLabel ? labelChildren(link) : undefined}
         </EntityLink>,
         host,
         `entity-link-${portals.length}`,

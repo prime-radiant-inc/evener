@@ -131,3 +131,31 @@ export function marketplaceEditParams(entry: MarketplaceEntry, draft: Marketplac
   }
   return changed ? params : null;
 }
+
+/** The add form's fresh draft: the url kind picked, no address yet, no
+ * name yet - an empty name is legal, the server names the marketplace from
+ * its source when it stays empty. */
+export function emptyMarketplaceDraft(): MarketplaceDraft {
+  return { name: "", kind: "url", url: "", repo: "", path: "" };
+}
+
+/** The smallest evener/marketplace/add request a fresh draft plus its ref
+ * field carry: the trimmed name, and the draft's own kind's one field with
+ * the branch-or-tag ref a git source takes. */
+export function marketplaceAddParams(
+  draft: MarketplaceDraft,
+  ref: string,
+): {
+  name: string;
+  source: MarketplaceSourceInput;
+} {
+  const value = draftValue(draft);
+  const trimmedRef = ref.trim();
+  const source: MarketplaceSourceInput =
+    draft.kind === "github"
+      ? { kind: "github", repo: value, ...(trimmedRef ? { ref: trimmedRef } : {}) }
+      : draft.kind === "directory"
+        ? { kind: "directory", path: value }
+        : { kind: "url", url: value, ...(trimmedRef ? { ref: trimmedRef } : {}) };
+  return { name: draft.name.trim(), source };
+}

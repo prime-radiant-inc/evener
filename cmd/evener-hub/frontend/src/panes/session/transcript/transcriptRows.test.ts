@@ -170,6 +170,19 @@ describe("transcriptRowsForProjection item rows", () => {
 
     expect(rows.some((row) => row.kind === "item" && row.item.id === omittedThought.id)).toBe(true);
   });
+
+  test("keeps a settled body-omitted reply's row so it can hydrate", () => {
+    const omittedReply = item(rowId("omitted-reply"), "agentMessage", {
+      turnId: "turn_4",
+      status: "completed",
+      text: "",
+      bodyOmitted: true,
+    });
+    const model = threadWith([turn("turn_4", [omittedReply])]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("chat")));
+
+    expect(rows.some((row) => row.kind === "item" && row.item.id === omittedReply.id)).toBe(true);
+  });
 });
 
 describe("transcriptRowsForProjection system groups", () => {

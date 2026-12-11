@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // startDaemonNiceChildProcess starts a real child the way the hub starts a

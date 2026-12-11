@@ -601,6 +601,69 @@ func TestAppWireTurnsListBeforeRebasesTheCursorBoundary(t *testing.T) {
 	}
 }
 
+func TestHistoryWireReadsAtARealItemBoundary(t *testing.T) {
+	prompt := schema.NewTurn(schema.TurnUserInput, llm.User("prompt"))
+	reply := schema.NewTurn(schema.TurnAssistant, llm.Assistant("reply"))
+	prompt.Format, prompt.TurnID, prompt.TurnKind = schema.TurnFormatIdentity, "t_exact", schema.TurnSpanExecution
+	reply.Format, reply.TurnID, reply.TurnKind = schema.TurnFormatIdentity, "t_exact", schema.TurnSpanExecution
+	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_exact",
+		prompt, reply, schema.Turn{Format: schema.TurnFormatIdentity, Kind: schema.TurnCompletion,
+			TurnID: "t_exact", TurnKind: schema.TurnSpanExecution,
+			Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted, CompletedAt: time.Now()}},
+	)
+	st.settle(t)
+	client := dialServerAppWire(t, st.srv)
+	const ref = "local:th_exact"
+	initial := historyRead(t, client, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 10})
+	items := outlineItems(initial.Thread.Turns)
+	if len(items) != 2 || items[0].Position == nil || items[1].Position == nil || initial.Snapshot == nil {
+		t.Fatalf("unexpected projected history: %+v", items)
+	}
+	hints := historyRead(t, client, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: "full", ItemLimit: 4,
+		TurnWindow: &appwire.ThreadTurnWindow{Turn: initial.Thread.Turns[0].ID}})
+	boundaries := outlineItems(hints.Thread.Turns)
+	if hints.Snapshot == nil {
+		t.Fatal("owning turn had no snapshot")
+	}
+	source, ok := appwire.ThreadWindowSourceIncarnation(hints.Snapshot.Incarnation)
+	if !ok || source != initial.Snapshot.Incarnation || hints.Snapshot.Length != initial.Snapshot.Length || len(boundaries) != len(items) {
+		t.Fatalf("owning turn boundaries: count=%d snapshot=%v, want count=%d snapshot=%v",
+			len(boundaries), hints.Snapshot, len(items), initial.Snapshot)
+	}
+	for i, boundary := range boundaries {
+		if boundary.Position == nil || *boundary.Position != *items[i].Position || boundary.TranscriptKey != items[i].TranscriptKey {
+			t.Fatalf("owning turn boundary %d did not match the indexed key and position", i)
+		}
+	}
+	for i, item := range items {
+		page, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+			Ref: ref, Before: item.Position, ItemsView: "full", ItemLimit: 4,
+		})
+		if err != nil || page.Snapshot == nil || *page.Snapshot != *initial.Snapshot || len(outlineItems(page.Data)) != i {
+			t.Fatalf("exclusive page at projected item %d: %+v, %v", i, page, err)
+		}
+		body, err := client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{
+			Ref: ref, Incarnation: page.Snapshot.Incarnation, Positions: []appwire.ThreadItemPosition{*item.Position},
+		})
+		if err != nil || body.Snapshot == nil || *body.Snapshot != *page.Snapshot ||
+			len(body.Items) != 1 || body.Items[0].TranscriptKey != item.TranscriptKey {
+			t.Fatalf("body at projected item %d: %+v, %v", i, body, err)
+		}
+	}
+	position := *items[0].Position
+	for _, invented := range []appwire.ThreadItemPosition{{Entry: position.Entry, Item: position.Item + 1}, {Entry: position.Entry + 2}} {
+		_, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{Ref: ref, Before: &invented, ItemLimit: 4})
+		var wireErr appwire.WireError
+		if !errors.As(err, &wireErr) {
+			t.Fatalf("invented boundary %+v: want wire refusal, got %v", invented, err)
+		}
+		data, ok := appwire.DecodedErrorData(wireErr.Data)
+		if !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
+			t.Fatalf("invented boundary %+v: want stale cursor, got %+v", invented, wireErr.Data)
+		}
+	}
+}
+
 // A before inside a compacted region pages what the transcript still holds
 // there: compaction adds a summary entry, and the entries it summarized keep
 // their positions.

@@ -1,0 +1,137 @@
+import Foundation
+
+/// Authored entity links and bare identifiers use the same grammar as the
+/// hub transcript (appwire-client/typescript/entityLinks.ts and entityIds.ts).
+public enum SessionEntityLink: Hashable, Sendable {
+    case job(id: String, owner: String)
+    case task(Int)
+    case agent(String)
+    case session(String)
+    case watch(String)
+
+    public init?(_ href: String) {
+        guard !href.isEmpty, href.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { return nil }
+        if let colon = href.firstIndex(of: ":") {
+            let value = String(href[href.index(after: colon)...])
+            switch href[..<colon].lowercased() {
+            case "session" where isValidTranscriptRef(value): self = .session(value)
+            case "task":
+                guard value.first != "0", value.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let number = Int(value), (1...9_007_199_254_740_991).contains(number) else { return nil }
+                self = .task(number)
+            case "job":
+                guard case let .job(id, owner) = Self(rawID: value) else { return nil }
+                self = .job(id: id, owner: owner)
+            case "agent":
+                guard case .agent = Self(rawID: value) else { return nil }
+                self = .agent(value)
+            default: return nil
+            }
+        } else {
+            self.init(rawID: href)
+        }
+    }
+
+    private init?(rawID: String) {
+        let parts = rawID.split(separator: "_", omittingEmptySubsequences: false)
+        guard parts.count >= 2, Self.isUUIDv7(parts[1]) else { return nil }
+        switch parts[0] {
+        case "job" where parts.count == 3 && parts[2].utf8.count == 12 && parts[2].utf8.allSatisfy({ Self.digit($0) != nil }):
+            self = .job(id: rawID, owner: String(parts[1]))
+        case "dlg" where parts.count == 2: self = .agent(rawID)
+        case "watch" where parts.count == 2: self = .watch(rawID)
+        default: return nil
+        }
+    }
+
+    private static func digit(_ byte: UInt8) -> UInt128? {
+        switch byte {
+        case 48...57: UInt128(byte - 48)
+        case 65...90: UInt128(byte - 65 + 10)
+        case 97...122: UInt128(byte - 97 + 36)
+        default: nil
+        }
+    }
+
+    private static func isUUIDv7(_ payload: Substring) -> Bool {
+        guard payload.utf8.count == 22 else { return false }
+        var value: UInt128 = 0
+        for byte in payload.utf8 {
+            guard let digit = digit(byte), value <= (UInt128.max - digit) / 62 else { return false }
+            value = value * 62 + digit
+        }
+        return (value >> 76) & 15 == 7 && (value >> 62) & 3 == 2
+    }
+
+    public static func linkingBareIDs(in source: AttributedString) -> AttributedString {
+        var linked = source
+        for run in source.runs where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
+            let text = String(source[run.range].characters)
+            guard text.contains("job_") || text.contains("dlg_") || text.contains("watch_") else { continue }
+            for token in text.matches(of: /[A-Za-z0-9_]+/) {
+                let word = String(token.output)
+                guard Self(rawID: word) != nil else { continue }
+                let start = text.distance(from: text.startIndex, to: token.range.lowerBound)
+                let lower = source.characters.index(run.range.lowerBound, offsetBy: start)
+                let upper = source.characters.index(lower, offsetBy: word.count)
+                linked[lower..<upper].link = URL(string: word)
+            }
+        }
+        return linked
+    }
+}
+
+extension AppRouter {
+    public func open(_ agent: InlineAgent, from scope: SessionScope) async {
+        switch agent.target {
+        case .transcript(let ref): push(.delegate(ref: ref))
+        case .delegateID(let id): await open(.agent(id), from: scope)
+        }
+    }
+
+    public func open(_ link: SessionEntityLink, from scope: SessionScope, fromBoard: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        let boardSource = fromBoard ? scope.ref : nil
+        switch link {
+        case let .job(id, owner):
+            guard let colon = scope.ref.firstIndex(of: ":") else { return }
+            push(.jobLog(ownerRef: "\(scope.ref[..<colon]):\(owner)", jobId: id), fromBoard: boardSource)
+        case .task(let id):
+            present(.overview(ref: scope.ref, section: .tasks))
+            inspectorPath.replaceSubrange((inspectorPath.count - 1)..., with: [
+                .overview(ref: scope.ref, section: .tasks, taskID: id),
+                .task(ref: scope.ref, id: id),
+            ])
+        case .agent(let id):
+            let selection = selectedSession
+            let sourcePath = path
+            let sourceSheet = sheet
+            let sourceInspector = inspectorPath
+            let sessionID = scope.thread.model?.imageSessionId
+            let child = await scope.linkedAgent(id: id)
+            guard !Task.isCancelled, selection == selectedSession, path == sourcePath,
+                  sheet == sourceSheet, inspectorPath == sourceInspector,
+                  sessionID == nil || sessionID == scope.thread.model?.imageSessionId else { return }
+            if let child {
+                push(.delegate(ref: child), fromBoard: boardSource)
+            } else {
+                present(.overview(ref: scope.ref, section: .agents))
+                unresolvedAgentID = id
+            }
+        case .watch(let id):
+            openWatch(id, receiverRef: scope.ref)
+        case .session(let ref):
+            if ref == scope.ref, fromBoard {
+                open(ref)
+                path = []
+            } else if visibleConversation != ref || fromBoard {
+                push(.session(ref: ref), fromBoard: boardSource)
+            }
+        }
+    }
+
+    public func openWatch(_ id: String, receiverRef: String, recorded: WatchToolResult? = nil) {
+        present(.overview(ref: receiverRef, section: .watches))
+        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded))
+    }
+}

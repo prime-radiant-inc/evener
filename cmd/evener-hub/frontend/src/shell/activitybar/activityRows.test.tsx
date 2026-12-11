@@ -159,20 +159,22 @@ test("ended delegate preserves the supplied failed outcome", () => {
 });
 
 test.each([
-  { status: "completed", outcome: "success", compact: true },
-  { status: "command_exited_nonzero", outcome: "failure", compact: false },
-  { status: "command_killed", outcome: "failure", compact: false },
-  { status: "cancelled", outcome: undefined, compact: false },
-  { status: "stopped", outcome: undefined, compact: false },
-  { status: "unknown", outcome: undefined, compact: false },
-  { status: "failed", reason: "runtime_timeout", outcome: "failure", compact: false },
-  { status: "running", outcome: undefined, compact: false },
-])("terminal $status jobs retain their outcome with a quiet glyph", ({ status, reason, outcome, compact }) => {
+  { status: "completed", outcome: "success" },
+  { status: "command_exited_nonzero", outcome: "failure" },
+  { status: "command_killed", outcome: "failure" },
+  { status: "cancelled", outcome: undefined },
+  { status: "stopped", outcome: undefined },
+  { status: "unknown", outcome: undefined },
+  { status: "failed", reason: "runtime_timeout", outcome: "failure" },
+  { status: "running", outcome: undefined },
+])("terminal $status jobs retain their outcome with a quiet glyph", ({ status, reason, outcome }) => {
   const view = render(<JobRow now={NOW} job={activityJob({ status, reason, outcome, terminal: true })} />);
   const row = view.container.querySelector("[aria-description]");
   expect(row?.getAttribute("aria-description")?.length).toBeGreaterThan(0);
   expect(view.container.querySelector("[data-activity-status]")?.getAttribute("data-status")).toBe(status);
-  expect(view.container.querySelector("[data-activity-meta]") !== null).toBe(!compact);
+  // The strip's word is the row's own accessible status, not new copy.
+  const word = view.container.querySelector("[data-activity-word]");
+  expect(word?.textContent).toBe(row?.getAttribute("aria-description"));
   expect(view.container.querySelector("svg")?.hasAttribute("data-tone")).toBe(false);
 });
 
@@ -186,16 +188,71 @@ test("live shell work keeps its alive glyph", () => {
   expect(view.container.querySelector("svg")?.getAttribute("data-tone")).toBe("alive");
 });
 
-test("job rows identify the work by its description while retaining the exact command", () => {
-  const command = "while ! test -e release-monitor; do sleep 2; done";
-  const view = render(<JobRow now={NOW} job={activityJob({ description: "Release monitor", command })} />);
-  expect(screen.getByText("Release monitor").getAttribute("title")).toBe(command);
-  view.rerender(<JobRow now={NOW} job={activityJob({ description: "", command })} />);
-  expect(screen.getByText(command)).toBeTruthy();
-  view.rerender(<JobRow now={NOW} job={activityJob({ description: "   ", command })} />);
-  expect(screen.getByText(command)).toBeTruthy();
-  view.rerender(<JobRow now={NOW} job={activityJob({ description: "", command: "", jobId: "job-no-label" })} />);
-  expect(screen.getByText("job-no-label")).toBeTruthy();
+test("job rows lead with the intent, then the command's first line, then the handle", () => {
+  const multiline = "while ! test -e done; do sleep 2; done\necho done";
+  const view = render(<JobRow now={NOW} job={activityJob({ description: "Release monitor", command: multiline })} />);
+  const intent = screen.getByText("Release monitor");
+  // The full id is the row's tooltip: the log pane owns the command, the
+  // tooltip owns the identity a copy needs.
+  expect(intent.getAttribute("title")).toBe(activityJob().jobId);
+  expect(intent.className).toMatch(/rowIntent/);
+  view.rerender(<JobRow now={NOW} job={activityJob({ description: "", command: multiline })} />);
+  expect(screen.getByText("while ! test -e done; do sleep 2; done")).toBeTruthy();
+  expect(screen.queryByText("echo done")).toBeNull();
+  view.rerender(
+    <JobRow
+      now={NOW}
+      job={activityJob({ description: "", command: "", jobId: "job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5" })}
+    />,
+  );
+  expect(screen.getByText("job MVM479l0rYd5")).toBeTruthy();
+});
+
+test("a running job's row leads with the intent and a live status/elapsed strip", () => {
+  const command = "ssh \"$SSH_OPTS[@]\" galaxy's-edge 'while ! test -e done; do sleep 2; done'";
+  const view = render(
+    <JobRow
+      now={NOW}
+      job={activityJob({
+        description: "Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge",
+        command,
+        startedAt: new Date(NOW - 8 * 60_000).toISOString(),
+        lastOutputAt: new Date(NOW - 12_000).toISOString(),
+      })}
+    />,
+  );
+  expect(screen.getByText("Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge")).toBeTruthy();
+  // The raw command is not the row's text, and the row carries no entity link.
+  expect(screen.queryByText(command)).toBeNull();
+  expect(view.container.querySelector("a")).toBeNull();
+  const row = view.container.querySelector("[aria-description]");
+  const word = view.container.querySelector("[data-activity-word]");
+  expect(word?.textContent).toBe(row?.getAttribute("aria-description"));
+  // The strip states the elapsed run, not the gap since the last write.
+  expect(timestamp(view).dataset.meaning).toBe("started");
+  expect(view.container.querySelector("[data-activity-quiet]")).toBeNull();
+});
+
+test("a live job quiet for minutes states its quietness beside the elapsed", () => {
+  const view = render(
+    <JobRow
+      now={NOW}
+      job={activityJob({
+        startedAt: new Date(NOW - 8 * 60_000).toISOString(),
+        lastOutputAt: new Date(NOW - 5 * 60_000).toISOString(),
+      })}
+    />,
+  );
+  const quiet = view.container.querySelector("[data-activity-quiet]");
+  expect(quiet).not.toBeNull();
+  expect((quiet?.textContent ?? "").length).toBeGreaterThan(0);
+});
+
+test("selecting the row hands the open to the caller", () => {
+  const onOpen = vi.fn();
+  const view = render(<JobRow now={NOW} job={activityJob()} onOpen={onOpen} />);
+  fireEvent.click(view.container.querySelector("button") as HTMLElement);
+  expect(onOpen).toHaveBeenCalledOnce();
 });
 
 test("delegate row prefers compact name while unnamed rows retain their prompt fallback", () => {
@@ -319,27 +376,31 @@ test.each(["completed", "command_exited_nonzero", "cancelled", "stopped", "unkno
     expect(time.dateTime).toBe(endedAt);
     expect(time.dataset.meaning).toBe("ended");
     expect(view.container.querySelector("[data-activity-status]")?.getAttribute("data-status")).toBe(status);
-    expect(view.container.querySelector("[data-activity-meta]") !== null).toBe(status !== "completed");
+    const word = view.container.querySelector("[data-activity-word]");
+    expect(word?.textContent).toBe(
+      view.container.querySelector("[aria-description]")?.getAttribute("aria-description"),
+    );
   },
 );
 
-test("a running job uses latest output and advances when the supplied clock advances", () => {
-  const startedAt = "2026-10-04T23:00:00Z";
+test("a running job's time chip states its elapsed run and advances with the clock", () => {
+  const startedAt = "2026-10-04T23:59:00Z";
   const lastOutputAt = "2026-10-04T23:50:00Z";
   const view = render(<JobRow now={NOW} job={activityJob({ startedAt, lastOutputAt })} />);
-  expect(timestamp(view).dateTime).toBe(lastOutputAt);
-  expect(timestamp(view).dataset.meaning).toBe("output");
+  expect(timestamp(view).dateTime).toBe(startedAt);
+  expect(timestamp(view).dataset.meaning).toBe("started");
   const beforeTime = timestamp(view).textContent;
   view.rerender(<JobRow now={NOW + 60_000} job={activityJob({ startedAt, lastOutputAt })} />);
-  expect(timestamp(view).dateTime).toBe(lastOutputAt);
+  expect(timestamp(view).dateTime).toBe(startedAt);
   expect(timestamp(view).textContent).not.toBe(beforeTime);
 });
 
-test("a running job without output timestamps its start", () => {
+test("a running job without output timestamps its start and reads as active", () => {
   const startedAt = "2026-10-04T23:40:00Z";
   const view = render(<JobRow now={NOW} job={activityJob({ startedAt, lastOutputAt: undefined })} />);
   expect(timestamp(view).dateTime).toBe(startedAt);
   expect(timestamp(view).dataset.meaning).toBe("started");
+  expect(view.container.querySelector("[data-activity-quiet]")).toBeNull();
 });
 
 test("an agent without timing evidence does not invent a timestamp", () => {

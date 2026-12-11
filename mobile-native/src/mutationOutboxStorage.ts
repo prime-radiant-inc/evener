@@ -338,6 +338,16 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		return record;
 	}
 
+	// An attempted row may already be on the wire. Only never-attempted rows
+	// can be held for the user's explicit Send now.
+	cancelUnattempted(targetRef: string): void {
+		this.db.runSync(
+			`UPDATE ${TABLES.outbox} SET state = 'canceled'
+			 WHERE target_ref = ? AND state IN ('submitting', 'blockedUnknown') AND attempted = 0`,
+			targetRef,
+		);
+	}
+
 	// Stop's combined durable write (the port's enqueueInterruptAndCancel):
 	// the ref's cancelable rows turn "canceled" in the same savepoint that
 	// enqueues the turn/interrupt record, so the user's click is the cancel
@@ -349,15 +359,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 	async enqueueInterruptAndCancel(intent: MutationIntent<A>): Promise<MutationOutboxRecord<A>> {
 		if (!intent.targetRef.trim()) throw new Error("targetRef is required");
 		return this.transaction("mutation_outbox_enqueue_interrupt", () => {
-			// The rows a Stop may honestly cancel: still waiting ("submitting"
-			// or "blockedUnknown") and proven unattempted by the flag the
-			// dispatcher's pre-transport write sets. An attempted row may
-			// already be on the wire; it stays in-flight/uncertain, not canceled.
-			this.db.runSync(
-				`UPDATE ${TABLES.outbox} SET state = 'canceled'
-				 WHERE target_ref = ? AND state IN ('submitting', 'blockedUnknown') AND attempted = 0`,
-				intent.targetRef,
-			);
+			this.cancelUnattempted(intent.targetRef);
 			// One Stop, one bump, inside the Stop's own cancel transaction.
 			this.db.runSync(
 				`INSERT INTO mutation_sequence (target_ref, last_sequence, stop_epoch) VALUES (?, 0, 1)
@@ -738,6 +740,19 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 			`SELECT target_ref FROM ${TABLES.outbox} UNION SELECT target_ref FROM ${TABLES.optimistic}`,
 		);
 		return rows.map((row) => row.target_ref).sort();
+	}
+
+	// The discovery union above keeps a canceled row's ref nameable for Retry,
+	// but such a row can never move on its own, so it answers no waiting work.
+	// Optimistic copies keep their refs discoverable and count as work, the
+	// same answer the web adapter gives.
+	async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
+		const targetRefs = await this.listTargetRefs();
+		const waiting = this.db.getFirstSync<{ present: number }>(
+			`SELECT 1 AS present FROM ${TABLES.outbox} WHERE state NOT IN ('canceled', 'superseded')
+			 UNION SELECT 1 FROM ${TABLES.optimistic} LIMIT 1`,
+		);
+		return { targetRefs, hasWaitingWork: waiting !== null };
 	}
 
 	async listOutbox(targetRef?: string): Promise<MutationOutboxRecord<A>[]> {

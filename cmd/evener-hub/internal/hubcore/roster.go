@@ -1,12 +1,12 @@
 package hubcore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -37,14 +37,14 @@ type LiveEntry struct {
 	ProbeState          appwire.ThreadProbeState
 	Crashed             bool // true only for a retained record whose daemon PID is confirmed gone
 	PendingAsk          bool // true while the daemon reports an unanswered ask_user question
-	PendingEscalation   bool // true while the daemon reports a blocked sandbox-exemption escalation (M7)
+	AwaitingAnswer      bool // true while the daemon reports send_and_await_answer still awaiting the human's reply
+	PendingEscalation   bool // true while a native sandbox escalation or ACP permission awaits a decision
 	// Manager is the session's own start-time Manager property, as its daemon
 	// projects it. It is fixed for the session's life, so one probe answer
 	// stays current for the entry's lifetime.
 	Manager bool
-	// PendingEscalations is the daemon's blocked escalation cards, in the order
-	// it raised them, so the oldest is first. Every producer sets it from the
-	// same read as PendingEscalation, which stays len(PendingEscalations) > 0.
+	// PendingEscalations holds only native sandbox cards, oldest first. An ACP
+	// permission sets PendingEscalation without adding a sandbox card.
 	// A card carries the full literal denied path for informed consent, so it
 	// reaches human clients only, as thread/read's cards already do.
 	PendingEscalations []appwire.SandboxEscalationRequested
@@ -158,6 +158,7 @@ type ProbeResult struct {
 	ActiveTurnID        string
 	ActiveTurnStartedAt int64
 	PendingAsk          bool
+	AwaitingAnswer      bool
 	PendingEscalation   bool
 	// Manager mirrors LiveEntry.Manager: the session's own start-time Manager
 	// property, as its daemon projects it on the root row.
@@ -356,10 +357,18 @@ type Roster struct {
 	unconfirmed  []rendezvous.Entry   // live PIDs whose daemon ownership has not been established
 	ownershipErr error
 	// A completed pass may publish unless a newer pass already published.
-	refreshGen              uint64
-	publishedGen            uint64
-	scanPublishedGen        uint64
-	entryPublishedGen       map[int]uint64
+	refreshGen        uint64
+	publishedGen      uint64
+	scanPublishedGen  uint64
+	entryPublishedGen map[int]uint64
+	// publication numbers the listings publishListingLocked has installed.
+	// listing is the current publication's listing: readers inside one
+	// publication derive from this one slice instead of rebuilding the per-PID
+	// projection per call. Both are replaced whole under mu, listing after the
+	// maps and fingerprint, so a reader that takes them together can never
+	// label old entries with a new publication or see a half-built list.
+	publication             uint64
+	listing                 []LiveEntry
 	unconfirmedDisk         map[int]rendezvous.Entry
 	ownershipRefreshRunning bool
 	queuedOwnershipRefresh  *rosterRefreshBatch
@@ -402,7 +411,7 @@ type Roster struct {
 //
 // If prober is nil, liveness is assumed (used for tests).
 func NewRoster(runDir string, prober Prober) *Roster {
-	return &Roster{
+	r := &Roster{
 		runDir:            runDir,
 		prober:            prober,
 		fs:                afero.NewOsFs(),
@@ -417,6 +426,8 @@ func NewRoster(runDir string, prober Prober) *Roster {
 		},
 		newTicker: func(d time.Duration) rosterTicker { return timeTicker{time.NewTicker(d)} },
 	}
+	r.listing = r.listLocked()
+	return r
 }
 
 // SetFs overrides the roster's filesystem. Production defaults to
@@ -489,6 +500,7 @@ func NewRosterWithEntries(entries ...LiveEntry) *Roster {
 			r.bySess[e.SessionID] = e
 		}
 	}
+	r.listing = r.listLocked()
 	return r
 }
 
@@ -732,14 +744,14 @@ type listingPublication struct {
 	onChange       func()
 }
 
-// publishListingLocked replaces the listing and accounts for it against the
-// publication immediately before, under r.mu (the caller holds it, and fires
-// the result after unlocking). It is the one place a session can leave the
-// listing, however the publication came about - a full refresh or a single
-// spawned daemon's confirmation - so a departure is announced from here and
-// nowhere else, and measured against the state actually being replaced:
-// two publications that overlapped each snapshot the same earlier state, and
-// would otherwise both announce one session gone.
+// publishListingLocked replaces the published state and installs its listing,
+// accounting for it against the publication immediately before, under r.mu
+// (the caller holds it, and fires the result after unlocking). It is the one
+// place a session can leave the listing, however the publication came about -
+// a full refresh or a single spawned daemon's confirmation - so a departure is
+// announced from here and nowhere else, and measured against the state
+// actually being replaced: two publications that overlapped each snapshot the
+// same earlier state, and would otherwise both announce one session gone.
 func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int]LiveEntry, unconfirmed []rendezvous.Entry) listingPublication {
 	prevBySess, prevUnconfirmed := r.bySess, r.unconfirmed
 	fp := rosterFingerprint(bySess)
@@ -755,8 +767,10 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
 	}
-	sort.Strings(publication.statusChanges)
+	slices.Sort(publication.statusChanges)
 	r.bySess, r.byPID, r.unconfirmed, r.fingerprint = bySess, byPID, unconfirmed, fp
+	r.publication++
+	r.listing = r.listLocked()
 	return publication
 }
 
@@ -810,7 +824,7 @@ func sessionsGone(prev map[string]LiveEntry, prevUnconfirmed []rendezvous.Entry,
 		}
 		gone = append(gone, CloneLiveEntry(was))
 	}
-	sort.Slice(gone, func(i, j int) bool { return gone[i].SessionID < gone[j].SessionID })
+	slices.SortFunc(gone, func(a, b LiveEntry) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	return gone
 }
 
@@ -1051,11 +1065,37 @@ func (r *Roster) refreshOwnership() {
 	}
 }
 
-// List returns all live entries.
+// List returns all live entries, in display order, as copies: a caller may
+// edit the entries or reorder the slice without changing the roster's
+// published state. It rebuilds the listing from the published projection on
+// every call; a reader that must not pay that follows Listing instead.
 func (r *Roster) List() []LiveEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.listLocked()
+}
+
+// Listing returns the publication's live entries, in display order, without
+// cloning: the slice and its entries are read-only and every reader inside one
+// publication shares them. A caller that edits or reorders entries, or whose
+// decision needs several facts of the same publication, uses List or Snapshot
+// instead.
+func (r *Roster) Listing() []LiveEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.listing
+}
+
+// ListSnapshot returns Listing together with the publication it belongs to.
+//
+// Both are read under one lock: the generation never names a publication
+// older than the entries it came with, so a caller caching the entries
+// against the generation can only rebuild unnecessarily, never serve entries
+// older than the generation it recorded.
+func (r *Roster) ListSnapshot() ([]LiveEntry, uint64) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.listing, r.publication
 }
 
 // RosterSnapshot is one publication's answer to the questions a navigation
@@ -1072,9 +1112,9 @@ type RosterSnapshot struct {
 	// The map is a copy, the values are not: an entry here shares its slices,
 	// maps and pointers with the roster's published state. The values are
 	// read-only in both snapshot types, OwnershipSnapshot included: it embeds
-	// this struct, so its BySession shares the same nested data. Live and
-	// Confirmed are the entries that may be edited, because CloneLiveEntry
-	// copies each one.
+	// this struct, so its BySession shares the same nested data. Live is the
+	// publication's own read-only listing, and Confirmed is the only entry
+	// slice a caller may edit, because CloneLiveEntry copies each one.
 	BySession map[string]LiveEntry
 }
 
@@ -1095,7 +1135,7 @@ type OwnershipSnapshot struct {
 	Confirmed []LiveEntry
 }
 
-// Snapshot is OwnershipError, List, UnconfirmedEntries and the session-keyed
+// Snapshot is OwnershipError, Listing, UnconfirmedEntries and the session-keyed
 // view Find answers from, all from one publication. A caller whose decision
 // needs several of those facts must take them here together: separate accessors
 // read separate publications, and two publications that disagree do not
@@ -1120,20 +1160,22 @@ func (r *Roster) OwnershipSnapshot() OwnershipSnapshot {
 	return OwnershipSnapshot{RosterSnapshot: r.snapshotLocked(), Confirmed: r.confirmedLocked()}
 }
 
-// snapshotLocked answers the navigation questions. Entries in Live are cloned,
-// so a caller editing them cannot edit the roster behind it; the BySession
-// values are not, in this type or in OwnershipSnapshot, which embeds it.
+// snapshotLocked answers the navigation questions. Live is the publication's
+// own read-only listing, so readers of one publication share it; the BySession
+// values share the roster's nested data too, in this type and in
+// OwnershipSnapshot, which embeds it.
 func (r *Roster) snapshotLocked() RosterSnapshot {
 	return RosterSnapshot{
 		OwnershipError: r.ownershipErr,
-		Live:           r.listLocked(),
+		Live:           r.listing,
 		Unconfirmed:    slices.Clone(r.unconfirmed),
 		BySession:      maps.Clone(r.bySess),
 	}
 }
 
 // confirmedLocked projects every published entry by PID, before the per-session
-// deduplication listLocked applies, and clones each one for the same reason.
+// deduplication listLocked applies, and clones each one because the
+// caller may edit them.
 func (r *Roster) confirmedLocked() []LiveEntry {
 	confirmed := make([]LiveEntry, 0, len(r.byPID))
 	for _, entry := range r.byPID {
@@ -1142,6 +1184,9 @@ func (r *Roster) confirmedLocked() []LiveEntry {
 	return confirmed
 }
 
+// listLocked builds a listing from the published per-PID projection: one entry
+// per session, in display order, cloned so the entries share nothing editable
+// with the roster's own state.
 func (r *Roster) listLocked() []LiveEntry {
 	bySession := make(map[string]LiveEntry, len(r.byPID))
 	out := make([]LiveEntry, 0, len(r.byPID))
@@ -1159,10 +1204,13 @@ func (r *Roster) listLocked() []LiveEntry {
 	for _, e := range bySession {
 		out = append(out, e)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return liveEntryLess(out[i], out[j])
-	})
-	return out
+	slices.SortStableFunc(out, liveEntryCompare)
+	// Clip so the publication's listing has no capacity past its length: a
+	// reader that appends to it (navigation appends remote and
+	// restart-required rows) must allocate its own backing array instead of
+	// writing into the shared one, which happens whenever two PIDs name one
+	// session and deduplication leaves capacity to spare.
+	return slices.Clip(out)
 }
 
 // IsSubagentActive reports whether a live parent daemon currently owns a
@@ -1232,6 +1280,50 @@ func (r *Roster) SubagentOwner(sessionID string) (LiveEntry, bool) {
 		return LiveEntry{}, false
 	}
 	return CloneLiveEntry(entry), true
+}
+
+// SubagentOwners maps every session a live daemon currently runs as an
+// in-process child to an entry that reports it, from one pass under the read
+// lock. bySess keeps child ids out, so a reader answering for many rows asks
+// this once instead of SubagentOwner per row. The map is a copy, the entries
+// are not: like Snapshot's, they share the roster's published data and are
+// read-only.
+func (r *Roster) SubagentOwners() map[string]LiveEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.subagentOwnersLocked()
+}
+
+// SnapshotWithSubagentOwners is Snapshot plus the child-owner index, from the
+// same publication: a request that reports live ownership and child ownership
+// for the same rows must not mix two refreshes.
+func (r *Roster) SnapshotWithSubagentOwners() (RosterSnapshot, map[string]LiveEntry) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.snapshotLocked(), r.subagentOwnersLocked()
+}
+
+// subagentOwnersLocked is SubagentOwners' body. The caller holds the read
+// lock, so the returned map shares the roster's published entries.
+func (r *Roster) subagentOwnersLocked() map[string]LiveEntry {
+	var owners map[string]LiveEntry
+	for _, entry := range r.byPID {
+		if entry.Crashed {
+			continue
+		}
+		for _, child := range entry.RunningSubagentIDs {
+			if child == "" {
+				continue
+			}
+			if owners == nil {
+				owners = make(map[string]LiveEntry)
+			}
+			if _, ok := owners[child]; !ok {
+				owners[child] = entry
+			}
+		}
+	}
+	return owners
 }
 
 // subagentOwnerLocked returns the entry that lists sessionID as a running
@@ -1438,7 +1530,7 @@ func (r *Roster) ResidentEntries() []ResidentEntry {
 	for pid := range r.byPID {
 		pids = append(pids, pid)
 	}
-	sort.Ints(pids)
+	slices.Sort(pids)
 	for _, pid := range pids {
 		live := CloneLiveEntry(r.byPID[pid])
 		out = append(out, ResidentEntry{Entry: live.Entry, Confirmed: &live})
@@ -1537,7 +1629,7 @@ func (r *Roster) ReadSpawnedThread(ctx context.Context, entry rendezvous.Entry, 
 		for childID := range result.RunningSubagentStates {
 			result.RunningSubagentIDs = append(result.RunningSubagentIDs, childID)
 		}
-		sort.Strings(result.RunningSubagentIDs)
+		slices.Sort(result.RunningSubagentIDs)
 	}
 	return response, r.publishConfirmedEntry(entry, result, generation)
 }

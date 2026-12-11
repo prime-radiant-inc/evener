@@ -116,19 +116,19 @@ func TestAppThreadReadColdDelegateRosterCapsBriefStoredTwice(t *testing.T) {
 
 func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
-	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID})
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)
 	}
 	if thread.Evener.Diagnostics == nil {
 		t.Fatal("past thread has no diagnostics")
 	}
-	for _, want := range []string{"doctoring-evener", "project-skill", "extra-skill", "fixture-plugin:plugin-skill", "gardening-memory"} {
+	for _, want := range []string{"building-js-workbenches", "doctoring-evener", "project-skill", "extra-skill", "fixture-plugin:plugin-skill", "gardening-memory"} {
 		if !hasSkill(thread.Evener.Diagnostics.Skills, want) {
 			t.Fatalf("skills = %+v, missing %q", thread.Evener.Diagnostics.Skills, want)
 		}
 	}
-	wantNames := []string{"doctoring-evener", "extra-skill", "fixture-plugin:plugin-skill", "gardening-memory", "project-skill"}
+	wantNames := []string{"building-js-workbenches", "doctoring-evener", "extra-skill", "fixture-plugin:plugin-skill", "gardening-memory", "project-skill"}
 	if len(thread.Evener.Diagnostics.Skills) != len(wantNames) {
 		t.Fatalf("skill catalog = %+v, want exactly %d entries", thread.Evener.Diagnostics.Skills, len(wantNames))
 	}
@@ -144,8 +144,8 @@ func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 		"doctoring-evener":            "extra override",
 	}
 	for _, got := range thread.Evener.Diagnostics.Skills {
-		if got.Name == "gardening-memory" && strings.TrimSpace(got.Description) == "" {
-			t.Fatal("gardening-memory description must be nonempty")
+		if (got.Name == "gardening-memory" || got.Name == "building-js-workbenches") && strings.TrimSpace(got.Description) == "" {
+			t.Fatalf("%s description must be nonempty", got.Name)
 		}
 		if want, ok := descriptions[got.Name]; ok && got.Description != want {
 			t.Fatalf("%s description = %q, want %q", got.Name, got.Description, want)
@@ -166,7 +166,7 @@ func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 // at pastThreadCapabilities.
 func TestPastThreadReadAdvertisesSkillInputAlongsideCatalog(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
-	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID})
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)
 	}
@@ -181,7 +181,7 @@ func TestPastThreadReadAdvertisesSkillInputAlongsideCatalog(t *testing.T) {
 func TestPastThreadReadResponseCarriesSkillCatalog(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	response, ok, err := pastThreadReadResponse(context.Background(), cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1,
 	})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadReadResponse = %v, %v", err, ok)
@@ -196,7 +196,7 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 	t.Run("project overrides embedded", func(t *testing.T) {
 		workingDir := t.TempDir()
 		writeSkillFixture(t, filepath.Join(workingDir, "skills"), "doctoring-evener", "project wins")
-		got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}})
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}))
 		if description := skillDescription(got.Skills, "doctoring-evener"); description != "project wins" {
 			t.Fatalf("project-over-embedded description = %q", description)
 		}
@@ -206,9 +206,9 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 		workingDir, extraDir := t.TempDir(), t.TempDir()
 		writeSkillFixture(t, filepath.Join(workingDir, "skills"), "layered-skill", "project value")
 		writeSkillFixture(t, extraDir, "layered-skill", "extra value")
-		got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{
 			EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}, Config: schema.ConfigSnapshot{SkillsDirs: []string{extraDir}},
-		}})
+		}))
 		if description := skillDescription(got.Skills, "layered-skill"); description != "extra value" {
 			t.Fatalf("SkillsDirs-over-project description = %q", description)
 		}
@@ -216,7 +216,7 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 
 	t.Run("plugin metadata is canonical", func(t *testing.T) {
 		pluginDir := writeThreadSkillPlugin(t, t.TempDir(), "metadata-plugin", "plugin-skill", "plugin value")
-		got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{pluginDir}}}})
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{pluginDir}}}))
 		if description := skillDescription(got.Skills, "metadata-plugin:plugin-skill"); description != "plugin value" {
 			t.Fatalf("plugin description = %q", description)
 		}
@@ -231,9 +231,9 @@ func TestPastThreadSkillCatalogIncludesAutomaticUserSkills(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(xdg, "evener", "skills"), "cold-user-skill", "user description")
 	writeSkillFixture(t, filepath.Join(xdg, "evener", "skills"), "doctoring-evener", "user override")
 
-	got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir},
-	}})
+	}))
 	if description := skillDescription(got.Skills, "cold-user-skill"); description != "user description" {
 		t.Fatalf("automatic user skill description = %q, want %q", description, "user description")
 	}
@@ -247,7 +247,7 @@ func TestPastThreadSkillCatalogUsesFirstDuplicatePlugin(t *testing.T) {
 	root := t.TempDir()
 	first := writeThreadSkillPlugin(t, root, "duplicate-plugin", "same-skill", "first value")
 	second := writeThreadSkillPlugin(t, root, "duplicate-plugin", "same-skill", "second value")
-	got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second}}}})
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second}}}))
 	if description := skillDescription(got.Skills, "duplicate-plugin:same-skill"); description != "first value" {
 		t.Fatalf("duplicate plugin description = %q, want first plugin value", description)
 	}
@@ -272,9 +272,9 @@ func TestPastThreadSkillCatalogUsesFirstManifestDuplicatePlugin(t *testing.T) {
 		t.Fatalf("startup duplicate selection = loaded=%+v skipped=%+v, want first manifest selected then skipped", loaded, skipped)
 	}
 
-	got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{
 		PluginDirs: []string{first, second},
-	}}})
+	}}))
 	if description := skillDescription(got.Skills, "successful-duplicate:same-skill"); description != "broken first" {
 		t.Fatalf("first-manifest duplicate description = %q, want broken first", description)
 	}
@@ -302,7 +302,7 @@ func TestPastThreadSkillLoaderIgnoresMalformedPluginComponents(t *testing.T) {
 			if instance, err := plugin.Load(dir); err == nil && len(instance.SkippedComponents) == 0 {
 				t.Fatal("full plugin loader unexpectedly accepted malformed component")
 			}
-			got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{dir}}}})
+			got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{dir}}}))
 			if description := skillDescription(got.Skills, "malformed-plugin:valid-skill"); description != "valid value" {
 				t.Fatalf("skill-only loader lost valid skill: description=%q catalog=%+v", description, got)
 			}
@@ -312,13 +312,13 @@ func TestPastThreadSkillLoaderIgnoresMalformedPluginComponents(t *testing.T) {
 
 func TestPastThreadReadCarriesExistingDelegateDiagnosticAlongsideSkills(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
-	delegateDir := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID)
+	delegateDir := filepath.Join(entry.StateDir, "sessions", entry.Row().ID)
 	if err := os.MkdirAll(delegateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	descriptor := map[string]any{
-		"child_session_id": entry.Meta.ID, "transcript_ref": "local:" + entry.Meta.ID,
-		"owner_session_id": entry.Meta.ID, "task": "fixture task", "description": "fixture description",
+		"child_session_id": entry.Row().ID, "transcript_ref": "local:" + entry.Row().ID,
+		"owner_session_id": entry.Row().ID, "task": "fixture task", "description": "fixture description",
 		"agent_type": "explorer", "resumable": true,
 		"tool_name_ceiling": []string{"communicate"},
 		"config":            map[string]any{},
@@ -335,7 +335,7 @@ func TestPastThreadReadCarriesExistingDelegateDiagnosticAlongsideSkills(t *testi
 		t.Fatal(err)
 	}
 
-	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID})
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)
 	}
@@ -362,7 +362,7 @@ func TestPastThreadReadCarriesExistingDelegateDiagnosticAlongsideSkills(t *testi
 // internal agent.LoadSessionDelegateStatus return value.
 func TestPastThreadReadCarriesDelegateDiagnosticEvenWithZeroDelegates(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
-	delegateDir := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID)
+	delegateDir := filepath.Join(entry.StateDir, "sessions", entry.Row().ID)
 	if err := os.MkdirAll(delegateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestPastThreadReadCarriesDelegateDiagnosticEvenWithZeroDelegates(t *testing
 		t.Fatal(err)
 	}
 
-	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID})
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)
 	}
@@ -626,7 +626,7 @@ func TestPastEntryCostNeverMintsCommandCredential(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 	cfg := hubcore.WebConfig{Registry: reg}
-	entry := hubcore.PastEntry{Meta: schema.SessionMeta{ProfileID: "gw", Model: "claude-opus-4-5"}}
+	entry := pastEntryWithMeta(t, schema.SessionMeta{ProfileID: "gw", Model: "claude-opus-4-5"})
 	cost := pastEntryCost(cfg, entry)
 	if cost == nil {
 		t.Fatal("the cost projection lost the row's cost along with the credential stage")
@@ -636,7 +636,7 @@ func TestPastEntryCostNeverMintsCommandCredential(t *testing.T) {
 	}
 	// A legacy session recorded without a profile prices through the
 	// default instance, the rule the full resolve always applied.
-	legacy := pastEntryCost(cfg, hubcore.PastEntry{Meta: schema.SessionMeta{Model: "claude-opus-4-5"}})
+	legacy := pastEntryCost(cfg, pastEntryWithMeta(t, schema.SessionMeta{Model: "claude-opus-4-5"}))
 	if legacy == nil {
 		t.Fatal("a legacy session with an empty profile lost its cost; the default instance must price it")
 	}
@@ -644,7 +644,7 @@ func TestPastEntryCostNeverMintsCommandCredential(t *testing.T) {
 
 func requirePastEntryThread(t testing.TB, cfg hubcore.WebConfig, entry hubcore.PastEntry, includeTurns bool) appwire.Thread {
 	t.Helper()
-	thread, err := pastEntryThread(context.Background(), cfg, entry, includeTurns)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), includeTurns)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestPastEntryThreadStampsInstanceID(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -901,11 +901,7 @@ func TestPastEntryTurns_StampsCostFromSessionModel(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		Meta:     schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"},
-		StateDir: stateDir,
-	}
+	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	cfg := hubcore.WebConfig{Registry: pricingRegistry(t)}
 	turns := requirePastEntryTurns(t, cfg, entry)
 	var found bool
@@ -954,19 +950,15 @@ func TestEvenerUsageFromCumulative(t *testing.T) {
 
 func TestPastEntryThread_CarriesWorkMetrics(t *testing.T) {
 	sessionID := hubtest.SessionID(t)
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		StateDir: t.TempDir(),
-		Meta: schema.SessionMeta{
-			ID:         sessionID,
-			WorkMillis: 5000,
-			CumulativeUsage: schema.CumulativeUsage{
-				InputTokens:  100,
-				OutputTokens: 50,
-				TotalTokens:  150,
-			},
+	entry := pastEntryWithMeta(t, schema.SessionMeta{
+		ID:         sessionID,
+		WorkMillis: 5000,
+		CumulativeUsage: schema.CumulativeUsage{
+			InputTokens:  100,
+			OutputTokens: 50,
+			TotalTokens:  150,
 		},
-	}
+	})
 
 	thread := requirePastEntryThread(t, hubcore.WebConfig{}, entry, false)
 
@@ -995,11 +987,7 @@ func TestPastEntryThread_CarriesCostTotal(t *testing.T) {
 	usage := schema.CumulativeUsage{InputTokens: 100_000, OutputTokens: 20_000, TotalTokens: 120_000}
 
 	pricedID := hubtest.SessionID(t)
-	priced := hubcore.PastEntry{
-		ID:       pricedID,
-		StateDir: t.TempDir(),
-		Meta:     schema.SessionMeta{ID: pricedID, ProfileID: "anthropic", Model: "claude-opus-4-5", CumulativeUsage: usage},
-	}
+	priced := pastEntryWithMeta(t, schema.SessionMeta{ID: pricedID, ProfileID: "anthropic", Model: "claude-opus-4-5", CumulativeUsage: usage})
 	thread := requirePastEntryThread(t, cfg, priced, false)
 	want := appwire.EstimateCost(costFor(cfg.Registry, "anthropic", "claude-opus-4-5"), thread.Evener.Usage)
 	if want == "" {
@@ -1013,21 +1001,13 @@ func TestPastEntryThread_CarriesCostTotal(t *testing.T) {
 	}
 
 	noUsageID := hubtest.SessionID(t)
-	noUsage := hubcore.PastEntry{
-		ID:       noUsageID,
-		StateDir: t.TempDir(),
-		Meta:     schema.SessionMeta{ID: noUsageID, ProfileID: "anthropic", Model: "claude-opus-4-5"},
-	}
+	noUsage := pastEntryWithMeta(t, schema.SessionMeta{ID: noUsageID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	if got := requirePastEntryThread(t, cfg, noUsage, false); got.Evener.Cost != "" {
 		t.Fatalf("no-usage thread.Evener.Cost = %q, want \"\" (absent)", got.Evener.Cost)
 	}
 
 	unknownInstanceID := hubtest.SessionID(t)
-	unknownInstance := hubcore.PastEntry{
-		ID:       unknownInstanceID,
-		StateDir: t.TempDir(),
-		Meta:     schema.SessionMeta{ID: unknownInstanceID, ProfileID: "no-such-instance", Model: "claude-opus-4-5", CumulativeUsage: usage},
-	}
+	unknownInstance := pastEntryWithMeta(t, schema.SessionMeta{ID: unknownInstanceID, ProfileID: "no-such-instance", Model: "claude-opus-4-5", CumulativeUsage: usage})
 	if got := requirePastEntryThread(t, cfg, unknownInstance, false); got.Evener.Cost != "" {
 		t.Fatalf("unresolvable-reference thread.Evener.Cost = %q, want \"\" (absent, not ~$0.00)", got.Evener.Cost)
 	}
@@ -1058,7 +1038,7 @@ func TestPastEntryThread_CarriesCostTotal(t *testing.T) {
 func TestPastEntryThread_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 	const id = "033vq9Kif27AzZgnbjr55t" // a real 22-char UUIDv7 base62 payload
 
-	unnamed := hubcore.PastEntry{Meta: schema.SessionMeta{ID: id}}
+	unnamed := pastEntryWithMeta(t, schema.SessionMeta{ID: id})
 	thread := requirePastEntryThread(t, hubcore.WebConfig{}, unnamed, false)
 	if want := hubcore.ShortID(id); thread.Name != want {
 		t.Fatalf("thread.Name = %q, want %q", thread.Name, want)
@@ -1072,13 +1052,13 @@ func TestPastEntryThread_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 
 	// A prompted-but-unnamed session has something better than the ID to
 	// show, so it keeps the prompt verbatim rather than being shortened.
-	prompted := hubcore.PastEntry{Meta: schema.SessionMeta{ID: id, OriginalPrompt: "fix the login bug"}}
+	prompted := pastEntryWithMeta(t, schema.SessionMeta{ID: id, OriginalPrompt: "fix the login bug"})
 	if got := requirePastEntryThread(t, hubcore.WebConfig{}, prompted, false).Name; got != "fix the login bug" {
 		t.Fatalf("thread.Name (prompted) = %q, want the prompt verbatim", got)
 	}
 
 	// A named session is untouched.
-	named := hubcore.PastEntry{Meta: schema.SessionMeta{ID: id, Name: "Login bug fix"}}
+	named := pastEntryWithMeta(t, schema.SessionMeta{ID: id, Name: "Login bug fix"})
 	if got := requirePastEntryThread(t, hubcore.WebConfig{}, named, false).Name; got != "Login bug fix" {
 		t.Fatalf("thread.Name (named) = %q, want %q", got, "Login bug fix")
 	}
@@ -1298,15 +1278,15 @@ func TestMergePastThreadForReadDoesNotReadSavedTurnsWhenLiveWindowPresent(t *tes
 	if !ok {
 		t.Fatal("past thread not found")
 	}
-	path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	liveTurns := []appwire.Turn{{ID: "turn_live", ItemsView: "full"}}
 
 	got, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{
-		ID:        entry.Meta.ID,
-		SessionID: entry.Meta.ID,
+		ID:        entry.Row().ID,
+		SessionID: entry.Row().ID,
 		Turns:     liveTurns,
 	}, false)
 	if err != nil {
@@ -1315,8 +1295,8 @@ func TestMergePastThreadForReadDoesNotReadSavedTurnsWhenLiveWindowPresent(t *tes
 	if !reflect.DeepEqual(got.Turns, liveTurns) {
 		t.Fatalf("merged turns = %+v, want live window %+v", got.Turns, liveTurns)
 	}
-	if got.ModelProvider != entry.Meta.Model || got.CWD != entry.Meta.EnvInfo.WorkingDir {
-		t.Fatalf("merged metadata = model %q cwd %q, want %q %q", got.ModelProvider, got.CWD, entry.Meta.Model, entry.Meta.EnvInfo.WorkingDir)
+	if got.ModelProvider != entry.Row().Model || got.CWD != entry.Row().WorkingDir {
+		t.Fatalf("merged metadata = model %q cwd %q, want %q %q", got.ModelProvider, got.CWD, entry.Row().Model, entry.Row().WorkingDir)
 	}
 }
 
@@ -1327,12 +1307,12 @@ func TestMergePastThreadForReadUsesSavedTurnsWhenLiveResponseHasNone(t *testing.
 		t.Fatal("past thread not found")
 	}
 
-	got, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID}, true)
+	got, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Turns) != entry.Meta.TurnCount {
-		t.Fatalf("merged turns = %d, want saved fallback %d", len(got.Turns), entry.Meta.TurnCount)
+	if len(got.Turns) != entry.Row().TurnCount {
+		t.Fatalf("merged turns = %d, want saved fallback %d", len(got.Turns), entry.Row().TurnCount)
 	}
 }
 
@@ -1370,7 +1350,7 @@ func TestPastThreadTranscriptReadersPropagateUnsupportedFormat(t *testing.T) {
 	if !ok {
 		t.Fatal("past thread not found")
 	}
-	path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1486,7 +1466,7 @@ func TestPastThreadItemBackfillHonorsPreCanceledContext(t *testing.T) {
 
 	t.Run("initial", func(t *testing.T) {
 		_, found, err := pastThreadItemReadResponse(ctx, cfg, appwire.ThreadReadParams{
-			Ref:          "local:" + entry.Meta.ID,
+			Ref:          "local:" + entry.Row().ID,
 			IncludeTurns: true,
 			ItemLimit:    40,
 		})
@@ -1500,14 +1480,14 @@ func TestPastThreadItemBackfillHonorsPreCanceledContext(t *testing.T) {
 
 	t.Run("continuation", func(t *testing.T) {
 		latest, found, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{
-			Ref:       "local:" + entry.Meta.ID,
+			Ref:       "local:" + entry.Row().ID,
 			ItemLimit: 40,
 		})
 		if err != nil || !found {
 			t.Fatalf("seed item page = (%v, %v, %v)", latest, found, err)
 		}
 		_, found, err = pastThreadTurnsList(ctx, cfg, appwire.ThreadTurnsListParams{
-			Ref:       "local:" + entry.Meta.ID,
+			Ref:       "local:" + entry.Row().ID,
 			ItemLimit: 40,
 			Cursor:    latest.NextCursor,
 		})
@@ -1523,7 +1503,7 @@ func TestPastThreadItemBackfillHonorsPreCanceledContext(t *testing.T) {
 func TestPastThreadItemPagingSplitsTurnsAndEntries(t *testing.T) {
 	cfg, entry := seedPastItemPagingThread(t)
 	params := appwire.ThreadReadParams{
-		Ref:          "local:" + entry.Meta.ID,
+		Ref:          "local:" + entry.Row().ID,
 		IncludeTurns: true,
 		ItemLimit:    40,
 	}
@@ -1584,7 +1564,7 @@ func TestPastThreadItemPagingSplitsTurnsAndEntries(t *testing.T) {
 func TestPastThreadTurnsListPreservesDecoratedFragmentsWithoutTotals(t *testing.T) {
 	cfg, entry, facts := seedDecoratedPagingThread(t)
 	ctx := context.Background()
-	ref := localAppRef(entry.Meta.ID)
+	ref := localAppRef(entry.Row().ID)
 
 	// The snapshot and cursor expectations come from the fixture's own index,
 	// read directly, not from another production response.
@@ -1592,7 +1572,7 @@ func TestPastThreadTurnsListPreservesDecoratedFragmentsWithoutTotals(t *testing.
 	wantSnapshot := appwire.SnapshotIdentity{Incarnation: window.Incarnation, Length: window.Length}
 	wantBefore := window.Candidates[0].Position
 	cursorIdentity := appitempaging.CursorIdentity{
-		ThreadRef:         localAppRef(entry.Meta.ID),
+		ThreadRef:         localAppRef(entry.Row().ID),
 		Incarnation:       window.Incarnation,
 		ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
 	}
@@ -1713,11 +1693,10 @@ func TestPastThreadTurnsListPreservesDecoratedFragmentsWithoutTotals(t *testing.
 
 	// A fork's divergence cut changes only the session totals the page does not
 	// carry; the fragment decoration must survive it.
-	entry.Meta.DivergenceTurn = 3
-	entry.Meta.ParentSessionID = "02wMz5Txv5aIxgf9yVdd0P"
-	if err := schema.SaveSessionMeta(entry.StateDir, entry.Meta); err != nil {
-		t.Fatal(err)
-	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.DivergenceTurn = 3
+		meta.ParentSessionID = "02wMz5Txv5aIxgf9yVdd0P"
+	})
 	if _, err := cfg.Past.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
@@ -1794,15 +1773,14 @@ func seedDecoratedPagingThread(t *testing.T) (hubcore.WebConfig, hubcore.PastEnt
 	cfg, entry, _ := seedIndexedPastSession(t, entries...)
 	cfg.Registry = pricingRegistry(t)
 	// The fixture records the model its cost is a fact of.
-	entry.Meta.ProfileID = "anthropic"
-	entry.Meta.Model = "claude-opus-4-5"
-	if err := schema.SaveSessionMeta(entry.StateDir, entry.Meta); err != nil {
-		t.Fatal(err)
-	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.ProfileID = "anthropic"
+		meta.Model = "claude-opus-4-5"
+	})
 	if _, err := cfg.Past.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := cfg.Past.Find(entry.Meta.ID)
+	entry, ok := cfg.Past.Find(entry.Row().ID)
 	if !ok {
 		t.Fatal("decorated paging fixture disappeared from the past index")
 	}
@@ -1815,7 +1793,7 @@ func seedDecoratedPagingThread(t *testing.T) (hubcore.WebConfig, hubcore.PastEnt
 		alphaCost: "~$0.01",
 		betaCost:  "~$0.03",
 		imageSHA:  sha,
-		imageURL:  "/s/" + entry.Meta.ID + "/images/" + sha,
+		imageURL:  "/s/" + entry.Row().ID + "/images/" + sha,
 	}
 }
 
@@ -1837,44 +1815,36 @@ func sha256Sum(data []byte) []byte {
 
 func seedPastItemPagingThread(t *testing.T) (hubcore.WebConfig, hubcore.PastEntry) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-item-paging-0000000000")
-	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
+	index, sessionID, _ := seedPastProjectState(t, "project-item-paging", "02wMz5Txv5aIxgf9yVdd0N", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, func(stateDir, sessionID string) {
+		writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer.SyncInterval = time.Hour
+		for turnIndex, count := range []int{40, 5} {
+			parts := make([]llm.ContentPart, 0, count)
+			for i := range count {
+				parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: fmt.Sprintf("item-%02d", turnIndex*40+i)})
+			}
+			// One logical turn per assistant burst: a user input opens each one.
+			if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("in")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.SyncInterval = time.Hour
-	for turnIndex, count := range []int{40, 5} {
-		parts := make([]llm.ContentPart, 0, count)
-		for i := range count {
-			parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: fmt.Sprintf("item-%02d", turnIndex*40+i)})
-		}
-		// One logical turn per assistant burst: a user input opens each one.
-		if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("in")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-	index := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	entry, ok := index.Find(sessionID)
 	if !ok {
 		t.Fatal("past item-paging entry not found")
@@ -1978,7 +1948,7 @@ func TestPastThreadSkillPortableFilteredWithoutCWD(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(home, ".agents", "skills"), "portable-cold", "PORTABLE_COLD_1")
 	writeSkillFixture(t, extra, "configured-cold", "CONFIGURED_COLD_1")
 	writeSkillFile(t, filepath.Join(extra, "hidden", "SKILL.md"), "---\nname: hidden\ndescription: fixture\nuser-invocable: false\n---\nHIDDEN_1\n")
-	got := discoverPastThreadSkills(hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{SkillsDirs: []string{extra}}}})
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{SkillsDirs: []string{extra}}}))
 	if !hasSkill(got.Skills, "portable-cold") || !hasSkill(got.Skills, "configured-cold") || hasSkill(got.Skills, "hidden") {
 		t.Fatalf("cold catalog=%+v", got)
 	}
@@ -1998,7 +1968,7 @@ func isolateThreadSkillHome(t *testing.T) {
 // EvenerDiagnostics.SkillDiagnostics instead of discarding them.
 func TestDiscoverPastThreadSkillsCarriesDiagnostics(t *testing.T) {
 	_, entry := seedPastSessionWithSkillFixtures(t)
-	catalog := discoverPastThreadSkillCatalog(entry)
+	catalog := discoverPastThreadSkillCatalog(pastThreadMeta(t, entry))
 	if len(catalog.Skills) == 0 {
 		t.Fatal("expected the fixture's user-advertised skills")
 	}
@@ -2012,7 +1982,7 @@ func TestDiscoverPastThreadSkillsCarriesDiagnostics(t *testing.T) {
 		t.Fatalf("discovery diagnostics missing the doctoring-evener collision: %+v", catalog.Diagnostics)
 	}
 
-	thread := attachPastThreadSkillCatalog(entry, appwire.Thread{ID: entry.Meta.ID})
+	thread := attachPastThreadSkillCatalog(pastThreadMeta(t, entry), appwire.Thread{ID: entry.Row().ID})
 	if thread.Evener.Diagnostics == nil || len(thread.Evener.Diagnostics.SkillDiagnostics) == 0 {
 		t.Fatalf("attach dropped the discovery diagnostics: %+v", thread.Evener.Diagnostics)
 	}
@@ -2030,8 +2000,8 @@ func TestDiscoverPastThreadSkillsCarriesPluginDiagnostics(t *testing.T) {
 	first := writeThreadSkillPlugin(t, root, "dup-plugin", "plugin-skill", "first")
 	second := writeThreadSkillPlugin(t, root, "dup-plugin", "plugin-skill", "second")
 	missing := filepath.Join(root, "absent-plugin")
-	entry := hubcore.PastEntry{Meta: schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second, missing}}}}
-	catalog := discoverPastThreadSkills(entry)
+	entry := pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second, missing}}})
+	catalog := discoverPastThreadSkillCatalog(pastThreadMeta(t, entry))
 
 	var collision, unreadable bool
 	for _, d := range catalog.Diagnostics {
@@ -2059,7 +2029,7 @@ func TestDiscoverPastThreadSkillsCarriesPluginDiagnostics(t *testing.T) {
 // per-click waste on delegate-heavy or long sessions.
 func TestThreadReadPastSessionSkipsFullTurnProjection(t *testing.T) {
 	cfg, entry := seedPastItemPagingThread(t)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 
 	// A local daemon that does not own the session answers with an empty
 	// thread, exactly what the real daemon's snapshot does for a past session.
@@ -2071,7 +2041,7 @@ func TestThreadReadPastSessionSkipsFullTurnProjection(t *testing.T) {
 	defer upstream.Close()
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
-			SourceID: "local", ThreadID: entry.Meta.ID, SessionID: entry.Meta.ID,
+			SourceID: "local", ThreadID: entry.Row().ID, SessionID: entry.Row().ID,
 			WorkspaceRef: ref, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
 		}}}
 	}, http.DefaultClient)
@@ -2109,7 +2079,7 @@ func TestThreadReadPastSessionSkipsFullTurnProjection(t *testing.T) {
 	if read.OlderCursor == "" {
 		t.Fatal("windowed response omitted the older cursor")
 	}
-	if read.Thread.SessionID != entry.Meta.ID || read.Thread.CWD != "/tmp/project" {
+	if read.Thread.SessionID != entry.Row().ID || read.Thread.CWD != "/tmp/project" {
 		t.Fatalf("merged metadata missing: sessionID=%q cwd=%q", read.Thread.SessionID, read.Thread.CWD)
 	}
 	if projected != 0 {
@@ -2169,11 +2139,7 @@ func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
 	}
 	indexPastTranscriptForTest(t, stateDir, sessionID)
 
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		Meta:     schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"},
-		StateDir: stateDir,
-	}
+	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	cfg := hubcore.WebConfig{}
 
 	// Full past-entry read must include the flushed agentMessage.
@@ -2194,7 +2160,7 @@ func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
 	// Paged past-entry read already flushes internally (item-window path
 	// flushes), so it must also include the flushed agentMessage — proving
 	// full-read and paged-read parity.
-	page, err := pastEntryLatestItems(context.Background(), entry, "", 40, nil, false, "")
+	page, err := pastEntryLatestItems(context.Background(), entry, "", 40, nil, false, 0, "")
 	if err != nil {
 		t.Fatalf("pastEntryLatestItems: %v", err)
 	}
@@ -2373,11 +2339,7 @@ func TestPastEntryTurns_KeepsRecordedRoundOnSettledCall(t *testing.T) {
 		t.Fatalf("answering entry round = %q, want none: only the announcing entry records one", resultStored.RoundID)
 	}
 
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		Meta:     schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"},
-		StateDir: stateDir,
-	}
+	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	// The hub's own full saved-transcript projector, selected by the production
 	// call itself: no projector and no pastEntryTurns replacement here.
 	turns, err := computePastEntryTurns(hubcore.WebConfig{}, entry)

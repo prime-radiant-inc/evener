@@ -187,7 +187,7 @@ a browser, and only assert what the rail renders.
   hub's own environment.** `agent/session_init.go:209` reads it from the
   *daemon's* process env at fresh-create time, which the hub controls
   per-spawn: `launchconfig.ToEnv` applies per-launch env last so it wins over
-  the inherited parent env (`cmd/evener-hub/internal/launchconfig/env.go#ToEnv`).
+  the inherited parent env (`internal/launchconfig/env.go#ToEnv`).
   Setting it in the hub's own environment would stamp `origin=test` onto every
   session the hub ever spawns.
 - **"Live" for the delete refusal means a registered daemon, not a running

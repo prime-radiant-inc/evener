@@ -1825,6 +1825,38 @@ test("thread/start eventually times out after its extended budget without retiri
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("evener/hub/schedule/run_now reuses START_REQUEST_TIMEOUT_MS and leaves the socket intact on expiry", async () => {
+  vi.useFakeTimers();
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  let settled = false;
+  try {
+    await connectReady(socket, client);
+    const run = client.request("evener/hub/schedule/run_now", { id: "slow-fresh-job" });
+    const rejected = expect(run).rejects.toBeInstanceOf(RequestTimeoutError);
+    void run.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(START_REQUEST_TIMEOUT_MS - 1);
+    expect(settled).toBe(false);
+    expect(client.state).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 function trackSettled(promise: Promise<unknown>): () => boolean {
   let settled = false;
   void promise.then(

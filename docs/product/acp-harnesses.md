@@ -1,0 +1,280 @@
+# Run an ACP harness on a workspace host
+
+Choose the **host** that owns the workspace, then choose an installed **harness** on that host. The vendor's program runs the conversation and chooses its model and tools. Evener carries your text, displays the activity it observes, and routes Stop and permission answers to the running session.
+
+```mermaid
+flowchart LR
+  Client[Web or phone] -->|AppWire| Hub[Workspace host's hub]
+  Client -->|AppWire| Controller[Connected hub]
+  Controller -->|AppWire| Hub
+  Hub -->|AppWire| Owner[Detached Evener session owner]
+  Owner <-->|ACP v1 over stdio| Agent[Installed harness]
+```
+
+## Install from Settings
+
+Open **Settings → Agent setup → External harnesses** and pick the host that owns the workspace. **Install and enable** installs a pinned adapter and its required runtimes under that host account, then offers it in New Session. If the executable is already installed, use **Enable** instead. The built-ins are OpenCode, Pi, Antigravity, Claude, and Codex. Settings keeps its selections separate from the manual registry. A manual entry takes precedence even if its executable is missing.
+
+On Linux, Settings checks the host’s glibc loader and version before offering or downloading a recipe that needs it. OpenCode requires glibc 2.17 or newer, Claude requires 2.26, and the Node runtime bundled with Pi and Codex requires 2.28. Antigravity’s static Linux build does not require glibc. Settings picks up a changed runtime within a minute of polling; an install checks the runtime again before downloading.
+
+**Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. For a Settings installation, the displayed shell command runs its private login tool with its companion programs on `PATH`. For an external installation, Settings resolves the login tool and its companions on the host service’s `PATH`. If the login tool is missing or the operator configured a manual override, Settings leaves the command to the operator. Evener does not collect the vendor’s credentials.
+
+If an installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
+
+While Settings is open, the host checks the files recorded for a private installation. If a required executable is missing, or inspection finds damage, the host keeps the registration but stops offering that private installation in New Session. Settings identifies the component when possible and clears the previous connection check. Restore the missing or damaged file on that host. Once the installation passes its checks, it is available again without re-enabling it. Saved threads remain readable throughout.
+
+**Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
+
+## Register a harness manually
+
+For a custom harness or an installation you manage yourself, configure the program **on the chosen host**, under the account that runs it. Add a table for each harness you want to offer in `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml`. This is the host's [default state root](../../envvars/userdirs/userdirs.go), independent of the project and `EVENER_STATE_DIR`.
+
+```toml
+[[harness]]
+id = "opencode"
+
+[[harness]]
+id = "pi"
+```
+
+A built-in recipe resolves its executable on the host process's absolute `PATH` entries. A missing executable omits that profile from discovery; listing profiles starts no harness and proves neither login nor model access. For an installation outside that path, specify the absolute executable and its **complete** argument list. `env` names host environment variables to pass, not values to store in the file:
+
+```toml
+[[harness]]
+id = "office-claude"
+label = "Office Claude"
+command = "/opt/agents/bin/claude-agent-acp"
+args = []
+env = ["ANTHROPIC_API_KEY"]
+```
+
+A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
+
+When the host or project requires Evener’s sandbox, the hub will neither start a new harness nor restart a stopped one. You can still read saved history and reattach to a running owner. A project file cannot waive the host’s isolation setting. A saved network preference has no effect when the sandbox is off.
+
+To start a conversation from the web or phone, open a new session, select the workspace host and its registered harness, then choose the working directory. The hub starts the worker. To run the same worker directly from a terminal on that host, use the workspace as your current directory:
+
+```sh
+evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
+```
+
+When the selected harness advertises select-type config options, the web's New Session offers a Model row for the option in the `model` category and an Effort row for the one in the `thought_level` category. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no rows. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
+
+### Launch recipes and observed results
+
+Each ID below works with a single `[[harness]]` table and no `command` override. Run the setup commands yourself, in a terminal on the host. They do **not** belong in `args`.
+
+| ID | Program and fixed arguments | Setup for model work | Empty-home Evener `session/new` |
+| --- | --- | --- | --- |
+| `opencode` | `opencode acp` (native, 1.19.6) | Use `opencode auth login` to configure a provider that needs a login. | Created a session. |
+| `pi` | `pi-acp` ([community adapter](https://github.com/svkozak/pi-acp/tree/41fb17a54f4599a0ca4723887cce0f40aaea325a), 0.0.35), with `pi` 0.85.1 on the child's `PATH` | `pi-acp --terminal-login` opens interactive Pi setup. The adapter drives Pi's RPC interface. | Failed at new; Pi requested a provider key or OAuth login. |
+| `antigravity` | `agy acp` ([native Google Antigravity CLI](https://antigravity.google/docs/cli/acp), 1.5.20) | Run `agy acp --login` separately for interactive authentication. | Failed at new; Antigravity requested authentication. |
+| `claude` | `claude-agent-acp` ([`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp/tree/764fb84f9f668dc1b490aa726ee982c1e53ccd7e), 0.113.0) | Use `claude auth login` or allowlist `ANTHROPIC_API_KEY` for a configured account. | Created a session. A session ID does not prove an authenticated turn. |
+| `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
+
+All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. These checks do not demonstrate paid inference or cold restoration.
+
+At the versions above, Claude and Codex advertise config options a session can start with (a model selector and a reasoning-effort selector among them); OpenCode and Antigravity advertise none. An adapter that is not installed cannot be checked: Pi's adapter was absent from the probe host, so its table row keeps only the executable facts.
+
+With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=read-only`, the loopback provider requested `touch ./marker.txt` in an empty workspace. `thread/read` exposed the vendor's permission options before the marker existed. The rejection had `optionId: "cancel"` and `kind: "reject_once"`. Passing that offer's ID to `evener/acp/permission/resolve` cleared the request; AppWire reported a failed command and an interrupted turn, and the marker remained absent. The [upstream shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) also exercised **allow** using the upstream client; the Evener check exercised rejection only.
+
+## Qualify one installation
+
+From an Evener source checkout, run the [transport test](../../internal/acpclient/live_profile_test.go) with the selected host's registry and executable path:
+
+```sh
+EVENER_LIVE_TESTS=1 go test -p 2 -count=1 -v ./internal/acpclient \
+  -run '^TestLiveProfile$' -args -acp-profile=opencode
+```
+
+This requests a new session in a temporary workspace with an empty home and no account variables. It sends no prompt. For Pi, Antigravity, or Codex, use that profile ID and append `-acp-expect-auth` to test the expected sign-in requirement. This passes only on the typed ACP authentication error; it does **not** create a session. Any other startup failure remains an error.
+
+**A model turn can spend credits.** Only add `-acp-prompt` when you want the test to use the profile's normal home and allowed environment, ask for a one-word answer, and check for assistant text and `end_turn`. The qualification observer cancels permission requests; a harness may still use its own tools under its own policies. Neither a credential nor `EVENER_LIVE_TESTS=1` alone launches a harness.
+
+### Repeat the Codex text check without an account
+
+Use the adapter and CLI versions above, Node 22.23.3, and the pinned upstream fixture. This substitutes only the provider's HTTP responses. In a terminal in the Evener checkout:
+
+```sh
+lab=$(mktemp -d)
+go test -p 2 -c -o "$lab/qualification.test" ./internal/acpclient
+mkdir -p "$lab/home" "$lab/state/evener"
+printf '[[harness]]\nid="codex"\nenv=["DEFAULT_AUTH_REQUEST","NO_PROXY","HTTPS_PROXY","HTTP_PROXY"]\n' \
+  > "$lab/state/evener/acp-harnesses.toml"
+curl -fsSLo "$lab/provider.ts" https://raw.githubusercontent.com/agentclientprotocol/codex-acp/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/mock-responses-server.ts
+cd "$lab"
+printf 'Lab directory: %s\n' "$lab"
+node --input-type=module -e 'import {startMockResponsesServer,textResponse} from "./provider.ts"; const s=await startMockResponsesServer(); s.enqueue(textResponse("Qualification")); console.log(s.baseUrl)'
+```
+
+In a second terminal, set `lab` to the printed directory and `url` to the printed `http://127.0.0.1:<port>/v1`. Put the installed `codex-acp` and Node on `PATH`. Run once per fixture reply:
+
+```sh
+env -i PATH="$PATH" HOME="$lab/home" XDG_STATE_HOME="$lab/state" \
+  NO_PROXY=127.0.0.1,localhost HTTPS_PROXY=http://127.0.0.1:1 HTTP_PROXY=http://127.0.0.1:1 \
+  DEFAULT_AUTH_REQUEST="{\"methodId\":\"gateway\",\"_meta\":{\"gateway\":{\"baseUrl\":\"$url\",\"headers\":{}}}}" \
+  EVENER_LIVE_TESTS=1 "$lab/qualification.test" -test.v -test.run '^TestLiveProfile$' \
+  -acp-profile=codex -acp-prompt
+```
+
+Expect `received assistant text and end_turn`. Stop the fixture with Ctrl-C. The temporary directory contains the compiled test and disposable harness state.
+
+### Pi and OpenCode with the same provider
+
+Both passed the same `TestLiveProfile` text check in separate temporary homes. The provider received each configured model ID, and the harness saved the fixture's exact reply in the assistant record. OpenCode made two HTTP requests during its check. To serve every Responses request, replace `s.enqueue(textResponse("Qualification"))` in the fixture command with `s.setResponseHandler(() => textResponse("Qualification"))`.
+
+Use a new temporary `HOME` and registry for each check. Replace `LOOPBACK_URL` below with the fixture's printed `/v1` URL. `loopback-only` is a dummy string; the fixture ignores authentication.
+
+- **Pi:** In `~/.pi/agent/models.json`, register the custom provider below. In `~/.pi/agent/settings.json`, set `{"defaultProvider":"fixture","defaultModel":"pi-fixture-01"}`.
+
+  ```json
+  {"providers":{"fixture":{"baseUrl":"LOOPBACK_URL","api":"openai-responses","apiKey":"loopback-only","models":[{"id":"pi-fixture-01"}]}}}
+  ```
+
+- **OpenCode:** In `~/.config/opencode/opencode.json`, point the built-in OpenAI provider at the fixture. The model ID selects its wire format; no OpenAI account or model is involved.
+
+  ```json
+  {"enabled_providers":["openai"],"model":"openai/gpt-5.2","small_model":"openai/gpt-5.2","provider":{"openai":{"options":{"baseURL":"LOOPBACK_URL","apiKey":"loopback-only"}}}}
+  ```
+
+Use the second-terminal command above with the matching registry ID and `-acp-profile=pi` or `-acp-profile=opencode`. Omit `DEFAULT_AUTH_REQUEST`. Keep the proxy settings and allowlist their names in `env`. For OpenCode, also set `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_DEFAULT_PLUGINS=1`, and `OPENCODE_DISABLE_MODELS_FETCH=1` and allowlist their names. This check needs only the installed programs and the loopback fixture.
+
+### Claude with a local Messages endpoint
+
+Claude uses a different wire format. The check served the repository's [Anthropic Messages SSE response](../../llm/provider_wire_testkit_test.go) at `POST /v1/messages`. In an empty home, the `claude` profile passed `ANTHROPIC_BASE_URL` pointing to that loopback server and `ANTHROPIC_API_KEY=loopback-only`, a placeholder the server ignored. `TestLiveProfile -acp-profile=claude -acp-prompt` reached the fixture twice. The adapter sent the fixture's exact `hello` as an ACP `agent_message_chunk` with text content, followed by `stopReason: end_turn`.
+
+## Give the harness Evener’s MCP tools
+
+An ACP session starts without Evener’s tools. Opt a profile in with an overlay
+table in the same `acp-harnesses.toml`:
+
+```toml
+[mcp.opencode]
+tools = true
+```
+
+Settings-managed harnesses opt in through the same table. The overlay attaches
+MCP policy without replacing the profile’s command, private bin directory or
+installation check. A malformed block or an unknown key removes the tools for
+that profile alone and leaves its text sessions working. Pi stores the flag but
+does not forward session servers on its pinned adapter, so it runs without the
+tools.
+
+An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
+`urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
+`memory_edit`, `memory_search`, and `memory_delete`. They read and write the
+same session whiteboards and URL list, the same file-backed task store, and the
+same project and personal memory pages as a native session. `notes_read`
+returns both notes and links. A bare `task_list` is a view; `add` and `update`
+steer the list, and completion information comes back in the tool output
+because an ACP worker has no steering channel. `memory_read` covers both
+scopes and is text-only: image and PDF inputs are refused. `MEMORY.md` is a
+generated index, so `memory_read` renders it read-only and writes, edits and
+deletes against it are refused. Memory writes and edits stamp `by:` frontmatter
+the way a native session does.
+
+The worker supplies the harness with its own executable as `evener
+acp-mcp-helper` and speaks MCP over the helper’s stdio. The helper relays calls
+over a private Unix socket and holds one unguessable grant per live binding; it
+never calls the hub, opens a listener, or receives the hub token, provider
+credentials or a second app-server identity. Only `initialize` and `tools/list`
+answer before the session’s store commits. Every tool call needs that committed
+binding, and a call that changes durable state also needs a live parent prompt:
+a helper whose parent is idle cannot mutate anything. Resuming a root whose
+overlay was revoked or became invalid keeps the binding in revoked state, so it
+refuses every surface tool while the thread’s saved notes, links and tasks stay
+visible.
+
+Each memory mutation first appends an `attempt` record to
+`<sessionDir>/mcp-memory-audit.jsonl` and syncs it before touching the page; the
+mutation aborts if that append fails. A best-effort `result` record follows.
+The journal is the attribution of record for memory changes, and session
+retention covers it.
+
+The relay never retries a call. A harness that loses a reply recovers by
+reading the surface before resending: `notes_agent_set`, `urls_add`,
+`memory_write` and `memory_delete` are idempotent, while `task_list` with `add`
+or `update`, a repeated `urls_remove`, and a repeated `memory_edit` are not.
+When the harness asks its own approval for an MCP tool call, that request
+reaches the person through the same permission surface as its other requests,
+and Evener adds no second approval layer.
+
+## Delegate to another harness
+
+A root that opted in to Evener's tools can also start child harnesses. List the
+harnesses it may start in the same table:
+
+```toml
+[mcp.opencode]
+tools = true
+children = ["claude", "codex"]
+```
+
+The list is that session's delegation allowlist. `delegate_start` admits one child
+on the parent's live turn and answers the child id (`dlg_…`), a run receipt and
+the child's thread ref (`local:<childSessionID>`). `delegate_read` pages the
+child's trailing report by run, `delegate_send` delivers one follow-up to the
+same child, and `delegate_stop` ends the child's current run. A child runs in
+its own ACP process and records an archive under its own session id, so the root
+lists it as a subagent and its thread ref reads as a conversation of its own.
+
+A parent spends at most four children over its lifetime and keeps at most two of
+them inside a run at once. A child takes one follow-up; its second generation is
+its last, and the spent child closes. A start must name an allowlisted, installed
+harness that the effective configuration can launch; each failure answers its own
+refusal, as do a stale or unknown run receipt and a spent limit. A child that
+ended without advertising ACP `session/resume` cannot be resumed after its
+process exits, so the follow-up is refused and the child stays closed.
+
+A root whose profile id is `pi` never gains this surface, just as it never gains
+the tools: Pi's pinned adapter does not forward session servers. A Pi
+installation can still be a delegated child, because a child is handed no MCP
+servers of its own.
+
+A delegated child uses the same Stop verbs as any other delegate. Ending one run
+settles it `cancelled` with reason `parent_interrupt` and leaves the child
+resident for a later follow-up. Ending the child permanently cancels its run,
+closes its process and closes its resumability within one five-second stop
+budget. A worker restart keeps a resumable child re-enterable: the resumed owner
+reopens the child's archive, and a follow-up re-establishes the vendor session
+only when the child advertised resume. A child a crash left inside a run settles
+as failed/unavailable instead, and closes when its harness cannot resume.
+
+Deleting a session tree that holds ACP children marks the tree deleting first,
+reaps each child's recorded vendor process group, and requires that reaping to be
+confirmed before any file is unlinked. Children are removed before the root, and
+a partially deleted tree retries from its durable markers. A hub that cannot
+confirm a child's exit keeps the tree and reports the retry rather than leaving
+an orphaned harness process.
+
+## Route and recover a thread
+
+In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
+
+`evener/harness/options` reports one harness's advertised options. The host answers from a cache pinned to the harness's current installation; a missing or stale cache is refreshed by starting the harness once and asking `session/options` — initialize and options only, so no session is created, no prompt is sent, and a sign-in requirement does not block the answer. A connection check and every fresh launch refresh the recorded options. An answer that cannot be recorded is still served.
+
+If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
+
+If the harness asks you to sign in before it creates a conversation, sign in on the workspace host and submit the draft again. If Evener cannot confirm whether the conversation was created, it keeps the outcome uncertain rather than creating a second thread automatically. On Android, refreshing the Evener model catalog leaves an unchanged ACP draft’s retry ID intact: the harness never received those model settings.
+
+When the harness asks permission, the session appears in **Needs You** on both the workspace host and a connected hub. The connected session list says a decision is pending; open the conversation to see the harness's actual choices. The approval indicator clears on both hubs when no request remains.
+
+Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. They pass a leading slash through: `/goal inspect the project` is a prompt for the harness. Use the session menu for Evener actions. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
+
+If Evener receives a confirmed final answer and the harness then exits, the turn stays complete. The owner keeps the answer readable and disables Send for that session. If the ACP connection closes before the SDK confirms the result, the owner records the outcome as unknown and does not retry the prompt.
+
+On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If Stop times out, the worker retires the harness and disables Send. It preserves a confirmed turn result and records an unknown outcome when no result was confirmed. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
+
+If the owner cannot save the end of a turn, it shuts down the harness and keeps serving the saved thread. It returns receipts for earlier turns from the saved journal. It withholds receipts for the uncertain turn and never resends its prompt. The same applies when the owner cannot save a turn's admission before dispatch: the harness is retired, the prompt never reaches it, earlier receipts stay readable, and the uncertain send is withheld.
+
+If the journal write fails while handling Stop, the owner shuts down the harness. Earlier turns and their receipts stay readable; the owner withholds the uncertain turn and Stop receipts.
+
+If the owner exits after saving a send but before recording its text in history, the saved receipt stays pending. The client keeps its copy. Reopening the store restores the text from the journal, and retrying the same mutation ID does not dispatch another prompt.
+
+Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
+
+The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Resume harness** to continue. If its profile or executable is missing, the thread stays readable. Restore the installation on the same host, then choose **Resume harness** again. The native CLI’s `--resume`, `--resume-last`, and `--resume-with` leave ACP sessions untouched.
+
+Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
+
+If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // maxFailureLedgerEntries bounds the ledger's memory. It has room for
@@ -116,13 +118,46 @@ func newFailureLedger() *failureLedger {
 // fingerprint for arguments that cannot be canonicalized, so a malformed call
 // still gets exact-call detection.
 func exactSignature(name string, args []byte) string {
-	return name + ":" + shortHash(args)
+	return name + ":" + shorthash.Sum(args)
+}
+
+// parsedArguments is one parse of a tool call's argument body. The semantic
+// fingerprint and dispatch both read this value, so a call's JSON is decoded a
+// single time per dispatch rather than once per consumer.
+type parsedArguments struct {
+	value any
+	ok    bool
+}
+
+// parseArguments decodes raw as the single well-formed JSON value a tool call
+// carries, keeping numbers as json.Number so the fingerprint can fold them
+// exactly. ok is false for a body that is not one JSON value or exceeds the
+// argument bound; the fingerprint then falls back to the exact signature and
+// dispatch rejects the body through the tool's own decoder.
+func parseArguments(raw []byte) parsedArguments {
+	if err := ValidateRawArguments(raw); err != nil {
+		return parsedArguments{}
+	}
+	if len(raw) == 0 {
+		return parsedArguments{ok: true}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return parsedArguments{}
+	}
+	// Reject trailing tokens: only one JSON value is a valid call body.
+	if _, err := dec.Token(); err != io.EOF {
+		return parsedArguments{}
+	}
+	return parsedArguments{value: v, ok: true}
 }
 
 // dispatchKey holds the two ledger keys one dispatch is judged under. Both are
 // derived from the call's name and raw argument bytes, and both are computed
-// once per dispatch by newDispatchKey so the semantic canonicalization (decode,
-// walk, re-encode) is paid at most once even though check, record, and
+// once per dispatch by newDispatchKey so the semantic canonicalization (walk,
+// re-encode) is paid at most once even though check, record, and
 // clearFailures each need the keys.
 type dispatchKey struct {
 	exact    string
@@ -132,12 +167,13 @@ type dispatchKey struct {
 // newDispatchKey computes both ledger keys for a single dispatch. It is the
 // only production caller of exactSignature and failureFingerprint, so a tool
 // call's arguments are hashed exactly once on the dispatch path regardless of
-// how many ledger operations consult the result. normalize is the tool's
-// RegisteredTool.NormalizeArgs, or nil when the tool has none or is unknown.
-func newDispatchKey(name string, args []byte, normalize func(map[string]any) (map[string]any, error)) dispatchKey {
+// how many ledger operations consult the result. parsed is the call's single
+// decode; normalize is the tool's RegisteredTool.NormalizeArgs, or nil when the
+// tool has none or is unknown.
+func newDispatchKey(name string, args []byte, parsed parsedArguments, normalize func(map[string]any) (map[string]any, error)) dispatchKey {
 	return dispatchKey{
 		exact:    exactSignature(name, args),
-		semantic: failureFingerprint(name, args, normalize),
+		semantic: failureFingerprint(name, args, parsed, normalize),
 	}
 }
 
@@ -155,39 +191,27 @@ func newDispatchKey(name string, args []byte, normalize func(map[string]any) (ma
 //
 // Arguments that are not a single well-formed JSON value fall back to
 // exactSignature, preserving the original byte-exact behavior.
-func failureFingerprint(name string, args []byte, normalize func(map[string]any) (map[string]any, error)) string {
-	canonical, ok := canonicalArgumentBytes(name, args, normalize)
+func failureFingerprint(name string, args []byte, parsed parsedArguments, normalize func(map[string]any) (map[string]any, error)) string {
+	canonical, ok := canonicalArgumentBytes(name, parsed, normalize)
 	if !ok {
 		return exactSignature(name, args)
 	}
-	return name + ":sem:" + shortHash(canonical)
+	return name + ":sem:" + shorthash.Sum(canonical)
 }
 
 // canonicalArgumentBytes returns the canonical byte view of a tool call's
-// arguments used by the semantic failure fingerprint. The bool is false when
-// args is not a single well-formed JSON value, in which case the caller must
-// fall back to the exact signature.
-func canonicalArgumentBytes(name string, args []byte, normalize func(map[string]any) (map[string]any, error)) ([]byte, bool) {
-	// The size and UTF-8 limits are the pre-parse boundary: a body the registry
-	// would reject must not be decoded and re-encoded here first. Falling back
-	// to the exact signature handles it as opaque bytes, which is both cheaper
-	// and what the dispatch path will do with it anyway.
-	if err := ValidateRawArguments(args); err != nil {
+// arguments used by the semantic failure fingerprint. parsed carries the
+// call's single decode; the bool is false when that decode does not hold one
+// well-formed JSON value, in which case the caller must fall back to the exact
+// signature.
+func canonicalArgumentBytes(name string, parsed parsedArguments, normalize func(map[string]any) (map[string]any, error)) ([]byte, bool) {
+	// A body that is not one well-formed JSON value was never decoded, so it
+	// falls back to the exact signature: opaque bytes, which is both cheaper
+	// and what dispatch will do with it.
+	if !parsed.ok {
 		return nil, false
 	}
-	if len(args) == 0 {
-		return []byte("{}"), true
-	}
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, false
-	}
-	// Reject trailing tokens: only one JSON value is a valid call body.
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, false
-	}
+	v := parsed.value
 	// A root null body decodes to a nil value, but the dispatch path treats it
 	// exactly like an empty argument object (registry.executeCall normalizes a
 	// nil args map to map[string]any{}). Canonicalize it to the same bytes as a
@@ -395,12 +419,14 @@ func failureParkText(name string, snippets []string) string {
 }
 
 // appendIntervention adds breaker text after the result body, separated by a
-// blank line, on both the model-facing output and the full output.
+// blank line, on both the model-facing output and the full output, and records
+// it on BreakerHint for structured callers.
 func appendIntervention(res *ExecResult, text string) {
 	res.Output += "\n\n" + text
 	if res.FullOutput != "" {
 		res.FullOutput += "\n\n" + text
 	}
+	res.BreakerHint = text
 }
 
 // breakerBypassKey marks a context whose dispatch the breaker must not judge.

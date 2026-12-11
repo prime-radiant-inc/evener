@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -246,12 +247,44 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		return false, refusal
 	}
 	var pendingAskTail, retainedTail []schema.Turn
+	// The pair tail this fold's rewrite carries past its markers: refs, never
+	// forms. attentionMu is held throughout the transaction, so the log can
+	// neither gain nor prune entries between this slice and the commit. The
+	// start clamp bounds both ends as invariant armor, not an expected path:
+	// the floor keeps a negative index from panicking the slice should the
+	// base invariant ever break, and the ceiling keeps a shrunk log from
+	// doing the same to a stale snapshot's start.
+	s.mu.Lock()
+	pairTailStart := max(0, min(snapAppends-s.persistedPairLogBase, len(s.persistedPairLog)))
+	pairTail := s.persistedPairLog[pairTailStart:]
+	s.mu.Unlock()
+	var entries []transcript.Entry
 	if commit.stagedCompactionCount() > 0 && s.stateDir != "" {
-		// One immutable read under the transcript door serves both selectors.
-		_, entries, _, err := readTranscript(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
+		// One immutable read under the transcript door serves every selector:
+		// the retained and pending-ask tails, and — below, when the fold's own
+		// markers land — the recorded pair forms the rewrite re-appends. Every
+		// checkpoint or summary turn is staged after a compaction event
+		// (contextmgr.Compact emits before it calls back), so any fold that can
+		// land a marker has already met this condition and read its forms;
+		// a request-round fold that staged nothing moves no marker, so the
+		// pairs' own entries are already on the surviving side of resume and
+		// no read happens.
+		_, readEntries, _, err := readTranscript(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
 		if err != nil {
 			s.attentionMu.Unlock()
 			return false, fmt.Errorf("read retained compaction tail: %w", err)
+		}
+		entries = readEntries
+		// Every recorded pair this fold can re-append must be present in the
+		// snapshot, checked before any publication happens: a missing ordinal
+		// means the transcript lost an entry its own write reported, the damage
+		// class refuseOnUnhealthyTranscript gates, and the rewrite cannot
+		// proceed without the forms.
+		for _, ref := range pairTail {
+			if ref.recorded && ref.ordinal >= uint64(len(entries)) {
+				s.attentionMu.Unlock()
+				return false, fmt.Errorf("transcript is missing pair entry %d for the fold rewrite tail", ref.ordinal)
+			}
 		}
 		retainedTail = retainedFoldReplayTail(entries, folded)
 		if ids := s.pendingAskTurnIDs(); len(ids) > 0 {
@@ -304,16 +337,20 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// The appended turns may reallocate, so the history takes the new slice.
 	published, restoredAt := s.restoreUncoveredAttentionLocked(published, keptAttention)
 	s.history = published
-	// The merge-back rewrite set: the PERSISTED transcript forms of every
-	// append/write pair since this fold's snapshot (snapAppends), taken from
-	// the pair log — never the live history turns, whose tool results
-	// deliberately retain private API-log evidence that the persisted
-	// projection replaces with a re-read placeholder, and whose delegate
-	// delivery commits live only on the persisted form. The pairs' original
-	// entries sit BEFORE the compaction markers this transaction is about to
-	// write — where ResumeHistory's last-marker anchor would silently drop
-	// them on restart — so the transcript-commit phase below re-appends these
-	// forms after the markers. Attention-retained turns and repair synthetics
+	// The merge-back rewrite set: every append/write pair since this fold's
+	// snapshot (snapAppends), identified by its pair-log ref — never the live
+	// history turns, whose tool results deliberately retain private API-log
+	// evidence that the persisted projection replaces with a re-read
+	// placeholder, and whose delegate delivery commits live only on the
+	// persisted form. Recorded pairs' forms are re-read from the transcript
+	// by their entry ordinals; a pair whose write recorded nothing (a nil
+	// writer, a turn held until the transcript attaches, or a placement with
+	// nothing to place) keeps its sole copy in the ref. The pairs' original
+	// entries sit BEFORE the compaction markers this transaction is about
+	// to write — where
+	// ResumeHistory's last-marker anchor would silently drop them on
+	// restart — so the transcript-commit phase below re-appends these forms
+	// after the markers. Attention-retained turns and repair synthetics
 	// never enter the log (they have no session-transcript pair: the
 	// attention re-fold and ResumeHistory's own repair own their restart
 	// stories), so the rewrite cannot manufacture entries for attention-owned
@@ -321,26 +358,24 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// rewrite cannot be resurrected. The log is pruned wholesale: a competing
 	// fold still in flight must re-snapshot to publish after this
 	// one (its revision check fails otherwise), so no older snapshot can
-	// need the pruned entries — and snapAppends >= persistedAppendLogBase
+	// need the pruned entries — and snapAppends >= persistedPairLogBase
 	// for the same reason, since only publications advance the base. A pair
-	// whose write failed cleanly becomes a tombstone in place
-	// (tombstoneLastPairPersistedLocked) precisely so these positions stay
-	// stable across a snapshot taken mid-write; the empty marker turns are
-	// filtered out below and never reach the transcript. The start clamp
+	// whose write failed cleanly is emptied to a tombstone ref
+	// (clearLastPairPersistedLocked) precisely so these positions stay stable across a snapshot taken
+	// mid-write: the ref keeps its slot, so a pair recorded after the failed
+	// one cannot shift into the dropped position. The start clamp
 	// bounds both ends as invariant armor, not an expected path: the floor
 	// keeps a negative index from panicking the slice should the base
 	// invariant ever break, and the ceiling keeps a shrunk log from doing
 	// the same to a stale snapshot's start.
-	tailStart := snapAppends - s.persistedAppendLogBase
-	tailStart = max(0, min(tailStart, len(s.persistedAppendLog)))
 	// OriginalOrdinal identifies a record, not its place in published history:
 	// a concurrent input can be written before the note it follows live.
 	// Keep concurrent pairs after staged steering, even when pending-ask
 	// custody also selected them from the transcript.
 	concurrentOrdinals := make(map[uint64]bool)
-	for _, persisted := range s.persistedAppendLog[tailStart:] {
-		if persisted.Kind != "" && persisted.OriginalOrdinal != nil {
-			concurrentOrdinals[*persisted.OriginalOrdinal] = true
+	for _, ref := range pairTail {
+		if ref.recorded {
+			concurrentOrdinals[ref.ordinal] = true
 		}
 	}
 	retainedTail = mergeFoldReplayTail(retainedTail, pendingAskTail, concurrentOrdinals)
@@ -348,20 +383,11 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	for _, turn := range pendingAskTail {
 		pendingByOrdinal[*turn.OriginalOrdinal] = turn
 	}
-	var rewriteTail []schema.Turn
-	for _, persisted := range s.persistedAppendLog[tailStart:] {
-		if persisted.Kind == "" {
-			continue // a tombstone: its write recorded nothing, so nothing re-appends
-		}
-		if persisted.OriginalOrdinal != nil {
-			if original, ok := pendingByOrdinal[*persisted.OriginalOrdinal]; ok {
-				persisted = original
-			}
-		}
-		rewriteTail = append(rewriteTail, persisted)
-	}
-	s.persistedAppendLogBase += len(s.persistedAppendLog)
-	s.persistedAppendLog = nil
+	// The rewrite resolves each pair's form only when the fold's own markers
+	// land, in the transcript-commit phase below — the pairTail slice keeps
+	// the refs past the prune, because only the log's header is dropped.
+	s.persistedPairLogBase += len(s.persistedPairLog)
+	s.persistedPairLog = nil
 	if onPublishLocked != nil {
 		onPublishLocked(published, restoredAt)
 	}
@@ -376,11 +402,14 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// losing fold, or a fold with no captured operation claims nothing.
 	commit.actualCompaction = commit.stagedCompactionCount() > 0
 	// A count recorded before a fold that rewrote history covers a prefix that no
-	// longer exists, so drop it in this same lock hold. An unchanged publication
-	// — the per-request fold that found nothing to fold — keeps it: the history
-	// the provider measured is still the one resident.
+	// longer exists, so drop it in this same lock hold. A request-time fold that
+	// found nothing to fold never reaches this transaction (the request path
+	// publishes only a rewrite), so the resident history keeps its stubs between
+	// requests, no publication advances historyRevision, and the prefix the
+	// provider measured is still the one resident — by construction, not by this
+	// branch keeping a count it would otherwise drop.
 	if commit.actualCompaction {
-		s.disclosedToolSchemas = nil
+		s.prunePendingToolPreviewsLocked()
 		if s.contextMgr != nil {
 			s.contextMgr.ClearInputMeasurement()
 		}
@@ -441,23 +470,49 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	markerLanded := commit.commitTranscriptsLocked()
 	// The rewrite exists only to carry these pairs PAST a marker this fold
 	// landed, because ResumeHistory anchors on the last one and discards
-	// everything before it. A model request publishes a fold whether or not a
-	// layer folded anything (session_model_call.go's ManageContext block is
-	// gated only on s.strategy != nil), and a fold that landed no marker moved
-	// no anchor, so the pairs' own entries are already on the surviving side
-	// and a copy of them is a pure duplicate: written anyway, an earlier
-	// fold's marker would make the anchored read return the pair twice. A
-	// staged write that already failed means the markers are coming back out,
-	// so there is no anchor to carry past either.
+	// everything before it. A fold that landed no marker moved no anchor — the
+	// request path publishes no fold at all when nothing folded — so the pairs'
+	// own entries are already on the surviving side and a copy of them is a pure
+	// duplicate: written anyway, an earlier fold's marker would make the
+	// anchored read return the pair twice. A staged write that already failed
+	// means the markers are coming back out, so there is no anchor to carry past
+	// either.
 	if markerLanded && !commit.stagedTailWriteFailed {
-		for _, turn := range rewriteTail {
+		for _, ref := range pairTail {
+			if !ref.recorded && ref.form == nil {
+				continue // a tombstone: its write recorded nothing, so nothing re-appends
+			}
+			var persisted schema.Turn
+			if !ref.recorded {
+				// The write returned nil yet recorded nothing — a turn held until
+				// the transcript attaches, or a placement with nothing to place —
+				// so the ref holds the sole surviving copy of the form, re-appended
+				// as the in-RAM log always carried it.
+				persisted = *ref.form
+			} else if original, ok := pendingByOrdinal[ref.ordinal]; ok {
+				persisted = original
+			} else {
+				// The read phase validated every recorded ref's ordinal against
+				// the transcript snapshot, and attentionMu keeps the transcript
+				// closed to pair writes for the transaction's whole span. The
+				// placement stamps are stripped so the re-appended copy carries
+				// the same identity-less shape the pre-stamp capture the log used
+				// to hold produced: a post-marker duplicate must not read as a
+				// span member of its original.
+				persisted = entries[ref.ordinal].Turn
+				persisted.Format = 0
+				persisted.TurnID = ""
+				persisted.TurnKind = ""
+				ordinal := ref.ordinal
+				persisted.OriginalOrdinal = &ordinal
+			}
 			place := transcript.PlaceSession
-			if turn.OriginalOrdinal != nil {
-				if _, ok := pendingByOrdinal[*turn.OriginalOrdinal]; ok {
+			if persisted.OriginalOrdinal != nil {
+				if _, ok := pendingByOrdinal[*persisted.OriginalOrdinal]; ok {
 					place = transcript.PlaceVerbatim
 				}
 			}
-			if _, err := s.recordTranscriptLocked(turn, transcript.DoorDurable, place); err != nil {
+			if _, err := s.recordTranscriptLocked(persisted, transcript.DoorDurable, place); err != nil {
 				mergedTailWriteErrs = append(mergedTailWriteErrs, err)
 				commit.stagedTailWriteFailed = true
 				break
@@ -698,8 +753,16 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy := append([]schema.Turn{}, s.history...)
 		snapLen := len(s.history)
 		snapRevision := s.historyRevision
-		snapAppends := s.persistedAppendLogBase + len(s.persistedAppendLog)
+		snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
 		s.mu.Unlock()
+		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
+		// before it is folded. A damaged transcript refuses the fold rather than
+		// summarizing turns whose payloads it could not restore.
+		hydrated, hydrateErr := s.decodeCapturedTurns(ctx, histCopy)
+		if hydrateErr != nil {
+			return false, hydrateErr
+		}
+		histCopy = hydrated
 
 		// snapLen is NOT recomputed from the filtered slice. It is the
 		// PUBLICATION MERGE BOUNDARY: publishFoldedHistory appends
@@ -717,7 +780,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy, droppedAt := s.dropUnleasedWatchAttentionTurns(ctx, histCopy)
 		filteredPreLen := len(histCopy)
 
-		compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
+		compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
 		commit.captured = captured
 		if automatic {
 			s.contextMgr.ForceCompactAutomatic(compactionCtx, &histCopy, instructions, emitFn)
@@ -725,7 +788,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 			s.contextMgr.ForceCompact(compactionCtx, &histCopy, instructions, emitFn)
 		}
 		postLen := len(histCopy)
-		injected := foldInjectedCount()
+		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
 			s.rebaseTurnHistoryBaselineAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
@@ -960,7 +1023,7 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 	return true
 }
 
-func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() int) {
+func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (int, bool)) {
 	preCompactRan := false
 	artifactProduced := false
 	var existingArtifacts []schema.Turn
@@ -973,6 +1036,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	var pendingSteering []steeringTurnRecord
 	strategyInjected := 0
+	strategyReported := false
 
 	s.mu.Lock()
 	liveBaseline := s.turnHistoryBaseline
@@ -1012,7 +1076,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// ManageContext — not through runPreCompactHook below, so it needs its own
 	// reporting channel into the same injected-turn correction (issue #634).
 	// See contextmgr.WithPostFoldInjectionCallback.
-	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) { strategyInjected += n })
+	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) {
+		strategyInjected += n
+		strategyReported = true
+	})
 	// liveBaseline lets a self-injecting Strategy tell whether the marker
 	// turn it's about to replace sits before or after the N4 boundary — the
 	// net-delta report above can't see a marker-before-baseline removal (it
@@ -1216,16 +1283,16 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		}
 		if preCompactRan {
 			s.mu.Lock()
-			s.nudgedSinceCompact = false // reset nudge latch on ANY compaction that actually took effect
+			s.nudgedSinceCompact = false                // reset nudge latch on ANY compaction that actually took effect
+			s.earlyCompactDisclosedSinceCompact = false // reset early disclosure latch on ANY compaction that actually took effect
 			s.mu.Unlock()
 		}
 		if hook := s.cfg.testOnly.afterFoldSideEffectsFlush; hook != nil {
 			hook()
 		}
-		// PostCompact fires once per WINNING fold that actually compacted: a
-		// request-time fold publishes on every model request whether or not a
-		// layer folded anything, so actualCompaction (the staged
-		// EventContextCompaction payloads) is the gate. Fairness is judged
+		// PostCompact fires once per WINNING fold that actually compacted:
+		// actualCompaction (the staged EventContextCompaction payloads) is the
+		// gate. Fairness is judged
 		// HERE, not from the flag sampled above: the events, turn effects,
 		// steering writes, note commit and nudge latch in between can take
 		// long enough for a newer fold to publish, and this hook's
@@ -1259,7 +1326,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 		}
 	}
-	// injectedTurns reports how many turns were appended directly to *history
+	// foldInjected reports how many turns were appended directly to *history
 	// during this call from either source: runPreCompactHook (pinned-note
 	// handoff, PreCompact plugin hook output, goal-objective steering —
 	// appendSteeringMessagesToHistory above) or a Strategy's own post-fold
@@ -1272,7 +1339,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// runPreCompactHook fires at most once per compactionEmitFunc instance, on
 	// the first EventContextCompaction, and strategyInjected accumulates
 	// across however many times a strategy reports (ordinarily once).
-	injectedTurns := func() int { return len(pendingSteering) + strategyInjected }
+	//
+	// The second result says a strategy reported at all, which includes a
+	// one-for-one marker replacement whose net delta is zero: the count alone
+	// cannot tell a caller whether history content changed.
+	foldInjected := func() (int, bool) { return len(pendingSteering) + strategyInjected, strategyReported }
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() { s.claimCompactionLocked(commit) }
 	commit.claimNoteLocked = func() {
@@ -1287,7 +1358,12 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.commitTranscriptsLocked = commitTranscriptsLocked
 	commit.flush = flush
-	return ctx, emitFn, commit, injectedTurns
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+			ctx = codemode.WithRootBudget(ctx, budget)
+		}
+	}
+	return ctx, emitFn, commit, foldInjected
 }
 
 // claimCompactionLocked is the generation-matched publication claim, run by
@@ -1568,6 +1644,22 @@ func (s *Session) buildCompactionMeta() contextmgr.CompactionMeta {
 	for _, name := range []string{"read_transcript", "find_session_transcripts"} {
 		if s.canInstructTool(name) {
 			meta.AvailableTranscriptTools = append(meta.AvailableTranscriptTools, name)
+		}
+	}
+
+	s.mu.Lock()
+	ws := s.codeWorkspace
+	lastGen := s.lastCodeWorkspaceGenID
+	lastManifest := s.lastCodeWorkspaceManifest
+	codeEnabled := s.cfg.CodeMode
+	s.mu.Unlock()
+	if ws != nil || codeEnabled {
+		if headGen, _, err := s.codeWorkspaceStore().LoadHead(); err == nil && headGen != "" {
+			lastGen = headGen
+		}
+		meta.CodeWorkspaceGenID = lastGen
+		if lastGen != "" {
+			meta.CodeWorkspaceManifest = lastManifest
 		}
 	}
 

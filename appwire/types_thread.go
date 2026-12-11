@@ -68,6 +68,8 @@ const (
 )
 
 type EvenerThread struct {
+	// Harness identifies a foreign runtime on the owning Source. Native threads omit it.
+	Harness                string                       `json:"harness,omitempty"`
 	ConversationProvenance *ConversationProvenanceState `json:"conversationProvenance,omitempty"`
 	PendingAsk             *PendingAskState             `json:"pendingAsk,omitempty"`
 	LatestExecutionTurnID  string                       `json:"latestExecutionTurnId,omitempty"`
@@ -227,6 +229,16 @@ type EvenerThread struct {
 	// absent on old daemons and source-backed threads that omit the field,
 	// decoding as false.
 	AskPending bool `json:"askPending,omitempty"`
+	// AwaitingAnswer is true while the agent ended its turn with
+	// send_and_await_answer and the human's reply has not resumed it. Additive:
+	// absent on old daemons and source-backed threads that omit the field,
+	// decoding as false.
+	AwaitingAnswer bool `json:"awaitingAnswer,omitempty"`
+	// AwaitingAnswerTurnID is the execution turn ID of the
+	// send_and_await_answer call that paused this session, sampled atomically
+	// with AwaitingAnswer. Snapshot-only: present on thread/read while
+	// AwaitingAnswer is true and absent on older daemons or once cleared.
+	AwaitingAnswerTurnID string `json:"awaitingAnswerTurnId,omitempty"`
 	// AttentionLevel and AttentionAsOf are the Manager roster's derived level
 	// and its Unix-millisecond observation moment. Discovery alone populates
 	// them, and rows outside the live top-level roster leave them absent.
@@ -249,7 +261,8 @@ type EvenerThread struct {
 	// surfaces the card(s). It is a HUMAN-CLIENT field only — it is never part of the
 	// model's transcript or any model-visible projection. Absent on old daemons
 	// and source-backed threads that omit the field.
-	PendingEscalations []SandboxEscalationRequested `json:"pendingEscalations,omitempty"`
+	PendingEscalations    []SandboxEscalationRequested `json:"pendingEscalations,omitempty"`
+	PendingACPPermissions []ACPPermission              `json:"pendingAcpPermissions,omitempty"`
 	// ReasoningEffort, ReasoningEffortLevels, and SupportsReasoning are the
 	// live reasoning-effort settings for the session's current profile, so a
 	// cold-attached client can render both settings and populate pickers
@@ -585,6 +598,8 @@ type SandboxEscalationRequested struct {
 	Command       string `json:"command,omitempty"`
 	OutputSoFar   string `json:"outputSoFar,omitempty"`
 	PartiallyRan  bool   `json:"partiallyRan,omitempty"`
+	OuterCallID   string `json:"outerCallId,omitempty"`
+	InnerCallID   string `json:"innerCallId,omitempty"`
 }
 
 // SandboxEscalationResolved is the payload of a evener/sandbox/escalation/resolved

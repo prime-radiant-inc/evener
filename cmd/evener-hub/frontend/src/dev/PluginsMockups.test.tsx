@@ -3,50 +3,70 @@ import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import PluginsMockups from "./PluginsMockups";
 
-function catalogRows(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll('[data-kind="plugin-row"][data-mode="catalog"]')].filter(
-    (row): row is HTMLElement => row instanceof HTMLElement,
-  );
+/** The row-family section's installed-row list, named by its aria-label. */
+function installedRowsList(): HTMLElement {
+  return screen.getByRole("list", { name: "Row family: installed" });
 }
 
-test("the mockup browse segment exercises shipped split and whole catalog rows", async () => {
-  const user = userEvent.setup();
-  const { container } = render(<PluginsMockups />);
-  await user.click(screen.getByRole("radio", { name: "Browse" }));
-  const rows = catalogRows(container);
-  expect(rows.length).toBeGreaterThan(1);
-  let split = 0;
-  let whole = 0;
-  for (const row of rows) {
-    const buttons = row.tagName === "BUTTON" ? [row] : within(row).getAllByRole("button");
-    if (row.tagName === "BUTTON") {
-      whole++;
-      expect(buttons).toHaveLength(1);
-    } else {
-      split++;
-      expect(buttons).toHaveLength(2);
-      for (const button of buttons) expect(button.parentElement?.closest("button")).toBeNull();
-    }
+/** The row-family section's catalog-row list, named by its aria-label. */
+function catalogRowsList(): HTMLElement {
+  return screen.getByRole("list", { name: "Row family: catalog" });
+}
+
+test("the row family renders both modes as whole-button sheet openers with no Install of their own", () => {
+  render(<PluginsMockups />);
+  // The v2-era segment page (Installed/Browse) is gone: the row family is
+  // documented as rows, and the shipped page composition lives in the
+  // organized-by-marketplace section.
+  expect(screen.queryByRole("radio", { name: "Browse" })).toBeNull();
+  const installedRows = within(installedRowsList()).getAllByRole("button");
+  expect(installedRows.length).toBeGreaterThan(0);
+  for (const row of installedRows) {
+    expect(row.getAttribute("data-kind")).toBe("plugin-row");
+    expect(row.getAttribute("data-mode")).toBe("installed");
+    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
   }
-  expect(split).toBeGreaterThan(0);
-  expect(whole).toBeGreaterThan(0);
+  const catalogRows = within(catalogRowsList()).getAllByRole("button");
+  expect(catalogRows.length).toBeGreaterThan(0);
+  for (const row of catalogRows) {
+    // The shipped sheet-opener contract: the row itself is the one button,
+    // and the one Install lives in the sheet it opens - never on the row.
+    expect(row.tagName).toBe("BUTTON");
+    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+  }
 });
 
-test("the mockup's split catalog row operates its Install control without collapsing the pair", async () => {
+test("the row family's catalog row fires its open and stays a single button", async () => {
   const user = userEvent.setup();
-  const { container } = render(<PluginsMockups />);
-  await user.click(screen.getByRole("radio", { name: "Browse" }));
-  const row = catalogRows(container).find((candidate) => candidate.tagName !== "BUTTON");
-  const install = row === undefined ? null : within(row).queryByRole("button", { name: "Install" });
-  if (row === undefined || install === null) throw new Error("no split catalog row with an Install control");
-  const wrapper = row.parentElement;
-  expect(wrapper?.getAttribute("data-install-clicks")).toBe("0");
-  await user.click(install);
-  // The click reached the shipped control's handler rather than the row's
-  // select, the control owns its click (no nesting), and the row is still the
-  // same two-button split after the interaction.
-  expect(wrapper?.getAttribute("data-install-clicks")).toBe("1");
-  expect(install.parentElement?.closest("button")).toBeNull();
-  expect(within(row).getAllByRole("button")).toHaveLength(2);
+  render(<PluginsMockups />);
+  const list = catalogRowsList();
+  const wrapper = list.querySelector("[data-open-clicks]");
+  if (!(wrapper instanceof HTMLElement)) throw new Error("no shipped catalog row rendered");
+  const row = wrapper.querySelector('[data-kind="plugin-row"][data-mode="catalog"]');
+  if (!(row instanceof HTMLElement)) throw new Error("no catalog row inside the wrapper");
+  expect(wrapper.getAttribute("data-open-clicks")).toBe("0");
+  await user.click(row);
+  // The row's one target reached its open handler, and the row owns nothing
+  // but that target: still exactly one button, still in place.
+  expect(wrapper.getAttribute("data-open-clicks")).toBe("1");
+  expect(wrapper.querySelectorAll("button")).toHaveLength(1);
   expect(row.isConnected).toBe(true);
+});
+
+test("every folded catalog row in the organized segment is a single target with no Install of its own", () => {
+  render(<PluginsMockups />);
+  // Every rendered sosumi-ai catalog fold (the organized segment opens one
+  // on the page) holds whole-button rows only: the row opens the plugin sheet
+  // and carries no trailing Install of its own - the sheet it opens holds the
+  // one Install, so the affordance never appears twice on one flow.
+  const folds = screen.getAllByRole("list", { name: "sosumi-ai catalog" });
+  let sawRow = false;
+  for (const fold of folds) {
+    for (const row of within(fold).queryAllByRole("button")) {
+      sawRow = true;
+      expect(row.tagName).toBe("BUTTON");
+      expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+    }
+  }
+  expect(sawRow).toBe(true);
 });

@@ -27,14 +27,13 @@ import {
   type CollectionAddResult,
   CollectionEditor,
   ConfirmDialog,
-  type DirectoryActions,
   FormRow,
   type PathFieldKind,
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./dirListSetting.module.css";
-import { PathFieldWithPaths } from "./launchShared/fields";
+import { type LaunchFormPaths, launchFormPaths, PathFieldWithPaths } from "./launchShared/fields";
 import { SectionGate } from "./sectionGate";
 import { useHostScopedLoad } from "./useConnectedEffect";
 
@@ -59,7 +58,9 @@ export interface PathListEditorProps {
    * two directory lists browse directories, mcp.tsx's config-file list
    * browses files. */
   kind: PathFieldKind;
-  directory: DirectoryActions;
+  /** The path picker's helper pair, bound to the host whose layer is being
+   * edited (launchFormPaths over that host's launch-config store). */
+  paths: LaunchFormPaths;
   items: readonly string[];
   onAdd: (path: string) => Promise<CollectionAddResult>;
   /** Fires only once the caller confirms the ConfirmDialog this widget
@@ -73,9 +74,6 @@ export interface PathListEditorProps {
    * the attempt finishes either way, exactly matching those callers'
    * existing toast-on-failure convention. */
   onRemove: (path: string) => Promise<void>;
-  /** The add row's path completion (evener/paths/complete), injected so this
-   * editor stays wire-free like the picker it renders. */
-  complete: (prefix: string, includeFiles: boolean) => Promise<string[]>;
   emptyMessage: string;
   removeConfirmTitle: string;
   removeConfirmBody: (path: string) => string;
@@ -89,11 +87,10 @@ export function PathListEditor({
   label,
   addLabel,
   kind,
-  directory,
+  paths,
   items,
   onAdd,
   onRemove,
-  complete,
   emptyMessage,
   removeConfirmTitle,
   removeConfirmBody,
@@ -134,7 +131,7 @@ export function PathListEditor({
                 value={value}
                 onChange={onChange}
                 kind={kind}
-                paths={{ directory, complete }}
+                paths={paths}
                 placeholder={addPlaceholder}
                 disabled={disabled}
               />
@@ -274,17 +271,13 @@ export function DirListSetting({
       {intro}
       <SectionGate loading={error === null && loading && layer === null} error={error && `Failed to load: ${error}`}>
         <PathListEditor
-          directory={{
-            validatePath: (path, kind) => store.getState().validatePath(path, kind),
-            createDirectory: (path) => store.getState().createDirectory(path),
-          }}
+          paths={launchFormPaths(store)}
           label={label}
           addLabel="New directory"
           kind="dir"
           items={items}
           onAdd={handleAdd}
           onRemove={handleRemove}
-          complete={(prefix, includeFiles) => store.getState().completePaths(prefix, includeFiles)}
           emptyMessage={emptyMessage ?? `No ${lowerLabel}. Add one below.`}
           removeConfirmTitle="Remove directory"
           removeConfirmBody={(path) => `Remove "${path}" from ${lowerLabel}?`}

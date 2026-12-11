@@ -90,6 +90,11 @@ type threadEnvelope struct {
 	ActiveTurnStartedAt   int64
 	FailedToolCalls       *int
 	PendingQuestion       *appwire.PendingQuestion
+	// AwaitingAnswer reports the session rests on a send_and_await_answer raise,
+	// and AwaitingAnswerTurnID names the execution turn that paused it. Both
+	// ride the ask facet because a reply clears them at the same boundary.
+	AwaitingAnswer       bool
+	AwaitingAnswerTurnID string
 	// Failure summarizes the failed turn the session rests on (S1c). The
 	// snapshot shows it only while the status is systemError. A wait
 	// summary (ResumesAt > 0) is additionally bound to the execution that
@@ -164,6 +169,9 @@ type ThreadEnvelopeSource interface {
 	FailedToolCalls() (count int, measured bool)
 	// PendingAskSnapshot returns the excerpt and complete pending set together.
 	PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState)
+	// AwaitingAnswerState reports whether the session ended its turn with
+	// send_and_await_answer and the paused execution turn ID, sampled together.
+	AwaitingAnswerState() (bool, string)
 	// RestingFailure summarizes the failed turn the session rests on, nil
 	// when it rests on none.
 	RestingFailure() *appwire.ThreadFailure
@@ -347,6 +355,8 @@ func (s *Server) SetThreadEnvelopeSource(src ThreadEnvelopeSource) {
 	s.appEnvelopeSourceGeneration++
 	s.appEnvelope.PendingQuestion = nil
 	s.appEnvelope.PendingAsk = nil
+	s.appEnvelope.AwaitingAnswer = false
+	s.appEnvelope.AwaitingAnswerTurnID = ""
 	s.mu.Unlock()
 }
 
@@ -447,6 +457,7 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		next.PendingQuestion, next.PendingAsk = src.PendingAskSnapshot()
 		next.PendingQuestion = appwire.ClonePendingQuestion(next.PendingQuestion)
 		next.PendingAsk = appwire.ClonePendingAsk(next.PendingAsk)
+		next.AwaitingAnswer, next.AwaitingAnswerTurnID = src.AwaitingAnswerState()
 	}
 	if facets&facetTurnFailure != 0 {
 		next.Failure = src.RestingFailure()
@@ -599,6 +610,8 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.FailedToolCalls = next.FailedToolCalls
 	}
 	if facets&facetAsk != 0 {
+		e.AwaitingAnswer = next.AwaitingAnswer
+		e.AwaitingAnswerTurnID = next.AwaitingAnswerTurnID
 		// The excerpt and state are one sample. Revisions only order samples
 		// within a boot, and a source replacement resets the stored state.
 		if e.PendingAsk == nil || next.PendingAsk != nil &&

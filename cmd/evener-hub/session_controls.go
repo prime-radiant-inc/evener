@@ -38,7 +38,15 @@ func (o *sessionOperations) Control(ctx context.Context, request appwire.Session
 		out.Result = result
 		return out, err
 	case "resume":
-		result, err := hubThreadResume(ctx, o.cfg, o.sources, *request.Resume)
+		var (
+			result appwire.ThreadResumeResponse
+			err    error
+		)
+		if request.Resume.Automatic {
+			result, err = hubThreadAutoResume(ctx, o.cfg, o.sources, *request.Resume)
+		} else {
+			result, err = hubThreadResume(ctx, o.cfg, o.sources, *request.Resume)
+		}
 		out.Resume = &result
 		return out, err
 	case "fork":
@@ -180,8 +188,8 @@ func stopJobControl(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 		// resolves through the past index; its saved state still reports the
 		// owning ancestry. The dispatch below requires a live root daemon, so
 		// a genuinely dead tree still refuses there.
-		params := appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()}
-		return agent.LoadSessionActivitySummary(ctx, entry.StateDir, entry.Meta.ID, params)
+		params := appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Row().ID}.String()}
+		return agent.LoadSessionActivitySummary(ctx, entry.StateDir, entry.Row().ID, params)
 	})
 	if err != nil {
 		return out, err
@@ -419,5 +427,26 @@ func stopDelegateControl(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 			return appwire.DelegateStopResponse{}, appwire.Unavailable("this session's source cannot stop a subagent")
 		}
 		return stopper.StopDelegate(ctx, params)
+	})
+}
+
+func (o *sessionOperations) resolveACPPermission(ctx context.Context, p appwire.ACPPermissionResolveParams) (appwire.EmptyResponse, error) {
+	var out appwire.EmptyResponse
+	if _, err := appwire.ParseRef(p.Ref); err != nil {
+		return out, appwire.InvalidParams(err.Error())
+	}
+	return withSessionActionOwnership(ctx, o.cfg, p.Ref, "", func() (appwire.EmptyResponse, error) {
+		if err := refreshDaemonRestartRequiredError(ctx, o.cfg, p.Ref, "", ""); err != nil {
+			return out, err
+		}
+		source, err := sourceForThread(o.sources, p.Ref, "")
+		if err != nil {
+			return out, err
+		}
+		resolver, ok := source.(appsource.ACPPermissionSource)
+		if !ok {
+			return out, appwire.Unavailable("source cannot decide ACP permissions")
+		}
+		return out, resolver.ResolveACPPermission(ctx, p)
 	})
 }

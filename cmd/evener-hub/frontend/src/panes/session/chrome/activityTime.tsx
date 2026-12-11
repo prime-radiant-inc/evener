@@ -1,4 +1,10 @@
-import { absoluteTime, isValidActivityTimestamp, relativeTime, type TaskRow } from "@evener/appwire-client";
+import {
+  absoluteTime,
+  compactDuration,
+  isValidActivityTimestamp,
+  relativeTime,
+  type TaskRow,
+} from "@evener/appwire-client";
 import { type ReactNode, useMemo } from "react";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { useNowTick } from "../liveness";
@@ -71,6 +77,17 @@ export function ActivityTime({ value, now }: { value: ActivityTimeValue | undefi
       {relativeTime(value.at, new Date(now))}
     </time>
   );
+}
+
+// A running job's quietness: how long since its last output, stated only
+// once the gap passes a minute (a live stream never reads as quiet). The
+// caller keeps its ordinary time chip when this returns undefined.
+export function quietFor(lastOutputAt: string | undefined, now: number): string | undefined {
+  const at = validActivityTime(lastOutputAt, "output");
+  if (at === undefined) return undefined;
+  const quietMs = now - Date.parse(at.at);
+  if (!Number.isFinite(quietMs) || quietMs < 60_000) return undefined;
+  return `quiet ${compactDuration(quietMs)}`;
 }
 
 export function taskActivityTime(task: TaskRow): ActivityTimeValue | undefined {

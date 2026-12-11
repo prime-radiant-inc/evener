@@ -48,8 +48,11 @@ func writeGrepParityTree(t *testing.T, root string) {
 	if err := os.Mkdir(filepath.Join(root, "emptydir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Oversize files hold text: a window search skips a NUL-filled sparse hole as binary.
-	filler := bytes.Repeat([]byte("filler line\n"), 1<<16)
+	// Oversize files hold text: a window search skips a NUL-filled sparse hole as
+	// binary. Each is written until it passes the read cap in force, so a test
+	// that stubs the cap down to fixture size still gets a file both arms stream
+	// rather than 16 MiB of search work.
+	filler := bytes.Repeat([]byte("filler line\n"), 1<<10)
 	for _, big := range []string{"big.txt", "also/big2.txt"} {
 		f, err := os.Create(filepath.Join(root, big))
 		if err != nil {
@@ -80,6 +83,12 @@ func grepErrClass(err error) string {
 }
 
 func TestGrepNativeArmsAgreeOnOneTree(t *testing.T) {
+	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap, which
+	// both arms read. The cap is fixture-sized because the named oversize case
+	// searches the whole file: under the production 16 MiB cap, that search
+	// spends the sandboxed arm's 10s production grep budget on a loaded runner,
+	// and the case fails before either arm disagrees.
+	stubGrepMaxFileBytes(t, 64<<10)
 	sandboxed, _, root := sandboxedEnv(t, sandbox.ModeReadOnly)
 	writeGrepParityTree(t, root)
 	plain := NewLocalExecutionEnvironment(root)

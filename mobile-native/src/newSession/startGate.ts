@@ -39,6 +39,9 @@ export interface StartInput {
 	/** A chosen Memory off this start would carry (the draft's
 	 * memoryEnabled === false), which the chosen host must be able to honor. */
 	memoryOff: boolean;
+	/** A confinement the draft's Access choice remembers (its label) that the
+	 * chosen installed harness cannot honor; null when none is held. */
+	acpConfinement: string | null;
 	/** Whether the chosen host's launch schema offers the memory option; null
 	 * while the hub hasn't answered or couldn't. A Memory off waits for the
 	 * hub's confirmation rather than trusting silence. */
@@ -47,7 +50,7 @@ export interface StartInput {
 
 export interface StartBlock {
 	/** The row the reason belongs to, or null when no row is to blame. */
-	field: "host" | "project" | "model" | "plugins" | "moreOptions" | null;
+	field: "host" | "project" | "model" | "plugins" | "moreOptions" | "access" | null;
 	/** The sentence to show, or null when the row or the status line already
 	 * says it. */
 	message: string | null;
@@ -72,6 +75,15 @@ export function startBlock(input: StartInput): StartBlock | null {
 		return {
 			field: "plugins",
 			message: input.pluginIssues.map((issue) => `${issue.name}: ${issue.reason}`).join("\n"),
+		};
+	// An installed harness runs outside Evener's sandbox, so a confinement the
+	// draft remembers from a native session cannot be honored there. Dropping
+	// it would start unrestricted without anyone choosing that, so Start is
+	// held until the Access choice is cleared.
+	if (input.acpConfinement !== null)
+		return {
+			field: "access",
+			message: `${input.acpConfinement} access can't be applied to an installed harness. Clear it in Access to start.`,
 		};
 	// An older host would silently drop the choice, and a schema that hasn't
 	// answered can't say it won't, so Start is held until the hub confirms

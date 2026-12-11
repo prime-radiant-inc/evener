@@ -630,6 +630,24 @@ func TestRunServeNonInteractiveFlagReachesTheSession(t *testing.T) {
 	}
 }
 
+func TestServeWorkspaceExplicitProject(t *testing.T) {
+	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
+	wd := t.TempDir()
+	want, bucket, err := cmdutil.DefaultProjectStateDir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{bucket, t.TempDir()} {
+		_, sd, project, err := serveWorkspace(serveDeps{}, &launchFlags{workDir: &wd, stateDir: &state})
+		if err != nil || sd != state {
+			t.Fatalf("state=%q err=%v", sd, err)
+		}
+		if state == bucket && (project != want || project.ID == "") || state != bucket && project.ID != "" {
+			t.Fatalf("state=%q project=%+v", state, project)
+		}
+	}
+}
+
 func TestRunServeRecordsAbsoluteStateDirectory(t *testing.T) {
 	for _, fromEnv := range []bool{false, true} {
 		t.Run(strconv.FormatBool(fromEnv), func(t *testing.T) {

@@ -25,6 +25,7 @@
 # from here — which fails on both sides until the other side is updated too.
 model/list
 evener/harnesses/list
+evener/harness/options
 evener/launch/resolve
 evener/launch/schema
 evener/paths/complete

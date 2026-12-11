@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,7 +15,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -30,9 +30,10 @@ const maxNavigationSafeInteger uint64 = 9_007_199_254_740_991
 
 // Named service defaults make the retained-cache and independent-build bounds
 // observable rather than hiding protocol behavior in constructor literals.
+// defaultNavigationCacheBytes lives with the hub config defaults because
+// hub.toml navigation_cache_bytes sets it.
 const (
 	defaultNavigationCacheEntries = 256
-	defaultNavigationCacheBytes   = int64(64 << 20)
 	defaultNavigationBuildTimeout = 15 * time.Second
 	defaultNavigationRetryAfter   = 5 * time.Second
 )
@@ -106,8 +107,9 @@ type navigationServiceConfig struct {
 	// build, timed out or not. Nil disables them.
 	Log *slog.Logger
 	// historyEntries and historyBytes override the default delta-history
-	// retention. Production leaves both zero for the full default budget;
-	// tests set them to force eviction with small fixtures.
+	// retention. historyBytes carries the hub's navigation_cache_bytes
+	// config (zero uses the default budget); historyEntries is a test seam
+	// that forces eviction with small fixtures.
 	historyEntries int
 	historyBytes   int64
 	// statsSlow overrides the slow-build threshold for build stats lines.
@@ -1382,7 +1384,7 @@ func writeNavigationFingerprintValue(ctx context.Context, digest hash.Hash, valu
 		}
 		writeNavigationFingerprintByte(digest, 'm')
 		keys := value.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
 		writeNavigationFingerprintUint(digest, uint64(len(keys)))
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
@@ -1487,8 +1489,8 @@ func (s *NavigationService) commitTargetsLocked(changes map[navigationResourceKe
 	for _, target := range targetSet {
 		targets = append(targets, target)
 	}
-	sort.Slice(targets, func(i, j int) bool {
-		return navigationTargetIdentity(targets[i]) < navigationTargetIdentity(targets[j])
+	slices.SortFunc(targets, func(a, b appwire.NavigationInvalidationTarget) int {
+		return cmp.Compare(navigationTargetIdentity(a), navigationTargetIdentity(b))
 	})
 	if hint.AllLoadedProjects {
 		targets = append(targets, appwire.NavigationInvalidationTarget{Kind: appwire.NavigationTargetAllLoadedProjects})
@@ -1721,14 +1723,14 @@ func (w *WebServer) navigationSubagentParent(ctx context.Context, ref string) (p
 	}
 	if w.cfg.Past != nil {
 		if entry, ok := w.cfg.Past.FindIndexed(id); ok {
-			meta := entry.Meta
+			row := entry.Row()
 			switch {
-			case meta.IsSubagent && meta.ParentSessionID != "":
-				return meta.ParentSessionID, "subagent", nil
-			case meta.ForkLabel != "":
+			case row.IsSubagent && row.ParentSessionID != "":
+				return row.ParentSessionID, "subagent", nil
+			case row.ForkLabel != "":
 				// The tree attaches the original under the latest continuation.
 				continuation := ""
-				for _, candidate := range w.cfg.Past.AllMetas() {
+				for _, candidate := range w.cfg.Past.Rows() {
 					if candidate.ParentSessionID == id && !candidate.IsSubagent {
 						continuation = candidate.ID
 					}
@@ -1854,7 +1856,12 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.projects)
 	stats.Tree = time.Since(phaseStart)
 	stats.countNavigationSessions(snapshot.metas, snapshot.live, tree)
-	_, attention := hubDeriveNavigationAttention(snapshot.metas, snapshot.live, decisions)
+	// The adapter keeps the tree and inputs seams for fixture injection;
+	// its one attention derive is the single-call shape, so it stays a direct
+	// DeriveAttention call — that keeps the single-derive API in production
+	// use. The derive seam belongs to the wake, whose fixture-injected derive
+	// passes the shared sources pair.
+	_, attention := hubcore.DeriveAttention(snapshot.metas, snapshot.live, decisions)
 	favorites, err := s.web.favoriteDecisions()
 	if err != nil {
 		return navigationSourceSnapshot{}, err
@@ -1878,8 +1885,9 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	assignments, sections = dropSubagentPins(assignments, sections, subagents)
 	pinView := classifySessionPins(assignments, authority)
 	assignments = canonicalPinAssignments(assignments, pinView)
-	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments)
+	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments, snapshot.acpThreadIDs)
 	inputs.SessionSeen = seen
+	inputs.DeletesChildren = snapshot.deletesChildren
 	// Retained rows and saved metadata remain positive read evidence during
 	// an incomplete ownership scan. They cannot authorize local daemon writes.
 	if snapshot.ownershipErr != nil {

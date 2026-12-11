@@ -20,6 +20,10 @@ export async function initMermaid(themeVariables: Record<string, string>): Promi
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      // Without this, a parse failure makes mermaid draw its own error diagram
+      // into a temp div appended to document.body and leave it there on throw;
+      // the widget's fallback is the only failure UI.
+      suppressErrorRendering: true,
       theme: "default",
       themeVariables,
       dompurifyConfig: { FORBID_TAGS: [...MERMAID_FORBID_TAGS] },

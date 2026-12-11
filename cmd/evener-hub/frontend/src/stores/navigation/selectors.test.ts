@@ -1,12 +1,17 @@
+import type { ArchivedList, NavigationSessionLocation, NavigationSessionSummary } from "@evener/appwire-client";
 import {
+  canonicalResourceKey,
+  keyID,
+  type NavigationStoreState,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationRootContainerKey,
   navigationViewScope,
   normalizedGraphFromSnapshot,
+  type ResourceState,
 } from "@evener/appwire-client/state/navigation";
 import { expect, test } from "vitest";
-import { relativeAge, selectRailModel } from "./selectors";
+import { relativeAge, selectRailModel, selectSessionArchived } from "./selectors";
 
 const key = { kind: "section", section: "live", offset: 0, limit: 50 } as const;
 const firstEntityKey = `${navigationViewScope(key)}/entity/${"1".repeat(64)}`;
@@ -176,4 +181,87 @@ test("normalized node memo includes the expansion lookup identity", () => {
   expect(expanded).not.toBe(before);
   expect(expanded.nodes.get(firstEntityKey)).not.toBe(before.nodes.get(firstEntityKey));
   expect(expanded.nodes.get(firstEntityKey)?.expanded).toBe(true);
+});
+
+function sessionSummary(ref: string, overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
+  return {
+    ref,
+    host_id: "local",
+    session_id: ref,
+    title: ref,
+    project: "p",
+    state: "idle",
+    kind: "session",
+    live: true,
+    children: [],
+    ...overrides,
+  };
+}
+
+function locationResource(ref: string, overrides: Partial<NavigationSessionLocation> = {}): ResourceState {
+  return {
+    key: { kind: "location", ref },
+    data: {
+      generation_id: "g1",
+      revision: 1,
+      ref,
+      top_level_ref: ref,
+      top_level: true,
+      tier: "recent",
+      session: sessionSummary(ref),
+      ...overrides,
+    },
+    error: null,
+  } as unknown as ResourceState;
+}
+
+function navigationState(resources: ResourceState[] = []): NavigationStoreState {
+  return {
+    resources: new Map(resources.map((entry) => [keyID(canonicalResourceKey(entry.key)), entry])),
+    visibleResourceKeys: new Set(resources.map((entry) => keyID(canonicalResourceKey(entry.key)))),
+  } as unknown as NavigationStoreState;
+}
+
+function archivedList(rows: NavigationSessionSummary[]): ArchivedList {
+  return { rows, total: rows.length, loaded: true, loading: false, error: null };
+}
+
+test("a nested location uses its session's own archive flag instead of the root's archived tier", () => {
+  const nested = locationResource("child", {
+    top_level: false,
+    tier: "archived",
+    session: sessionSummary("child", { archived: false }),
+  });
+
+  expect(selectSessionArchived("child", navigationState([nested]))).toBe(false);
+});
+
+test("a top-level archived location resolves archived", () => {
+  const topLevel = locationResource("root", {
+    top_level: true,
+    tier: "archived",
+    session: sessionSummary("root", { archived: true }),
+  });
+
+  expect(selectSessionArchived("root", navigationState([topLevel]))).toBe(true);
+});
+
+test("an archived list answers before a location lands", () => {
+  const lists = {
+    list: archivedList([
+      sessionSummary("parent", { archived: true, children: [sessionSummary("child", { archived: true })] }),
+    ]),
+  };
+
+  expect(selectSessionArchived("child", navigationState(), lists)).toBe(true);
+});
+
+test("settled navigation beats a stale archived-list row", () => {
+  const settled = locationResource("s1", {
+    tier: "recent",
+    session: sessionSummary("s1", { archived: false }),
+  });
+  const lists = { list: archivedList([sessionSummary("s1", { archived: true })]) };
+
+  expect(selectSessionArchived("s1", navigationState([settled]), lists)).toBe(false);
 });

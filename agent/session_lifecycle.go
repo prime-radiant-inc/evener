@@ -373,6 +373,11 @@ type drainInputs struct {
 	QueuedCommands       int
 	NotificationsPending bool
 	Awaiting             bool
+	// AwaitingAnswer reports the communicate send_and_await_answer pause. It
+	// skips autonomous work (goal continuation, deferred continuation) but,
+	// unlike an ask pause, leaves external wakes and queued user work live: the
+	// session still needs to hear that the work it is waiting on finished.
+	AwaitingAnswer bool
 	// QueuedCarrier reports that the queued entry is the steering carrier
 	// claimSteeringCarrierInput synthesized for user steering the turn that
 	// just ran left undelivered -- a queue drained as steering after the
@@ -442,7 +447,7 @@ const (
 // notification preempts, so the resulting turn depends on the (side-effectful)
 // fold result.
 func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate bool) {
-	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.SteeringParked
+	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.AwaitingAnswer || in.SteeringParked
 	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedFiles > 0 || in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
 	if in.Awaiting {
 		if queued {
@@ -465,7 +470,7 @@ func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate boo
 		return runNotification, skipGoalGate
 	case !skipGoalGate:
 		return armGoalGate, skipGoalGate
-	case in.HaveDeferredCont:
+	case in.HaveDeferredCont && !in.AwaitingAnswer:
 		return runDeferredContInline, skipGoalGate
 	default:
 		return goIdle, skipGoalGate
@@ -673,6 +678,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// been admitted yet, so it opens on the picked model with the switch
 		// marker between the two turns.
 		s.applyPendingModelSwitch()
+		// A root user turn owns a fresh tree budget: counters accumulated by the
+		// previous turn must not permanently disable llm.query, delegate, or
+		// auxiliary summarization for the rest of the session. Internal nudges
+		// run as EntryUserInput but carry internalTranscriptInputKey, and
+		// descendant delegates inherit the parent's budget, so neither resets it.
+		if nextKind == EntryUserInput && !s.cfg.rootCodeBudgetInherited && s.rootCodeBudget != nil && processCtx.Value(internalTranscriptInputKey{}) == nil {
+			s.rootCodeBudget.ResetTurn()
+		}
 		out, progressed, err := s.processOneInput(processCtx, next, nextImages, nextKind, nextProvenance)
 		// The durable name of the turn that just ran, read before this turn's
 		// completion below releases it. An interrupt's marker is that turn's
@@ -875,17 +888,18 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// priority decision over their results. Notification work is consulted only
 		// at its ladder rung and only for a non-notification, non-awaiting turn.
 		//
-		// awaiting reflects the boundary state the turn that just ran left behind
-		// (spec §5.3's drain-ladder gate). A steering-carrier entry whose steer does
-		// not answer the ask (a human-note update, steeringCarrierClaimAnswersAsk)
-		// skips the entry clear of askPending, so a round that merely acknowledges
-		// the note leaves askPending nonzero while deliverIfCommunicated settles it
-		// SessionIdle at this capture point. State alone would then read as not
-		// awaiting while ask1 sits unanswered, so askPendingCount() > 0 is checked
-		// alongside it; awaitingOrHasPendingAsk samples both under one lock so a
+		// awaiting reflects the ask_user boundary state the turn that just ran
+		// left behind (spec §5.3's drain-ladder gate), while awaitingAnswer
+		// tracks a communicate(next="send_and_await_answer") pause that holds
+		// goals without blocking notifications. A steering-carrier entry whose
+		// steer does not answer the ask (a human-note update,
+		// steeringCarrierClaimAnswersAsk) skips the entry clear of askPending,
+		// so a round that merely acknowledges the note leaves askPending nonzero
+		// while deliverIfCommunicated settles it SessionIdle at this capture
+		// point. awaitingDrainGates samples both gates under one lock so a
 		// concurrent state transition or askPending mutation can't land between
-		// the two reads.
-		awaiting := s.awaitingOrHasPendingAsk()
+		// them.
+		awaiting, awaitingAnswer := s.awaitingDrainGates()
 		var queued queuedInput
 		// The pop is durable and the turn it feeds runs on the next
 		// iteration, past the gate at the top of this loop. Refuse before
@@ -906,6 +920,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		queued, popRefusal = s.popQueueHeadRefusingPoison()
 		if popRefusal != nil {
 			return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
+		}
+		// Real mutating progress during an EntryNotification or EntryUserInput
+		// turn resets an active goal's accumulated NoProgressStreak without
+		// bumping Iterations (non-mutating turns leave the streak untouched).
+		if ranKind != EntryContinuation && progressed {
+			s.recordExternalGoalProgress()
 		}
 		// User steering the turn that just ran left behind -- a queue
 		// drained as steering after its last model call was in flight --
@@ -943,13 +963,15 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// one-shot turn path is followed by DrainJobTree (cmd/evener run,
 		// drainForFinalization), and the drain's own turn gate reads the same
 		// two signals.
-		if noQueued && !awaiting && ranKind != EntryNotification && !s.hasAcceptedTerminalCommunicate() {
-			notificationsPending = s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
+		if noQueued && !awaiting && ranKind != EntryNotification {
+			notificationsPending = s.hasInlineDrainableNotification()
 		}
-		// A hook's continue:false owns this input: no autonomous turn may run
-		// behind it. Read once here so the decision and the idle goal kick below
-		// cannot disagree.
-		hookStoppedInput := s.hookStoppedTheInput()
+		// A hook stop (prompt continue:false, Stop continue:false, or a
+		// PostToolBatch/PostToolUse round stop) owns this input: no autonomous
+		// goal continuation may run behind it, while accepted replies, pending
+		// asks, and the active goal stay intact for the user to resume.
+		hookStoppedInput := s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.batchHookStoppedTurnNow()
+		steeringParked := s.steeringParkedNow()
 		action, skipGoalGate := selectDrainNextAction(drainInputs{
 			RanKind:              ranKind,
 			HaveDeferredCont:     haveDeferredCont,
@@ -960,8 +982,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			QueuedCommands:       len(queued.CommandNames),
 			NotificationsPending: notificationsPending,
 			Awaiting:             awaiting,
+			AwaitingAnswer:       awaitingAnswer,
 			QueuedCarrier:        queued.SteeringCarrier,
-			SteeringParked:       s.steeringParkedNow(),
+			SteeringParked:       steeringParked,
 			HookStoppedInput:     hookStoppedInput,
 		})
 
@@ -972,6 +995,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			s.rearmSessionEnd()
 			continue
 		}
+
+		canDriveGoal := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
 
 		// Goal continuation gate (priority 4, strictly below user input): runs in
 		// its NORMAL tail position so the just-finished continuation folds its
@@ -993,14 +1018,19 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// terminal/stop decision the gate emits the terminal report and leaves
 		// haveDeferredCont false, so we fall through to EventSessionEnd (idle).
 		if !skipGoalGate {
-			// The gate's fold + terminal-report side effects (RecordContinuation, the
-			// no-progress breaker, EventGoalEnded) happen here; the rendered prompt it
-			// returns is discarded because the inline-run site below re-renders the
-			// current objective from the store (so a clear/retarget during the
-			// interleaved notification turn cannot run a stale continuation).
+			// The gate's fold + prefetched progress assessment + terminal-report
+			// side effects happen here; the rendered prompt it returns is discarded
+			// because the inline-run site below re-renders the current objective
+			// from the store (so a clear/retarget during the interleaved
+			// notification turn cannot run a stale continuation).
 			if _, ok := s.armGoalContinuation(progressed, ranKind == EntryContinuation); ok {
 				haveDeferredCont = true
 			}
+		} else if canDriveGoal && s.holdGoalForQuietYield() {
+			// A skipped-gate turn (such as an EntryNotification turn) explicitly
+			// yielded quietly while wake-pending dependents run: drop any stale
+			// deferred continuation and let settleGoalOnIdle park on the armed hold.
+			haveDeferredCont = false
 		}
 		// Notification interleave (priority 3): pending notification work runs
 		// AFTER the fold above but BEFORE the deferred continuation, so it is
@@ -1034,7 +1064,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if !awaiting && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
+		if canDriveGoal && haveDeferredCont {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
@@ -1302,6 +1332,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	preserveUpdate := kind != EntryUserInput && kind != EntryDelegateAttention
 	updated := s.comm.updated
 	s.comm = communicateResult{}
+	s.contGoalIdentity = goalIdentity{}
+	s.contStoodDown = false
+	s.contLoopBefore = s.loopDetectionCount
+	s.contLoopTracked = kind == EntryContinuation
 	if preserveUpdate {
 		s.comm.updated = updated
 	}
@@ -1321,8 +1355,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// stopped. The drain reads it for that input; the next input starts clean.
 	s.hookStoppedInput = false
 	s.hookStopReason = ""
-	// A Stop hook's replacement reply belongs to the turn that raised it.
+	// A Stop hook's replacement reply and any post-tool batch stop belong to
+	// the turn that raised them.
 	s.stopHookReplacedReply = false
+	s.batchHookStoppedTurn = false
 	// A claimed answering steering carrier has already crossed its durable
 	// admission boundary before this carrier turn runs, so preserve its
 	// established entry-clear behavior. Ordinary user input clears only after
@@ -1355,7 +1391,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// the name and releasing it; the closure reads the variable at unwind
 	// time, so this one defer covers whichever branch below does the minting.
 	var runningTurnID string
-	defer func() { s.releaseRunningTurnID(runningTurnID) }()
+	defer func() {
+		s.releaseRunningTurnID(runningTurnID)
+	}()
 
 	if kind == EntryNotification {
 		// A Stop parked this rail: stand down BEFORE minting or consuming
@@ -1467,6 +1505,18 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.beginExecution(executionName)
 
 	if kind == EntryContinuation {
+		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input)
+		if evalErr != nil {
+			return "", false, evalErr
+		}
+		if !proceed {
+			s.mu.Lock()
+			s.contStoodDown = true
+			s.mu.Unlock()
+			s.finishProcessingAtBoundary(ctx, SessionIdle)
+			return "", false, nil
+		}
+		input = renderedInput
 		s.acceptContinuationInput(ctx, input, runningTurnID)
 	} else if kind == EntryNotification {
 		if !s.acceptNotificationInput(ctx, runningTurnID) {
@@ -1489,6 +1539,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		return "", false, err
 	}
+	// A real turn was admitted (past all no-op notification and steering
+	// stand-downs), so release any pending or parked dependents hold from a
+	// prior turn: this turn will either re-arm its own hold on quiet yield or
+	// resume the goal when it settles.
+	s.clearGoalDependentsHoldOnAdmission()
 	// A UserPromptSubmit hook's continue:false ends the turn before its first
 	// model request: its reason was delivered to the user while the input was
 	// accepted, and no model work dispatches. A SessionStart hook's stop does the
@@ -1624,6 +1679,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			attempt              ModelAttemptMetadata
 			tPhaseStart          time.Time
 			err, prepareErr      error
+			imageCapRetries      int
 		)
 		// A call that waited out a usage limit (waitOutUsageLimit) makes the
 		// round's request again: prepared afresh, so it runs on a model
@@ -1662,6 +1718,41 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			}
 			for _, callID := range modelResp.CommunicatePreviewCallIDs {
 				communicatePreviewCalls[callID] = struct{}{}
+			}
+			// Recover from an unsupported-image 4xx within the same tool round
+			// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
+			if err != nil {
+				if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
+					s.settleInterruptedRound()
+					return "", progressed, imgCancelErr
+				} else if imgRetry {
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
+				// Evict the oldest tool-result image bytes (the transcript
+				// keeps them) and retry within the same tool round, so the
+				// provider's per-request image cap neither ends the session nor
+				// spends MaxToolRoundsPerInput (#8569).
+				if imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
+					imageCapRetries++
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
+				// When a request carrying an overlaid one-turn tool preview hits
+				// a provider context-length or payload-size error, retry the
+				// compact digest already in history within the same tool round
+				// before stripping documents or spending compaction recovery.
+				// Clearing pending previews guarantees req.UncachedTailMessages == 0
+				// on the retry.
+				if (isProviderContextLengthError(err) || isDocumentPayloadSizeRejection(err)) && req.UncachedTailMessages > 0 {
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
+					s.emit(bareWarningDataFromError(
+						"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
 			}
 			// The wait reports the retry group that met the limit — the last
 			// group the round ran, the one whose error this is — not the
@@ -1730,6 +1821,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if isDocumentPayloadSizeRejection(err) && !documentRejectRetried {
 				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
 					documentRejectRetried = true
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
 					s.speculateRejectedToolResultDocuments(ids)
 					s.emit(bareWarningDataFromError(
 						"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
@@ -1748,6 +1842,12 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				s.emit(bareWarningDataFromError(
 					"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
 				providerContextRecovered = true
+				// Drop any pending previews, including previews locally declined
+				// against a measured baseline, before compaction clears
+				// LastInputTokens so the compacted retry cannot re-overlay them.
+				s.mu.Lock()
+				s.clearPendingToolPreviewsLocked()
+				s.mu.Unlock()
 				s.forceCompactForModelRecovery(ctx)
 				continue
 			}
@@ -1758,6 +1858,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if isProviderContextLengthError(err) && !documentRejectRetried {
 				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
 					documentRejectRetried = true
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
 					s.speculateRejectedToolResultDocuments(ids)
 					s.emit(bareWarningDataFromError(
 						"Context length exceeded with tool-result documents — retrying without the document payload", err))
@@ -1856,8 +1959,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 					workErr == nil && !drainable
 				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
 					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
+			} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
+				noteAckWhileAwaiting := queuedIdentity.SteeringCarrier && !carrierAnswersAsk && s.AwaitingAnswer()
+				bareReply = !noteAckWhileAwaiting
+				bareQuiet = noteAckWhileAwaiting
 			} else {
-				bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput
 				bareQuiet = kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
 			}
 		}
@@ -1926,6 +2032,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Reverse-map provider-specific tool names to canonical names for registry lookup.
 		for i := range calls {
 			calls[i].Name = s.canonicalToolName(calls[i].Name)
+		}
+
+		if len(calls) == 0 && !skipHistory {
+			s.maybeSteerCompact(len(sys), compactSteerOptions{allowEarly: true})
 		}
 
 		if bareReply {
@@ -2000,7 +2110,19 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Execute tool calls (possibly in parallel) and send results back.
 		s.noteParentJobActivity(jobPhaseToolRunning)
 		s.beginToolRound()
-		results, execErr := s.execToolBatch(roundCtx, calls, profile, resp.Finish.Reason)
+		dispatchProfile := usedProfile
+		if dispatchProfile == nil {
+			dispatchProfile = profile
+		}
+		var dispatchNameMap map[string]string
+		if dispatchProfile != nil {
+			dispatchNameMap = dispatchProfile.ToolNameMap()
+		}
+		var admitted *admittedDirectTools
+		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
+			admitted = snapshotAdmittedDirectTools(req.Tools, dispatchNameMap)
+		}
+		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
@@ -2013,7 +2135,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// result. Credited from the executed results, not the proposed calls,
 		// so an unknown name or a rejected write never resets the no-progress
 		// streak. Accumulated as a turn-level OR across the turn's rounds.
-		progressed = progressed || s.toolResultsMadeProgress(results)
+		if s.toolResultsMadeProgress(results) {
+			progressed = true
+			s.hasMutated.Store(true)
+		}
 
 		timings.ToolExec = time.Since(tPhaseStart)
 
@@ -2080,6 +2205,16 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 		timings.AfterAction = time.Since(tPhaseStart)
 
+		// Evaluate post-tool context usage (including persisted tool outputs and
+		// any completed task_list seam in this batch) before injectPostToolSteering
+		// drains steering into the next request. WarnThreshold stays governed by
+		// maybeNudgeSelfCompact and automatic compaction so near-limit tool results
+		// never inject extra steering right before checkpointing.
+		s.maybeSteerCompact(len(sys), compactSteerOptions{
+			allowEarly: true,
+			taskSeam:   taskResultsCompletedWithRemaining(results),
+		})
+
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
 		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 		if steerErr != nil {
@@ -2100,11 +2235,19 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// §5.1) — either ends the turn; deliverIfCommunicated decides the
 		// boundary state and composes them.
 		askedThisRound := s.askPendingCount() > askBefore
-		if batchBlocked && !askedThisRound {
-			// A tool post-hook stop yields to a visible reply or a pending ask,
-			// never to a silent quiet yield: let batchBlocked publish and record
-			// its reason instead of settling silently.
-			s.clearQuietBoundaryForBatchStop()
+		if batchBlocked {
+			// A post-tool hook stopped this round: stop automatic goal
+			// re-arming for this input so no further model call runs behind
+			// the hook stop.
+			s.mu.Lock()
+			s.batchHookStoppedTurn = true
+			s.mu.Unlock()
+			if !askedThisRound {
+				// A tool post-hook stop yields to a visible reply or a pending ask,
+				// never to a silent quiet yield: let batchBlocked publish and record
+				// its reason instead of settling silently.
+				s.clearQuietBoundaryForBatchStop()
+			}
 		}
 		done, text, deliverErr := s.deliverIfCommunicated(roundCtx, askedThisRound)
 		if deliverErr != nil {
@@ -2127,7 +2270,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// turn, and multi-line shell stderr must not fill the transcript.
 		if batchBlocked {
 			// A block with no stated reason still ends the turn with a legible
-			// line, rather than a silent stop.
+			// line, rather than a silent stop. Settle through the plain failure
+			// boundary without running the goal progress classifier: PostToolBatch
+			// exit 2 stops the round before any further model call, leaving a due
+			// check for the next eligible continuation.
 			batchStop = s.hookStopText(firstLineClamp(batchStop, maxHookStopReasonRunes), "a tool hook stopped this round")
 			s.deliverHookUserMessage(batchStop)
 			s.appendSteeringTurn(batchStop, events.SteeringKindHookContext)
@@ -2165,10 +2311,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
 	s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
-	s.finishProcessingAtFailureBoundary(ctx)
 	if goalControlsCap {
+		s.finishProcessingAtFailureBoundary(ctx)
 		return lastText, progressed, nil
 	}
+	s.finishProcessingAtFailureBoundary(ctx)
 	return lastText, progressed, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
 		Limit:     s.cfg.MaxToolRoundsPerInput,
@@ -2246,7 +2393,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 // failed once still accepts the next record, and whether that is right for
 // every producer is the audit in #1181, not this path's rule to settle.
 func (s *Session) appendUserInputTurnRefusingPoison(turn schema.Turn) error {
-	turn.AnswerToTurnIDs = s.pendingAskTurnIDs()
+	turn.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 	err := s.appendTurnAfterTranscriptWrite(
 		turn,
 		func() error { return s.writeTranscriptSyncedLocked(turn) },
@@ -2305,6 +2452,12 @@ func (s *Session) hookStoppedTheInput() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hookStoppedInput
+}
+
+func (s *Session) batchHookStoppedTurnNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.batchHookStoppedTurn
 }
 
 // acceptUserInputWithSkillSelection is acceptUserInput plus the typed skill
@@ -2596,8 +2749,14 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	// so emitting the whole ~2.5KB prompt floods the thread every iteration (/par B6).
 	// The model still receives the full prompt via the steering turn below.
 	marker := goalContinuationMarker
-	if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Objective != "" {
-		marker = "Continuing toward: " + snap.Objective
+	if eval, ok := s.getOrCreateGoalStore().EvaluationSnapshot(); ok {
+		if eval.Objective != "" {
+			marker = "Continuing toward: " + eval.Objective
+		}
+		id := goalIdentity{objective: eval.Objective, createdAt: eval.CreatedAt, valid: true}
+		s.mu.Lock()
+		s.contGoalIdentity = id
+		s.mu.Unlock()
 	}
 	turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
 	turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}

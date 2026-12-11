@@ -8,7 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -287,7 +287,7 @@ func renderMarketplaces(w io.Writer, mk plugins.Marketplaces, asJSON bool) error
 	for name := range mk {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, name := range names {

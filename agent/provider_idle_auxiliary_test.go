@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
 )
@@ -58,7 +59,9 @@ func TestProviderIdleAuxiliarySessionRequests(t *testing.T) {
 				case "compaction":
 					_, err = sess.contextMgr.ElicitNote(ctx, nil, nil)
 				case "cheap caller":
-					_, err = sess.cheap.Complete(ctx, sess.currentProfile(), llm.Request{Messages: []llm.Message{llm.User("summarize")}})
+					_, err = sess.auxLLM.Complete(ctx, sess.currentProfile(), singlecall.CompleteRequest{
+						Messages: []llm.Message{llm.User("summarize")},
+					})
 				case "prompt hook":
 					sess.hookRunner.Add(plugin.HookUserPromptSubmit, plugin.RegisteredHook{Type: "prompt", Prompt: "check request"})
 					sess.hookRunner.RunUserPromptSubmit(ctx, hooks.Input{})

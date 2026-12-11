@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useCallback, useEffect, useRef } from "react";
 import { requireClass } from "../internal/requireClass";
 import { useLongPress } from "../internal/useLongPress";
 import type { SideAnchor } from "./computePosition";
@@ -34,11 +34,18 @@ const CLASS = {
 
 /** Rich, non-interactive description composed on the shared floating-label
  * lifecycle. Hover, or the focus a keyboard or assistive technology takes,
- * shows it on any device. On a hoverless device the focus a tap takes shows
- * nothing (nothing would dismiss it), so `longPressEnabled` turns the trigger
- * into a long press: a plain tap activates the control the trigger wraps, and
+ * shows it on any device. With `longPressEnabled`, a finger hold inspects the
+ * card even when a mouse is attached. A tap activates the wrapped control;
  * the one click a lifted long press still sends is swallowed. */
 export function HoverCard({ label, children, focusTarget, longPressEnabled, block, sideAnchor }: HoverCardProps) {
+  const pointer = useRef("");
+  // Compatibility mouse and focus events belong to the pointer that preceded them.
+  const touchInput = useCallback(() => {
+    if (longPressEnabled && (pointer.current === "mouse" || pointer.current === "touch")) {
+      return pointer.current === "touch";
+    }
+    return isHoverless();
+  }, [longPressEnabled]);
   const {
     visible,
     mounted,
@@ -52,7 +59,7 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
     describedBy,
     showImmediately,
     dismiss,
-  } = useFloatingBubble(focusTarget, sideAnchor);
+  } = useFloatingBubble(focusTarget, sideAnchor, touchInput);
   const ownerDocument = bubbleContainer.ownerDocument;
   const longPress = useLongPress({
     onLongPress: showImmediately,
@@ -64,6 +71,17 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
   });
   const { cancel: cancelLongPress, clearClickSuppression } = longPress;
 
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      dismiss();
+    };
+    ownerDocument.addEventListener("keydown", onKey, true);
+    return () => ownerDocument.removeEventListener("keydown", onKey, true);
+  }, [dismiss, ownerDocument, visible]);
+
   // Turning long-press mode off mid-gesture clears the press and its listeners.
   useEffect(() => {
     if (!longPressEnabled) cancelLongPress();
@@ -71,15 +89,16 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
 
   // The card's own outside press dismisses it and gives up the armed click too.
   useEffect(() => {
-    if (!longPressEnabled || !visible || !isHoverless()) return;
+    if (!longPressEnabled || !visible) return;
     const handleOutsidePointer = (event: PointerEvent) => {
+      if (!touchInput() && event.pointerType !== "touch") return;
       if (wrapperRef.current?.contains(event.target as Node | null)) return;
       clearClickSuppression();
       dismiss();
     };
     ownerDocument.addEventListener("pointerdown", handleOutsidePointer, true);
     return () => ownerDocument.removeEventListener("pointerdown", handleOutsidePointer, true);
-  }, [clearClickSuppression, dismiss, longPressEnabled, ownerDocument, visible, wrapperRef]);
+  }, [clearClickSuppression, dismiss, longPressEnabled, ownerDocument, touchInput, visible, wrapperRef]);
 
   useEffect(() => {
     if (!visible) clearClickSuppression();
@@ -92,31 +111,34 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
     typeof children === "function" ? children({ describedBy }) : describeChild(children, describedBy);
 
   return (
-    // longPressEnabled delegates a hoverless *long press* to the semantic child; a
-    // tap falls through to that child's own control. Keyboard and assistive-tech
-    // focus still reveals the card on any device.
     // biome-ignore lint/a11y/noStaticElementInteractions: interaction semantics belong to the child trigger
     <span
       ref={wrapperRef}
       className={block ? `${CLASS.wrapper} ${CLASS.block}` : CLASS.wrapper}
       {...triggerProps}
       {...longPress.handlers}
+      onPointerEnter={(event) => {
+        pointer.current = event.pointerType;
+      }}
       onPointerDown={(event) => {
-        // The device capability can change without a render, so decide at press time.
-        if (!longPressEnabled || !isHoverless()) return;
+        pointer.current = event.pointerType;
+        if (!longPressEnabled || !touchInput()) return clearClickSuppression();
         longPress.handlers.onPointerDown(event);
       }}
+      onKeyDownCapture={(event) => {
+        pointer.current = "";
+        if (event.key === "Enter" || event.key === " ") clearClickSuppression();
+      }}
       onClickCapture={(event) => {
-        if (!longPressEnabled || !isHoverless()) return;
+        if (!longPressEnabled) return;
         // The lifted long press swallows exactly one click in the capture phase;
         // any other tap is the trigger's own and takes the card down with it.
         if (longPress.consumeClick(event)) return;
-        if (visible) dismiss();
+        if (visible && touchInput()) dismiss();
       }}
       onContextMenu={(event) => {
-        // The hold belongs to the card, so its platform callout must not open
-        // over it on a hoverless device.
-        if (!longPressEnabled || !isHoverless()) return;
+        // The finger hold belongs to the card. A mouse keeps its own menu.
+        if (!longPressEnabled || !touchInput()) return;
         event.preventDefault();
       }}
     >

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -43,11 +44,18 @@ type retainedPage struct {
 // relative to the retained bytes, while every offset accepted and returned by
 // this helper is in the lifetime byte coordinate space.
 func readRetainedPage(r io.ReaderAt, retainedStart, total, offset int64) (retainedPage, error) {
+	return readRetainedPageWithMaxBytes(r, retainedStart, total, offset, retainedOutputPageBytes)
+}
+
+func readRetainedPageWithMaxBytes(r io.ReaderAt, retainedStart, total, offset int64, maxBytes int) (retainedPage, error) {
 	if r == nil {
 		return retainedPage{}, errors.New("retained output reader is nil")
 	}
 	if retainedStart < 0 || total < retainedStart {
 		return retainedPage{}, fmt.Errorf("invalid retained output bounds [%d,%d)", retainedStart, total)
+	}
+	if maxBytes <= 0 {
+		maxBytes = retainedOutputPageBytes
 	}
 	if offset < 0 {
 		return retainedPage{}, fmt.Errorf("%w: offset=%d valid=[%d,%d]", errRetainedOffsetOutOfRange, offset, retainedStart, total)
@@ -60,7 +68,7 @@ func readRetainedPage(r io.ReaderAt, retainedStart, total, offset int64) (retain
 	}
 
 	page := retainedPage{OffsetBytes: offset, TotalBytes: total, Encoding: "utf8"}
-	n := min(int64(retainedOutputPageBytes), total-offset)
+	n := min(int64(maxBytes), total-offset)
 	content := make([]byte, int(n))
 	if n > 0 {
 		read, err := r.ReadAt(content, offset-retainedStart)
@@ -94,12 +102,14 @@ type searchSource interface {
 }
 
 type retainedSearchOptions struct {
+	Ctx    context.Context
 	Regexp *regexp.Regexp
 	jobstore.SearchOptions
 }
 
 type retainedSearchMatch struct {
 	LineStartByte int64    `json:"line_start_byte"`
+	LineOffset    int      `json:"-"`
 	Before        []string `json:"before"`
 	Line          string   `json:"line"`
 	After         []string `json:"after"`
@@ -191,8 +201,14 @@ func searchRetainedOutput(source searchSource, opts retainedSearchOptions) (reta
 		// Invariant: 2+matchesWireSize+len(candidateBytes) ==
 		// retainedMatchesSerializedSize(envelope.Matches, len(candidateBytes)).
 		matchesWireSize int
+		lineOffset      int
 	)
 	for {
+		if opts.Ctx != nil {
+			if err := opts.Ctx.Err(); err != nil {
+				return retainedSearchEnvelope{}, err
+			}
+		}
 		line, ok, err := nextRetainedSearchLine(&scanner, &pending, &eof)
 		if err != nil {
 			return retainedSearchEnvelope{}, err
@@ -201,6 +217,8 @@ func searchRetainedOutput(source searchSource, opts retainedSearchOptions) (reta
 			envelope.SearchComplete = true
 			return envelope, nil
 		}
+		curLineOffset := lineOffset
+		lineOffset++
 		if !line.complete && opts.DeferEOFFragment {
 			envelope.SearchComplete = true
 			envelope.Continuation = &retainedContinuation{OffsetBytes: line.start}
@@ -229,6 +247,7 @@ func searchRetainedOutput(source searchSource, opts retainedSearchOptions) (reta
 		}
 		match := retainedSearchMatch{
 			LineStartByte: line.start,
+			LineOffset:    curLineOffset,
 			Before:        append([]string(nil), history...),
 			Line:          string(line.content),
 			After:         retainedAfterContext(pending, opts.ContextLines, opts.DeferEOFFragment),

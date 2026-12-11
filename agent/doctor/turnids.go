@@ -1,11 +1,12 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,11 +203,11 @@ func allSessions(ctx context.Context, stateBase string, opts TurnIDOpts) ([]Path
 			all = append(all, p)
 		}
 	}
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].ProjectID != all[j].ProjectID {
-			return all[i].ProjectID < all[j].ProjectID
-		}
-		return all[i].SessionID < all[j].SessionID
+	slices.SortFunc(all, func(a, b Paths) int {
+		return cmp.Or(
+			cmp.Compare(a.ProjectID, b.ProjectID),
+			cmp.Compare(a.SessionID, b.SessionID),
+		)
 	})
 	return all, stateRoot, nil
 }

@@ -2,7 +2,7 @@ package mcp
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,8 +77,8 @@ func sameSet(a, b []string) bool {
 	}
 	as := append([]string{}, a...)
 	bs := append([]string{}, b...)
-	sort.Strings(as)
-	sort.Strings(bs)
+	slices.Sort(as)
+	slices.Sort(bs)
 	for i := range as {
 		if as[i] != bs[i] {
 			return false

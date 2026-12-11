@@ -607,21 +607,19 @@ test("opening a woken nested delegate preserves its settled immediate parent whe
   // is immediately interactive, while the nested delegate with an omitted parent
   // stays unlinked instead of prematurely attaching to the workspace root.
   await waitFor(() => expect(cursors).toEqual([undefined]));
-  const pendingTriggers = screen.getAllByTestId("entity-trigger");
-  expect(pendingTriggers.map((el) => el.textContent)).toEqual([rootLiveDelegateId]);
+  const delegateLinks = () => screen.getAllByRole("link").filter((link) => link.dataset.entityLink === "agent");
+  expect(delegateLinks().map((link) => link.getAttribute("href"))).toEqual([`agent:${rootLiveDelegateId}`]);
 
   releaseActivity?.();
 
   await waitFor(() => expect(cursors).toEqual([undefined, "page-2"]));
   await waitFor(() => expect(sessionActivitySnapshot(client, sessionRef, "subtree")?.delegates.rows).toHaveLength(3));
-  const trigger = await waitFor(() => {
-    const found = screen.getAllByTestId("entity-trigger").find((el) => el.textContent === nestedDelegateId);
-    if (!found) throw new Error("nested delegate trigger not yet rendered");
-    return found;
+  const nestedLink = await waitFor(() => {
+    const link = delegateLinks().find((candidate) => candidate.getAttribute("href") === `agent:${nestedDelegateId}`);
+    if (!link) throw new Error("expected a link to the woken nested delegate");
+    return link;
   });
-  const openButton = trigger.parentElement?.querySelector("button");
-  if (!openButton) throw new Error("expected inline open control for woken nested delegate");
-  fireEvent.click(openButton);
+  fireEvent.click(nestedLink);
 
   const nestedPane = workspaceStore
     .getState()

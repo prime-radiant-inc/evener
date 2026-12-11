@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,7 +367,7 @@ func TestHubSearchInSessionsFollowsTheScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := searchIDs(resp.InSessions); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: inSessions %v, want %v (recent %s)", scope, got, want, recent.ID)
+			t.Errorf("%s: inSessions %v, want %v (recent %s)", scope, got, want, recent.Row().ID)
 		}
 	}
 }
@@ -436,6 +437,14 @@ func TestHubSearchOmitsALiveChildReportedAsARunningSubagent(t *testing.T) {
 	if got := searchIDs(resp.Live); len(got) != 1 || got[0] != parentID {
 		t.Fatalf("live = %v, want only the parent %s: a child a live entry reports in RunningSubagentIDs is not a top-level hit", got, parentID)
 	}
+	resp, err = hubSearch(context.Background(), hubcore.WebConfig{Roster: roster}, appwire.SearchParams{Query: childID, SessionKind: appwire.SearchSessionKindAll}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Live) != 1 || !resp.Live[0].IsSubagent || resp.Live[0].TopLevel == nil || resp.Live[0].TopLevel.ID != parentID {
+		t.Fatalf("child lookup by ID should link to its live parent: %+v", resp.Live)
+	}
+
 }
 
 // The primary production configuration (a roster and a message index both
@@ -459,7 +468,7 @@ func TestHubSearchInSessionsIncludesALiveSessionMatchedOnlyByMessage(t *testing.
 		t.Fatal(err)
 	}
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		PID: 1, WorkingDir: liveEntry.Meta.EnvInfo.WorkingDir, SessionID: liveID, Status: appwire.ThreadStatusIdle,
+		PID: 1, WorkingDir: liveEntry.Row().WorkingDir, SessionID: liveID, Status: appwire.ThreadStatusIdle,
 	})
 	cfg := hubcore.WebConfig{Past: past, Roster: roster, MessageSearch: index}
 
@@ -556,11 +565,7 @@ func TestPastSearchResultSkipsAMalformedStateDirProjectID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		Meta:     schema.SessionMeta{ID: sessionID, UpdatedAt: now},
-		StateDir: filepath.Join(t.TempDir(), "stray-dir"),
-	}
+	entry := hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: sessionID, UpdatedAt: now}, filepath.Join(t.TempDir(), "stray-dir"))
 	// A decision keyed by the malformed basename, as a stray store row could
 	// be. The tree never builds a candidate from this basename, so search must
 	// not apply its project decision either.
@@ -607,6 +612,127 @@ func TestStateDirProjectIDValidatesTheBasename(t *testing.T) {
 	for _, bad := range []string{"/projects/stray-dir", "", ".", "/projects/no-suffix"} {
 		if id, ok := stateDirProjectID(bad); ok {
 			t.Errorf("stateDirProjectID(%q) = %q, true, want ok=false", bad, id)
+		}
+	}
+}
+
+func TestHubSearchSessionKindAppliesBeforeTitleAndMessageLimits(t *testing.T) {
+	now := time.Now()
+	root := t.TempDir()
+	projects := filepath.Join(root, "projects")
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User("settle"))
+	_, parent := seedSearchSession(t, projects, "alpha", now.Add(-24*time.Hour), turn)
+	for i := range searchInSessionsLimit + 1 {
+		entry, id := seedSearchSession(t, projects, "alpha", now.Add(-time.Duration(i)*time.Minute), turn)
+		meta, err := schema.LoadSessionMeta(entry.StateDir, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.IsSubagent = true
+		meta.ParentSessionID = parent
+		if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projects, "*"))
+	index, err := hubcore.OpenMessageSearch(filepath.Join(root, "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	if _, err := index.Refresh(context.Background(), messageSearchSessions(past.All())); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: past, MessageSearch: index}
+	for _, kind := range []string{appwire.SearchSessionKindRoot, appwire.SearchSessionKindAll} {
+		resp, err := hubSearch(context.Background(), cfg, appwire.SearchParams{Query: "settle", SessionKind: kind}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.SessionKind != kind {
+			t.Fatalf("applied kind = %q", resp.SessionKind)
+		}
+		for _, group := range [][]appwire.SearchResult{resp.Past, resp.InSessions} {
+			if kind == appwire.SearchSessionKindRoot {
+				if len(group) != 1 || group[0].ID != parent {
+					t.Fatalf("root hits = %v", searchIDs(group))
+				}
+				continue
+			}
+			if len(group) != searchInSessionsLimit {
+				t.Fatalf("all hits = %d", len(group))
+			}
+			for _, result := range group {
+				if !result.IsSubagent || result.TopLevel == nil || result.TopLevel.ID != parent {
+					t.Fatalf("lineage = %+v", result)
+				}
+			}
+		}
+	}
+}
+
+func TestHubSearchRootExcludesNestedForkOriginalsBeforeLimits(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	projects := filepath.Join(dir, "projects")
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User("settle"))
+	_, root := seedSearchSession(t, projects, "alpha", now.Add(-time.Hour), turn)
+	var originals []string
+	for i := range searchInSessionsLimit + 2 {
+		entry, original := seedSearchSession(t, projects, "alpha", now.Add(-time.Duration(i)*time.Minute), turn)
+		originals = append(originals, original)
+		meta, err := schema.LoadSessionMeta(entry.StateDir, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.ForkLabel = "original"
+		if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+		child, continuation := seedSearchSession(t, projects, "alpha", now.Add(-time.Duration(i)*time.Minute),
+			schema.NewTurn(schema.TurnUserInput, llm.User("continuation")))
+		meta, err = schema.LoadSessionMeta(child.StateDir, continuation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.ParentSessionID = original
+		meta.Name = "Fork continuation"
+		if err := schema.SaveSessionMeta(child.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projects, "*"))
+	index, err := hubcore.OpenMessageSearch(filepath.Join(dir, "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	if _, err := index.Refresh(t.Context(), messageSearchSessions(past.All())); err != nil {
+		t.Fatal(err)
+	}
+	roster := hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{PID: 1, SessionID: originals[0], Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"settle-roster-child"}},
+		hubcore.LiveEntry{PID: 2, SessionID: "settle-roster-child", Status: appwire.ThreadStatusIdle},
+	)
+	cfg := hubcore.WebConfig{Past: past, Roster: roster, MessageSearch: index}
+	for _, kind := range []string{appwire.SearchSessionKindRoot, "", appwire.SearchSessionKindAll} {
+		resp, err := hubSearch(t.Context(), cfg, appwire.SearchParams{Query: "settle", SessionKind: kind}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == appwire.SearchSessionKindRoot {
+			if len(resp.Live) != 0 || !slices.Equal(searchIDs(resp.Past), []string{root}) ||
+				!slices.Equal(searchIDs(resp.InSessions), []string{root}) {
+				t.Fatalf("root scope live=%v past=%v indexed=%v", searchIDs(resp.Live), searchIDs(resp.Past), searchIDs(resp.InSessions))
+			}
+			continue
+		}
+		if !slices.Contains(searchIDs(resp.Live), originals[0]) || !slices.Contains(searchIDs(resp.Past), originals[1]) ||
+			!slices.Contains(searchIDs(resp.InSessions), originals[0]) {
+			t.Fatalf("scope %q lost original: live=%v past=%v indexed=%v", kind, searchIDs(resp.Live), searchIDs(resp.Past), searchIDs(resp.InSessions))
+		}
+		if got := slices.Contains(searchIDs(resp.Live), "settle-roster-child"); got != (kind == appwire.SearchSessionKindAll) {
+			t.Fatalf("scope %q contains roster child: %v", kind, got)
 		}
 	}
 }

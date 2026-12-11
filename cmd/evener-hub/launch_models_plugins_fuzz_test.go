@@ -12,7 +12,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/selfupdate"
 )
@@ -130,7 +130,7 @@ func FuzzLaunchModelsPluginsBoundaries(f *testing.F) {
 
 		_ = sanitizeModelDescriptors([]appwire.ModelDescriptor{{Provider: " ", Model: "x"}, {Provider: "p", Model: " "}, {Provider: " p ", Model: " m "}})
 		_ = sanitizeModelDiagnostics([]appwire.ModelListDiagnostic{{Message: " "}, {Provider: " p ", Source: " s ", Title: " t ", Message: " m ", Hint: " h "}})
-		_ = launchHarnessDescriptors()
+		_, _ = launchHarnessDescriptors()
 		_, _ = sourceForModelHarness(appsource.NewRegistry(), "missing")
 		errorSources := appsource.NewRegistry()
 		errorSources.Add(&scriptedAppSource{id: "remote"})

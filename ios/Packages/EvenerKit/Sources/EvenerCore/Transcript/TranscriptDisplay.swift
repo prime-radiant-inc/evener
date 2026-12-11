@@ -1,0 +1,44 @@
+import AppWireTypes
+
+/// The projection, disclosure, and advanced options travel together through
+/// the timeline cache, so a category change refreshes an already-open session.
+public typealias TranscriptVerbosity = TranscriptDisplayConfig
+
+public extension TranscriptDisplayConfig {
+    static func preset(_ level: TranscriptLevel) -> Self {
+        Self(version: 1, content: TranscriptDisplayContent(kind: .preset, level: level),
+             advanced: TranscriptDisplayAdvanced(hookExits: .noneValue))
+    }
+
+    static let chat = preset(.chat), intent = preset(.intent), tools = preset(.tools)
+    static let activity = preset(.activity), full = preset(.full)
+    static let allCases: [Self] = [.chat, .intent, .tools, .activity, .full]
+
+    var rawValue: String { content.kind == .custom ? content.kind.rawValue : content.level.rawValue }
+    var chatOnly: Bool { content.kind == .preset && content.level == .chat }
+    var vector: TranscriptDisplayCustomContent {
+        if let custom = content.custom, content.kind == .custom { return custom }
+        let level = content.level
+        return TranscriptDisplayCustomContent(toolIntent: true, toolCalls: [.tools, .activity, .full].contains(level),
+            reasoning: level == .full, expandByDefault: [.activity, .full].contains(level),
+            thinkingOpenByDefault: level == .full)
+    }
+    var expandsTools: Bool { vector.expandByDefault }
+    /// The named Intent preset, whose action groups start open.
+    var isIntentPreset: Bool { content.kind == .preset && content.level == .intent }
+    /// Chat and Intent hold a run of ordinary calls in one action group.
+    var arrangesActionGroups: Bool { chatOnly || isIntentPreset }
+    /// A new action group starts open at Intent; Chat starts closed.
+    var actionGroupOpensByDefault: Bool { isIntentPreset }
+    /// A call's own detail starts open only where tools expand by default.
+    var stepDetailsOpenByDefault: Bool { expandsTools }
+    var showsInformational: Bool {
+        let v = vector
+        return v.toolIntent && v.toolCalls && v.reasoning && v.expandByDefault
+    }
+    var valid: Bool {
+        version == 1 && TranscriptHookExitDetail.allKnown.contains(advanced.hookExits)
+            && (content.kind == .preset && TranscriptLevel.allKnown.contains(content.level)
+                || content.kind == .custom && content.custom != nil)
+    }
+}

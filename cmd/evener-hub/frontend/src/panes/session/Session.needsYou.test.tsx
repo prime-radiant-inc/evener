@@ -1,4 +1,4 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import type { NavigationSessionSummary, ThreadReadResponse } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -48,7 +48,11 @@ stubSessionSlots();
 
 const NEEDS_YOU_PAGE_KEY = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
 
-function installNeedsYouRows(refs: string[], remaining = 0): void {
+function installNeedsYouRows(
+  refs: string[],
+  remaining = 0,
+  overrides: Record<string, Partial<NavigationSessionSummary>> = {},
+): void {
   const rows = refs.map((ref) => ({
     ref,
     host_id: "local",
@@ -59,6 +63,7 @@ function installNeedsYouRows(refs: string[], remaining = 0): void {
     kind: "session",
     live: true,
     children: [],
+    ...overrides[ref],
   }));
   const resources = new Map(navigationStore.getState().resources);
   resources.set(keyID(NEEDS_YOU_PAGE_KEY), {
@@ -1047,4 +1052,65 @@ test("the phone session opens its live Jobs count from Overview above a composer
   await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(overview));
+});
+
+test("live ACP choices submit the offered option to the viewed session", async () => {
+  const fake = connectReadyFakeClient();
+  const pane = attentionSession("acp", "host:workspace");
+  const ref = "host:workspace";
+  fake.on("thread/read", () => attentionRead(ref));
+  const choices: unknown[] = [];
+  fake.on("evener/acp/permission/resolve", (p) => {
+    choices.push(p);
+    return {};
+  });
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  const selected = { optionId: "deny/once.9", name: "Skip this save", kind: "reject_once" };
+  const permission = {
+    requestId: "boot.17",
+    title: "Save report",
+    options: [{ optionId: "yes!36", name: "Do this save", kind: "allow_once" }, selected],
+  };
+  const target = { ref, threadId: `thr_${ref}` };
+  act(() =>
+    fake.emitNotification({
+      method: "evener/acp/permissions/changed",
+      params: { ...target, permissions: [permission] },
+    }),
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.pendingAcpPermissions).toEqual([permission]));
+  const button = screen.getByRole("button", { name: selected.name });
+
+  fireEvent.click(button);
+  await waitFor(() => expect(choices).toEqual([{ ref, requestId: permission.requestId, optionId: selected.optionId }]));
+  act(() => fake.emitNotification({ method: "evener/acp/permissions/changed", params: target }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: selected.name })).toBeNull());
+});
+
+// A turn stopped on send_and_await_answer is a session that needs you: the
+// Next control's list carries it with its own reason while the composer keeps
+// the reply surface.
+test("Next needs you lists an awaited answer as needing you", async ({ onTestFinished }) => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    stubSessionSlots();
+  });
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  installNeedsYouRows(["ref_a", "ref_b"], 0, { ref_b: { awaiting_answer: true } });
+  const pane = attentionSession("awaited-answer-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  window.history.replaceState({}, "", "/s/ref_a");
+
+  renderAttentionSession(fake, pane);
+  await screen.findByRole("textbox", { name: "Message" });
+  await flushPendingTurnsProjectionForTests();
+  await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
+
+  fireEvent.click(screen.getByTestId("next-needs-you-more"));
+  const listed = screen.getAllByTestId("next-needs-you-row").find((item) => item.getAttribute("data-ref") === "ref_b");
+  expect(listed?.getAttribute("data-reason")).toBe("awaitingAnswer");
 });

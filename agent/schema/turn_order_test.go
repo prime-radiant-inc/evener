@@ -6,7 +6,7 @@ import (
 	"go/token"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,9 +65,9 @@ func TestTurnFieldsStayDeclaredInProjectionOrder(t *testing.T) {
 	if len(keys) == 0 {
 		t.Fatal("Turn struct not found in turn.go")
 	}
-	if !sort.StringsAreSorted(keys) {
+	if !slices.IsSorted(keys) {
 		sorted := append([]string(nil), keys...)
-		sort.Strings(sorted)
+		slices.Sort(sorted)
 		t.Fatalf("Turn fields must stay declared in sorted JSON-key order (publicTranscriptLine re-marshals through sorted maps); got %v, want %v", keys, sorted)
 	}
 }

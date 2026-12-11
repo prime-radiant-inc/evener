@@ -19,26 +19,48 @@ func waitForStreamPipeCloseWithPoll(
 	delay time.Duration,
 	poll func([]unix.PollFd, int) (int, error),
 ) (bool, bool, error) {
-	deadline := time.Now().Add(delay)
-	timeout := streamPipePollTimeout(delay)
-	pollFD := []unix.PollFd{{
-		Fd:     int32(reader.Fd()),
-		Events: unix.POLLHUP,
-	}}
-	for {
-		if _, err := poll(pollFD, timeout); err != nil {
-			if errors.Is(err, unix.EINTR) {
-				timeout = streamPipePollTimeout(time.Until(deadline))
-				continue
-			}
-			return false, true, err
-		}
-		break
+	// Use SyscallConn().Control instead of reader.Fd(): os.File.Fd() switches
+	// the descriptor to blocking mode and detaches it from Go's netpoller,
+	// which prevents forceCloseOutput's reader.Close() from waking a blocked
+	// io.Copy reader if a setsid() descendant keeps the pipe write end open.
+	rawConn, err := reader.SyscallConn()
+	if err != nil {
+		return false, true, err
 	}
-	if pollFD[0].Revents&unix.POLLNVAL != 0 {
+	var (
+		revents int16
+		pollErr error
+	)
+	ctrlErr := rawConn.Control(func(fd uintptr) {
+		deadline := time.Now().Add(delay)
+		timeout := streamPipePollTimeout(delay)
+		pollFD := []unix.PollFd{{
+			Fd:     int32(fd),
+			Events: unix.POLLHUP,
+		}}
+		for {
+			if _, err := poll(pollFD, timeout); err != nil {
+				if errors.Is(err, unix.EINTR) {
+					timeout = streamPipePollTimeout(time.Until(deadline))
+					continue
+				}
+				pollErr = err
+				return
+			}
+			break
+		}
+		revents = pollFD[0].Revents
+	})
+	if ctrlErr != nil {
+		return false, true, ctrlErr
+	}
+	if pollErr != nil {
+		return false, true, pollErr
+	}
+	if revents&unix.POLLNVAL != 0 {
 		return false, true, errors.New("poll streamed command output: invalid pipe")
 	}
-	return pollFD[0].Revents&unix.POLLHUP != 0, true, nil
+	return revents&unix.POLLHUP != 0, true, nil
 }
 
 func streamPipePollTimeout(delay time.Duration) int {

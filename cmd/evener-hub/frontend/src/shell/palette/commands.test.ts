@@ -87,6 +87,7 @@ function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
     model: "claude",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,
@@ -260,17 +261,17 @@ afterEach(() => {
 
 // --- scope gating (search.js:581-588) ---
 
-test("with no focused session, only the 9 global commands are in scope", () => {
+test("with no focused session, only the 10 global commands are in scope", () => {
   const inScope = commandsInScope(buildPaletteContext());
   expect(inScope.every((c) => c.scope === "global")).toBe(true);
-  expect(inScope).toHaveLength(9);
+  expect(inScope).toHaveLength(10);
 });
 
-test("a live focused session exposes global + session (all 25 commands)", () => {
+test("a live focused session exposes global + session (all 27 commands)", () => {
   focusSession("ref_a");
   seedModel("ref_a", { status: { type: "active" }, activeTurnId: "t1" });
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(26);
+  expect(inScope).toHaveLength(27);
   expect(inScope.some((c) => c.id === "steer")).toBe(true);
   expect(inScope.some((c) => c.id === "project")).toBe(true);
 });
@@ -287,7 +288,7 @@ test("an ended focused session still lists every command; only the wire's own fa
     capabilities: { ...CAPS, steer: false, interrupt: false, queue: false },
   });
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(26);
+  expect(inScope).toHaveLength(27);
   const byId = new Map(inScope.map((c) => [c.id, c]));
   for (const id of ["model", "goal", "clear", "compact", "aside", "shutdown", "copy-id"]) {
     expect(byId.get(id)?.unavailableReason).toBeUndefined();
@@ -331,7 +332,7 @@ test("a session command with no wire capability is never capability-gated", () =
 test("an unhydrated focused session keeps every command listed and only Notes unavailable", () => {
   focusSession("ref_a");
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(26);
+  expect(inScope).toHaveLength(27);
   expect(inScope.find((c) => c.id === "notes")?.unavailableReason).toBe(UNAVAILABLE_REASON);
   expect(inScope.filter((c) => c.id !== "notes").every((c) => c.unavailableReason === undefined)).toBe(true);
 });
@@ -447,6 +448,11 @@ test("/spawn navigates to /new with the URL-encoded prompt", () => {
   c.args.run(runContext(), "fix the bug");
   expect(window.location.pathname).toBe("/new");
   expect(window.location.search).toBe("?prompt=fix%20the%20bug");
+});
+
+test("/schedules navigates to the schedules route", () => {
+  cmd("schedules").run?.(runContext());
+  expect(window.location.pathname).toBe("/schedules");
 });
 
 // --- /theme: the hazard-#1 FIX (§4.4) ---

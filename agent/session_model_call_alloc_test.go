@@ -120,10 +120,10 @@ const (
 // starts from a settled projection instead of each caller hand-rolling its own
 // warm-up.
 //
-// On the fold lane that warm-up must actually publish a fold. A preparation whose
-// publication is refused still returns every fixture message and still measures,
-// so without this assertion the allocation budget below would be green while the
-// publish pass it exists to bound never ran.
+// On the fold lane that warm-up runs the per-request fold pass over a history
+// nothing can fold. The pass must leave the resident history alone: publishing
+// an unchanged fold would replace it and advance historyRevision, invalidating
+// the very measurements and estimate memos this lane exists to bound.
 func newRequestHistoryPreparationSession(tb testing.TB, turns int, lane requestHistoryLane) *Session {
 	tb.Helper()
 	s, err := NewSession(benchClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(tb.TempDir()), SessionConfig{
@@ -148,10 +148,19 @@ func newRequestHistoryPreparationSession(tb testing.TB, turns int, lane requestH
 	}
 	s.mu.Unlock()
 	publicationsBefore := requestHistoryFoldPublications(tb, s)
+	s.mu.Lock()
+	revisionBefore := s.historyRevision
+	s.mu.Unlock()
 	prepareRequestHistoryRound(tb, s)
 	if lane {
-		if after := requestHistoryFoldPublications(tb, s); after <= publicationsBefore {
-			tb.Fatalf("fold lane published no fold: publication revision %d before the warm-up preparation and %d after it, so the pass this lane measures never ran", publicationsBefore, after)
+		if after := requestHistoryFoldPublications(tb, s); after != publicationsBefore {
+			tb.Fatalf("fold lane published an unchanged preparation: publication revision %d before the warm-up preparation and %d after it", publicationsBefore, after)
+		}
+		s.mu.Lock()
+		revisionAfter := s.historyRevision
+		s.mu.Unlock()
+		if revisionAfter != revisionBefore {
+			tb.Fatalf("fold lane moved historyRevision across an unchanged preparation: %d before the warm-up preparation and %d after it", revisionBefore, revisionAfter)
 		}
 	}
 	return s
@@ -265,7 +274,7 @@ func assertPreparedRequestHistory(t *testing.T, s *Session, history []llm.Messag
 // preparation, so a reintroduced dead copy cannot slip under the ceiling. Each
 // ceiling's teeth are pinned separately, by
 // TestPrepareModelRequestHistoryCeilingCatchesDeadCopy and
-// TestPrepareModelRequestHistoryFoldCeilingCatchesPublishedCopy.
+// TestPrepareModelRequestHistoryFoldCeilingCatchesHistoryCopy.
 
 // requestHistoryMeasurementRounds is the round count the helper's minimum is
 // designed around.
@@ -299,16 +308,17 @@ func measureRequestHistoryBytesAttributableToPreparation(t *testing.T, round fun
 }
 
 // requestHistoryDeadCopyBytes is one shallow copy of the budget fixture's
-// history: the bytes a preparation adds when the publish pass hands its caller a
-// clone of the published slice instead of the slice itself.
+// history: the bytes a preparation adds when it clones the resident slice and
+// discards the clone unread.
 func requestHistoryDeadCopyBytes() int64 {
 	return int64(requestHistoryBudgetTurns) * int64(unsafe.Sizeof(schema.Turn{}))
 }
 
 // measureRequestHistoryBytesWithDeadCopy measures one preparation of the
-// session's lane. With copyBearing the round also makes the copy a publish pass
-// must not make: s.history cloned under s.mu and discarded unread, the pass's own
-// allocation shape rather than an arbitrary allocation of the same size.
+// session's lane. With copyBearing the round also makes the dead copy a
+// preparation must not make: s.history cloned under s.mu and discarded unread,
+// one full resident-history copy rather than an arbitrary allocation of the same
+// size.
 func measureRequestHistoryBytesWithDeadCopy(t *testing.T, s *Session, copyBearing bool) int64 {
 	t.Helper()
 	return measureRequestHistoryBytesAttributableToPreparation(t, func(int) {
@@ -608,8 +618,9 @@ func BenchmarkPrepareModelRequestHistory(b *testing.B) {
 // BenchmarkPrepareModelRequestHistoryFold measures one real preparation with
 // the fold pass enabled, the lane a configured strategy runs. Pressure stays far
 // below the checkpoint threshold, so the fold folds nothing and makes no
-// summarizer call: what remains is the pass this lane measures, the snapshot and
-// publication every request pays for whether or not a layer folds anything.
+// summarizer call: what remains is the pass this lane measures — the history
+// snapshot, the hydration of its stubs (none in this fixture), and the decision
+// that there is nothing to install.
 func BenchmarkPrepareModelRequestHistoryFold(b *testing.B) {
 	for _, turns := range requestHistoryFixtureTurns {
 		b.Run(strconv.Itoa(turns), func(b *testing.B) {
@@ -631,7 +642,7 @@ func BenchmarkPrepareModelRequestHistoryFold(b *testing.B) {
 // and below the copy-bearing one by at least a quarter of the copy itself, so
 // reintroducing the copy fails here while a healthy preparation passes. Its
 // teeth are pinned directly by
-// TestPrepareModelRequestHistoryFoldCeilingCatchesPublishedCopy; do not derive
+// TestPrepareModelRequestHistoryFoldCeilingCatchesHistoryCopy; do not derive
 // the literal from the implementation under test.
 //
 // Measured on 2026-11-21 with the minimum-of-rounds estimator, after the fold
@@ -641,7 +652,7 @@ func BenchmarkPrepareModelRequestHistoryFold(b *testing.B) {
 // Each literal sits at its lane's midpoint, leaving about half a copy on each
 // side: plain clears copy-free by 421,896 and stays 421,880 below copy-bearing,
 // while -race clears the loaded copy-free reading by 418,832 and stays 418,840
-// below copy-bearing. A reintroduced published copy therefore still fails both
+// below copy-bearing. A reintroduced resident-history copy therefore still fails both
 // bounds.
 const maxRequestFoldHistoryBytesPerPreparationPlain int64 = 2_400_000
 
@@ -663,9 +674,9 @@ func maxRequestFoldHistoryBytesPerPreparation() int64 {
 // TestPrepareModelRequestHistoryFoldAllocationBudget pins that a preparation on
 // the fold lane carries every fixture payload into the request in order, leaves
 // the complete source history unchanged, and stays under a ceiling placed between
-// a copy-free preparation and one that also clones the published history. The
-// fixture's warm-up asserts the lane actually published a fold, so a refused
-// publication cannot leave this test measuring a pass that never ran.
+// a copy-free preparation and one that also clones the resident history. The
+// fixture's warm-up asserts the lane's unchanged history stays unpublished, so a
+// stray publication cannot leave this test measuring work the pass must not do.
 // Serial: it measures process-global TotalAlloc, and allocations from
 // concurrently running tests would land inside every window it measures.
 func TestPrepareModelRequestHistoryFoldAllocationBudget(t *testing.T) {
@@ -681,25 +692,24 @@ func TestPrepareModelRequestHistoryFoldAllocationBudget(t *testing.T) {
 
 	bytesPerPreparation := measureRequestHistoryBytesPerPreparation(t, s)
 	removable := requestHistoryDeadCopyBytes()
-	t.Logf("fold-lane bytes per preparation %d, dead published copy %d, budget %d, race %v",
+	t.Logf("fold-lane bytes per preparation %d, dead history copy %d, budget %d, race %v",
 		bytesPerPreparation, removable, maxRequestFoldHistoryBytesPerPreparation(), raceDetectorEnabled)
 	if bytesPerPreparation >= maxRequestFoldHistoryBytesPerPreparation() {
 		t.Fatalf("fold-lane bytes per preparation %d, budget %d", bytesPerPreparation, maxRequestFoldHistoryBytesPerPreparation())
 	}
 }
 
-// TestPrepareModelRequestHistoryFoldCeilingCatchesPublishedCopy pins the bound's
+// TestPrepareModelRequestHistoryFoldCeilingCatchesHistoryCopy pins the bound's
 // teeth independently of the assertion that consumes it: a preparation that also
-// makes the dead shallow copy of the published history must measure over this
+// makes the dead shallow copy of the resident history must measure over this
 // lane's ceiling, with real margin, while a copy-free preparation stays under
-// it. The copy reproduced here is the publish pass's own shape — the published
-// history, which is s.history's backing array, cloned under s.mu and discarded
-// unread — so the margin is a ratio of two readings from one process rather than
-// a number in a comment. The budget test itself can only fail when the copy is
-// reintroduced into production code; this test fails if the ceiling is ever
+// it. The copy reproduced here is one full resident-history clone, discarded
+// unread, so the margin is a ratio of two readings from one process rather than
+// a number in a comment. The budget test itself can only fail when such a copy
+// is reintroduced into production code; this test fails if the ceiling is ever
 // moved to where that copy would slip under it.
 // Serial: it measures process-global TotalAlloc, like its siblings.
-func TestPrepareModelRequestHistoryFoldCeilingCatchesPublishedCopy(t *testing.T) {
+func TestPrepareModelRequestHistoryFoldCeilingCatchesHistoryCopy(t *testing.T) {
 	s := newRequestHistoryPreparationSession(t, requestHistoryBudgetTurns, requestHistoryFoldLane)
 	deadCopyBytes := requestHistoryDeadCopyBytes()
 	free := measureRequestHistoryBytesWithDeadCopy(t, s, false)

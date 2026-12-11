@@ -196,6 +196,9 @@ func EffectiveToolsJSONBytes(req Request, res registry.Resolved, override bool) 
 // an additional_tools item, and a top-level tools value is not the catalog that
 // endpoint reads.
 func providerToolsReplacement(req Request, res registry.Resolved) (any, bool) {
+	if req.AuthoritativeTools {
+		return nil, false
+	}
 	switch res.Protocol {
 	case registry.ProtocolOpenAIChat, registry.ProtocolOpenAIResponses,
 		registry.ProtocolAnthropic, registry.ProtocolGoogle:
@@ -911,23 +914,16 @@ func targetFromResolved(res registry.Resolved, provider, model string) targetInf
 }
 
 // dropsToolResultImages reports whether the resolved row's adapter leaves a
-// tool-result image off the wire. The Anthropic and Responses builders emit one
-// whenever the result carries bytes, cap or no cap. The chat builder emits the
-// result's text alone: Chat Completions has no portable image-bearing
-// tool-message representation, so its MultimodalToolResults cap only decides
-// whether the image fields are stripped before serialization
-// (chatcompletions/messages.go). The Google builder emits the image inside the
-// function response when the row declares the cap and refuses the request
-// without it (google/request.go).
+// tool-result image off the wire. The Anthropic, Responses, and Chat
+// Completions builders emit raster tool-result images whenever the result
+// carries bytes (Chat Completions emits a follow-up user image_url message).
+// The Google builder emits the image inside the function response when the row
+// declares the cap and refuses the request without it (google/request.go).
 func dropsToolResultImages(res registry.Resolved) bool {
-	switch res.Protocol {
-	case registry.ProtocolOpenAIChat:
-		return true
-	case registry.ProtocolGoogle:
+	if res.Protocol == registry.ProtocolGoogle {
 		return !registry.BoolValue(res.Caps.MultimodalToolResults)
-	default:
-		return false
 	}
+	return false
 }
 
 // billsToolResultMedia reports whether the target's adapter puts this tool
@@ -981,11 +977,9 @@ func DeliversToolResultImages(res registry.Resolved) bool {
 // tool-result bytes of this media type in a form the model can consume. Image
 // media follows the per-protocol image rule. Documents are delivered natively
 // on Anthropic only: its tool_result content accepts a document block, while
-// the Responses builder gates tool-result bytes on image/* (image_input.go),
-// Google's functionResponse omits non-image media, and chat has no
-// image-bearing tool-message representation at all — those routes keep the
-// user-message side-channel (#4465). An empty media type reads as the image
-// default the tool layer applies.
+// the Responses, Google, and Chat Completions tool-result paths omit non-image
+// media and keep the user-message side-channel (#4465). An empty media type
+// reads as the image default the tool layer applies.
 func DeliversToolResultMedia(res registry.Resolved, mediaType string) bool {
 	if IsImageMediaType(mediaType) {
 		return DeliversToolResultImages(res)
@@ -1050,27 +1044,34 @@ func DeliversUserMessageDocuments(res registry.Resolved, doc *DocumentData) bool
 	}
 }
 
+// RowRulesOutImages reports whether the resolved row positively declares an
+// input modality list that excludes images. A row without declared modalities
+// (unknown gateway rows and synthesized catalog misses) does not rule out
+// images so callers can try native image delivery once and fall back on a
+// provider rejection.
+func RowRulesOutImages(res registry.Resolved) bool {
+	return len(res.Caps.InputModalities) > 0 && !res.Caps.AcceptsModality("image")
+}
+
 // RowSeesToolResultMedia reports whether a resolved row's advertised facts let
-// the model receive tool-result bytes of this media type inline: the row
-// declares the media's input modality (image for image media, pdf for a
-// document) and its adapter delivers tool-result media of this type. A
-// synthesized row (one whose model id matched no catalog row) inherits another
-// row's facts and cannot vouch for the named model, so it never qualifies —
-// the same rule the profile layer applies for images. Facts depth only, so a
-// caller that resolved the row without materializing credentials can still
-// answer the native-vision question.
+// the model receive tool-result bytes of this media type inline: the adapter
+// delivers media of this type, and for raster images the row does not
+// positively declare text-only (unknown-modality and synthesized rows try
+// native delivery once). Documents remain conservative: only a non-synthesized
+// row that declares pdf input qualifies on a document-delivering protocol.
+// Facts depth only, so a caller that resolved the row without materializing
+// credentials can still answer the native-vision question.
 func RowSeesToolResultMedia(res registry.Resolved, mediaType string) bool {
-	if res.Synthesized {
-		return false
-	}
 	if !DeliversToolResultMedia(res, mediaType) {
 		return false
 	}
-	mt := strings.ToLower(strings.TrimSpace(mediaType))
-	if mt == "" || strings.HasPrefix(mt, "image/") {
-		return res.Caps.AcceptsModality("image")
+	if IsImageMediaType(mediaType) {
+		return !RowRulesOutImages(res)
 	}
-	if IsDocumentMediaType(mt) {
+	if IsDocumentMediaType(mediaType) {
+		if res.Synthesized {
+			return false
+		}
 		return res.Caps.AcceptsModality("pdf")
 	}
 	return false

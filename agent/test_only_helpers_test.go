@@ -17,6 +17,16 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// watchSendStateLess and watchSendKeyLess are comparator assertions for the
+// state-machine and fuzz harnesses. Production code uses the compare functions.
+func watchSendStateLess(a, b *jobstore.WatchSendState) bool {
+	return compareWatchSendState(a, b) < 0
+}
+
+func watchSendKeyLess(a, b jobstore.WatchSendKey) bool {
+	return compareWatchSendKey(a, b) < 0
+}
+
 // recordWatchSendPending retains the pure runtime-state transition used by the
 // state-machine harnesses. Production persistence uses planWatchSendPending,
 // fsyncs its event, and calls commitWatchSendPendingRecord only afterward.
@@ -374,16 +384,12 @@ func (s *Session) cliMCPToolNamesSnapshot() map[string]bool {
 	return s.cliMCPToolNames
 }
 
-func (s *Session) defaultToolSummaryForAgent(agent plugin.Agent) string {
-	return formatToolNamesForPrompt(s.defaultToolNamesForAgent(agent))
-}
-
 func (s *Session) defaultToolNamesForAgent(agent plugin.Agent) []string {
 	var registered map[string]bool
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
-	return s.defaultToolsForAgent(registered, agent)
+	return s.providerVisibleToolNames(s.canonicalToolsForAgent(registered, agent))
 }
 
 func delegateToolNameCeiling(reg *tool.Registry, resultToolName string, allTools bool, allowed, denied []string, canDelegate bool, isolation string) []string {

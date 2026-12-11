@@ -24,23 +24,7 @@ import (
 
 func dispatchSessionDelete(t *testing.T, web *WebServer, params appwire.SessionDeleteParams) (appwire.SessionDeleteResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal session delete params: %v", err)
-	}
-	result, err := web.appRPC.Router().Dispatch(t.Context(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerSessionDelete,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.SessionDeleteResponse{}, err
-	}
-	response, ok := result.(appwire.SessionDeleteResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.SessionDeleteResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.SessionDeleteResponse](t.Context(), t, web.appRPC.Router(), appwire.MethodEvenerSessionDelete, params)
 }
 
 func mustDeleteSession(t *testing.T, web *WebServer, id string) appwire.SessionDeleteResponse {
@@ -1051,7 +1035,7 @@ func TestSessionDeleteRetainedDelegateAfterParentDeletion(t *testing.T) {
 		return rendezvous.Entry{}, errors.New("spawn sentinel")
 	}}}
 	web := NewWebServer(cfg)
-	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(parentID)})
+	response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(parentID), IncludeChildren: true})
 	if err != nil || len(response.Deleted) != 1 {
 		t.Fatalf("delete parent: %+v %v", response, err)
 	}

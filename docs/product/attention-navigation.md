@@ -11,17 +11,22 @@ page owns what the client does with that membership.
 ## Membership
 
 Only an actionable condition puts a session in Needs you: a pending `ask_user`
-question, a pending approval, a warning, or a restart. The daemon's `awaiting`
-state comes from a pending question; approvals carry their own pending fact.
-Legacy or remote `awaiting` without `askPending` or a pending approval
-normalizes to Idle and does not enter the tier. A failed session stays in the
-tier too, under its own error level, ordered first. The hub owns the rule once:
+question, an awaited free-form answer (`awaitingAnswer`), a pending approval, a
+warning, or a restart. The daemon's `awaiting` state comes from a pending
+question or a `communicate` stop with `next="send_and_await_answer"`; approvals
+carry their own pending fact. Legacy or remote `awaiting` without `askPending`,
+`awaitingAnswer`, or a pending approval normalizes to Idle and does not enter
+the tier. A failed session stays in the tier too, under its own error level,
+ordered first. The hub owns the rule once:
 [`hubapi.NeedsAction`](../../hubapi/attention.go) decides the actionable
 conditions, and the hub's
 [`attentionLevel`](../../cmd/evener-hub/internal/hubcore/attention.go) adds
-the error level, so the needs-you tier and the summary derive from one shared
-answer, not two. The shared client states the same rule for the browser and
-the phone in
+the error and waiting levels, so the needs-you tier and the summary derive
+from one shared answer, not two. A session whose turn ended while it owns a
+wake source (a job it owns, a live child, or an armed watch will wake it)
+carries the waiting level: it wakes on its own and asks nothing of a person,
+so it never enters the tier. The shared client states the same rule for the
+browser and the phone in
 [`attentionNeedsYou`](../../appwire-client/typescript/sessionAttention.ts).
 See [navigation session status](session-activity.md#navigation-session-status)
 for the full attention-class precedence order.
@@ -30,8 +35,10 @@ A delegate row never drives a waiting-for-human state. Only a top-level
 session carries Needs-you membership: `tierEligible`
 ([attention.go](../../cmd/evener-hub/internal/hubcore/attention.go)) excludes
 any session its persisted meta marks a subagent, any session a live entry
-reports as its running child, and any fork-superseded parent nested under its
-active continuation. A subagent waiting on its parent is internal bookkeeping;
+reports as its running child, and any fork original its ForkLabel marks
+superseded, nested under its active continuation. An unlabeled fork is two
+independent sessions: the original keeps its own Live row and stays
+eligible. A subagent waiting on its parent is internal bookkeeping;
 surfacing it as human attention would create false alarms and duplicate
 notifications. Client delegate rows follow the same rule: the wire's delegate
 phase vocabulary is `idle`, `running`, `settling`, `stopping` and `closed` —
@@ -61,6 +68,16 @@ badge lit. An age-archived session does leave Live while it stays in
 needs-you: the badge is right, and the row joins the band from the hub's tier
 rather than from Live's loaded pages.
 
+The iPhone unfolds archived sessions under their project and groups the
+results by last activity. It requests the hub's last-activity archive order
+so the newest activity appears first across cursor pages. The web archive
+keeps its creation order. When a hub does not confirm the requested archive
+order, the iPhone identifies its creation-ordered pages in the archive.
+
+Search scoped to top-level sessions follows the navigation tree's lineage
+rules. It excludes nested fork originals and children reported by the live
+roster before limiting title or message results.
+
 ## Live bands on the rail
 
 The rail's Live section answers "who needs me" before anything else. It reads
@@ -71,9 +88,10 @@ shared model
 so the two clients agree on which band a session is in and on each band's
 order:
 
-- **Needs you** is failed first, then a pending question or approval, then a
-  warning or restart, oldest first within each. This is the hub's own
-  needs-you order, so the band reads in the order Next needs you walks it.
+- **Needs you** is failed first, then a pending question, an awaited answer, or
+  an approval, then a warning or restart, oldest first within each. This is
+  the hub's own needs-you order, so the band reads in the order Next needs you
+  walks it.
   The band also shows needs-you sessions that Live's loaded pages have not
   reached, so a session that needs a person is never behind Live's own
   "+N older" row. The band pages the tier itself: while the hub lists
@@ -93,17 +111,20 @@ order:
   while the band lists it here, so a failed session shows in the band without
   adding to the chip. The two sections are read separately; while the
   needs-you section lists a session, its copy is the one the rail shows.
-- **Working** keeps the hub's Live order.
-- **Idle** is newest finished turn first.
+- **Working** holds the sessions still in flight: first those whose own turn
+  is active, in the hub's Live order (the phone floats a may-be-stuck one to
+  the top), then the waiting rows, whose turn ended while something they own
+  will wake them, newest finished turn first.
+- **Idle** holds the rests nothing will wake, newest finished turn first.
 
-The rail differs from the Board in two deliberate places
+The rail keeps the shared model's classes without a promotion rule of its
+own, so a resting row that owns a wake source keeps its waiting class while it
+sits in Working. A waiting row whose running subagents will wake it draws the
+working dot; one only a job or an armed watch will wake draws none.
+The shared model bands a row nowhere when its host is offline, it has ended,
+or it has not loaded; the rail and the phone Board both keep such a Live row
+at the end of Idle rather than dropping it
 ([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
-A session the rail shows as working because a background job still runs — a
-resting one, or one whose warning blocks nothing — sits in Working, after the
-sessions mid-turn, so its band agrees with its indicator. And a
-row the hub lists in Live that the shared model places in no band (its host
-is offline, or it has not loaded) rests at the end of Idle instead of leaving
-Live, with its host and "offline" named on the row.
 
 Live is grouped by attention in every Organize-by mode; hosts group the
 Hosts/Projects section below it. A Live row names its host only when Live
@@ -111,8 +132,10 @@ spans hosts and the row is away from this hub, or its host is offline.
 
 A Live row says why it is in its band only where the band's name and the
 row's indicator have not already said it: the kind of attention on a
-Needs-you row, and what a working row is waiting on or what the job it is
-running says it is for, falling back to that job's command. The words
+Needs-you row, what a working row is waiting on or what the job it is
+running says it is for (falling back to that job's command), and what will
+wake a waiting row: its running subagents, the running job's intent or
+command, or its armed watches, falling back to the state word. The words
 come from the shared
 [`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts);
 the rail prints its state word and leaves the sentence that only says to
@@ -282,6 +305,11 @@ as a new message and leaves the previous prompt where it is, in both the
 browser and the phone. It does not reconstruct or resend the earlier user
 input, and it is not the delivery retry a queued or unaccepted message has —
 that Retry belongs to [message recovery](message-recovery.md).
+
+The Swift iPhone client's Chat preset shows the latest turn's failure and its
+Retry action in the conversation dock. Other presets show the action on that
+turn's transcript end-cap. Both placements use the same eligibility and send
+path.
 
 One shared decision answers every Retry question, and both clients run it:
 [`retryEligibility`](../../appwire-client/typescript/retryEligibility.ts).

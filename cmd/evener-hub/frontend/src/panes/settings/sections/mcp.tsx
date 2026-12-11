@@ -37,6 +37,7 @@ import {
   mcpServerLabel,
   parseMcpServerEntry,
 } from "./launchShared/collectionFields";
+import { launchFormPaths } from "./launchShared/fields";
 import styles from "./mcp.module.css";
 import { SectionGate } from "./sectionGate";
 import { useHostScopedLoad, useLaunchConfigRefresh } from "./useConnectedEffect";
@@ -302,17 +303,13 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
           <section className={CLASS.section}>
             <h3 className={BODY_HEADING}>MCP config files</h3>
             <PathListEditor
-              directory={{
-                validatePath: (path, kind) => store.getState().validatePath(path, kind),
-                createDirectory: (path) => store.getState().createDirectory(path),
-              }}
+              paths={launchFormPaths(store)}
               label="MCP config files"
               addLabel="New config file"
               kind="file"
               items={layer?.mcpConfigs ?? []}
               onAdd={handleAddConfig}
               onRemove={handleRemoveConfig}
-              complete={(prefix, includeFiles) => store.getState().completePaths(prefix, includeFiles)}
               emptyMessage="No MCP config files. Add one below."
               removeConfirmTitle="Remove config file"
               removeConfirmBody={(path) => `Remove "${path}" from MCP config files?`}

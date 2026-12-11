@@ -19,6 +19,7 @@
 //	evener doctor turnids    [--since DUR] [--bucket B | --all] [--json]  (no selector — sweeps every session under the state root)
 //	evener doctor sessions   [--since DUR] [--bucket B | --all] [--json]  (no selector — enumerates every session, or one --bucket's, under the state root)
 //	evener doctor audit      --runbook NAME (--sessions <sel,...> | --since DUR) [--json]  (no selector — batch runbook driver over a session set)
+//	evener doctor schedules  [--hub-config PATH | --schedules-dir PATH] [--state-dir PATH] [--json]  (no selector — read-only scheduled-jobs health check)
 //
 // A selector is "", local:<id>, proj:<project-id>:<id>, or a bare <id> (searched across buckets). Common flags:
 // --state-dir <path> (overrides EVENER_STATE_DIR / XDG default) and --json.
@@ -31,11 +32,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+	_ "time/tzdata" // Embed IANA timezone database so schedule zones resolve without host zoneinfo.
+
+	"github.com/BurntSushi/toml"
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/internal/plugins"
 )
@@ -77,6 +84,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdAudit(rest, stdout, stderr)
 	case "plugins":
 		return cmdPlugins(rest, stdout, stderr)
+	case "schedules":
+		return cmdSchedules(rest, stdout, stderr)
 	case "lifecycle":
 		return cmdLifecycle(rest, stdout, stderr)
 	case "-h", "--help", "help":
@@ -111,6 +120,7 @@ SUBCOMMANDS:
   sessions    enumerate every session (or one --bucket's), sorted by last activity, for batch forensic studies (no selector)
   audit       run a runbook's mechanical checks across a session set, emitting deduped, contract-valid Findings (no selector — see "evener doctor audit -h")
   plugins     plugin-store health check: registry/disk drift, marketplace health, component validity, auto-upgrade sanity (no selector — see "evener doctor plugins -h")
+  schedules   scheduled-jobs health check: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors (no selector — see "evener doctor schedules -h")
   lifecycle   the declared state machines: states, classes, terminality and legal transitions (no selector)
 
 SELECTOR:
@@ -610,6 +620,114 @@ func cmdPlugins(args []string, stdout, stderr io.Writer) int {
 		return emitJSON(stdout, findings)
 	}
 	return writeText(stdout, plugins.RenderDoctorFindings(findings))
+}
+
+// scheduleHubConfig decodes only the state-path keys evener doctor schedules
+// needs from hub.toml, keeping cmd/evener-doctor free of hub dependencies.
+type scheduleHubConfig struct {
+	HubStateRoot string `toml:"hub_state_root"`
+	StateGlob    string `toml:"state_glob"`
+}
+
+// cmdSchedules runs the read-only scheduled-jobs health check backed by
+// internal/schedule.Doctor. It takes no selector.
+func cmdSchedules(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("schedules", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", "", fmt.Sprintf("state root (default: %s / ~/.local/state; ignores %s)", envvars.XDGStateHome.Name, envvars.EVENERStateDir.Name))
+	asJSON := fs.Bool("json", false, "emit JSON instead of the human summary")
+	hubConfig := fs.String("hub-config", "", "path to hub.toml (mutually exclusive with --schedules-dir; default: ~/.config/evener/hub.toml when present)")
+	schedulesDir := fs.String("schedules-dir", "", "path to schedules directory (mutually exclusive with --hub-config; pair with --state-dir for session checks)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		if code := writef(stderr, "evener doctor schedules: takes no selector (got %q)\n", fs.Arg(0)); code != 0 {
+			return code
+		}
+		return 2
+	}
+	if *hubConfig != "" && *schedulesDir != "" {
+		return fail(stderr, "schedules", errors.New("--hub-config and --schedules-dir are mutually exclusive"))
+	}
+
+	resolvedSchedulesDir, resolvedStateRoot, resolvedStateGlob, err := resolveScheduleDoctorPaths(*hubConfig, *schedulesDir, *stateDir)
+	if err != nil {
+		return fail(stderr, "schedules", err)
+	}
+
+	findings, err := doctor.Schedules(context.Background(), doctor.SchedulesInput{
+		SchedulesDir: resolvedSchedulesDir,
+		StateRoot:    resolvedStateRoot,
+		StateGlob:    resolvedStateGlob,
+	})
+	if err != nil {
+		return fail(stderr, "schedules", err)
+	}
+	if *asJSON {
+		return emitJSON(stdout, findings)
+	}
+	return writeText(stdout, doctor.RenderSchedules(findings))
+}
+
+func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag string) (schedulesDir, stateRoot, stateGlob string, err error) {
+	if schedulesDirFlag != "" {
+		// Without --state-dir alongside --schedules-dir, keep stateRoot empty
+		// so session checks report unavailable instead of scanning ambient state.
+		return schedulesDirFlag, stateDirFlag, "", nil
+	}
+
+	cfg, err := readScheduleHubConfig(hubConfigFlag)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	hubStateRoot := strings.TrimSpace(cfg.HubStateRoot)
+	if hubStateRoot == "" {
+		hubStateRoot, err = userdirs.DefaultStateRoot()
+		if err != nil {
+			return "", "", "", fmt.Errorf("hub state root: %w", err)
+		}
+	}
+	schedulesDir = filepath.Join(hubStateRoot, "schedules")
+
+	if stateDirFlag != "" {
+		return schedulesDir, stateDirFlag, "", nil
+	}
+	if glob := strings.TrimSpace(cfg.StateGlob); glob != "" {
+		return schedulesDir, "", glob, nil
+	}
+	// Match evener-hub's default state home (XDG_STATE_HOME / ~/.local/state),
+	// ignoring EVENER_STATE_DIR which is a per-session bucket override.
+	stateRoot, err = userdirs.DefaultStateHome()
+	if err != nil {
+		return "", "", "", err
+	}
+	return schedulesDir, stateRoot, "", nil
+}
+
+func readScheduleHubConfig(explicitPath string) (scheduleHubConfig, error) {
+	path := explicitPath
+	explicit := explicitPath != ""
+	if !explicit {
+		root := userdirs.DefaultConfigRoot()
+		if root == "" {
+			return scheduleHubConfig{}, nil
+		}
+		path = filepath.Join(root, "hub.toml")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !explicit {
+			return scheduleHubConfig{}, nil
+		}
+		return scheduleHubConfig{}, fmt.Errorf("read hub config %s: %w", path, err)
+	}
+	var cfg scheduleHubConfig
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		return scheduleHubConfig{}, fmt.Errorf("parse hub config %s: %w", path, err)
+	}
+	return cfg, nil
 }
 
 // cmdLifecycle prints the compiled lifecycle registry. It takes no selector and

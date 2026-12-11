@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -825,7 +824,7 @@ func canonicalWatchEvents(events []string) []string {
 		return nil
 	}
 	out := append([]string(nil), events...)
-	sort.Strings(out)
+	slices.Sort(out)
 	// Duplicates collapse: matching is by kind, so a repeated name would add
 	// nothing but payload to every projection of the watch. This runs after
 	// validation, so the single-concrete-kind rules still read the caller's own

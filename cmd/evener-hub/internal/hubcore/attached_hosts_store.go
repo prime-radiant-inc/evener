@@ -148,7 +148,7 @@ func (s *AttachedHostsStore) persistLocked(next map[string]AttachedHostRecord) e
 		return fmt.Errorf("marshal attached hosts state: %w", err)
 	}
 	data = append(data, '\n')
-	renamed, err := writeStateFileAtomic(s.fs, attachedHostsStatePath(s.root), "attached hosts", data, s.faults.BeforeRename, s.faults.AfterRename)
+	renamed, err := writeStateFileAtomic(s.fs, attachedHostsStatePath(s.root), s.root, "attached hosts", data, s.faults.BeforeRename, s.faults.AfterRename)
 	if renamed {
 		s.hosts = next
 	}

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,14 +29,13 @@ func (s *Session) ToolDefinitions() []llm.ToolDefinition {
 	return append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
 }
 
-// defaultToolsForAgent is the tool set a role's delegate receives when this
-// session starts one with no delegation_allowance and no isolation: the
-// ceiling the spawn applies, so the roster cannot advertise a capability the
-// grant withholds.
-func (s *Session) defaultToolsForAgent(registered map[string]bool, agent plugin.Agent) []string {
+// canonicalToolsForAgent returns the canonical tool names a role's delegate
+// receives when this session starts one with no delegation_allowance and no
+// isolation: the ceiling the spawn applies, so the roster cannot advertise a
+// capability the grant withholds.
+func (s *Session) canonicalToolsForAgent(registered map[string]bool, agent plugin.Agent) []string {
 	canonical := s.subagentToolNameCeilingFromRegistered(registered, &agent, canGrantDelegation(s.delegationAllowance), "")
-	canonical = ensureRecoveryReader(canonical, s.reg)
-	return s.providerVisibleToolNames(canonical)
+	return ensureRecoveryReader(canonical, s.reg)
 }
 
 // delegatableAgentNames returns the role names this session may offer through
@@ -77,13 +77,14 @@ func (s *Session) availableAgentEntries() []agentEntry {
 	return entries
 }
 
-// delegateCapabilityRoster is the per-role capability list the delegate
-// schema's agent_type description carries: the tool set a delegate of each role
-// receives with no delegation_allowance.
+// delegateCapabilityRoster is the per-role capability summary the delegate
+// schema's agent_type description carries, derived dynamically from the live
+// tool ceiling each role receives with no delegation_allowance.
 //
 // This is the authoritative list. It is computed from the live registry and the
 // current exclusion verdict every time the schema is built, which is every
-// request, so it describes what a child spawned now can actually register.
+// request, so it describes what a child spawned now can actually register while
+// keeping universal shared tools out of the way of role-distinguishing signals.
 func (s *Session) delegateCapabilityRoster() string {
 	names := s.delegatableAgentNames()
 	if len(names) == 0 {
@@ -93,12 +94,67 @@ func (s *Session) delegateCapabilityRoster() string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
+	parentMode, _, parentWriteBlocked := parentSandboxFloorForEnv(s.env)
+	parentReadOnly := parentMode == sandbox.ModeReadOnly || parentWriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
-		tools := formatToolNamesForPrompt(s.defaultToolsForAgent(registered, s.pluginAgents[name]))
-		capabilities = append(capabilities, fmt.Sprintf("%s: %s", name, tools))
+		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
+		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical, parentReadOnly)))
 	}
 	return strings.Join(capabilities, "; ")
+}
+
+func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool) string {
+	if len(canonical) == 0 {
+		return "none"
+	}
+	var hasDelegate, hasDoctor, hasWebFetch, hasWorktrees, hasNotes bool
+	var custom []string
+	trackCustom := len(s.coreToolNames) > 0
+	for _, tn := range canonical {
+		switch tn {
+		case "delegate":
+			hasDelegate = true
+		case "doctor_evener":
+			hasDoctor = true
+		case "web_fetch":
+			hasWebFetch = true
+		case "manage_worktree":
+			hasWorktrees = true
+		case "notes_agent_set", "notes_read":
+			hasNotes = true
+		}
+		if trackCustom && !s.coreToolNames[tn] {
+			custom = append(custom, tn)
+		}
+	}
+	tags := make([]string, 0, 6+len(custom))
+	if parentReadOnly || subagentToolScopeIsReadOnly(false, canonical) {
+		tags = append(tags, "read-only")
+	} else {
+		tags = append(tags, "read/write")
+	}
+	if hasDelegate {
+		tags = append(tags, "delegate")
+	}
+	if hasDoctor {
+		tags = append(tags, "doctor_evener")
+	}
+	if hasWebFetch {
+		tags = append(tags, "web_fetch")
+	}
+	if hasWorktrees {
+		tags = append(tags, "worktrees")
+	}
+	if hasNotes {
+		tags = append(tags, "notes")
+	}
+	if len(custom) > 0 {
+		visible := s.providerVisibleToolNames(custom)
+		slices.Sort(visible)
+		tags = append(tags, visible...)
+	}
+	return strings.Join(tags, ", ")
 }
 
 func (s *Session) delegateToolDefinition() llm.ToolDefinition {
@@ -238,8 +294,8 @@ func (s *Session) sessionReadFileDefinition() llm.ToolDefinition {
 	if s.profile == nil || s.client == nil || s.profile.Registry() != s.client.Registry() {
 		return tool.DefReadFile()
 	}
-	seesImages := s.profile.SeesToolResultMedia("image/png")
-	seesPDFs := s.profile.SeesToolResultMedia("application/pdf")
+	seesImages := s.seesToolResultMediaLocked(s.profile, "image/png")
+	seesPDFs := s.seesToolResultMediaLocked(s.profile, "application/pdf")
 	if seesImages && seesPDFs {
 		return tool.DefReadFileNativeVision()
 	}
@@ -310,7 +366,7 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 // upfront by default. Any other built-in tool in s.coreToolNames is deferred
 // to a minimal stub until loaded via tool_search or reactive schema disclosure,
 // unless preloaded by session role or SessionConfig.PreloadTools. Non-built-in
-// tools (MCP, plugin, Manager-only session_control, and custom caller tools)
+// tools (MCP, plugin, Manager-only session_control/schedule, and custom caller tools)
 // are always sent in full.
 var defaultPreloadedTools = map[string]bool{
 	"read_file":       true,
@@ -327,12 +383,57 @@ var defaultPreloadedTools = map[string]bool{
 	"use_skill":       true,
 	"task_list":       true,
 	"delegate":        true,
-	"delegate_send":   true,
 	"ask_user":        true,
 	"communicate":     true,
 	"update_goal":     true,
 	"tool_search":     true,
 	"session_control": true,
+	"schedule":        true,
+	"run_code":        true,
+}
+
+// effectiveToolMode returns the session's active normalized tool mode.
+func (s *Session) effectiveToolMode() string {
+	if s == nil {
+		return ToolModeHybrid
+	}
+	switch strings.ToLower(strings.TrimSpace(s.cfg.ToolMode)) {
+	case ToolModeCodeModeOnly:
+		return ToolModeCodeModeOnly
+	case ToolModeDirect:
+		return ToolModeDirect
+	default:
+		return ToolModeHybrid
+	}
+}
+
+// isCodeModeOnlySurfaceLocked reports whether this session actively serves the
+// code_mode_only direct surface (ToolMode == code_mode_only and run_code is registered).
+func (s *Session) isCodeModeOnlySurfaceLocked() bool {
+	if s == nil || s.reg == nil {
+		return false
+	}
+	return s.effectiveToolMode() == ToolModeCodeModeOnly && s.reg.Get("run_code") != nil
+}
+
+func (s *Session) isCodeModeOnlySurface() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isCodeModeOnlySurfaceLocked()
+}
+
+func (s *Session) isCodeModeOnlyDirectToolLocked(canonicalName string) bool {
+	switch canonicalName {
+	// HTML publishing and inspection need their own recorded tool calls in the transcript.
+	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html", "debug_html":
+		return true
+	case "update_goal":
+		return s.hasGoalConfigured()
+	}
+	return canonicalName == s.resultToolName()
 }
 
 func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
@@ -353,7 +454,7 @@ func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap ma
 // PreloadTools, the configured result tool, and role-required tools for Manager
 // and parent-observer sessions are preloaded in full.
 func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
-	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() {
+	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() || s.isCodeModeOnlySurfaceLocked() {
 		return true
 	}
 	if !s.coreToolNames[canonicalName] {
@@ -368,7 +469,7 @@ func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string
 			return true
 		}
 	}
-	if s.hubEnabled && canonicalName == "model_list" {
+	if s.hubEnabled && (canonicalName == "model_list" || canonicalName == "delegate_send") {
 		return true
 	}
 	return false
@@ -393,17 +494,15 @@ func (s *Session) hasDeferredToolsLocked() bool {
 
 // deferredToolStub returns the minimal static open-object stub for a deferred tool.
 func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
-	strictFalse := false
-	return llm.ToolDefinition{
+	return withStrictOff(llm.ToolDefinition{
 		Name:        providerToolName(canonicalName, nameMap),
 		Description: "",
-		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"properties":           map[string]any{},
 			"additionalProperties": true,
 		},
-	}
+	})
 }
 
 // rebuildToolDefsCache builds the cached tool definition lists from the
@@ -519,6 +618,9 @@ func (s *Session) rebuildToolDefsCache() {
 		if td.Name == "tool_search" && !s.resultToolOwnsToolSearch() {
 			continue
 		}
+		if td.Name == "run_code" && s.effectiveToolMode() == ToolModeDirect {
+			continue
+		}
 		// Never expose both apply_patch and edit_file in the same session; both
 		// stay registered in s.reg for mid-session model switching.
 		if (td.Name == "apply_patch" && included["edit_file"]) || (td.Name == "edit_file" && included["apply_patch"]) {
@@ -537,6 +639,8 @@ func (s *Session) rebuildToolDefsCache() {
 			td = s.sessionReadFileDefinition()
 		case "memory_read":
 			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
+		case "run_code":
+			td = defRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
 		}
 		if s.hubEnabled && (td.Name == "job_list" || td.Name == "job_status") {
 			if mapped, ok := nameMap[td.Name]; ok {
@@ -545,6 +649,34 @@ func (s *Session) rebuildToolDefsCache() {
 		}
 		defs = append(defs, normalizeRegistryToolDefinition(td))
 		included[td.Name] = true
+	}
+	if s.isCodeModeOnlySurfaceLocked() {
+		filtered := defs[:0]
+		for _, td := range defs {
+			canonical := canonicalToolName(td.Name, nameMap)
+			if s.isCodeModeOnlyDirectToolLocked(canonical) {
+				filtered = append(filtered, td)
+			}
+		}
+		defs = filtered
+	} else if s.partitionsMCPIntoRunCodeForDefs(defs, nameMap) {
+		// In hybrid mode, connected MCP server tools are partitioned into
+		// run_code (tools.<server>__<tool>) only when run_code is actually in
+		// the session's tool catalog, so a delegate whose tool ceiling excludes
+		// run_code keeps its authorized MCP tools directly callable.
+		mcpSet := make(map[string]bool, len(s.mcpTools))
+		for _, m := range s.mcpTools {
+			mcpSet[m.Name] = true
+		}
+		filtered := defs[:0]
+		for _, td := range defs {
+			canonical := canonicalToolName(td.Name, nameMap)
+			if mcpSet[td.Name] || mcpSet[canonical] {
+				continue
+			}
+			filtered = append(filtered, td)
+		}
+		defs = filtered
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
@@ -560,6 +692,9 @@ func (s *Session) rebuildToolDefsCache() {
 		}
 		if isResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
 			defs[i] = tool.WithoutIntentParameter(defs[i])
+			if s.canAwaitAnswer() {
+				defs[i] = tool.WithCommunicateAwaitAnswer(defs[i])
+			}
 			if s.reportsToParent() {
 				defs[i] = tool.WithCommunicateDelegateUpdates(defs[i])
 			}
@@ -586,6 +721,19 @@ func (s *Session) rebuildToolDefsCache() {
 	s.cachedDeferredFullDefs = deferredFull
 	s.cachedToolDefsJSONBytes = llm.ToolsJSONBytes(defs)
 	s.toolDefsGen++
+}
+
+// partitionsMCPIntoRunCodeForDefs reports whether hybrid mode partitions
+// connected MCP server tools out of direct req.Tools into run_code. It holds
+// only when run_code is present in defs so restricted sessions and restored
+// delegates whose ceiling excludes run_code keep their authorized MCP tools.
+func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
+	if !s.canRunCode() || s.effectiveToolMode() != ToolModeHybrid || len(s.mcpTools) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(defs, func(td llm.ToolDefinition) bool {
+		return canonicalToolName(td.Name, nameMap) == "run_code"
+	})
 }
 
 // normalizeRegistryToolDefinition keeps directly registered tools acceptable

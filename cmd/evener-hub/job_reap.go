@@ -1,6 +1,12 @@
 package hub
 
-import "primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+import (
+	"context"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/acpbridge"
+)
 
 // reapDepartedSession reaps the background job process groups a session's
 // daemon left running when it exited without teardown (SIGKILL, crash, OOM).
@@ -28,6 +34,28 @@ func sessionStillLive(roster *hubcore.Roster) func(sessionID string) bool {
 		live, listed := roster.Find(sessionID)
 		return listed && !live.Crashed
 	}
+}
+
+// reapSessionJobs is the seam the hub wires for both durable cleanups a
+// departed session owns: the background shell job groups recorded in its
+// journals, and the ACP vendor process group its worker claimed at spawn. The
+// vendor claim follows the same still-live rule the job records do: a session
+// that came back under a new worker is skipped here, and that worker reaps the
+// old vendor itself when it takes the session's livelock. The claim covers the
+// committed delegate subtree too: a child's vendor group is the root's to reap
+// once the root's worker is gone, and the root's single skip check gates every
+// child with it.
+func reapSessionJobs(stateDir, sessionID string, skip func(sessionID string) bool) int {
+	reaped := agent.ReapSessionBackgroundJobs(stateDir, sessionID, skip)
+	if skip == nil || !skip(sessionID) {
+		reaped += acpbridge.ReapVendorGroup(stateDir, sessionID)
+		// A journal that cannot be read names no children to reap.
+		children, _ := agent.SessionOwnedDelegateIDs(context.Background(), stateDir, sessionID)
+		for _, childID := range children {
+			reaped += acpbridge.ReapVendorGroup(stateDir, childID)
+		}
+	}
+	return reaped
 }
 
 // reapCrashedSessionJobs reaps the background job groups of every session the

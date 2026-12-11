@@ -64,6 +64,12 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     cluster: "agents-models",
   },
   { id: "agents", searchTerms: ["model", "defaults"], label: "Agents", cluster: "agents-models" },
+  {
+    id: "external-harnesses",
+    searchTerms: ["ACP", "install", "adapter"],
+    label: "External harnesses",
+    cluster: "agents-models",
+  },
   { id: "agents-md", searchTerms: ["instructions"], label: "AGENTS.md", cluster: "agents-models" },
   { id: "launch-evener", searchTerms: ["launch options"], label: "Session defaults", cluster: "agents-models" },
   // --- Extensions ------------------------------------------------------

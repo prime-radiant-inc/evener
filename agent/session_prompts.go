@@ -206,6 +206,11 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 		IncludeProjectDocs:       s.includeProjectDocs(),
 		ActivatedSkillBodies:     append([]string(nil), s.cfg.spawn.activatedSkillBodies...),
 	}
+	// The prompt names cwd separately. A tree rooted there can use the same
+	// relative listing across worktrees without relabeling any other root.
+	if entries, ok := strings.CutPrefix(data.WorkspaceTree, data.WorkingDir+"/\n"); ok && data.WorkingDir != "" {
+		data.WorkspaceTree = "./\n" + entries
+	}
 	var sources []promptSource
 	var roleSource *promptSource
 	data.Role, roleSource = resolveRolePrompt(s.cfg.spawn.rolePromptOverride, agentName, bundled.Agents())
@@ -234,7 +239,37 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	actualDefs := append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
 	data.HasUseSkill = toolNameSetFromDefinitions(actualDefs)["use_skill"]
 	data.CallableToolNames = toolNamesFromDefinitions(actualDefs)
-	data.UnavailableProfileToolNames = unavailableToolNames(profileDefs, actualDefs)
+
+	var nameMap map[string]string
+	if s.profile != nil {
+		nameMap = s.profile.ToolNameMap()
+	}
+	codeModeOnly := s.isCodeModeOnlySurfaceLocked()
+	resultTool := s.resultToolName()
+
+	// The section-facing tool-availability set: canonical names reachable
+	// directly on the wire OR (in code_mode_only) via tools.* inside run_code.
+	callable := s.reg.RegisteredNames()
+	if len(actualDefs) > 0 {
+		advertised := make(map[string]bool, len(actualDefs))
+		for _, def := range actualDefs {
+			advertised[canonicalToolName(def.Name, nameMap)] = true
+		}
+		for name := range callable {
+			if advertised[name] {
+				continue
+			}
+			if codeModeOnly && s.isToolReachableViaRunCodeLocked(name, resultTool) {
+				continue
+			}
+			delete(callable, name)
+		}
+	}
+	if codeModeOnly {
+		data.UnavailableProfileToolNames = unavailableToolNamesWithCallable(profileDefs, actualDefs, callable, nameMap)
+	} else {
+		data.UnavailableProfileToolNames = unavailableToolNames(profileDefs, actualDefs)
+	}
 
 	// Delegation capability: a positive allowance unlocks the delegation
 	// and background-jobs prompt surface only when those tools are callable.
@@ -244,27 +279,6 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	data.ManagerDiscovery = s.hubEnabled && s.reg.Get("job_list") != nil
 	data.ManagerStatus = s.hubEnabled && s.reg.Get("job_status") != nil
 	data.WorktreeDisposeOnly = s.worktreeDisposeOnlySurface()
-
-	// The section-facing tool-availability set: canonical names that are both
-	// registered and advertised on this session's wire tool list (e.g. OpenAI
-	// advertises apply_patch rather than edit_file while both remain registered
-	// for mid-session model switching).
-	callable := s.reg.RegisteredNames()
-	if len(actualDefs) > 0 {
-		var nameMap map[string]string
-		if s.profile != nil {
-			nameMap = s.profile.ToolNameMap()
-		}
-		advertised := make(map[string]bool, len(actualDefs))
-		for _, def := range actualDefs {
-			advertised[canonicalToolName(def.Name, nameMap)] = true
-		}
-		for name := range callable {
-			if !advertised[name] {
-				delete(callable, name)
-			}
-		}
-	}
 	data.CallableTools = callable
 
 	// ask_user's registration IS the interactive-root gate itself (spec §7
@@ -293,6 +307,17 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	return data, sources
 }
 
+func (s *Session) isToolReachableViaRunCodeLocked(canonicalName, resultToolName string) bool {
+	if s == nil || s.reg == nil {
+		return false
+	}
+	regTool := s.reg.Get(canonicalName)
+	if regTool == nil {
+		return false
+	}
+	return !isCodeForbiddenTool(canonicalName, resultToolName)
+}
+
 // includeProjectDocs reports whether the system prompt renders the personal and
 // repo instruction files. The docs load for every session, but the read-only
 // explorer role omits them so its context stays small (#2579); every other
@@ -313,7 +338,7 @@ func (s *Session) canPromptDelegation() bool {
 	return true
 }
 
-// sandboxPromptLine renders the environment-section sandbox line for an env whose
+// sandboxPromptLine renders the workspace sandbox line for an env whose
 // file tools are confined, so the model knows the immutable box it runs under —
 // its mode and network when an OS sandbox enforces it, and which half is enforced
 // when only the file tools do (see sandboxPromptBoundary). When a scratch

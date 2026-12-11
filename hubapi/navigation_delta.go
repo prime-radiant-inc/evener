@@ -2,10 +2,11 @@ package hubapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
-	"sort"
+	"slices"
 )
 
 const (
@@ -76,6 +77,76 @@ type NavigationSnapshot struct {
 	Metadata   json.RawMessage            `json:"metadata"`
 	Entities   []NavigationEntityRecord   `json:"entities"`
 	Containers []NavigationOrderContainer `json:"containers"`
+}
+
+// NavigationSectionMetadata is a section resource snapshot's metadata: the
+// read's generation and revision, the page the read asked for, and what lies
+// beyond it.
+type NavigationSectionMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+	Truncated    bool   `json:"truncated"`
+}
+
+// NavigationPinSectionCatalogMetadata is a pin-section catalog snapshot's
+// metadata.
+type NavigationPinSectionCatalogMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+}
+
+// NavigationProjectCatalogMetadata is a project catalog snapshot's metadata.
+type NavigationProjectCatalogMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+}
+
+// NavigationProjectMetadata is a project resource snapshot's metadata: the
+// rows left beyond each tier's first page.
+type NavigationProjectMetadata struct {
+	GenerationID      string `json:"generation_id"`
+	Revision          uint64 `json:"revision"`
+	Key               string `json:"key"`
+	CurrentRemaining  int    `json:"current_remaining"`
+	RecentRemaining   int    `json:"recent_remaining"`
+	ArchivedRemaining int    `json:"archived_remaining"`
+	Truncated         bool   `json:"truncated"`
+}
+
+// NavigationProjectPageMetadata is a project page snapshot's metadata.
+type NavigationProjectPageMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Key          string `json:"key"`
+	Tier         string `json:"tier"`
+	Offset       uint32 `json:"offset"`
+	Limit        uint32 `json:"limit"`
+	Remaining    int    `json:"remaining"`
+	Truncated    bool   `json:"truncated"`
+}
+
+// NavigationSessionLocationMetadata is a session location snapshot's
+// metadata: NavigationSessionLocation without its session row, which the
+// snapshot carries as an entity.
+type NavigationSessionLocationMetadata struct {
+	GenerationID string `json:"generation_id"`
+	Revision     uint64 `json:"revision"`
+	Ref          string `json:"ref"`
+	TopLevelRef  string `json:"top_level_ref"`
+	Catalog      string `json:"catalog,omitempty"`
+	ProjectKey   string `json:"project_key,omitempty"`
+	TopLevel     bool   `json:"top_level"`
+	Tier         string `json:"tier,omitempty"`
+	PinSectionID string `json:"pin_section_id,omitempty"`
 }
 
 type NavigationDelta struct {
@@ -271,11 +342,11 @@ func (delta NavigationDelta) Validate(resource string) error {
 func validNavigationKey(key string) bool { return key != "" && len(key) <= 2048 }
 
 func SortNavigationSnapshot(snapshot *NavigationSnapshot) {
-	sort.Slice(snapshot.Entities, func(i, j int) bool {
-		if snapshot.Entities[i].Kind == snapshot.Entities[j].Kind {
-			return snapshot.Entities[i].Key < snapshot.Entities[j].Key
+	slices.SortFunc(snapshot.Entities, func(a, b NavigationEntityRecord) int {
+		if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+			return c
 		}
-		return snapshot.Entities[i].Kind < snapshot.Entities[j].Kind
+		return cmp.Compare(a.Key, b.Key)
 	})
-	sort.Slice(snapshot.Containers, func(i, j int) bool { return snapshot.Containers[i].Key < snapshot.Containers[j].Key })
+	slices.SortFunc(snapshot.Containers, func(a, b NavigationOrderContainer) int { return cmp.Compare(a.Key, b.Key) })
 }

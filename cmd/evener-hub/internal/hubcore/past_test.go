@@ -34,10 +34,10 @@ func foldNow(t *testing.T, idx *PastIndex, entry PastEntry) {
 	t.Helper()
 	idx.mu.RLock()
 	rebuildGen := idx.rebuildGen
-	idGen := idx.idGen[entry.ID]
+	idGen := idx.idGen[entry.Row().ID]
 	idx.mu.RUnlock()
 	if !idx.foldOne(entry, rebuildGen, idGen) {
-		t.Fatalf("foldOne declined for %s with no racing Rebuild", entry.ID)
+		t.Fatalf("foldOne declined for %s with no racing Rebuild", entry.Row().ID)
 	}
 }
 
@@ -70,8 +70,8 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if got.Meta.Name != "probed-v2" {
-		t.Fatalf("fold kept the staler indexed row: Name=%q, want %q", got.Meta.Name, "probed-v2")
+	if got.Row().Name != "probed-v2" {
+		t.Fatalf("fold kept the staler indexed row: Name=%q, want %q", got.Row().Name, "probed-v2")
 	}
 	if fired != 1 {
 		t.Fatalf("onRootChange fired %d times for the fold replacement, want 1", fired)
@@ -89,20 +89,20 @@ func fuzzScenarioPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "old", UpdatedAt: base, NameUpdatedAt: base, Revision: 7}})
 
-	foldNow(t, idx, PastEntry{ID: id, Meta: schema.SessionMeta{
+	foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{
 		ID:            id,
 		Name:          "new",
 		UpdatedAt:     base,
 		NameUpdatedAt: base.Add(time.Minute),
 		Revision:      7,
-	}})
+	}, ""))
 
 	got, ok := idx.findCached(id)
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if got.Meta.Name != "new" {
-		t.Fatalf("equal-revision rename did not win on NameUpdatedAt: Name=%q, want %q", got.Meta.Name, "new")
+	if got.Row().Name != "new" {
+		t.Fatalf("equal-revision rename did not win on NameUpdatedAt: Name=%q, want %q", got.Row().Name, "new")
 	}
 }
 
@@ -138,8 +138,8 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if got.Meta.Name != "new-name" {
-		t.Fatalf("fold discarded the rename-only update: Name=%q, want %q", got.Meta.Name, "new-name")
+	if got.Row().Name != "new-name" {
+		t.Fatalf("fold discarded the rename-only update: Name=%q, want %q", got.Row().Name, "new-name")
 	}
 	if fired != 1 {
 		t.Fatalf("onRootChange fired %d times for the rename fold, want 1", fired)
@@ -162,8 +162,8 @@ func fuzzScenarioPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing from the index")
 	}
-	if got.Meta.Name != "newer" {
-		t.Fatalf("stale UpdateMeta clobbered the newer indexed row: Name=%q, want %q", got.Meta.Name, "newer")
+	if got.Row().Name != "newer" {
+		t.Fatalf("stale UpdateMeta clobbered the newer indexed row: Name=%q, want %q", got.Row().Name, "newer")
 	}
 }
 
@@ -187,7 +187,7 @@ func fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	}
 
 	// The in-flight probe's entry (read before the eviction) must not be folded.
-	if idx.foldOne(PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}}, probeRebuildGen, probeIDGen) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}, ""), probeRebuildGen, probeIDGen) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 	if _, ok := idx.findCached(id); ok {
@@ -360,7 +360,7 @@ func fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	// The probe is indeterminate, so the cached row must survive; Find reports
 	// the row the index still holds rather than a false miss.
 	got, ok := idx.Find(id)
-	if !ok || got.ID != id {
+	if !ok || got.Row().ID != id {
 		t.Fatalf("Find returned %+v, %v for a cached session an indeterminate probe must not evict", got, ok)
 	}
 	if _, ok := idx.findCached(id); !ok {
@@ -422,7 +422,7 @@ func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T
 	if after == before {
 		t.Fatal("evicting an absent id did not bump its id generation")
 	}
-	if idx.foldOne(PastEntry{ID: id, Meta: schema.SessionMeta{ID: id}}, 0, before) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id}, ""), 0, before) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 }
@@ -463,7 +463,7 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 
 	// A concurrent fold indexes the session between the miss's probe and its
 	// eviction.
-	if !idx.foldOne(PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "folded"}}, rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "folded"}, ""), rebuildGen, probeIDGen) {
 		t.Fatal("foldOne declined with the current generations")
 	}
 	// The stale miss's eviction must re-validate the per-id generation and
@@ -496,7 +496,7 @@ func fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T
 		t.Fatal("evict of the unrelated id declined")
 	}
 	// ...must leave an in-flight fold of the first id able to proceed.
-	if !idx.foldOne(PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "in-flight"}}, rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "in-flight"}, ""), rebuildGen, probeIDGen) {
 		t.Fatal("evicting an unrelated id invalidated a fold for another session")
 	}
 	if _, ok := idx.findCached(id); !ok {
@@ -578,7 +578,7 @@ func fuzzScenarioPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *tes
 	idx.afterFindCacheMiss = func() {
 		// A concurrent writer indexed the session between Find's top-level cache
 		// miss and its probe.
-		foldNow(t, idx, PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "raced"}})
+		foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "raced"}, ""))
 	}
 	defer func() { idx.afterFindCacheMiss = nil }()
 
@@ -586,8 +586,8 @@ func fuzzScenarioPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *tes
 	if !ok {
 		t.Fatal("Find reported a miss for a session a concurrent writer had indexed")
 	}
-	if got.ID != id {
-		t.Fatalf("Find returned %q, want %q", got.ID, id)
+	if got.Row().ID != id {
+		t.Fatalf("Find returned %q, want %q", got.Row().ID, id)
 	}
 }
 
@@ -602,7 +602,7 @@ func fuzzScenarioPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
 	idx.afterFindCacheMiss = func() {
 		// A stale Rebuild indexed the id before Find probes.
-		foldNow(t, idx, PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "stale"}})
+		foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "stale"}, ""))
 	}
 	defer func() { idx.afterFindCacheMiss = nil }()
 
@@ -687,8 +687,8 @@ func fuzzScenarioPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T)
 	if !ok {
 		t.Fatal("Find missed a session created during a Rebuild scan")
 	}
-	if got.ID != id {
-		t.Fatalf("Find returned %q, want %q", got.ID, id)
+	if got.Row().ID != id {
+		t.Fatalf("Find returned %q, want %q", got.Row().ID, id)
 	}
 	if _, ok := idx.findCached(id); !ok {
 		t.Fatal("the session was not indexed after the re-probe")
@@ -741,20 +741,20 @@ func fuzzScenarioPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
 
 	// The first re-save (an AppendSessionObservedBy) bumps Revision to 1 with the
 	// same timestamps.
-	foldNow(t, idx, PastEntry{ID: id, Meta: schema.SessionMeta{
+	foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{
 		ID:         id,
 		Name:       "legacy",
 		UpdatedAt:  base,
 		Revision:   1,
 		ObservedBy: []string{"02wMz5Txv8Vo4rqb3QYZuV"},
-	}})
+	}, ""))
 
 	got, ok := idx.findCached(id)
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if !slices.Contains(got.Meta.ObservedBy, "02wMz5Txv8Vo4rqb3QYZuV") {
-		t.Fatalf("fold dropped the first re-save of a legacy row: ObservedBy=%v", got.Meta.ObservedBy)
+	if !slices.Contains(got.Row().ObservedBy, "02wMz5Txv8Vo4rqb3QYZuV") {
+		t.Fatalf("fold dropped the first re-save of a legacy row: ObservedBy=%v", got.Row().ObservedBy)
 	}
 }
 
@@ -768,14 +768,14 @@ func fuzzScenarioPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testin
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "indexed", UpdatedAt: base, Revision: 5}})
 
-	foldNow(t, idx, PastEntry{ID: id, Meta: schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base.Add(time.Minute)}})
+	foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base.Add(time.Minute)}, ""))
 
 	got, ok := idx.findCached(id)
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if got.Meta.Name != "probe" {
-		t.Fatalf("legacy probe with a newer UpdatedAt was discarded for a revisioned row: Name=%q, want %q", got.Meta.Name, "probe")
+	if got.Row().Name != "probe" {
+		t.Fatalf("legacy probe with a newer UpdatedAt was discarded for a revisioned row: Name=%q, want %q", got.Row().Name, "probe")
 	}
 }
 
@@ -807,8 +807,8 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := idx.findCached(id); got.Meta.ForkLabel != "child" {
-		t.Fatalf("setup: the index did not take the re-save: ForkLabel=%q", got.Meta.ForkLabel)
+	if got, _ := idx.findCached(id); got.Row().ForkLabel != "child" {
+		t.Fatalf("setup: the index did not take the re-save: ForkLabel=%q", got.Row().ForkLabel)
 	}
 
 	foldNow(t, idx, probe) // stale v1 must not clobber the indexed v2
@@ -817,8 +817,8 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 	if !ok {
 		t.Fatal("session missing from the index after the fold")
 	}
-	if got.Meta.ForkLabel != "child" {
-		t.Fatalf("stale probe clobbered the newer indexed row: ForkLabel=%q, want %q", got.Meta.ForkLabel, "child")
+	if got.Row().ForkLabel != "child" {
+		t.Fatalf("stale probe clobbered the newer indexed row: ForkLabel=%q, want %q", got.Row().ForkLabel, "child")
 	}
 }
 
@@ -878,7 +878,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t 
 			if !ok {
 				t.Fatal("session missing from the index after the fold")
 			}
-			tc.check(t, got.Meta)
+			tc.check(t, got.Row().Meta())
 		})
 	}
 }
@@ -901,11 +901,7 @@ func fuzzScenarioPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
 
 	idx.afterFindProbe = func() {
 		// A concurrent writer indexed a newer row for the same id first.
-		foldNow(t, idx, PastEntry{
-			ID:       id,
-			Meta:     schema.SessionMeta{ID: id, Name: "live-v2", UpdatedAt: base.Add(time.Minute), Revision: 2},
-			StateDir: proj,
-		})
+		foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "live-v2", UpdatedAt: base.Add(time.Minute), Revision: 2}, proj))
 	}
 	defer func() { idx.afterFindProbe = nil }()
 
@@ -913,8 +909,8 @@ func fuzzScenarioPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
 	if !ok {
 		t.Fatal("expected Find to surface the session")
 	}
-	if got.Meta.Name != "live-v2" {
-		t.Fatalf("Find returned the probe's stale meta: Name=%q, want %q", got.Meta.Name, "live-v2")
+	if got.Row().Name != "live-v2" {
+		t.Fatalf("Find returned the probe's stale meta: Name=%q, want %q", got.Row().Name, "live-v2")
 	}
 }
 
@@ -955,8 +951,8 @@ func fuzzScenarioPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 		t.Fatalf("got %d, want 2", len(got))
 	}
 	// Sorted by UpdatedAt desc.
-	if got[0].ID != "02wMz5Txv2enqVTitaig6F" {
-		t.Errorf("first: %s", got[0].ID)
+	if got[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
+		t.Errorf("first: %s", got[0].Row().ID)
 	}
 }
 
@@ -1001,7 +997,7 @@ func fuzzScenarioPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T)
 	got := idx.Search("task", 10, 0)
 	gotIDs := make([]string, 0, len(got))
 	for _, entry := range got {
-		gotIDs = append(gotIDs, entry.ID)
+		gotIDs = append(gotIDs, entry.Row().ID)
 	}
 	want := []string{"02wMz5Txv8Vo4rqb3QYZuV", "02wMz5TxvFpYrooBkiqxAp", "02wMz5TxvIl3yzzcpdlu4x", "02wMz5TxvHIJQPOuIBJQct"}
 	if strings.Join(gotIDs, ",") != strings.Join(want, ",") {
@@ -1030,15 +1026,15 @@ func fuzzScenarioPastIndex_Search(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv2enqVTitaig6F" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
 		t.Fatalf("Search auth: got %v", got)
 	}
 	got = idx.Search("/work/a", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("Search /work/a: got %v", got)
 	}
 	got = idx.Search("02wMz5Txv2enqVTitaig6F", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv2enqVTitaig6F" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
 		t.Fatalf("Search 01B: got %v", got)
 	}
 	got = idx.Search("xyz", 50, 0)
@@ -1063,7 +1059,7 @@ func fuzzScenarioPastIndex_SearchMatchesGeneratedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := idx.Search("cheap model", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv47YP64RR3B9YJ" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv47YP64RR3B9YJ" {
 		t.Fatalf("Search cheap model: got %v", got)
 	}
 }
@@ -1084,7 +1080,7 @@ func fuzzScenarioPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := idx.Search("cheap model", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv47YP64RR3B9YJ" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv47YP64RR3B9YJ" {
 		t.Fatalf("Search cheap model: got %v", got)
 	}
 }
@@ -1116,19 +1112,19 @@ func fuzzScenarioPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 	}
 
 	got := idx.Search("token", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv5aIxgf9yVdd0N" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv5aIxgf9yVdd0N" {
 		t.Fatalf("Search token: got %v", got)
 	}
 	got = idx.Search("auth-service", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv5aIxgf9yVdd0N" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv5aIxgf9yVdd0N" {
 		t.Fatalf("Search working dir: got %v", got)
 	}
 	got = idx.Search("02wMz5Txv733", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv733WHFsVy66SR" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv733WHFsVy66SR" {
 		t.Fatalf("Search ID prefix: got %v", got)
 	}
 	got = idx.Search("733", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv733WHFsVy66SR" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv733WHFsVy66SR" {
 		t.Fatalf("Search ID substring: got %v", got)
 	}
 }
@@ -1157,7 +1153,7 @@ func fuzzScenarioPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.
 	got := idx.Search("auth", 50, 0)
 	gotIDs := make([]string, 0, len(got))
 	for _, entry := range got {
-		gotIDs = append(gotIDs, entry.ID)
+		gotIDs = append(gotIDs, entry.Row().ID)
 	}
 	want := []string{"02wMz5TxvKDoXaaLN6ENX1", "02wMz5TxvLgZ6BB3uYgqz5"}
 	if strings.Join(gotIDs, ",") != strings.Join(want, ",") {
@@ -1189,7 +1185,7 @@ func fuzzScenarioPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testi
 	got := idx.Search("auth cleanup", 50, 0)
 	gotIDs := make([]string, 0, len(got))
 	for _, entry := range got {
-		gotIDs = append(gotIDs, entry.ID)
+		gotIDs = append(gotIDs, entry.Row().ID)
 	}
 	want := []string{"02wMz5TxvBRJC3228LTWod", "02wMz5TxvLgZ6BB3uYgqz5"}
 	if strings.Join(gotIDs, ",") != strings.Join(want, ",") {
@@ -1251,7 +1247,7 @@ func fuzzScenarioPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("fallback search: got %v", got)
 	}
 }
@@ -1294,8 +1290,8 @@ func fuzzScenarioPastIndex_Find(t *testing.T) {
 	if !ok {
 		t.Fatal("expected found")
 	}
-	if got.Meta.ID != "02wMz5Txv1C3Hut0M8GCeB" {
-		t.Errorf("meta.ID: %q", got.Meta.ID)
+	if got.Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
+		t.Errorf("meta.ID: %q", got.Row().ID)
 	}
 	if got.StateDir != proj {
 		t.Errorf("StateDir: %q want %q", got.StateDir, proj)
@@ -1341,7 +1337,7 @@ func fuzzScenarioPastIndex_FindWithMalformedGlob(t *testing.T) {
 	if ok {
 		t.Fatal("expected Find to return false on malformed glob")
 	}
-	if got.ID != "" || got.StateDir != "" {
+	if got.Row().ID != "" || got.StateDir != "" {
 		t.Errorf("expected zero PastEntry on miss, got %+v", got)
 	}
 }
@@ -1415,15 +1411,15 @@ func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	if got.StateDir != projB {
 		t.Fatalf("StateDir = %q, want the last project in glob order %q", got.StateDir, projB)
 	}
-	if got.Meta.OriginalPrompt != "from project b" {
-		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Meta.OriginalPrompt)
+	if got.Row().OriginalPrompt != "from project b" {
+		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().OriginalPrompt)
 	}
 	// The fold must agree with what a full Rebuild produces for the same id.
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, ok := idx.findCached("02wMz5Txv8Vo4rqb3QYZuV")
-	if !ok || rebuilt.StateDir != projB || rebuilt.Meta.OriginalPrompt != "from project b" {
+	if !ok || rebuilt.StateDir != projB || rebuilt.Row().OriginalPrompt != "from project b" {
 		t.Fatalf("probe and rebuild disagree: probe=%+v rebuilt=%+v ok=%v", got, rebuilt, ok)
 	}
 }
@@ -1507,7 +1503,7 @@ func fuzzScenarioPastIndex_FindFoldWritesFTS(t *testing.T) {
 	if !ok {
 		t.Fatal("FTS index unavailable after the fold; searchFTS must serve the folded row")
 	}
-	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.ID == foldedID }) {
+	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.Row().ID == foldedID }) {
 		t.Fatalf("FTS did not surface the probe-folded session %s (results: %d entries)", foldedID, len(results))
 	}
 }
@@ -1548,14 +1544,14 @@ func fuzzScenarioPastIndex_SearchRepairsStaleFTS(t *testing.T) {
 	// A Search must repair the mirror (and still serve the session from
 	// the in-memory scan while it does).
 	results := idx.Search("fts-repair-needle", 10, 0)
-	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.ID == sessionID }) {
+	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.Row().ID == sessionID }) {
 		t.Fatalf("Search did not serve the session while the mirror was stale (results: %d entries)", len(results))
 	}
 	results, ok := idx.searchFTS("fts-repair-needle")
 	if !ok {
 		t.Fatal("FTS index still unavailable after the repair; Search must re-publish a stale mirror")
 	}
-	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.ID == sessionID }) {
+	if !slices.ContainsFunc(results, func(e PastEntry) bool { return e.Row().ID == sessionID }) {
 		t.Fatalf("FTS did not surface the repaired session %s (results: %d entries)", sessionID, len(results))
 	}
 }
@@ -1612,11 +1608,11 @@ func fuzzScenarioPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
 	if ok && len(results) > 0 {
 		t.Fatalf("FTS unexpectedly served the folded session while stale (results: %d)", len(results))
 	}
-	if search := idx.Search("fts-failed-fold-needle", 10, 0); !slices.ContainsFunc(search, func(e PastEntry) bool { return e.ID == foldedID }) {
+	if search := idx.Search("fts-failed-fold-needle", 10, 0); !slices.ContainsFunc(search, func(e PastEntry) bool { return e.Row().ID == foldedID }) {
 		t.Fatalf("Search did not serve the folded session while the mirror was stale (results: %d entries)", len(search))
 	}
 	results, ok = idx.searchFTS("fts-failed-fold-needle")
-	if !ok || !slices.ContainsFunc(results, func(e PastEntry) bool { return e.ID == foldedID }) {
+	if !ok || !slices.ContainsFunc(results, func(e PastEntry) bool { return e.Row().ID == foldedID }) {
 		t.Fatalf("FTS did not surface the folded session after the repair (ok=%v results: %d entries)", ok, len(results))
 	}
 }
@@ -1650,14 +1646,15 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	if all := idx.All(); len(all) != 1 {
 		t.Fatalf("index holds %d entries for one session id, want 1 (one row per id, last project wins)", len(all))
 	}
-	if all := idx.All(); all[0].Meta.Name != "from-b" {
-		t.Fatalf("i.all kept %q, want the LAST project's row %q", all[0].Meta.Name, "from-b")
+	if all := idx.All(); all[0].Row().Name != "from-b" {
+		t.Fatalf("i.all kept %q, want the LAST project's row %q", all[0].Row().Name, "from-b")
 	}
 
 	// Steady state: repeated UpdateMeta (RefreshOne's path) + Rebuild rounds
 	// must not fire onRootChange — nothing on disk is changing.
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
+	decodes := countRebuildDecodes(t)
 	for range 3 {
 		idx.UpdateMeta(dupID, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 		if _, err := idx.Rebuild(); err != nil {
@@ -1666,6 +1663,25 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	}
 	if fired != 0 {
 		t.Fatalf("onRootChange fired %d times over steady-state rounds on unchanged disk, want 0", fired)
+	}
+	// The identity cache keys to the same winner the index serves: the losing
+	// project's copy has no retained identity, so each round decodes it, while
+	// the winner's row is reused.
+	if got := decodes.Load(); got != 3 {
+		t.Fatalf("steady-state rounds decoded %d metas, want 3 (only the losing project's copy)", got)
+	}
+	if entry, ok := idx.Lookup(dupID); !ok || entry.StateDir != projB {
+		t.Fatalf("duplicate id served %q's entry, want the last project's %q", entry.StateDir, projB)
+	}
+	// A rewrite in the losing project moves its identity but must not take the
+	// win: the next rebuild still serves the last project's row.
+	writeMeta(t, projA, schema.SessionMeta{ID: dupID, Name: "from-a2", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := idx.Lookup(dupID)
+	if !ok || entry.Row().Name != "from-b" || entry.StateDir != projB {
+		t.Fatalf("after a losing-project rewrite the index serves %q (%q), want the last project's %q", entry.Row().Name, entry.StateDir, "from-b")
 	}
 }
 
@@ -1729,12 +1745,12 @@ func fuzzScenarioPastIndex_RebuildFTSError(t *testing.T) {
 	// The Rebuild should succeed even though rebuildFTS failed.
 	// FTS flag should be false.
 	got := idx.Search("auth", 50, 0)
-	if len(got) != 1 || got[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("expected fallback search to work: got %v", got)
 	}
 }
 
-func fuzzScenarioPastIndex_AllMetas(t *testing.T) {
+func fuzzScenarioPastIndex_Rows(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1746,9 +1762,9 @@ func fuzzScenarioPastIndex_AllMetas(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	metas := idx.AllMetas()
-	if len(metas) != 1 || metas[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
-		t.Fatalf("AllMetas: got %v", metas)
+	rows := idx.Rows()
+	if len(rows) != 1 || rows[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+		t.Fatalf("Rows: got %v", rows)
 	}
 }
 
@@ -1805,7 +1821,7 @@ func fuzzScenarioPastIndex_FindEmptyStateGlob(t *testing.T) {
 	if ok {
 		t.Fatal("expected Find to return false when stateGlob is empty")
 	}
-	if got.ID != "" || got.StateDir != "" {
+	if got.Row().ID != "" || got.StateDir != "" {
 		t.Errorf("expected zero PastEntry on miss, got %+v", got)
 	}
 }
@@ -1828,7 +1844,7 @@ func fuzzScenarioPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
 	if ok {
 		t.Fatal("expected Find to return false for an empty session id")
 	}
-	if got.ID != "" || got.StateDir != "" {
+	if got.Row().ID != "" || got.StateDir != "" {
 		t.Errorf("expected zero PastEntry on miss, got %+v", got)
 	}
 	if all := idx.All(); len(all) != 0 {
@@ -1876,23 +1892,23 @@ func fuzzScenarioUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
 	_, _ = idx.Rebuild()
 	before, _ := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
-	renamed := before.Meta
+	renamed := before.Row().Meta()
 	renamed.Name = "renamed-title"
 	renamed.UpdatedAt = time.Unix(1_700_100_000, 0) // newer → sorts first
 	idx.UpdateMeta("02wMz5Txv1C3Hut0M8GCeB", renamed)
 
 	got, ok := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
-	if !ok || got.Meta.Name != "renamed-title" {
+	if !ok || got.Row().Name != "renamed-title" {
 		t.Fatalf("UpdateMeta did not update the entry: %+v", got)
 	}
 	if got.StateDir != before.StateDir {
 		t.Fatalf("StateDir must be preserved: %q != %q", got.StateDir, before.StateDir)
 	}
-	if all := idx.All(); all[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
-		t.Fatalf("renamed newer entry should sort first, got %q", all[0].ID)
+	if all := idx.All(); all[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
+		t.Fatalf("renamed newer entry should sort first, got %q", all[0].Row().ID)
 	}
 	// FTS search must find the new title.
-	if hits := idx.Search("renamed-title", 10, 0); len(hits) == 0 || hits[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+	if hits := idx.Search("renamed-title", 10, 0); len(hits) == 0 || hits[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("search must reflect the new title, got %+v", hits)
 	}
 }
@@ -2014,7 +2030,7 @@ func fuzzScenarioPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T)
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	if all := idx.All(); len(all) != 2 || all[0].ID != "02wMz5Txv2enqVTitaig6F" {
+	if all := idx.All(); len(all) != 2 || all[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
 		t.Fatalf("expected 01B first before refresh, got %+v", all)
 	}
 
@@ -2025,11 +2041,11 @@ func fuzzScenarioPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T)
 	idx.RefreshOne("02wMz5Txv1C3Hut0M8GCeB")
 
 	all := idx.All()
-	if len(all) != 2 || all[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+	if len(all) != 2 || all[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("expected 01A to sort first after RefreshOne, got %+v", all)
 	}
-	if !all[0].Meta.UpdatedAt.Equal(base.Add(2 * time.Minute)) {
-		t.Fatalf("expected RefreshOne to pick up the new UpdatedAt, got %v", all[0].Meta.UpdatedAt)
+	if !all[0].Row().UpdatedAt.Equal(base.Add(2 * time.Minute)) {
+		t.Fatalf("expected RefreshOne to pick up the new UpdatedAt, got %v", all[0].Row().UpdatedAt)
 	}
 }
 
@@ -2092,8 +2108,8 @@ func fuzzScenarioPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
 	if !ok {
 		t.Fatal("expected the stale entry to remain indexed after a failed RefreshOne")
 	}
-	if !after.Meta.UpdatedAt.Equal(before.Meta.UpdatedAt) {
-		t.Fatalf("expected entry to be unchanged after a failed RefreshOne: before=%v after=%v", before.Meta.UpdatedAt, after.Meta.UpdatedAt)
+	if !after.Row().UpdatedAt.Equal(before.Row().UpdatedAt) {
+		t.Fatalf("expected entry to be unchanged after a failed RefreshOne: before=%v after=%v", before.Row().UpdatedAt, after.Row().UpdatedAt)
 	}
 }
 
@@ -2235,10 +2251,10 @@ func fuzzScenarioPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 
 	// The mirror still serves both the folded and the renamed session through
 	// the FTS-only path.
-	if got, ok := idx.searchFTS("charlie"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.ID == charlie }) {
+	if got, ok := idx.searchFTS("charlie"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.Row().ID == charlie }) {
 		t.Fatalf("searchFTS did not serve the folded session (ok=%v, %d results)", ok, len(got))
 	}
-	if got, ok := idx.searchFTS("zulu"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.ID == alpha }) {
+	if got, ok := idx.searchFTS("zulu"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.Row().ID == alpha }) {
 		t.Fatalf("searchFTS did not serve the renamed session (ok=%v, %d results)", ok, len(got))
 	}
 }
@@ -2287,7 +2303,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	if got, ok := after[alpha]; !ok || got.rank != before[alpha].rank {
 		t.Fatalf("surviving row was rewritten across a removal: %+v (was rank %d)", got, before[alpha].rank)
 	}
-	if got, ok := idx.searchFTS("drop"); ok && slices.ContainsFunc(got, func(e PastEntry) bool { return e.ID == bravo }) {
+	if got, ok := idx.searchFTS("drop"); ok && slices.ContainsFunc(got, func(e PastEntry) bool { return e.Row().ID == bravo }) {
 		t.Fatal("searchFTS still served the removed session")
 	}
 }
@@ -2404,7 +2420,7 @@ func fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("mirror holds %d rows after the race, want 2", len(rows))
 	}
-	if got, ok := idx.searchFTS("folded"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.ID == foldedID }) {
+	if got, ok := idx.searchFTS("folded"); !ok || !slices.ContainsFunc(got, func(e PastEntry) bool { return e.Row().ID == foldedID }) {
 		t.Fatal("searchFTS did not serve the folded session after the superseded Rebuild")
 	}
 }

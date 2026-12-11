@@ -22,9 +22,15 @@ import {
   useArchivedLists,
 } from "../../stores/archivedList";
 import { useConnectionStore } from "../../stores/connection";
-import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
+import {
+  selectDisplaySources,
+  selectProjectResource,
+  selectProjectSessionRefs,
+  selectSessionArchived,
+} from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
+import { syncOutlineCacheArchived, syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
   defaultSessionListStyle,
   type ProjectSessionOrderPref,
@@ -979,12 +985,13 @@ function NavigationRail({
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
+          () => void syncOutlineCacheArchived(session.ref, archiving),
         );
       },
       onDeleteSession: async (session) => {
         const optimistic: PendingOp = { kind: "hideSession", ref: session.ref };
         await runAction(
-          () => deleteSession(client, session.ref),
+          () => deleteSession(client, session.ref, { includeChildren: Boolean(session.deletes_children) }),
           `Couldn't delete "${session.title}"`,
           optimistic,
           true,
@@ -1023,6 +1030,7 @@ function NavigationRail({
       },
       onToggleArchiveProject: (project) => {
         const value = !(project.is_archived ?? false);
+        const beforeRefs = selectProjectSessionRefs(project.key, navigationStore.getState());
         void runAction(
           async () => {
             const result = await setArchived("project", project.key, value, project.working_dir, project.sources);
@@ -1032,6 +1040,16 @@ function NavigationRail({
           },
           "Couldn't update archive state",
           value ? { kind: "hideProject", key: project.key } : undefined,
+          false,
+          (result) => {
+            const state = navigationStore.getState();
+            for (const ref of new Set([...beforeRefs, ...selectProjectSessionRefs(project.key, state)])) {
+              // Confirmed settled state wins; an unconfirmed unarchive or partial archive never guesses.
+              const effective =
+                selectSessionArchived(ref, state) ?? (value && result.failedSources.length === 0 ? true : undefined);
+              if (effective !== undefined) void syncOutlineCacheArchivedValue(ref, effective);
+            }
+          },
         );
       },
       onDeleteProjectRequest: (project) => {

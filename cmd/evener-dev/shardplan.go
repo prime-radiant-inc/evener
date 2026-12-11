@@ -1,15 +1,16 @@
 package dev
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // testCost is one top-level test and its surveyed wall-clock cost.
@@ -134,7 +135,7 @@ func packShards(costs []testCost, n int, envPrefix string) (bins [][]string, loa
 	}
 	byCost := make([]testCost, len(costs))
 	copy(byCost, costs)
-	sort.SliceStable(byCost, func(i, j int) bool { return byCost[i].cost > byCost[j].cost })
+	slices.SortStableFunc(byCost, func(a, b testCost) int { return cmp.Compare(b.cost, a.cost) })
 
 	bins = make([][]string, n)
 	loads = make([]float64, n)
@@ -653,8 +654,8 @@ func testSetKey(listOutput string, parsed parsedFlags, goflags, skip string) str
 // than merely appearing in the source.
 func testSetKeyForParserVersion(listOutput string, parsed parsedFlags, goflags, skip, parserVersion string) string {
 	lines := strings.Split(strings.TrimRight(listOutput, "\n"), "\n")
-	sort.Strings(lines)
-	return shortHash(strings.Join(lines, "\n") + "\n" + surveyLanePayload(parsed, goflags, skip, parserVersion))
+	slices.Sort(lines)
+	return shorthash.Sum([]byte(strings.Join(lines, "\n") + "\n" + surveyLanePayload(parsed, goflags, skip, parserVersion)))
 }
 
 // surveyLaneKey names the lane a survey was measured in: everything in
@@ -662,7 +663,7 @@ func testSetKeyForParserVersion(listOutput string, parsed parsedFlags, goflags, 
 // their tests the same way, so one can price the tests it shares with the
 // other's test set.
 func surveyLaneKey(parsed parsedFlags, goflags, skip string) string {
-	return shortHash(surveyLanePayload(parsed, goflags, skip, surveyParserVersion))
+	return shorthash.Sum([]byte(surveyLanePayload(parsed, goflags, skip, surveyParserVersion)))
 }
 
 func surveyLanePayload(parsed parsedFlags, goflags, skip, parserVersion string) string {
@@ -671,11 +672,6 @@ func surveyLanePayload(parsed parsedFlags, goflags, skip, parserVersion string) 
 		"short\x00" + strconv.FormatBool(parsed.short) + "\n" +
 		"goflags\x00" + goflags + "\n" +
 		"skip\x00" + skip + "\n"
-}
-
-func shortHash(payload string) string {
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])[:16]
 }
 
 // costsFromOlderSurvey prices the named tests from a survey of a different

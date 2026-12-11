@@ -750,6 +750,7 @@ func TestLocalDaemonSourceListFallbackFoldsDaemonStatus(t *testing.T) {
 			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/processing", ThreadID: "th_processing", SessionID: "sess_processing"}, Status: appwire.ThreadStatusActive},
 			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/closed", ThreadID: "th_closed", SessionID: "sess_closed"}, Status: appwire.ThreadStatusClosed},
 			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/ask", ThreadID: "th_ask", SessionID: "sess_ask"}, Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/await-answer", ThreadID: "th_await_answer", SessionID: "sess_await_answer"}, Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true},
 			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/escalation", ThreadID: "th_escalation", SessionID: "sess_escalation"}, Status: appwire.ThreadStatusIdle, PendingEscalation: true},
 		}
 	}, nil)
@@ -759,8 +760,10 @@ func TestLocalDaemonSourceListFallbackFoldsDaemonStatus(t *testing.T) {
 		t.Fatalf("ListThreads: %v", err)
 	}
 	capsByID := map[string]appwire.ThreadCapabilities{}
+	awaitingByID := map[string]bool{}
 	for _, thread := range resp.Data {
 		capsByID[thread.ID] = thread.Evener.Capabilities
+		awaitingByID[thread.ID] = thread.Evener.AwaitingAnswer
 	}
 
 	// Every expected literal is the daemon's whole answer at that row's
@@ -780,11 +783,28 @@ func TestLocalDaemonSourceListFallbackFoldsDaemonStatus(t *testing.T) {
 		Goal: true, SharedNotes: true, Rename: true, SkillInput: true, CommandInput: true,
 		StopSubagent: true,
 	}
+	// An awaited answer is work the human replies to, not unresolved approval
+	// work: it does not fold Clear, and the row says which wait it is.
+	wantAwaitingAnswer := appwire.ThreadCapabilities{
+		Send: true, Steer: true, Interrupt: true, Compact: true, Clear: true, Shutdown: true,
+		ChangeModel: true, ChangeVisionModel: true, Queue: true,
+		Goal: true, SharedNotes: true, Rename: true, SkillInput: true, CommandInput: true,
+		StopSubagent: true,
+	}
 	if got := capsByID["th_processing"]; got != wantActive {
 		t.Fatalf("active row = %+v, want the daemon's active answer (Send and Clear folded): %+v", got, wantActive)
 	}
 	if got := capsByID["th_ask"]; got != wantClearWithheld {
 		t.Fatalf("awaiting row with an unanswered ask = %+v, want Clear folded on the approval work: %+v", got, wantClearWithheld)
+	}
+	if got := capsByID["th_await_answer"]; got != wantAwaitingAnswer {
+		t.Fatalf("awaiting-answer row = %+v, want Clear kept for an awaited reply: %+v", got, wantAwaitingAnswer)
+	}
+	if !awaitingByID["th_await_answer"] {
+		t.Fatal("awaiting-answer row dropped Evener.AwaitingAnswer")
+	}
+	if awaitingByID["th_ask"] {
+		t.Fatal("ask row claimed an awaited answer it does not have")
 	}
 	if got := capsByID["th_escalation"]; got != wantClearWithheld {
 		t.Fatalf("idle row with a blocked escalation = %+v, want Clear folded on the approval work: %+v", got, wantClearWithheld)
@@ -1218,6 +1238,10 @@ func TestThreadFromEntryCarriesPendingEscalationCards(t *testing.T) {
 	cards[0].DeniedPath = "mutated"
 	if thread.Evener.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
 		t.Fatalf("row card changed through the entry: %+v", thread.Evener.PendingEscalations)
+	}
+	item.ProbeState = appwire.ThreadProbeStateRetained
+	if stale := source.threadFromEntry(item); len(stale.Status.ActiveFlags) != 0 || !slices.Equal(stale.Evener.PendingEscalations, cards) {
+		t.Fatalf("retained native cards: flags=%v cards=%+v", stale.Status.ActiveFlags, stale.Evener.PendingEscalations)
 	}
 }
 

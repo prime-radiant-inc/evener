@@ -13,6 +13,15 @@ const (
 	// ReadingTranscriptsSkillName is the bundled guide for read_transcript and
 	// find_session_transcripts.
 	ReadingTranscriptsSkillName = "reading-transcripts"
+	// UsingCodeModeSkillName is the bundled guide for run_code workspace
+	// execution, tools.*, artifacts.*, llm.*, and agents.*.
+	UsingCodeModeSkillName = "using-code-mode"
+	// WritingCodeWorkflowsSkillName is the bundled guide for composing
+	// programmatic multi-step workflows and bounded convergence loops in run_code.
+	WritingCodeWorkflowsSkillName = "writing-code-workflows"
+	// BuildingJSWorkbenchesSkillName is the bundled guide for designing composable
+	// fluent JS APIs and single-eval agent workbenches with Proxy diagnostics.
+	BuildingJSWorkbenchesSkillName = "building-js-workbenches"
 )
 
 // SessionAvailability is the session capability a skill advertisement needs
@@ -30,6 +39,8 @@ type SessionAvailability struct {
 	WorktreeAvailable bool
 	// TranscriptsAvailable reports that the session serves read_transcript or find_session_transcripts.
 	TranscriptsAvailable bool
+	// CodeModeAvailable reports that the session serves run_code.
+	CodeModeAvailable bool
 }
 
 // SkillAvailable reports whether a session with this availability may advertise
@@ -47,6 +58,8 @@ func (a SessionAvailability) SkillAvailable(name string) bool {
 		return a.WorktreeAvailable
 	case ReadingTranscriptsSkillName:
 		return a.TranscriptsAvailable
+	case UsingCodeModeSkillName, WritingCodeWorkflowsSkillName:
+		return a.CodeModeAvailable
 	default:
 		return true
 	}
@@ -60,10 +73,27 @@ func IsAutoDisclosedGuideSkill(d Descriptor) bool {
 		return false
 	}
 	switch d.CatalogName {
-	case RunningJobsSkillName, UsingWorktreesSkillName, ReadingTranscriptsSkillName:
+	case RunningJobsSkillName, UsingWorktreesSkillName, ReadingTranscriptsSkillName,
+		UsingCodeModeSkillName, WritingCodeWorkflowsSkillName:
 		return true
 	default:
 		return false
+	}
+}
+
+// DescriptorAvailable reports whether a session with this availability may
+// advertise and load d. Code Mode's bundled guides require CodeModeAvailable
+// only when the winning descriptor is bundled, so project and user skills with
+// those names retain their precedence in non-Code-Mode sessions.
+func (a SessionAvailability) DescriptorAvailable(d Descriptor) bool {
+	switch d.CatalogName {
+	case UsingCodeModeSkillName, WritingCodeWorkflowsSkillName:
+		if !d.Bundled {
+			return true
+		}
+		return a.CodeModeAvailable
+	default:
+		return a.SkillAvailable(d.CatalogName)
 	}
 }
 
@@ -73,7 +103,7 @@ func (c Catalog) UserEntriesForSession(availability SessionAvailability) []Descr
 	entries := c.UserEntries()
 	result := make([]Descriptor, 0, len(entries))
 	for _, entry := range entries {
-		if availability.SkillAvailable(entry.CatalogName) {
+		if availability.DescriptorAvailable(entry) {
 			result = append(result, entry)
 		}
 	}

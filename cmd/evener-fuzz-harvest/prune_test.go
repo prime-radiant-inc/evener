@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -187,7 +187,7 @@ func TestPruneCorpusKeepsOnlyCoverageAddingAndToolchainFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{strings.Repeat("b", 64), "0123456789abcdef", ".*"}
-	sort.Strings(want)
+	slices.Sort(want)
 	if got := corpusNames(t, dir); !reflect.DeepEqual(got, want) {
 		t.Fatalf("corpus after prune = %v, want %v", got, want)
 	}

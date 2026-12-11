@@ -10,11 +10,12 @@
 package dev
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -60,7 +61,7 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 			}
 		})
 		if len(stray) > 0 {
-			sort.Strings(stray)
+			slices.Sort(stray)
 			_, _ = fmt.Fprintf(stderr, "evener-dev dev covstmt: --gaps is required for %s\n", strings.Join(stray, ", "))
 			fs.Usage()
 			return 2
@@ -168,18 +169,17 @@ func gapsIn(blocks []covstmt.Block, pattern string, top int, w io.Writer) {
 	}
 	// Python's `rows.sort(reverse=True)` on (ns, file, start, end): every field
 	// descending, so ties are totally ordered and the output is stable.
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.ns != b.ns {
-			return a.ns > b.ns
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := cmp.Compare(b.ns, a.ns); c != 0 {
+			return c
 		}
-		if a.file != b.file {
-			return a.file > b.file
+		if c := cmp.Compare(b.file, a.file); c != 0 {
+			return c
 		}
-		if a.startLine != b.startLine {
-			return a.startLine > b.startLine
+		if c := cmp.Compare(b.startLine, a.startLine); c != 0 {
+			return c
 		}
-		return a.endLine > b.endLine
+		return cmp.Compare(b.endLine, a.endLine)
 	})
 	if len(rows) == 0 {
 		_, _ = fmt.Fprintf(w, "no uncovered blocks in files matching %s\n", pyRepr(pattern))
@@ -243,18 +243,17 @@ func gapsAggregate(blocks []covstmt.Block, by string, top int, zeroOnly bool, w 
 		rows = append(rows, row{missing: missing, total: u.total, covered: u.covered, name: name})
 	}
 	// Python's `rows.sort(reverse=True)` on (missing, total, covered, name).
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.missing != b.missing {
-			return a.missing > b.missing
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := cmp.Compare(b.missing, a.missing); c != 0 {
+			return c
 		}
-		if a.total != b.total {
-			return a.total > b.total
+		if c := cmp.Compare(b.total, a.total); c != 0 {
+			return c
 		}
-		if a.covered != b.covered {
-			return a.covered > b.covered
+		if c := cmp.Compare(b.covered, a.covered); c != 0 {
+			return c
 		}
-		return a.name > b.name
+		return cmp.Compare(b.name, a.name)
 	})
 
 	_, _ = fmt.Fprintf(w, "%8s %8s %8s  %s\n", "MISSING", "total", "cov%", by)

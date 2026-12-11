@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -49,6 +49,7 @@ var allExecsupportPackages = []string{
 	"primeradiant.com/evener/execsupport/orphanpipe",
 	"primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest",
 	"primeradiant.com/evener/execsupport/procgroup",
+	"primeradiant.com/evener/execsupport/proclive",
 	"primeradiant.com/evener/execsupport/shellquote",
 	"primeradiant.com/evener/execsupport/syncio",
 	"primeradiant.com/evener/execsupport/valueexpr",
@@ -62,6 +63,7 @@ var execsupportPackagesByGOOS = map[string][]string{
 		"primeradiant.com/evener/execsupport/fsatomic",
 		"primeradiant.com/evener/execsupport/orphanpipe",
 		"primeradiant.com/evener/execsupport/procgroup",
+		"primeradiant.com/evener/execsupport/proclive",
 		"primeradiant.com/evener/execsupport/shellquote",
 		"primeradiant.com/evener/execsupport/syncio",
 		"primeradiant.com/evener/execsupport/valueexpr",
@@ -97,6 +99,7 @@ func execsupportStaysInLibraryScope(a *audit) {
 
 	wantLibraries := append([]string{
 		"primeradiant.com/evener/agent",
+		"primeradiant.com/evener/agent/acpdelegate",
 		"primeradiant.com/evener/agent/diagnostic",
 		"primeradiant.com/evener/agent/execenv",
 		"primeradiant.com/evener/agent/mcpconfig",
@@ -109,9 +112,9 @@ func execsupportStaysInLibraryScope(a *audit) {
 		"primeradiant.com/evener/llm",
 		"primeradiant.com/evener/llm/registry",
 	}, allExecsupportPackages...)
-	sort.Strings(wantLibraries)
+	slices.Sort(wantLibraries)
 	actualLibraries := append([]string(nil), libraryPackages...)
-	sort.Strings(actualLibraries)
+	slices.Sort(actualLibraries)
 	if !reflect.DeepEqual(actualLibraries, wantLibraries) {
 		a.Fatalf("libraryPackages = %v, want %v", actualLibraries, wantLibraries)
 	}
@@ -175,12 +178,7 @@ func reviveExportedRuleCoversLibraryFiles(a *audit) {
 }
 
 func sortedInventoryGOOSes(inventories map[string]execsupportInventory) []string {
-	gooses := make([]string, 0, len(inventories))
-	for goos := range inventories {
-		gooses = append(gooses, goos)
-	}
-	sort.Strings(gooses)
-	return gooses
+	return slices.Sorted(maps.Keys(inventories))
 }
 
 func assertReviveExportedRuleCoversPackages(a *audit, root, pathExcept string, re *regexp.Regexp, goos string, packages []goListPackage) {
@@ -258,7 +256,7 @@ func newExecsupportInventory(packages []goListPackage) execsupportInventory {
 	for _, pkg := range packages {
 		paths = append(paths, pkg.ImportPath)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return execsupportInventory{packages: packages, paths: paths}
 }
 
@@ -310,7 +308,7 @@ func packageGoFiles(pkg goListPackage) []string {
 	files = append(files, pkg.CgoFiles...)
 	files = append(files, pkg.TestGoFiles...)
 	files = append(files, pkg.XTestGoFiles...)
-	sort.Strings(files)
+	slices.Sort(files)
 	return files
 }
 

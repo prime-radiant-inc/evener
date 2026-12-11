@@ -216,23 +216,7 @@ func TestHubArchiveSetAppWireRejectsProjectPathMismatch(t *testing.T) {
 
 func dispatchArchiveSet(t *testing.T, web *WebServer, params appwire.ArchiveParams) (appwire.ArchiveResponse, error) {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal archive params: %v", err)
-	}
-	result, err := web.appRPC.Router().Dispatch(context.Background(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerArchiveSet,
-		Params: raw,
-	})
-	if err != nil {
-		return appwire.ArchiveResponse{}, err
-	}
-	response, ok := result.(appwire.ArchiveResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.ArchiveResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.ArchiveResponse](context.Background(), t, web.appRPC.Router(), appwire.MethodEvenerArchiveSet, params)
 }
 
 // idleTimeoutRecordingDaemon runs one fixture daemon that records every

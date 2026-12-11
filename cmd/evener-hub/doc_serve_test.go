@@ -102,7 +102,7 @@ func TestDocFile_ArchivedRootBypassesWarmPastMetadata(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture session is missing from the warm past index")
 	}
-	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestDocFile_ArchivedRootBypassesWarmPastMetadata(t *testing.T) {
 	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if cached, ok := web.cfg.Past.Find(sessionID); !ok || cached.Meta.EnvInfo.WorkingDir != rootA {
+	if cached, ok := web.cfg.Past.Find(sessionID); !ok || cached.Row().WorkingDir != rootA {
 		t.Fatalf("fixture did not preserve stale A metadata: %+v", cached)
 	}
 	response := docRawRequest(t, web, sessionID, "plan.md")
@@ -148,12 +148,12 @@ func TestDocFile_ArchivedMetadataFailureRecovery(t *testing.T) {
 			if !ok {
 				t.Fatal("fixture session is missing from the warm past index")
 			}
-			meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+			meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			meta.EnvInfo.WorkingDir = rootB
-			metaPath := filepath.Join(entry.StateDir, "sessions", entry.ID+".meta.json")
+			metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
 			if err := os.Remove(metaPath); err != nil {
 				t.Fatal(err)
 			}
@@ -186,7 +186,7 @@ func TestDocFile_ArchivedMetadataFailureRecovery(t *testing.T) {
 			if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
 				t.Fatal(err)
 			}
-			if cached, ok := web.cfg.Past.Find(sessionID); !ok || cached.Meta.EnvInfo.WorkingDir != rootA {
+			if cached, ok := web.cfg.Past.Find(sessionID); !ok || cached.Row().WorkingDir != rootA {
 				t.Fatalf("fixture did not preserve stale A metadata: %+v", cached)
 			}
 			if response := docRawRequest(t, web, sessionID, "plan.md"); response.Code != http.StatusOK || response.Body.String() != "recovered B" {
@@ -221,7 +221,7 @@ func TestDocFile_Raw_TrustedCWDAliasServesIdenticalBytes(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture session is missing from the past index")
 	}
-	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1272,7 +1272,7 @@ func TestDocFile_ServesALookalikeWorkingDirectoryThroughASymlink(t *testing.T) {
 	lookalike := filepath.Join(lookalikeParent, "sessions", "work", "artifacts")
 	target := filepath.Join(lookalike, "notes.md")
 
-	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		t.Fatal(err)
 	}

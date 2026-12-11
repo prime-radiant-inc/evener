@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -46,7 +47,7 @@ func FuzzWorkspacePromptProgram(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, program []byte) {
-		token := shortHash(program)
+		token := shorthash.Sum(program)
 		wppWorkspace(t, token)
 		wppProjectDocs(t, token)
 		wppGitSnapshot(t, token)
@@ -107,7 +108,7 @@ func wppWorkspace(t *testing.T, token string) {
 		t.Fatalf("missing makefile targets = %#v, want nil", got)
 	}
 	scripts := parsePackageJsonScripts(filepath.Join(root, "package.json"))
-	if !sort.StringsAreSorted(scripts) || strings.Join(scripts, ",") != "build,lint,z" {
+	if !slices.IsSorted(scripts) || strings.Join(scripts, ",") != "build,lint,z" {
 		t.Fatalf("package scripts = %#v", scripts)
 	}
 	wppWrite(t, root, "bad-package.json", "not json")
@@ -306,7 +307,7 @@ func wppRuntimePaths(t *testing.T, token string) {
 	if got, want := CacheDir(), filepath.Join(cacheHome, "evener"); got != want {
 		t.Fatalf("cache dir = %q, want %q", got, want)
 	}
-	if got := shortHash([]byte(token)); got != nonProjectHash(token) || len(got) != 16 {
+	if got := shorthash.Sum([]byte(token)); len(got) != 16 {
 		t.Fatalf("short hash = %q", got)
 	}
 
@@ -448,12 +449,6 @@ func wppPromptDataAndRender(t *testing.T, token string) {
 	tasks := agentTaskEntries([]task.TaskTemplate{{Title: "a", Prompt: "do it! later", Insert: "parent_tasks"}, {Title: "b"}})
 	if len(tasks) != 2 || !tasks[0].ReplacedByParentTasks || tasks[0].Description != "do it!" || tasks[1].Description != "(no description)" {
 		t.Fatalf("task entries = %#v", tasks)
-	}
-	if got := formatToolNamesForPrompt(nil); got != "none" {
-		t.Fatalf("empty tool prompt = %q", got)
-	}
-	if got := formatToolNamesForPrompt([]string{"a", "b"}); got != "`a`, `b`" {
-		t.Fatalf("tool prompt names = %q", got)
 	}
 }
 

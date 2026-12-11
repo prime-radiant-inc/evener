@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -78,6 +77,33 @@ func TestCheckpoint_TracksModifiedFiles(t *testing.T) {
 		if !strings.Contains(text, f) {
 			t.Fatalf("checkpoint missing file %q: %q", f, text)
 		}
+	}
+}
+
+// A companion-doc read is not an activation; the checkpoint's activated-skill
+// list must record only the ordinary activation.
+func TestCheckpoint_CompanionDocReadIsNotActivatedSkill(t *testing.T) {
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("diagnose")},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "use_skill", `{"skill_name":"doctoring-evener","doc":"references/data-model.md"}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "use_skill", "<skill-doc>\n{}\n</skill-doc>", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "use_skill", `{"skill_name":"opaque"}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2", "use_skill", "<skill-context>\n{}\n</skill-context>", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c3", "use_skill", `{"skill_name":"whitespace-only","doc":"   "}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c3", "use_skill", "use_skill: doc must name a companion file inside the skill directory", true)},
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
+	}
+
+	result := checkpoint(history, 1, nil, "communicate")
+	text := result[0].Message.Text()
+	if !strings.Contains(text, "Activated skills: opaque") {
+		t.Fatalf("checkpoint missing ordinary activation: %q", text)
+	}
+	if strings.Contains(text, "doctoring-evener") {
+		t.Fatalf("checkpoint recorded a companion-doc read as an activated skill: %q", text)
+	}
+	if strings.Contains(text, "whitespace-only") {
+		t.Fatalf("checkpoint recorded a whitespace-only doc read as an activated skill: %q", text)
 	}
 }
 
@@ -190,7 +216,7 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 			return llm.Response{Message: llm.Assistant("## Progress\ncompacted")}
 		},
 	})
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}

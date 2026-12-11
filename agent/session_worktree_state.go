@@ -343,6 +343,15 @@ func (e *gitCmdError) Error() string {
 
 func (e *gitCmdError) ExitCode() int { return e.code }
 
+// safeWorktreeGitArgs disables repository hooks and fsmonitor daemons on
+// internal managed-worktree git subprocesses so untrusted hooks cannot
+// execute and fsmonitor--daemon cannot block worktree removal. User shell git
+// commands remain untouched so normal pre-commit hooks still run.
+var safeWorktreeGitArgs = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+}
+
 // gitRunner builds a worktree.GitRunner that executes git through env (the
 // control env, rooted at the main repo root). RunGit execs git directly from
 // this argv when env supports it (production always does), so a worktree
@@ -361,7 +370,10 @@ func (e *gitCmdError) ExitCode() int { return e.code }
 // just created.
 func gitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 	return func(args ...string) (string, error) {
-		res, err := execenv.RunGit(ctx, env, "", worktreeGitTimeoutMS, args...)
+		fullArgs := make([]string, 0, len(safeWorktreeGitArgs)+len(args))
+		fullArgs = append(fullArgs, safeWorktreeGitArgs...)
+		fullArgs = append(fullArgs, args...)
+		res, err := execenv.RunGit(ctx, env, "", worktreeGitTimeoutMS, fullArgs...)
 		if res.ExitCode != 0 {
 			return res.Stdout, &gitCmdError{code: res.ExitCode, args: args, stderr: strings.TrimSpace(res.Stderr)}
 		}
@@ -467,7 +479,7 @@ func laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (
 func (s *Session) worktreeControlEnv(mainRepoRoot string) (execenv.ExecutionEnvironment, error) {
 	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
-		return nil, errors.New("manage_worktree requires a local execution environment")
+		return nil, errWorktreeLocalEnvRequired
 	}
 	control := local.WithWorkingDirectory(mainRepoRoot)
 	// Carry the CONTROL sandbox policy (main repo + .git/worktrees registry
@@ -481,6 +493,34 @@ func (s *Session) worktreeControlEnv(mainRepoRoot string) (execenv.ExecutionEnvi
 		return nil, err
 	}
 	return control, nil
+}
+
+// errWorktreeLocalEnvRequired is the one refusal the manage_worktree
+// entry checks and the control-env builder share: the session's environment
+// is not a local execution environment, so no lifecycle operation can run.
+var errWorktreeLocalEnvRequired = errors.New("manage_worktree requires a local execution environment")
+
+// worktreeLifecyclePrelude is the shared entry of the manage_worktree
+// lifecycle ops: the occupancy snapshot (with the dead-anchor policy the
+// caller names — only list passes true, resolving the project from the live
+// restore root so surviving lanes are still enumerated, issue #4671), the
+// dead-anchor refusal, the local-environment requirement, and the main-repo
+// requirement. It deliberately stops short of opening the control runner:
+// prune needs the file layer, remove's target resolver never runs git, and
+// switch-by-path and adopt canonicalize their argument before the control
+// env exists.
+func (s *Session) worktreeLifecyclePrelude(op string, allowAnchorFallback bool) (worktreeState, error) {
+	st := s.worktreeStateSnapshotWith(allowAnchorFallback)
+	if err := st.resolutionError(op); err != nil {
+		return st, err
+	}
+	if st.env == nil {
+		return st, errWorktreeLocalEnvRequired
+	}
+	if st.mainRepoRoot == "" {
+		return st, fmt.Errorf("manage_worktree %s: not in a git repository", op)
+	}
+	return st, nil
 }
 
 // worktreeStateSnapshot implements worktreeGuard.state() (spec §7): the session

@@ -347,10 +347,15 @@ export type {
   FileMentionToken,
 } from "./fileMention";
 export {
+  completeFileMentionAt,
   createFileMentionStore,
   FILE_MENTION_DEBOUNCE_MS,
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
+  fileMentionExtendsAt,
+  formatFileMention,
+  isFileMentionSuffixBoundary,
+  isValidFileMentionBoundary,
   matchFileMentionPositions,
   parseFileMentionToken,
   rankFileMentions,
@@ -617,7 +622,7 @@ export type {
   ThreadModel,
   TurnModel,
 } from "./model";
-export { SYSTEM_PRELUDE_TURN_ID } from "./model";
+export { hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
 export type { PickerModelRow, PickerRow } from "./modelCatalogPickerRows";
 export { buildPickerRows, pickableModelRows, rowMeta, unavailableLine } from "./modelCatalogPickerRows";
 export type { ModelCatalog, ModelCatalogDiagnostic, ModelCatalogEntry } from "./modelCatalogTypes";
@@ -887,6 +892,12 @@ export {
   trailingBracketFooter,
 } from "./toolCallText";
 export {
+  backgroundJobIdOf,
+  type CodeCallEvidence,
+  codeCallCounts,
+  codeCallEvidence,
+  codeCallSucceeded,
+  liveCodeCallRaw,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,
@@ -963,6 +974,9 @@ export type {
 } from "./transcriptCachePlanners";
 export {
   compareOutlineRows,
+  isCompleteChat,
+  isExpiredSession,
+  isTranscriptChat,
   outlineRow,
   planBodyWrite,
   planEviction,
@@ -1113,6 +1127,7 @@ export type {
   CurrentTranscriptFields,
   CurrentTranscriptState,
 } from "./transcriptValidators";
+export { isRecord } from "./transcriptValidators";
 export type { WebSocketLike } from "./transport";
 export { rpcURLFromLocation } from "./transport";
 export {

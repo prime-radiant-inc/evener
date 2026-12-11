@@ -164,8 +164,8 @@ func TestPastThreadTurnsListWarmAllocationDoesNotScaleWithHistory(t *testing.T) 
 		ref    string
 	}
 	fixtures := []fixture{
-		{name: "warm-256", rounds: 256, cfg: smallCfg, ref: localAppRef(smallEntry.Meta.ID)},
-		{name: "warm-4096", rounds: 4096, cfg: largeCfg, ref: localAppRef(largeEntry.Meta.ID)},
+		{name: "warm-256", rounds: 256, cfg: smallCfg, ref: localAppRef(smallEntry.Row().ID)},
+		{name: "warm-4096", rounds: 4096, cfg: largeCfg, ref: localAppRef(largeEntry.Row().ID)},
 	}
 	latestParams := func(f fixture) appwire.ThreadTurnsListParams {
 		return appwire.ThreadTurnsListParams{Ref: f.ref, ItemLimit: 40}
@@ -220,7 +220,7 @@ func BenchmarkPastThreadTurnsListWarm(b *testing.B) {
 	for _, rounds := range []int{4_000, 25_000} {
 		b.Run(fmt.Sprintf("rounds=%d", rounds), func(b *testing.B) {
 			cfg, entry, _ := seedCompletedTurnsPastThread(b, rounds)
-			latestParams := appwire.ThreadTurnsListParams{Ref: localAppRef(entry.Meta.ID), ItemLimit: 40}
+			latestParams := appwire.ThreadTurnsListParams{Ref: localAppRef(entry.Row().ID), ItemLimit: 40}
 			latestWant := completedTurnsPageExpectation(rounds, "latest")
 			latest, found, err := pastThreadTurnsList(context.Background(), cfg, latestParams)
 			if err != nil || !found || latest.NextCursor == "" {
@@ -261,7 +261,7 @@ func BenchmarkPastThreadTurnsListColdHandle(b *testing.B) {
 			if info, err := os.Stat(path); err == nil {
 				b.Logf("transcript %s: %.1f MiB", filepath.Base(path), float64(info.Size())/(1<<20))
 			}
-			params := appwire.ThreadTurnsListParams{Ref: localAppRef(entry.Meta.ID), ItemLimit: 40}
+			params := appwire.ThreadTurnsListParams{Ref: localAppRef(entry.Row().ID), ItemLimit: 40}
 			want := completedTurnsPageExpectation(rounds, "latest")
 			b.ReportAllocs()
 			b.ResetTimer()

@@ -21,48 +21,8 @@ import (
 // contains ancestor directory names as leading segments.
 var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 
-// sandboxedEnv builds a LocalExecutionEnvironment rooted at a fresh worktree
-// beneath a fake home, carrying the resolved policy for mode. This is the
-// internal-construction path the M2 plan mandates for testing enforcement (the
-// user --sandbox flag is feature-gated off until M5, so a policy can only reach
-// the environment by direct construction). The worktree is NOT a git repo so the
-// whole tree is the read/write root without git-metadata carve-outs.
-func sandboxedEnv(t *testing.T, mode sandbox.Mode) (env *LocalExecutionEnvironment, home, worktree string) {
-	t.Helper()
-	home = realTempDir(t)
-	worktree = filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rp := resolvePolicy(t, mode, home, worktree)
-	env = NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = rp
-	t.Cleanup(env.Cleanup)
-	return env, home, worktree
-}
-
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
-
-// sandboxedEnvWithDenylist is sandboxedEnv with an extra (non-hidden) denylisted
-// directory folded into the policy, so tests can exercise masked-path skipping
-// independently of grepNative's separate hidden-dotfile skip.
-func sandboxedEnvWithDenylist(t *testing.T, mode sandbox.Mode, extraDeny ...string) (env *LocalExecutionEnvironment, home, worktree string) {
-	t.Helper()
-	home = realTempDir(t)
-	worktree = filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, DenylistAdd: extraDeny}, sbTestHost(home), worktree)
-	if err != nil {
-		t.Fatalf("Resolve(%v): %v", mode, err)
-	}
-	env = NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	t.Cleanup(env.Cleanup)
-	return env, home, worktree
-}
 
 func mustDenied(t *testing.T, err error, whatf string, args ...any) {
 	t.Helper()
@@ -916,15 +876,30 @@ func TestGrepNativeSkipsDenylist(t *testing.T) {
 	execLookPath = func(string) (string, error) { return "", errors.New("no rg") }
 	t.Cleanup(func() { execLookPath = orig })
 
-	out, err := env.Grep(context.Background(), pat, home, "", false, 100, "content")
+	dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
 	if err != nil {
-		t.Fatalf("native grep: %v", err)
+		t.Fatalf("native GrepStructured(dir): %v", err)
 	}
-	if strings.Contains(out, "vault") {
-		t.Errorf("native grep leaked a denylisted match:\n%s", out)
+	if strings.Contains(dirRes.Text, "vault") {
+		t.Errorf("native grep leaked a denylisted match:\n%s", dirRes.Text)
 	}
-	if !strings.Contains(out, "visible.txt") {
-		t.Errorf("native grep should still match non-denylisted files:\n%s", out)
+	if !strings.Contains(dirRes.Text, "visible.txt") {
+		t.Errorf("native grep should still match non-denylisted files:\n%s", dirRes.Text)
+	}
+	if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
+		t.Fatalf("native GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
+	}
+
+	filePath := filepath.Join(worktree, "visible.txt")
+	fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
+	if err != nil {
+		t.Fatalf("native GrepStructured(file): %v", err)
+	}
+	if !strings.Contains(fileRes.Text, pat+" in worktree") {
+		t.Fatalf("native GrepStructured(file) text = %q, want match text", fileRes.Text)
+	}
+	if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
+		t.Fatalf("native GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
 	}
 }
 

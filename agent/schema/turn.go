@@ -3,6 +3,7 @@ package schema
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // CommunicateNext values select what happens after a communicate call.
 const (
 	CommunicateNextSendAndEndTurn       = "send_and_end_turn"
+	CommunicateNextSendAndAwaitAnswer   = "send_and_await_answer"
 	CommunicateNextSendAndContinue      = "send_and_continue"
 	CommunicateNextLogQuietlyAndEndTurn = "log_quietly_and_end_turn"
 )
@@ -30,6 +32,13 @@ var CommunicateNextValues = []string{
 	CommunicateNextSendAndContinue,
 	CommunicateNextLogQuietlyAndEndTurn,
 }
+
+// CommunicateNextValuesWithAwaitAnswer lists every valid next value for a
+// session with a human partner to ask: the base values plus
+// send_and_await_answer, which ends the turn flagged for their answer.
+var CommunicateNextValuesWithAwaitAnswer = slices.Insert(
+	slices.Clone(CommunicateNextValues), 1, CommunicateNextSendAndAwaitAnswer,
+)
 
 // CommunicateArgsOutcome classifies a communicate tool call's arguments,
 // resolving next (defaulting omitted/empty to send_and_end_turn) and
@@ -48,6 +57,8 @@ func CommunicateArgsOutcome(raw json.RawMessage) (endTurn, quiet, ok bool) {
 	switch strings.TrimSpace(args.Next) {
 	case CommunicateNextLogQuietlyAndEndTurn:
 		return false, true, true
+	case CommunicateNextSendAndAwaitAnswer:
+		return true, false, true
 	case CommunicateNextSendAndContinue:
 		return false, false, true
 	case CommunicateNextSendAndEndTurn:
@@ -65,6 +76,7 @@ func CommunicateArgsOutcome(raw json.RawMessage) (endTurn, quiet, ok bool) {
 // CommunicateToolState records the tool verdict independently of display output.
 type CommunicateToolState struct {
 	Accepted        *bool  `json:"communicate_accepted,omitempty"`
+	AwaitAnswer     *bool  `json:"communicate_await_answer,omitempty"`
 	EndTurn         *bool  `json:"communicate_end_turn,omitempty"`
 	Quiet           *bool  `json:"communicate_quiet,omitempty"`
 	QuietNote       string `json:"communicate_quiet_note,omitempty"`
@@ -82,6 +94,12 @@ func DecodeCommunicateToolState(raw json.RawMessage) (CommunicateToolState, bool
 // IsQuiet reports whether the tool yielded without replying.
 func (s CommunicateToolState) IsQuiet() bool {
 	return s.Quiet != nil && *s.Quiet
+}
+
+// IsAwaitAnswer reports whether the tool call ended the turn waiting on a
+// free-form human answer.
+func (s CommunicateToolState) IsAwaitAnswer() bool {
+	return s.AwaitAnswer != nil && *s.AwaitAnswer
 }
 
 // IsQuietCommunicateState reports typed evidence of a quiet yield.
@@ -297,9 +315,10 @@ type TurnCompletionInfo struct {
 // It mirrors events.CommunicateData deliberately rather than reusing it: this
 // shape is persisted transcript data and must stay stable on its own.
 type CommunicateInfo struct {
-	CallID  string `json:"call_id,omitempty"`
-	EndTurn bool   `json:"end_turn"`
-	Message string `json:"message"`
+	CallID      string `json:"call_id,omitempty"`
+	EndTurn     bool   `json:"end_turn"`
+	AwaitAnswer bool   `json:"await_answer,omitempty"`
+	Message     string `json:"message"`
 	// EndReason is retained for replay of historical communicate entries.
 	EndReason string `json:"end_reason,omitempty"`
 }
@@ -426,6 +445,128 @@ type AttentionResolutionInfo struct {
 type DelegateDeliveryCommit struct {
 	ToolCallID string `json:"tool_call_id"`
 	DeliveryID string `json:"delivery_id"`
+}
+
+// CodeCalls is a slice of CodeCallEvidence stored via pointer on Turn so
+// non-code-mode turns carry an 8-byte pointer instead of a 24-byte slice header.
+type CodeCalls []CodeCallEvidence
+
+// NewCodeCalls returns a pointer to a deep-copied non-empty CodeCalls slice,
+// or nil when entries is empty.
+func NewCodeCalls(entries []CodeCallEvidence) *CodeCalls {
+	if len(entries) == 0 {
+		return nil
+	}
+	c := CodeCalls(CloneCodeCallEvidences(entries))
+	return &c
+}
+
+// Slice returns the underlying CodeCallEvidence slice, or nil for a nil receiver.
+func (c *CodeCalls) Slice() []CodeCallEvidence {
+	if c == nil {
+		return nil
+	}
+	return *c
+}
+
+// Clone returns an independently mutable deep copy, or nil when empty.
+func (c *CodeCalls) Clone() *CodeCalls {
+	if c == nil || len(*c) == 0 {
+		return nil
+	}
+	return NewCodeCalls(*c)
+}
+
+// CodeCallEvidence records structured execution provenance for one run_code
+// tool call on its owning TurnToolResults entry.
+type CodeCallEvidence struct {
+	OuterCallID       string                `json:"outer_call_id"`
+	ResultOrdinal     int                   `json:"result_ordinal"`
+	CellID            string                `json:"cell_id,omitempty"`
+	WorkspaceGenID    string                `json:"workspace_gen_id,omitempty"`
+	DurationMS        int64                 `json:"duration_ms,omitempty"`
+	Status            string                `json:"status,omitempty"`
+	WorkspaceManifest string                `json:"workspace_manifest,omitempty"`
+	Phases            []CodePhaseRecord     `json:"phases,omitempty"`
+	ToolCalls         []CodeToolCallRecord  `json:"tool_calls,omitempty"`
+	LLMCalls          []CodeLLMCallRecord   `json:"llm_calls,omitempty"`
+	AgentCalls        []CodeAgentCallRecord `json:"agent_calls,omitempty"`
+	OmittedCalls      int                   `json:"omitted_calls,omitempty"`
+}
+
+// Clone returns an independently mutable copy of CodeCallEvidence.
+func (e CodeCallEvidence) Clone() CodeCallEvidence {
+	out := e
+	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
+	out.ToolCalls = append([]CodeToolCallRecord(nil), e.ToolCalls...)
+	out.LLMCalls = append([]CodeLLMCallRecord(nil), e.LLMCalls...)
+	out.AgentCalls = append([]CodeAgentCallRecord(nil), e.AgentCalls...)
+	return out
+}
+
+// CloneCodeCallEvidences deep-copies a slice of CodeCallEvidence records.
+func CloneCodeCallEvidences(src []CodeCallEvidence) []CodeCallEvidence {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]CodeCallEvidence, len(src))
+	for i := range src {
+		out[i] = src[i].Clone()
+	}
+	return out
+}
+
+// CodePhaseRecord records one named phase transition emitted by a code cell.
+type CodePhaseRecord struct {
+	Phase       string `json:"phase"`
+	TimestampMS int64  `json:"timestamp_ms"`
+}
+
+// CodeToolCallRecord records one nested host tool call issued from inside a code cell.
+type CodeToolCallRecord struct {
+	CallID         string `json:"call_id,omitempty"`
+	Tool           string `json:"tool"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	ArgsPreview    string `json:"args_preview,omitempty"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
+}
+
+// CodeLLMCallRecord records one sub-LM query issued from inside a code cell.
+type CodeLLMCallRecord struct {
+	QueryID          string `json:"query_id,omitempty"`
+	AttemptGroupID   string `json:"attempt_group_id,omitempty"`
+	Intent           string `json:"intent,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	RequestedRoute   string `json:"requested_route,omitempty"`
+	ActualRoute      string `json:"actual_route,omitempty"`
+	InputTokens      int    `json:"input_tokens,omitempty"`
+	OutputTokens     int    `json:"output_tokens,omitempty"`
+	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoning_tokens,omitempty"`
+	TotalTokens      int    `json:"total_tokens,omitempty"`
+	DurationMS       int64  `json:"duration_ms,omitempty"`
+	Status           string `json:"status,omitempty"`
+	Error            string `json:"error,omitempty"`
+}
+
+// CodeAgentCallRecord records one nested delegate spawn or wait issued from inside a code cell.
+type CodeAgentCallRecord struct {
+	DelegateID     string `json:"delegate_id,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	AgentType      string `json:"agent_type,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Status         string `json:"status,omitempty"`
+	TranscriptRef  string `json:"transcript_ref,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	Mutated        bool   `json:"mutated,omitempty"`
 }
 
 // HookInfo is the persisted detail of one completed hook: the same fields the
@@ -559,6 +700,21 @@ type AttachedFile struct {
 	Marker    int    `json:"marker,omitempty"`
 }
 
+// TurnStored is the byte range of the transcript line a turn's persisted
+// form was written as. It is provenance, not a guess: the range is the licence
+// to re-read that turn's dropped payload bytes.
+type TurnStored struct {
+	Offset int64
+	Length int64
+}
+
+// TurnBodyStub is the priced residue a turn holds after its payload bytes are
+// dropped. Parts is target-independent because only text and non-media tool
+// results are stubbable.
+type TurnBodyStub struct {
+	Parts llm.TokenParts
+}
+
 // Turn is the Session's typed history item. Steering turns are kept distinct for observability,
 // but are converted to user-role messages when building the LLM request.
 // Fields MUST stay declared in alphabetical JSON-key order: the public
@@ -595,6 +751,7 @@ type Turn struct {
 	// preserves the logical turn identity across live events and transcript
 	// recovery for both client input and daemon goal continuations.
 	ClientMutationID string              `json:"client_mutation_id,omitempty"`
+	CodeCalls        *CodeCalls          `json:"code_calls,omitempty"`
 	CommandInput     *CommandInputRecord `json:"command_input,omitempty"`
 	// Communicate carries a delivered message on TurnCommunicate entries.
 	Communicate *CommunicateInfo `json:"communicate,omitempty"`
@@ -693,6 +850,11 @@ type Turn struct {
 	Usage                    llm.Usage                         `json:"usage"`
 	VoicePresentation        *appwire.VoicePresentationContext `json:"voice_presentation,omitempty"`
 	VoicePresentationInputID string                            `json:"voice_presentation_input_id,omitempty"`
+
+	// Stored and BodyStub are daemon-side resident-history state, never
+	// transcript or projection data: the durable file stays the authority.
+	Stored   *TurnStored   `json:"-"`
+	BodyStub *TurnBodyStub `json:"-"`
 }
 
 // NewTurn creates a Turn with the current UTC time.

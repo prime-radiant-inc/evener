@@ -11,15 +11,261 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+func TestGuideDisclosures_RunCodeAgentCallsWantWorkflowGuide(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	out := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_1", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output: "cell finished",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				AgentCalls: []schema.CodeAgentCallRecord{{DelegateID: "dlg_1"}},
+			},
+		}},
+	)
+	if !out.guideWants[4] {
+		t.Fatal("run_code result carrying AgentCalls did not request writing-code-workflows")
+	}
+	if !out.needReadTranscript {
+		t.Fatal("run_code result carrying AgentCalls did not request read_transcript")
+	}
+	if out.guideWants[0] {
+		t.Fatal("run_code result carrying inline AgentCalls requested the running-jobs guide, but inline agents settle before the cell returns")
+	}
+	if out.jobLeadNote != "" {
+		t.Fatalf("run_code result carrying inline AgentCalls set jobLeadNote %q, but inline agents get no completion wake", out.jobLeadNote)
+	}
+
+	// A nested background delegate launched inside the cell through
+	// tools.delegate is not cell-owned, so it must still request the job guide.
+	nested := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_2", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output: "cell finished",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				ToolCalls: []schema.CodeToolCallRecord{{Tool: "delegate", OK: true}},
+			},
+		}},
+	)
+	if !nested.guideWants[0] {
+		t.Fatal("run_code result carrying a successful nested delegate call did not request the delegate/job guide")
+	}
+	if nested.jobLeadNote == "" {
+		t.Fatal("run_code result carrying a successful nested delegate call did not set a job lead note")
+	}
+
+	errOut := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_err", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output:  "TypeError: bad option",
+			IsError: true,
+		}},
+	)
+	if !errOut.guideWants[3] {
+		t.Fatal("failed run_code result did not request using-code-mode auto-disclosure")
+	}
+}
+
+// stubCodeAgentHost keeps only the child-session launch out of the E2E test:
+// the code worker frame, the bridge's AgentCalls evidence, and the disclosure
+// delivery are the production paths.
+type stubCodeAgentHost struct{}
+
+func (stubCodeAgentHost) Run(context.Context, context.Context, string, string, codemode.BridgeAgentRunRequest) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{
+		DelegateID: "dlg_stub",
+		Status:     "completed",
+		Text:       "inline agent finished",
+		Record:     &schema.CodeAgentCallRecord{DelegateID: "dlg_stub", Status: "completed"},
+	}, nil
+}
+
+func (stubCodeAgentHost) Spawn(context.Context, context.Context, string, string, codemode.BridgeAgentRunRequest) (codemode.BridgeAgentSpawnResult, error) {
+	return codemode.BridgeAgentSpawnResult{ID: "dlg_stub"}, nil
+}
+
+func (stubCodeAgentHost) Send(context.Context, context.Context, string, string, codemode.BridgeAgentSendRequest) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{DelegateID: "dlg_stub", Status: "completed"}, nil
+}
+
+func (stubCodeAgentHost) Wait(_ context.Context, id string) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{DelegateID: id, Status: "completed"}, nil
+}
+
+func (stubCodeAgentHost) Stop(context.Context, string) (any, error) { return nil, nil }
+
+func (stubCodeAgentHost) TeardownCell(context.Context, string) []string { return nil }
+
+// TestGuideDisclosures_RunCodeFailedCellAutoDisclosesUsingCodeMode runs a real
+// tool round: a failed run_code cell must deliver the bundled using-code-mode
+// guide on the next model request.
+func TestGuideDisclosures_RunCodeFailedCellAutoDisclosesUsingCodeMode(t *testing.T) {
+	t.Parallel()
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+			OK:        false,
+			ErrorCode: "cell_error",
+			Error:     "TypeError: boom",
+		})
+		_ = send(done)
+	})
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(makeRunCodeToolCall("rc_fail", "throw new Error('boom')", "run a failing cell"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		codeWorkerPool: pool,
+		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "run a failing cell", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("expected at least 2 model requests, got %d", len(reqs))
+	}
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.UsingCodeModeSkillName); got != 1 {
+		t.Fatalf("after failed run_code cell: using-code-mode envelopes = %d, want 1; result=%q", got, toolResultTextForCall(reqs[1], "rc_fail"))
+	}
+	requireSkillInventoryOrdinary(t, sess, skill.UsingCodeModeSkillName, "auto_disclosure")
+}
+
+// TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide runs a real
+// tool round: a run_code cell whose evidence records an inline agent call must
+// deliver the writing-code-workflows guide but not the running-jobs guide on
+// the next model request, because inline agents settle before the cell returns.
+func TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide(t *testing.T) {
+	t.Parallel()
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		args, _ := json.Marshal(map[string]any{"prompt": "inline child", "intent": "run inline agent"})
+		call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_agent", codemodewire.HostCallPayload{
+			Method: "agent_run",
+			Args:   args,
+		})
+		if err := send(call); err != nil {
+			return
+		}
+		if _, err := fr.ReadFrame(); err != nil {
+			return
+		}
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+			OK:         true,
+			ResultText: "agent finished",
+		})
+		_ = send(done)
+	})
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(makeRunCodeToolCall("rc_agent", "await agents.run({ prompt: 'inline child' })", "run an inline agent"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		codeWorkerPool: pool,
+		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+	sess.codeAgents = stubCodeAgentHost{}
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "run an inline agent", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("expected at least 2 model requests, got %d", len(reqs))
+	}
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.WritingCodeWorkflowsSkillName); got != 1 {
+		t.Fatalf("after inline agents.run: writing-code-workflows envelopes = %d, want 1; result=%q", got, toolResultTextForCall(reqs[1], "rc_agent"))
+	}
+	requireSkillInventoryOrdinary(t, sess, skill.WritingCodeWorkflowsSkillName, "auto_disclosure")
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.RunningJobsSkillName); got != 0 {
+		t.Fatalf("after inline agents.run: running-jobs envelopes = %d, want 0; result=%q", got, toolResultTextForCall(reqs[1], "rc_agent"))
+	}
+}
+
+func TestCodeModeSkills_ProjectOverrideAndFrozenPreloadStayAvailableWithoutCodeMode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName} {
+		skillDir := filepath.Join(dir, ".agents", "skills", name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		content := "---\nname: " + name + "\ndescription: Project override for " + name + ".\n---\nPROJECT_OVERRIDE_" + name + "\n"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s SKILL.md: %v", name, err)
+		}
+	}
+
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
+		StateDir:      t.TempDir(),
+		CodeMode:      false,
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	prompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
+	for _, name := range []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName} {
+		if !strings.Contains(prompt, "- "+name+": Project override for "+name+".") {
+			t.Fatalf("CodeMode=false prompt omitted project override %q", name)
+		}
+		rawArgs, _ := json.Marshal(map[string]any{"skill_name": name, "intent": "Load project override"})
+		res := sess.dispatchToolCall(tripwireCtx(t), llm.ToolCallData{ID: "c_" + name, Name: "use_skill", Type: "function", Arguments: rawArgs}, false)
+		if res.IsError || !strings.Contains(res.Output, "PROJECT_OVERRIDE_"+name) {
+			t.Fatalf("project override %q failed in CodeMode=false session: isErr=%v out=%q", name, res.IsError, res.Output)
+		}
+	}
+
+	// A child whose checkout only discovers the bundled copy must still keep a
+	// frozen project preload whose recorded Source differs from the bundled path,
+	// while dropping a genuinely bundled preload when CodeMode=false.
+	child := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:      t.TempDir(),
+		CodeMode:      false,
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer child.Close()
+	bundledEntry := child.skills.Entries[skill.WritingCodeWorkflowsSkillName]
+	child.cfg.spawn.activatedSkillNames = []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName}
+	child.cfg.spawn.activatedSkillBodies = []string{"PROJECT_OVERRIDE", "BUNDLED_BODY"}
+	child.cfg.spawn.frozenSkillMetadata = []schema.FrozenSkillPreload{
+		{Name: skill.UsingCodeModeSkillName, Source: filepath.Join(dir, ".agents", "skills", skill.UsingCodeModeSkillName, "SKILL.md")},
+		{Name: skill.WritingCodeWorkflowsSkillName, Source: bundledEntry.Meta.SkillFile},
+	}
+	child.dropUnavailableSkillPreloads()
+	if len(child.cfg.spawn.activatedSkillNames) != 1 || child.cfg.spawn.activatedSkillNames[0] != skill.UsingCodeModeSkillName {
+		t.Fatalf("dropUnavailableSkillPreloads kept %v, want only frozen project override [%s]", child.cfg.spawn.activatedSkillNames, skill.UsingCodeModeSkillName)
+	}
+}
 
 func countSkillContextEnvelopesInText(t *testing.T, content, skillName string) int {
 	t.Helper()

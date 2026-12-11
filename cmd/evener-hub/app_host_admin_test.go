@@ -435,6 +435,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 	// against the recipient's local session state, so a peer hub must not be
 	// able to drive it by forwarding the request.
 	policy := map[string]bool{
+		// Permission replies travel with the thread reference to its owner.
+		"evener/acp/permission/resolve": false,
+
 		// The pulse meter read is not an admin RPC: the controller's own
 		// evener/activity/read already asks each attached host for its
 		// sessions (RemoteHubSource.ReadSessionActivity), so the proxy has no
@@ -475,6 +478,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/files/search":          true, // discovery: fuzzy-search files under a remote host directory
 		"evener/git/head":              true, // discovery: read-only branch metadata for a remote path
 		"evener/harnesses/list":        true, // discovery: the host's own harnesses
+		"evener/harness/list":          true,
+		"evener/harness/action":        true,
+		"evener/harness/options":       true, // discovery: one harness's advertised config options
 		"evener/host/request":          false,
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
@@ -623,31 +629,38 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/update/apply":                     false,
 		"evener/update/check":                     false,
 		"evener/hub/restart":                      false,
-		"evener/upgrade":                          false,
-		"goal/set":                                false,
-		"model/list":                              true, // discovery: the host's own model inventory (ScopeBoth)
-		"notes/human/set":                         false,
-		"thread/clear":                            false,
-		"thread/compact/start":                    false,
-		"thread/fork":                             false,
-		"thread/list":                             false,
-		"thread/model/set":                        false,
-		"thread/read":                             false,
-		"thread/reasoning-effort/set":             false,
-		"thread/resume":                           false,
-		"thread/shutdown":                         false,
-		"thread/start":                            false,
-		"thread/turns/list":                       false,
-		"thread/unsubscribe":                      false,
-		"thread/vision-model/set":                 false,
-		"turn/cancelQueued":                       false,
-		"turn/drainAsSteer":                       false,
-		"turn/interrupt":                          false,
-		"turn/promoteQueuedAsSteer":               false,
-		"turn/queue":                              false,
-		"turn/start":                              false,
-		"turn/steer":                              false,
-		"urls/remove":                             false,
+		// Hub-local scheduled jobs act on this hub's own schedules directory,
+		// state store, and dispatch loop; never forwarded through the admin proxy.
+		"evener/hub/schedule/list":        false,
+		"evener/hub/schedule/runs":        false,
+		"evener/hub/schedule/set_enabled": false,
+		"evener/hub/schedule/run_now":     false,
+		"evener/hub/schedule/delete":      false,
+		"evener/upgrade":                  false,
+		"goal/set":                        false,
+		"model/list":                      true, // discovery: the host's own model inventory (ScopeBoth)
+		"notes/human/set":                 false,
+		"thread/clear":                    false,
+		"thread/compact/start":            false,
+		"thread/fork":                     false,
+		"thread/list":                     false,
+		"thread/model/set":                false,
+		"thread/read":                     false,
+		"thread/reasoning-effort/set":     false,
+		"thread/resume":                   false,
+		"thread/shutdown":                 false,
+		"thread/start":                    false,
+		"thread/turns/list":               false,
+		"thread/unsubscribe":              false,
+		"thread/vision-model/set":         false,
+		"turn/cancelQueued":               false,
+		"turn/drainAsSteer":               false,
+		"turn/interrupt":                  false,
+		"turn/promoteQueuedAsSteer":       false,
+		"turn/queue":                      false,
+		"turn/start":                      false,
+		"turn/steer":                      false,
+		"urls/remove":                     false,
 	}
 
 	catalog := appwire.CatalogMethodNames(appwire.ScopeHub)
@@ -761,6 +774,8 @@ func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
 		appwire.MethodEvenerDirsCreate,
 		appwire.MethodEvenerProjectsRecent,
 		appwire.MethodEvenerHarnessesList,
+		appwire.MethodEvenerHarnessList,
+		appwire.MethodEvenerHarnessAction,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerGitHead,
 		appwire.MethodModelList,
@@ -1849,6 +1864,8 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerPathValidate:         true,
 		appwire.MethodEvenerProjectsRecent:       true,
 		appwire.MethodEvenerHarnessesList:        true,
+		appwire.MethodEvenerHarnessList:          true,
+		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,
 		appwire.MethodModelList:                  true,

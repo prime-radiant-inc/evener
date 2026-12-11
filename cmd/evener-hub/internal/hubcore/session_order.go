@@ -98,6 +98,17 @@ func sessionMetaLess(a, b schema.SessionMeta) bool {
 	return SessionOrderLess(sessionMetaOrderKey(a), sessionMetaOrderKey(b))
 }
 
+// sessionRowOrderKey is a row's position in the rail's order: the row projects
+// onto the meta-shaped ordering rule, so the naming rule stays nodeTitle's alone.
+func sessionRowOrderKey(r PastRow) SessionOrderKey {
+	return sessionMetaOrderKey(r.Meta())
+}
+
+// sessionRowLess reports whether row a sorts before row b in the rail's order.
+func sessionRowLess(a, b PastRow) bool {
+	return SessionOrderLess(sessionRowOrderKey(a), sessionRowOrderKey(b))
+}
+
 // sortSessionMetas orders metas by less, building each meta's order key once
 // because building it allocates a truncated title.
 func sortSessionMetas(metas []schema.SessionMeta, less func(a, b SessionOrderKey) bool) {
@@ -128,6 +139,23 @@ func (k keyedSessionMetas) Swap(i, j int) {
 func AppwireThreadLess(a, b appwire.Thread) bool {
 	return SessionOrderLess(appwireThreadOrderKey(a), appwireThreadOrderKey(b))
 }
+
+// compareFromLess turns a strict weak ordering predicate into the three-way
+// result slices.SortFunc wants, keeping every Compare adapter derived from its
+// Less predicate.
+func compareFromLess[T any](a, b T, less func(a, b T) bool) int {
+	if less(a, b) {
+		return -1
+	}
+	if less(b, a) {
+		return 1
+	}
+	return 0
+}
+
+// AppwireThreadCompare is the three-way form of AppwireThreadLess for
+// slices.SortFunc.
+func AppwireThreadCompare(a, b appwire.Thread) int { return compareFromLess(a, b, AppwireThreadLess) }
 
 func appwireThreadOrderKey(thread appwire.Thread) SessionOrderKey {
 	title := thread.Name
@@ -179,7 +207,7 @@ func UnixMilliseconds(t time.Time) int64 {
 func liveEntryOrderKey(le LiveEntry, past *PastIndex) SessionOrderKey {
 	if past != nil && le.SessionID != "" {
 		if entry, ok := past.Find(le.SessionID); ok {
-			return sessionMetaOrderKey(entry.Meta)
+			return sessionRowOrderKey(entry.Row())
 		}
 	}
 	return liveEntryFallbackOrderKey(le)
@@ -199,8 +227,17 @@ func liveEntryLess(a, b LiveEntry) bool {
 	return SessionOrderLess(liveEntryFallbackOrderKey(a), liveEntryFallbackOrderKey(b))
 }
 
+// liveEntryCompare is the three-way form of liveEntryLess for slices.SortFunc.
+func liveEntryCompare(a, b LiveEntry) int { return compareFromLess(a, b, liveEntryLess) }
+
 func LiveEntryWithPastLess(a, b LiveEntry, past *PastIndex) bool {
 	return SessionOrderLess(liveEntryOrderKey(a, past), liveEntryOrderKey(b, past))
+}
+
+// LiveEntryWithPastCompare is the three-way form of LiveEntryWithPastLess for
+// slices.SortFunc.
+func LiveEntryWithPastCompare(a, b LiveEntry, past *PastIndex) int {
+	return compareFromLess(a, b, func(a, b LiveEntry) bool { return LiveEntryWithPastLess(a, b, past) })
 }
 
 // TreeNodeOrderKey is a tree row's position in the rail's order: the key the
@@ -214,8 +251,15 @@ func TreeNodeLess(a, b TreeNode) bool {
 	return SessionOrderLess(TreeNodeOrderKey(a), TreeNodeOrderKey(b))
 }
 
+// TreeNodeCompare is the three-way form of TreeNodeLess for slices.SortFunc.
+func TreeNodeCompare(a, b TreeNode) int { return compareFromLess(a, b, TreeNodeLess) }
+
 // ProjectTreeNodeLess reports whether tree row a sorts before b in a project's
 // session list.
 func ProjectTreeNodeLess(a, b TreeNode) bool {
 	return ProjectSessionOrderLess(TreeNodeOrderKey(a), TreeNodeOrderKey(b))
 }
+
+// ProjectTreeNodeCompare is the three-way form of ProjectTreeNodeLess for
+// slices.SortFunc.
+func ProjectTreeNodeCompare(a, b TreeNode) int { return compareFromLess(a, b, ProjectTreeNodeLess) }

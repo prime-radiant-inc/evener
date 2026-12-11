@@ -6,6 +6,7 @@ exports[`fixture basic-turn reduces to the expected model 1`] = `
   "activeTurnStartedAt": undefined,
   "agentNote": "",
   "askPending": false,
+  "awaitingAnswer": false,
   "capabilities": {
     "changeModel": true,
     "clear": true,
@@ -326,6 +327,7 @@ exports[`fixture queue-and-status reduces to the expected model 1`] = `
   "activeTurnStartedAt": undefined,
   "agentNote": "",
   "askPending": false,
+  "awaitingAnswer": false,
   "capabilities": {
     "changeModel": true,
     "clear": true,
@@ -481,6 +483,7 @@ exports[`fixture streaming-with-reset reduces to the expected model 1`] = `
   "activeTurnStartedAt": undefined,
   "agentNote": "",
   "askPending": false,
+  "awaitingAnswer": false,
   "capabilities": {
     "changeModel": true,
     "clear": true,
@@ -735,6 +738,7 @@ exports[`fixture tool-and-jobs reduces to the expected model 1`] = `
   "activeTurnStartedAt": undefined,
   "agentNote": "",
   "askPending": false,
+  "awaitingAnswer": false,
   "capabilities": {
     "changeModel": true,
     "clear": true,

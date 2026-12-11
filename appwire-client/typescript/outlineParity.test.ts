@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 import { parseMemoryContext } from "./memoryContext";
 import type { ItemModel } from "./model";
 import { outlineParityCase } from "./testing/outlineParityFixtures";
-import { filePathArg, toolStepWords } from "./toolSummaries";
+import { filePathArg, toolStepProgress, toolStepSummary, toolStepWords } from "./toolSummaries";
 import { wireItemToModel } from "./transcriptItems";
 
 function models(prefix: string): { full: ItemModel; outlined: ItemModel } {
@@ -65,6 +65,18 @@ test("an outlined file tool names a file only when its call named one", () => {
     expect(filePathArg(full), prefix).toBe("write_file");
     expect(filePathArg(outlined), prefix).toBe("write_file");
   }
+});
+
+test("an outlined run_code row keeps the full row's summary, counts and phase", () => {
+  const { full, outlined } = models("run_code phase");
+  // The strip clears raw; the counts and latest phase survive only in the
+  // indexed outline summary.
+  expect(outlined.raw).toBeUndefined();
+  expect(outlined.outlineMeta?.summaryTarget).toBeDefined();
+  expect(outlined.outlineMeta?.summaryDetail).toBeDefined();
+  expect(toolStepWords(outlined)).toEqual(toolStepWords(full));
+  expect(toolStepSummary(outlined)).toBe(toolStepSummary(full));
+  expect(toolStepProgress(outlined)).toBe(toolStepProgress(full));
 });
 
 test("a stripped memory context keeps the classifier and empties only its body", () => {

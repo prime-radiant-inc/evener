@@ -8,48 +8,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/registry"
 )
 
 // captureSink collects the api-log attempt records a call emits.
 type captureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
+	transporttest.CaptureSink
 }
 
-func (s *captureSink) AppendAttempt(_ context.Context, r apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, r)
-	return nil
-}
-
-func (s *captureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
-}
-
-// records returns a copy of the attempts appended so far. Every read goes
-// through it: the producer appends from its own goroutine, so an unguarded
-// read is only accidentally safe.
 func (s *captureSink) records() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
-}
-
-func (s *captureSink) families() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, 0, len(s.attempts))
-	for _, a := range s.attempts {
-		out = append(out, a.Request.EndpointFamily)
-	}
-	return out
+	return s.Records()
 }
 
 const messagesJSON = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x-wire","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3}}`
@@ -230,10 +204,10 @@ func TestProtocolCompletionClampsEffortBudgetUnderTransportMaxTokensConstant(t *
 				t.Fatal(err)
 			}
 			thinking, _ := got.body["thinking"].(map[string]any)
-			if budget := intFromAny(thinking["budget_tokens"]); budget != 8191 {
+			if budget := llm.IntFromAny(thinking["budget_tokens"]); budget != 8191 {
 				t.Fatalf("wire budget_tokens = %d, want 8191 under the transport's 8192 constant: %v", budget, got.body)
 			}
-			if mt := intFromAny(got.body["max_tokens"]); mt != 8192 {
+			if mt := llm.IntFromAny(got.body["max_tokens"]); mt != 8192 {
 				t.Fatalf("wire max_tokens = %d, want the 8192 transport constant: %v", mt, got.body)
 			}
 		})
@@ -323,7 +297,7 @@ func TestProtocolCountTokensKeepsEffortBudgetUnclamped(t *testing.T) {
 		t.Fatalf("CountTokens = %d, %v; want 21, nil", n, err)
 	}
 	thinking, _ := got.body["thinking"].(map[string]any)
-	if budget := intFromAny(thinking["budget_tokens"]); budget != llm.ReasoningBudget("high") {
+	if budget := llm.IntFromAny(thinking["budget_tokens"]); budget != llm.ReasoningBudget("high") {
 		t.Fatalf("count body budget_tokens = %d, want the unclamped effort budget %d", budget, llm.ReasoningBudget("high"))
 	}
 }
@@ -359,7 +333,7 @@ func TestProtocolEndpointFamilies(t *testing.T) {
 				t.Fatal(err)
 			}
 			llm.WaitForPriorAPIAttempts(ctx)
-			if got := sink.families(); len(got) != 1 || got[0] != tc.want {
+			if got := sink.Families(); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("endpoint families = %v, want [%s]", got, tc.want)
 			}
 		})
@@ -396,5 +370,32 @@ func TestProtocolIncompleteStreamNamesTheInstance(t *testing.T) {
 	}
 	if streamErr == nil || !strings.Contains(streamErr.Error(), res.Instance+" stream ended without completion") {
 		t.Fatalf("incomplete stream error = %v, want it to name %q", streamErr, res.Instance)
+	}
+}
+
+func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv, _ := protoServer(t, func(*http.Request) (int, string) {
+		hits.Add(1)
+		return http.StatusOK, messagesJSON
+	})
+	req := protoReq("")
+	req.RequireNoTools = true
+	res := protoLive(srv)
+	res.Transport.Body = map[string]any{
+		"tools": []any{map[string]any{"type": "web_search_20250305", "name": "web_search"}},
+	}
+
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
+	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+	if !ok {
+		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
+	}
+	if cfgErr.Provider() != res.Instance {
+		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
 	}
 }

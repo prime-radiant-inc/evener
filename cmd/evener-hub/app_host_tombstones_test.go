@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -411,7 +410,7 @@ func tombstoneNames[T any](set map[string]T) []string {
 	for name := range set {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -446,7 +445,7 @@ func TestHostTombstoneCapacityRefusal(t *testing.T) {
 	if err := json.Unmarshal(data["blockingNames"], &blocking); err != nil {
 		t.Fatalf("refusal carries no readable blockingNames: %v", err)
 	}
-	sort.Strings(blocking)
+	slices.Sort(blocking)
 	if strings.Join(blocking, ",") != "b,side" {
 		t.Fatalf("refusal blockingNames = %v, want the two gated candidates", blocking)
 	}

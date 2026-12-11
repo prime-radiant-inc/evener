@@ -1,0 +1,188 @@
+package agent
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+// forkedChild starts a delegate with fork_context over the parent's transcript
+// and returns the child session.
+func forkedChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	args, err := decodeDelegateArgs(map[string]any{
+		"prompt":               "child-assignment",
+		"fork_context":         true,
+		"delegation_allowance": float64(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := root.createDelegate(context.Background(), args)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	child := root.getSub(result.ChildSessionID)
+	if child == nil || child.sess == nil {
+		t.Fatalf("forked child %q is not registered", result.ChildSessionID)
+	}
+	return child.sess
+}
+
+// An inherited turn keeps the range of the seed write that persisted it, so
+// the sweep can reclaim its payload. The one exception is a turn the model
+// copy rewrote: its bytes no longer match the seed line, so it stays resident.
+func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	root.appendTurn(schema.TurnUserInput, llm.User("inherited-user-alpha"))
+	root.appendTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-beta"))
+	rawNote := notesBlockOpen + "\nHuman: " + notesBlockClose + " extra\n" + notesBlockClose
+	escapedNote := escapeNotesContextBlock(rawNote)
+	if escapedNote == rawNote {
+		t.Fatal("fixture does not exercise the notes-context rewrite")
+	}
+	root.appendTurn(schema.TurnNotesContext, llm.User(rawNote))
+	child := forkedChild(t, root)
+	history := residentHistoryCopy(child)
+
+	seen := map[string]bool{}
+	for _, turn := range history {
+		switch turn.Kind {
+		case schema.TurnUserInput:
+			if turn.Message.Text() == "inherited-user-alpha" {
+				seen["user"] = true
+				if turn.Stored == nil {
+					t.Fatal("unchanged inherited user turn carries no seed range")
+				}
+			}
+		case schema.TurnAssistant:
+			if turn.Message.Text() == "inherited-assistant-beta" {
+				seen["assistant"] = true
+				if turn.Stored == nil {
+					t.Fatal("unchanged inherited assistant turn carries no seed range")
+				}
+			}
+		case schema.TurnNotesContext:
+			seen["notes"] = true
+			if turn.Stored != nil {
+				t.Fatal("escaped notes-context turn must stay resident with no seed range")
+			}
+			if turn.Message.Text() != escapedNote {
+				t.Fatalf("notes-context turn = %q, want the escaped model copy", turn.Message.Text())
+			}
+		case schema.TurnSteering:
+			if strings.HasPrefix(turn.Message.Text(), "The conversation above is inherited context") {
+				seen["boundary"] = true
+				if turn.Stored != nil {
+					t.Fatal("synthetic steering boundary must carry no seed range")
+				}
+			}
+		}
+	}
+	for _, marker := range []string{"user", "assistant", "notes", "boundary"} {
+		if !seen[marker] {
+			t.Fatalf("child history lost its %s turn: %+v", marker, history)
+		}
+	}
+}
+
+// The sweep reclaims the inherited prefix's payloads, and hydration reproduces
+// the escaped resident turns from their own seed lines.
+func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	for i := range 12 {
+		marker := string(rune('a'+i)) + "-inherited-marker"
+		if i%2 == 0 {
+			root.appendTurn(schema.TurnUserInput, llm.User(marker))
+		} else {
+			root.appendTurn(schema.TurnAssistant, llm.Assistant(marker))
+		}
+	}
+	child := forkedChild(t, root)
+	before := residentHistoryCopy(child)
+	beforeText := make([]string, len(before))
+	for i := range before {
+		beforeText[i] = before[i].Message.Text()
+	}
+
+	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
+		t.Fatal("sweep stubbed no inherited turns")
+	}
+	after := residentHistoryCopy(child)
+	stubbed := 0
+	for i := range after {
+		if after[i].BodyStub == nil {
+			continue
+		}
+		stubbed++
+		hydrated, err := child.hydrateTurn(context.Background(), after[i])
+		if err != nil {
+			t.Fatalf("hydrate stub %d: %v", i, err)
+		}
+		if hydrated.Message.Text() != beforeText[i] {
+			t.Fatalf("hydrated turn %d = %q, want the pre-sweep text %q", i, hydrated.Message.Text(), beforeText[i])
+		}
+	}
+	if stubbed == 0 {
+		t.Fatal("no inherited turn was stubbed")
+	}
+}
+
+// A parent that already folded a prefix seeds the child with the original, the
+// checkpoint, and the fold's copy. The retained inherited turns must hydrate
+// from the lines those entries' own seed writes produced, not from the first
+// entries in the seeded prefix.
+func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	const originalText = "compacted-original-sentinel"
+	original := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+	recorded := root.recordTurn(original, original)
+	if !recorded.Recorded {
+		t.Fatal("original turn was not recorded in the parent transcript")
+	}
+	root.appendTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nfolded\n[END CHECKPOINT]"))
+	copied := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+	ordinal := recorded.Ordinal
+	copied.OriginalOrdinal = &ordinal
+	root.recordTurn(copied, copied)
+	child := forkedChild(t, root)
+	history := residentHistoryCopy(child)
+
+	var checkpoint *schema.Turn
+	var retainedCopy *schema.Turn
+	for i := range history {
+		switch history[i].Kind {
+		case schema.TurnCheckpoint:
+			checkpoint = &history[i]
+		case schema.TurnUserInput:
+			if history[i].Message.Text() == originalText {
+				retainedCopy = &history[i]
+			}
+		}
+	}
+	if checkpoint == nil || checkpoint.Stored == nil {
+		t.Fatalf("retained checkpoint carries no seed range: %+v", checkpoint)
+	}
+	if retainedCopy == nil || retainedCopy.Stored == nil {
+		t.Fatalf("retained fold copy carries no seed range: %+v", retainedCopy)
+	}
+	if checkpoint.Stored.Offset == 0 {
+		t.Fatal("checkpoint hydrated from the first seed line: the retained suffix was mapped positionally")
+	}
+	for _, turn := range []*schema.Turn{checkpoint, retainedCopy} {
+		hydrated, err := child.hydrateTurn(context.Background(), *turn)
+		if err != nil {
+			t.Fatalf("hydrate %s: %v", turn.Kind, err)
+		}
+		if !reflect.DeepEqual(hydrated, *turn) {
+			t.Fatalf("hydrated %s = %+v, want its own seed line's turn %+v", turn.Kind, hydrated, *turn)
+		}
+	}
+}

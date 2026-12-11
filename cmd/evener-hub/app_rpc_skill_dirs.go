@@ -8,10 +8,10 @@ import (
 
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // skillDirsResponse names the built-in skill roots a host's sessions start

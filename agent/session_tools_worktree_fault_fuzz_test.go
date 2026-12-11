@@ -1260,7 +1260,8 @@ func worktreeFaultBoundaryHelperProgram(t *testing.T, program []byte) {
 		run := h.s.newWorktreeGitRunner(context.Background(), env)
 		env.result = execenv.ExecResult{Stdout: "clean\n", ExitCode: 0}
 		out, err := run("status", "--short")
-		if err != nil || out != "clean\n" || env.command != "git status --short" {
+		wantCommand := "git " + strings.Join(safeWorktreeGitArgs, " ") + " status --short"
+		if err != nil || out != "clean\n" || env.command != wantCommand {
 			t.Fatalf("scripted shell git success = (%q, %v, %q)", out, err, env.command)
 		}
 		env.result = execenv.ExecResult{Stdout: "partial", Stderr: "bad ref\n", ExitCode: 7}

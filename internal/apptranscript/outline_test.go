@@ -602,8 +602,9 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 		{"edit_file", `{"file_path":"docs/guide.md","old_string":"a","new_string":"b"}`, "edited docs/guide.md -> docs/screenshot.png\n", "docs/guide.md", nil},
 		{"grep", `{"pattern":"screenshot"}`, "docs/guide.md:3: docs/screenshot.png\n", `"screenshot"`, nil},
 		{"web_fetch", `{"url":"https://example.test/guide"}`, "<img src=\"/img/hero.png\">\n", "https://example.test/guide", nil},
-		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "exec_command", []string{"plot.png"}},
-		{"run_shell_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "run_shell_command", []string{"plot.png"}},
+		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "cp fixture.png plot.png", []string{"plot.png"}},
+		{"run_shell_command", `{"cmd":"cp fixture.png plot.png\nls"}`, "created plot.png\n", "cp fixture.png plot.png", []string{"plot.png"}},
+		{"shell", `{}`, "created plot.png\n", "", []string{"plot.png"}},
 		{"apply_patch", `{"patch":"*** Begin Patch\n*** Add File: plot.txt\n+x\n*** End Patch"}`, "wrote docs/chart.png\n", "plot.txt", []string{"docs/chart.png"}},
 	}
 	for _, m := range cases {
@@ -1249,5 +1250,55 @@ func TestScanOutputImagePaths(t *testing.T) {
 	capped := ScanOutputImagePaths(many.String(), 8)
 	if len(capped) != 8 {
 		t.Fatalf("capped paths=%v, want 8", capped)
+	}
+}
+
+func TestExtractOutlineMetaRunCodeCountsAndPhase(t *testing.T) {
+	raw := json.RawMessage(`{"code_call":{` +
+		`"duration_ms":140,` +
+		`"phases":[{"phase":"load","timestamp_ms":1},{"phase":"verify","timestamp_ms":2}],` +
+		`"tool_calls":[{"tool":"read_file","ok":true},{"tool":"shell","ok":false},{"tool":"grep","ok":true}],` +
+		`"llm_calls":[{"actual_route":"openai/gpt-mini","status":"ok"},{"intent":"Checking","status":"error"}],` +
+		`"agent_calls":[{"delegate_id":"dlg_1","status":"completed"}],` +
+		`"omitted_calls":2}}`)
+	meta := ExtractOutlineMeta(appwire.ThreadItem{Type: "commandExecution", ToolName: "run_code", Raw: raw})
+	if meta == nil {
+		t.Fatal("run_code outline meta is nil")
+	}
+	if want := "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent, 2 records omitted"; meta.SummaryDetail != want {
+		t.Fatalf("SummaryDetail = %q, want %q", meta.SummaryDetail, want)
+	}
+	if want := "verify"; meta.SummaryTarget != want {
+		t.Fatalf("SummaryTarget = %q, want %q", meta.SummaryTarget, want)
+	}
+	// Omissions are their own segment, and the singular form is a record too;
+	// a cell with only omissions still has a count line.
+	singular := ExtractOutlineMeta(appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "run_code",
+		Raw:      json.RawMessage(`{"code_call":{"omitted_calls":1}}`),
+	})
+	if singular == nil || singular.SummaryDetail != "1 record omitted" {
+		t.Fatalf("omitted-only meta = %+v, want 1 record omitted", singular)
+	}
+	// A cell with neither a phase nor nested calls has no display target; the
+	// tool name is never a phase.
+	empty := ExtractOutlineMeta(appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "run_code",
+		Raw:      json.RawMessage(`{"code_call":{}}`),
+	})
+	if empty != nil {
+		t.Fatalf("empty code_call meta = %+v, want nil", empty)
+	}
+	// Malformed or foreign raw state degrades like an item with no evidence.
+	for _, bad := range []string{`{"code_call":`, `{"ok":true}`, ``} {
+		if got := ExtractOutlineMeta(appwire.ThreadItem{
+			Type:     "commandExecution",
+			ToolName: "run_code",
+			Raw:      json.RawMessage(bad),
+		}); got != nil {
+			t.Fatalf("malformed raw %q meta = %+v, want nil", bad, got)
+		}
 	}
 }

@@ -124,8 +124,8 @@ func FuzzRPCThreadsHelpers(f *testing.F) {
 				t.Fatalf("fallback=%q", got)
 			}
 		case 10:
-			for _, tc := range []struct{ harness, want string }{{"", ""}, {"evener", "local"}, {" external ", "external"}} {
-				if got := launchSourceID(appwire.ThreadStartParams{Harness: tc.harness}); got != tc.want {
+			for _, tc := range []struct{ harness, want string }{{"", ""}, {"evener", "evener"}, {" external ", "external"}} {
+				if got := launchSourceID(appwire.ThreadStartParams{Source: tc.harness, Harness: "runtime"}); got != tc.want {
 					t.Fatalf("launchSourceID=%q want %q", got, tc.want)
 				}
 			}

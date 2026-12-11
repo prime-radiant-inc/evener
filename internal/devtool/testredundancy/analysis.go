@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/internal/devtool/covstmt"
@@ -164,7 +163,7 @@ func UniqueCoverage(candidates map[string]Profile, rest Profile) []Unique {
 		_, shared := candidates[name].coveredWhere(onlyCandidates(func(n int) bool { return n > 1 }))
 		out = append(out, Unique{Name: name, Stmts: stmts, Blocks: blocks, SharedStmts: shared})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Stmts < out[j].Stmts })
+	slices.SortStableFunc(out, func(a, b Unique) int { return cmp.Compare(a.Stmts, b.Stmts) })
 	return out
 }
 
@@ -230,11 +229,11 @@ func RankPairs(cov map[string]Profile, asserts map[string][]string) []Pair {
 			})
 		}
 	}
-	sort.SliceStable(pairs, func(a, b int) bool {
-		if pairs[a].Containment != pairs[b].Containment {
-			return pairs[a].Containment > pairs[b].Containment
+	slices.SortStableFunc(pairs, func(a, b Pair) int {
+		if c := cmp.Compare(b.Containment, a.Containment); c != 0 {
+			return c
 		}
-		return pairs[a].AssertSimilarity > pairs[b].AssertSimilarity
+		return cmp.Compare(b.AssertSimilarity, a.AssertSimilarity)
 	})
 	return pairs
 }

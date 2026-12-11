@@ -1,0 +1,649 @@
+package acpdelegate
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/internal/delegatestore"
+)
+
+// runGate is a channel one test can close to let a driver call through.
+type runGate struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func newRunGate() *runGate { return &runGate{ch: make(chan struct{})} }
+
+func (g *runGate) open() { g.once.Do(func() { close(g.ch) }) }
+
+// gatedStopDriver keeps every run open until its child is cancelled and parks
+// every close until the test releases it, so one stop in flight can be observed
+// while the queue behind it is still untouched.
+type gatedStopDriver struct {
+	mu      sync.Mutex
+	runs    map[string]*runGate
+	closes  map[string]*runGate
+	endings map[string]Ending
+	seen    []string
+	order   []string
+	spawned chan string
+	closing chan string
+	// cancelHolds keeps a cancelled run open until the test releases it, so a
+	// stop in flight can be observed while the prompt still executes. Set it
+	// before the controller starts.
+	cancelHolds bool
+}
+
+func newGatedStopDriver() *gatedStopDriver {
+	return &gatedStopDriver{
+		runs:    make(map[string]*runGate),
+		closes:  make(map[string]*runGate),
+		endings: make(map[string]Ending),
+		spawned: make(chan string, 8),
+		closing: make(chan string, 8),
+	}
+}
+
+func (d *gatedStopDriver) gate(gates map[string]*runGate, childID string) *runGate {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	gate, ok := gates[childID]
+	if !ok {
+		gate = newRunGate()
+		gates[childID] = gate
+	}
+	return gate
+}
+
+func (d *gatedStopDriver) Spawn(ctx context.Context, child Child) (Ending, error) {
+	gate := d.gate(d.runs, child.ChildID)
+	d.mu.Lock()
+	d.seen = append(d.seen, child.ChildID)
+	d.mu.Unlock()
+	d.spawned <- child.ChildID
+	select {
+	case <-gate.ch:
+		d.mu.Lock()
+		ending, configured := d.endings[child.ChildID]
+		d.mu.Unlock()
+		if configured {
+			return ending, nil
+		}
+		return Ending{Status: OutcomeFailed, Reason: "unavailable"}, nil
+	case <-ctx.Done():
+		return Ending{Status: OutcomeFailed, Reason: "unavailable"}, ctx.Err()
+	}
+}
+
+func (d *gatedStopDriver) Send(ctx context.Context, child Child) (Ending, error) {
+	return d.Spawn(ctx, child)
+}
+
+func (d *gatedStopDriver) Cancel(_ context.Context, childID string) error {
+	if !d.cancelHolds {
+		d.releaseRun(childID)
+	}
+	return nil
+}
+
+func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
+	gate := d.gate(d.closes, childID)
+	d.mu.Lock()
+	d.order = append(d.order, childID)
+	d.mu.Unlock()
+	d.closing <- childID
+	select {
+	case <-gate.ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *gatedStopDriver) ReconcileChild(context.Context, Child, bool) (bool, error) {
+	return false, nil
+}
+
+func (d *gatedStopDriver) CheckAdmission(context.Context, string) (LaunchState, error) {
+	return LaunchReady, nil
+}
+
+// release lets one close proceed.
+func (d *gatedStopDriver) release(childID string) { d.gate(d.closes, childID).open() }
+
+// releaseRun lets one child's open run end.
+func (d *gatedStopDriver) releaseRun(childID string) { d.gate(d.runs, childID).open() }
+
+// setEnding makes a child's parked run answer with the configured ending once
+// its cancel releases it.
+func (d *gatedStopDriver) setEnding(childID string, ending Ending) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.endings[childID] = ending
+}
+
+// releaseAll opens every run and close gate, so a test cleanup never waits on a
+// driver call it stopped observing.
+func (d *gatedStopDriver) releaseAll() {
+	d.mu.Lock()
+	ids := append([]string(nil), d.seen...)
+	d.mu.Unlock()
+	for _, childID := range ids {
+		d.gate(d.runs, childID).open()
+		d.release(childID)
+	}
+}
+
+func (d *gatedStopDriver) closesFor(childID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	count := 0
+	for _, closed := range d.order {
+		if closed == childID {
+			count++
+		}
+	}
+	return count
+}
+
+func (d *gatedStopDriver) closeOrder() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.order...)
+}
+
+func newStopTestController(t *testing.T, driver ChildDriver) *Controller {
+	t.Helper()
+	c, err := New(controllerOptions(t, driver))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := c.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+	return c
+}
+
+// startGated admits one child whose run stays open until the test ends it.
+func startGated(t *testing.T, c *Controller, d *gatedStopDriver, requestID string) Receipt {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	receipt, err := c.Start(ctx, StartRequest{
+		Harness:      "probe-harness",
+		Name:         requestID,
+		Brief:        "hold the run open",
+		RequestID:    requestID,
+		ParentTurnID: "t_probe",
+	})
+	if err != nil {
+		t.Fatalf("Start(%q): %v", requestID, err)
+	}
+	select {
+	case childID := <-d.spawned:
+		if childID != receipt.ChildID {
+			t.Fatalf("spawned child = %q, want %q", childID, receipt.ChildID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("child %s never started its run", receipt.ChildID)
+	}
+	waitChildPhase(t, c, receipt.ChildID, delegatestore.PhaseRunning)
+	return receipt
+}
+
+// waitChildPhase waits for one child's folded phase to reach want.
+func waitChildPhase(t *testing.T, c *Controller, childID string, want delegatestore.Phase) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.mu.Lock()
+		phase := delegatestore.Phase("")
+		if aggregate := c.state[childID]; aggregate != nil {
+			phase = aggregate.Phase
+		}
+		c.mu.Unlock()
+		if phase == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child %s phase = %q, want %q", childID, phase, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// runOpen reports whether a child's current generation is still unsettled.
+func runOpen(c *Controller, childID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	child := c.children[childID]
+	if child == nil {
+		return false
+	}
+	rec := child.runs[child.generation]
+	return rec != nil && !rec.settled
+}
+
+// nextClose returns the child whose close the driver entered next.
+func nextClose(t *testing.T, d *gatedStopDriver, want string) {
+	t.Helper()
+	select {
+	case childID := <-d.closing:
+		if childID != want {
+			t.Fatalf("close entered for %q, want %q", childID, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no close entered for %q", want)
+	}
+}
+
+// TestStopChildSerializesDifferentTargetsInRequestOrder pins the queue: two
+// different-target stops run one at a time in request order, so the second
+// child's run is untouched while the first child's close is in flight.
+func TestStopChildSerializesDifferentTargetsInRequestOrder(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	first := startGated(t, c, d, "req-fence-first")
+	second := startGated(t, c, d, "req-fence-second")
+
+	for _, child := range []Receipt{first, second} {
+		stop, err := c.StopChild(context.Background(), child.ChildID, 0)
+		if err != nil {
+			t.Fatalf("StopChild(%s): %v", child.ChildID, err)
+		}
+		if stop.Status != string(delegatestore.PhaseStopping) || stop.Outcome != StopOutcomeRequested {
+			t.Fatalf("StopChild(%s) = %+v, want the in-memory stopping fence", child.ChildID, stop)
+		}
+	}
+
+	// The queue took the first request; its close is the point the second
+	// request cannot pass.
+	nextClose(t, d, first.ChildID)
+	c.mu.Lock()
+	firstSeq, secondSeq := c.state[first.ChildID].PendingStopSeq, c.state[second.ChildID].PendingStopSeq
+	c.mu.Unlock()
+	if firstSeq == 0 || secondSeq != 0 {
+		t.Fatalf("pending subtree stops = %d/%d, want only %s's request committed while its close is in flight", firstSeq, secondSeq, first.ChildID)
+	}
+	if !runOpen(c, second.ChildID) {
+		t.Fatalf("child %s settled while %s's close still held the queue", second.ChildID, first.ChildID)
+	}
+	d.release(first.ChildID)
+	nextClose(t, d, second.ChildID)
+	d.release(second.ChildID)
+
+	waitChildPhase(t, c, first.ChildID, delegatestore.PhaseClosed)
+	waitChildPhase(t, c, second.ChildID, delegatestore.PhaseClosed)
+	if order := d.closeOrder(); len(order) != 2 || order[0] != first.ChildID || order[1] != second.ChildID {
+		t.Fatalf("close order = %v, want [%s %s]", order, first.ChildID, second.ChildID)
+	}
+}
+
+// TestStopChildHoldsConcurrencySlotUntilSettled pins the concurrency slot: a
+// child stopped while its prompt is still running keeps counting against the
+// run limit until its run settles, so a third start cannot begin while two
+// prompts are in flight.
+func TestStopChildHoldsConcurrencySlotUntilSettled(t *testing.T) {
+	d := newGatedStopDriver()
+	d.cancelHolds = true
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	first := startGated(t, c, d, "req-slot-first")
+	startGated(t, c, d, "req-slot-second")
+
+	if _, err := c.StopChild(context.Background(), first.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", first.ChildID, err)
+	}
+	waitChildPhase(t, c, first.ChildID, delegatestore.PhaseStopping)
+
+	_, err := c.Start(context.Background(), StartRequest{
+		Harness:      "probe-harness",
+		Name:         "req-slot-third",
+		Brief:        "must wait for the stopping run",
+		RequestID:    "req-slot-third",
+		ParentTurnID: "t_probe",
+	})
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != RefusalConcurrencyLimit {
+		t.Fatalf("start while a stopped run is still executing = %v, want the typed %q refusal", err, RefusalConcurrencyLimit)
+	}
+
+	d.releaseRun(first.ChildID)
+	nextClose(t, d, first.ChildID)
+	d.release(first.ChildID)
+	waitChildPhase(t, c, first.ChildID, delegatestore.PhaseClosed)
+
+	startGated(t, c, d, "req-slot-replacement")
+}
+
+// TestStopChildFencesSendsToAQueuedTarget pins the in-memory admission fence: a
+// child whose stop is queued behind another close refuses a follow-up before
+// its journal stop request is committed.
+func TestStopChildFencesSendsToAQueuedTarget(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	running := startGated(t, c, d, "req-fence-send-running")
+	queued := startGated(t, c, d, "req-fence-send-queued")
+	// The second child settles and stays resumable, so its follow-up would
+	// otherwise be admitted.
+	d.releaseRun(queued.ChildID)
+	waitChildPhase(t, c, queued.ChildID, delegatestore.PhaseIdle)
+
+	if _, err := c.StopChild(context.Background(), running.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", running.ChildID, err)
+	}
+	if _, err := c.StopChild(context.Background(), queued.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", queued.ChildID, err)
+	}
+	nextClose(t, d, running.ChildID)
+	_, err := c.Send(context.Background(), SendRequest{
+		ChildID:   queued.ChildID,
+		AfterRun:  queued.Run,
+		Brief:     "too late",
+		RequestID: "req-fence-send-late",
+	})
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != RefusalChildClosed {
+		t.Fatalf("send to a queued stop target = %v, want the typed %q refusal", err, RefusalChildClosed)
+	}
+	d.release(running.ChildID)
+	nextClose(t, d, queued.ChildID)
+	d.release(queued.ChildID)
+	waitChildPhase(t, c, running.ChildID, delegatestore.PhaseClosed)
+	waitChildPhase(t, c, queued.ChildID, delegatestore.PhaseClosed)
+}
+
+// TestStopChildJoinsTheQueuedPlanForTheSameTarget pins the dedup: a repeat stop
+// of a child already being closed waits on that plan instead of queueing a
+// second close, and a stop after the close answers already_closed.
+func TestStopChildJoinsTheQueuedPlanForTheSameTarget(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-dedup")
+
+	if stop, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil || stop.Outcome != StopOutcomeRequested {
+		t.Fatalf("queued stop = %+v with error %v, want a requested stop", stop, err)
+	}
+	nextClose(t, d, child.ChildID)
+
+	released := make(chan struct{})
+	go func() {
+		d.release(child.ChildID)
+		close(released)
+	}()
+	joined, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
+	<-released
+	if err != nil {
+		t.Fatalf("repeat StopChild: %v", err)
+	}
+	if joined.Status != string(delegatestore.PhaseClosed) || joined.Outcome != StopOutcomeClosed {
+		t.Fatalf("joined stop = %+v, want the plan's closed answer", joined)
+	}
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("driver closes = %d, want the one plan's close", closes)
+	}
+	again, err := c.StopChild(context.Background(), child.ChildID, 0)
+	if err != nil {
+		t.Fatalf("StopChild after close: %v", err)
+	}
+	if again.Outcome != StopOutcomeAlreadyClosed || again.Status != string(delegatestore.PhaseClosed) {
+		t.Fatalf("stop after close = %+v, want already_closed", again)
+	}
+}
+
+// TestStopChildReportsTheStoppingPhaseUntilTheCloseLands pins the classification
+// a caller reads: the stopping phase answers stop_requested while the close is
+// queued, and closed with the stopped run once it lands. The fold classifies a
+// run finished while its subtree stop is pending as stopped/stopped_by_parent;
+// only a run cancel (delegate_stop) settles cancelled/parent_interrupt.
+func TestStopChildReportsTheStoppingPhaseUntilTheCloseLands(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-classify")
+
+	if stop, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil || stop.Status != string(delegatestore.PhaseStopping) {
+		t.Fatalf("queued stop = %+v with error %v, want the stopping phase", stop, err)
+	}
+	nextClose(t, d, child.ChildID)
+	// The run settles before the driver teardown, so the journal already
+	// reports the stop while the close is still in flight.
+	report, ok := c.Read(context.Background(), child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(delegatestore.OutcomeStopped) || report.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("stopped run = %+v, want %q with reason %q", report, delegatestore.OutcomeStopped, delegatestore.ReasonStoppedByParent)
+	}
+	d.release(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
+
+	closed := RunReport{}
+	for _, view := range c.Children() {
+		if view.ChildID == child.ChildID {
+			closed = view
+		}
+	}
+	if closed.Phase != string(delegatestore.PhaseClosed) || closed.Resumable {
+		t.Fatalf("closed child = %+v, want a closed non-resumable child", closed)
+	}
+}
+
+// TestShutdownChildrenFencesEveryLifecycleVerb pins the latch: once a shutdown
+// begins, starts, sends, run stops and permanent closes are all refused with the
+// typed shutting_down code.
+func TestShutdownChildrenFencesEveryLifecycleVerb(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-latch")
+
+	c.BeginShutdown()
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"start": func() error {
+			_, startErr := c.Start(ctx, StartRequest{
+				Harness: "probe-harness", Name: "late", Brief: "too late", RequestID: "req-fence-late", ParentTurnID: "t_late",
+			})
+			return startErr
+		}(),
+		"send": func() error {
+			_, sendErr := c.Send(ctx, SendRequest{
+				ChildID: child.ChildID, AfterRun: child.Run, Brief: "too late", RequestID: "req-fence-late-send",
+			})
+			return sendErr
+		}(),
+		"stop run": func() error {
+			_, stopErr := c.StopRun(ctx, StopRequest{ChildID: child.ChildID, AfterRun: child.Run, RequestID: "req-fence-late-stop"})
+			return stopErr
+		}(),
+		"stop latest run": func() error {
+			_, stopErr := c.StopLatestRun(ctx, child.ChildID)
+			return stopErr
+		}(),
+		"stop child": func() error {
+			_, stopErr := c.StopChild(ctx, child.ChildID, 0)
+			return stopErr
+		}(),
+	} {
+		var refusal *RefusalError
+		if !errors.As(err, &refusal) || refusal.Code != RefusalShuttingDown {
+			t.Fatalf("%s during shutdown = %v, want the typed %q refusal", name, err, RefusalShuttingDown)
+		}
+	}
+}
+
+// TestShutdownChildrenRepeatsAsANoOp pins the repeat shutdown: the first drain
+// closes every child once, and a second drain finds nothing resumable, so no
+// child is cancelled or closed twice.
+func TestShutdownChildrenRepeatsAsANoOp(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	running := startGated(t, c, d, "req-fence-repeat-running")
+	idle := startGated(t, c, d, "req-fence-repeat-idle")
+	d.releaseRun(idle.ChildID)
+	waitChildPhase(t, c, idle.ChildID, delegatestore.PhaseIdle)
+
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		c.ShutdownChildren(context.Background())
+	}()
+	for _, childID := range []string{running.ChildID, idle.ChildID} {
+		nextClose(t, d, childID)
+		d.release(childID)
+	}
+	<-drained
+
+	c.ShutdownChildren(context.Background())
+	for _, childID := range []string{running.ChildID, idle.ChildID} {
+		if closes := d.closesFor(childID); closes != 1 {
+			t.Fatalf("child %s closed %d times across two shutdowns, want 1", childID, closes)
+		}
+	}
+}
+
+// TestStopChildPreservesTheCapturedReport pins the permanent stop's report: the
+// prompt answers its cancel with partial work, which delegate_read surfaces
+// instead of the synthetic stop packet.
+func TestStopChildPreservesTheCapturedReport(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-captured")
+	d.setEnding(child.ChildID, Ending{
+		Status:    OutcomeCancelled,
+		Reason:    interruptedReason,
+		Text:      "partial captured work",
+		Truncated: true,
+	})
+
+	if _, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", child.ChildID, err)
+	}
+	nextClose(t, d, child.ChildID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(delegatestore.OutcomeStopped) || report.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("stopped run = %+v, want stopped/stopped_by_parent", report)
+	}
+	if report.Text != "partial captured work" || !report.Truncated {
+		t.Fatalf("stopped run = %+v, want the captured partial report marked truncated", report)
+	}
+	d.release(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
+}
+
+// TestStopChildFallsBackToTheSyntheticStopPacket pins the empty report: a prompt
+// that answers its cancel with no text still settles as the stop packet.
+func TestStopChildFallsBackToTheSyntheticStopPacket(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-empty")
+	d.setEnding(child.ChildID, Ending{Status: OutcomeCancelled, Reason: interruptedReason})
+
+	if _, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", child.ChildID, err)
+	}
+	nextClose(t, d, child.ChildID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(delegatestore.OutcomeStopped) || report.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("stopped run = %+v, want stopped/stopped_by_parent", report)
+	}
+	if report.Text != stopPacketReason || report.Truncated {
+		t.Fatalf("stopped run = %+v, want the synthetic %q packet", report, stopPacketReason)
+	}
+	d.release(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
+}
+
+// TestStopChildSettlesARacedCompletedEndingAsStopped pins the stopping phase's
+// precedence: the fold forbids a prepared terminal there, so a prompt that
+// completes after the stop was requested still settles stopped with its text.
+func TestStopChildSettlesARacedCompletedEndingAsStopped(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-raced")
+	d.setEnding(child.ChildID, Ending{Status: OutcomeCompleted, Text: "raced report"})
+
+	if _, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil {
+		t.Fatalf("StopChild(%s): %v", child.ChildID, err)
+	}
+	nextClose(t, d, child.ChildID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(delegatestore.OutcomeStopped) || report.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("stopped run = %+v, want stopped/stopped_by_parent", report)
+	}
+	if report.Text != "raced report" {
+		t.Fatalf("stopped run = %+v, want the captured raced report", report)
+	}
+	d.release(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
+}
+
+// TestShutdownChildrenPreservesTheCapturedReport pins the shutdown's report: a
+// child whose prompt answers the parent's cancel with partial work settles
+// cancelled/parent_interrupt with that work and is closed exactly once.
+func TestShutdownChildrenPreservesTheCapturedReport(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-shutdown-captured")
+	d.setEnding(child.ChildID, Ending{
+		Status:    OutcomeCancelled,
+		Reason:    interruptedReason,
+		Text:      "partial captured work",
+		Truncated: true,
+	})
+
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		c.ShutdownChildren(context.Background())
+	}()
+	nextClose(t, d, child.ChildID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, ok := c.Read(ctx, child.Run)
+	if !ok {
+		t.Fatalf("Read(%q) found no run", child.Run)
+	}
+	if report.Outcome != string(OutcomeCancelled) || report.Reason != interruptedReason {
+		t.Fatalf("shutdown run = %+v, want cancelled/%s", report, interruptedReason)
+	}
+	if report.Text != "partial captured work" || !report.Truncated {
+		t.Fatalf("shutdown run = %+v, want the captured partial report marked truncated", report)
+	}
+	d.release(child.ChildID)
+	<-drained
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseClosed)
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("child %s closed %d times, want 1", child.ChildID, closes)
+	}
+}

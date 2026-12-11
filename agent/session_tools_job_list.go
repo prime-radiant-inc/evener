@@ -1,9 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,13 +32,13 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Slice(items, func(i, j int) bool {
-		left := jobListItemActivity(items[i])
-		right := jobListItemActivity(items[j])
-		if left.Equal(right) {
-			return items[i].ID < items[j].ID
+	slices.SortFunc(items, func(a, b jobListEntry) int {
+		left := jobListItemActivity(a)
+		right := jobListItemActivity(b)
+		if c := right.Compare(left); c != 0 {
+			return c
 		}
-		return left.After(right)
+		return cmp.Compare(a.ID, b.ID)
 	})
 	total := len(items)
 	if filter.Offset > 0 {
@@ -191,7 +192,7 @@ func delegateRowsForSession(s *Session, includeDescendants bool) []delegateVisib
 	for id, depth := range depths {
 		rows = append(rows, delegateVisibleRow{snapshot: byID[id], depth: depth})
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].snapshot.id < rows[j].snapshot.id })
+	slices.SortFunc(rows, func(a, b delegateVisibleRow) int { return cmp.Compare(a.snapshot.id, b.snapshot.id) })
 	return rows
 }
 

@@ -1,6 +1,6 @@
 import "../../../testing/cloneableBlob";
 import type { InputItem } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
 import { useLayoutEffect } from "react";
@@ -13,12 +13,13 @@ import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { resetPrefsStoreForTests } from "../../../stores/prefs";
+import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
+import { consumeFindRequest, useFindRequest } from "../find/findRequest";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
@@ -26,6 +27,7 @@ import { installControlledImageEncoding } from "../testing/imageEncoding";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acpThread,
   Composer,
   installCanvasStubs,
   mountComposer,
@@ -1111,6 +1113,52 @@ test("closing the slash menu removes both of the editor's optional ARIA referenc
 // command's RPC instead of being sent as a chat message - matching Slack/
 // Discord muscle memory (decisions.md). Plugin catalog commands and any
 // unrecognized "/name" keep sending as plain text: the escape hatch.
+
+async function mountAcpComposer(ref: string) {
+  const thread = acpThread(ref);
+  thread.evener.capabilities.goal = false;
+  const fake = await mountComposer(ref, thread);
+  fake.on("turn/start", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, thread.id),
+    turn: { id: "turn_one", status: "inProgress", itemsView: "" },
+  }));
+  return fake;
+}
+
+test.each(["Enter", "Send"])("a live ACP composer sends a typed goal literally with %s", async (gesture) => {
+  const user = userEvent.setup();
+  const ref = `ref_acp_goal_${gesture}`;
+  const text = "/goal inspect the project";
+  prefsStore.getState().setEnterToSend(true);
+  const fake = await mountAcpComposer(ref);
+  await user.type(textarea(), text);
+  if (gesture === "Enter") await user.keyboard("{Enter}");
+  else await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.filter((call) => call.method === "turn/start" || call.method === "goal/set")).toMatchObject([
+    { method: "turn/start", params: { ref, input: [{ type: "text", text }] } },
+  ]);
+});
+
+test("an ACP composer sends /find literally and leaves Find available in the session menu", async () => {
+  const user = userEvent.setup();
+  const ref = "ref_acp_find";
+  const fake = await mountAcpComposer(ref);
+  await user.type(textarea(), "/find");
+  expect(screen.queryByTestId("composer-slash-menu")).toBeNull();
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toMatchObject([
+    { params: { input: [{ type: "text", text: "/find" }] } },
+  ]);
+
+  const find = renderHook(() => useFindRequest(ref, "pane"));
+  expect(find.result.current).toBeUndefined();
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  await user.click(screen.getByRole("menuitem", { name: /find in session/i }));
+  expect(find.result.current).toBeDefined();
+  act(() => consumeFindRequest(ref));
+});
 
 test("a built-in invocation (/goal) runs the RPC instead of sending, and clears the draft on success", async () => {
   const user = userEvent.setup();

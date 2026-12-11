@@ -236,8 +236,14 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 
 	// Tools and google_search: resolve effective tools after ProviderOptions and Transport.Body replacements.
 	toolsSupported := caps.Tools == nil || *caps.Tools
-	pinnedTools, hasPinnedTools := res.Transport.Body["tools"]
-	rawOptTools, hasOptTools := options["tools"]
+	var pinnedTools any
+	var hasPinnedTools bool
+	var rawOptTools any
+	var hasOptTools bool
+	if !req.AuthoritativeTools {
+		pinnedTools, hasPinnedTools = res.Transport.Body["tools"]
+		rawOptTools, hasOptTools = options["tools"]
+	}
 	var clonedOptTools any
 	if hasOptTools {
 		cloned, err := cloneJSONValueWithPath(rawOptTools, active, res.Instance)
@@ -316,9 +322,12 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 		autoMode = "validated"
 	}
 	if req.ToolChoice != nil {
-		mode := strings.ToLower(strings.TrimSpace(req.ToolChoice.Mode))
+		mode, tcErr := llm.NormalizeToolChoice(*req.ToolChoice)
+		if tcErr != nil {
+			return nil, policy, tcErr
+		}
 		switch mode {
-		case "", "auto":
+		case "auto":
 			genCfg["tool_choice"] = autoMode
 		case "none":
 			genCfg["tool_choice"] = "none"
@@ -329,9 +338,6 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 				genCfg["tool_choice"] = "any"
 			}
 		case "named":
-			if strings.TrimSpace(req.ToolChoice.Name) == "" {
-				return nil, policy, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-			}
 			genCfg["tool_choice"] = map[string]any{
 				"allowed_tools": map[string]any{
 					"mode":  "any",
@@ -1148,26 +1154,11 @@ func interactionImageItem(p llm.ContentPart) (map[string]any, error) {
 	return nil, nil
 }
 
-func googleInlineImageMediaType(v string) string {
-	switch mt := llm.ImageBlockMediaType(v); mt {
-	case "image/png", "image/jpeg", "image/webp":
-		return mt
-	}
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "heic", "image/heic":
-		return "image/heic"
-	case "heif", "image/heif":
-		return "image/heif"
-	default:
-		return ""
-	}
-}
-
 func googleInlineImageBytes(data []byte, claimedMediaType string) ([]byte, string, error) {
 	return llm.NormalizeImageForWire(
 		data,
 		claimedMediaType,
-		googleInlineImageMediaType,
+		llm.GoogleInlineImageMediaType,
 		fmt.Sprintf("google inline image %q is not a decodable raster", claimedMediaType),
 	)
 }
@@ -1393,8 +1384,7 @@ func toInteractionInput(res registry.Resolved, msgs []llm.Message, multimodalToo
 
 				var imageItem map[string]any
 				if len(tr.ImageData) > 0 {
-					mediaType := strings.ToLower(strings.TrimSpace(tr.ImageMediaType))
-					if mediaType == "" || strings.HasPrefix(mediaType, "image/") {
+					if llm.IsImageMediaType(tr.ImageMediaType) {
 						if !multimodalToolResults {
 							return "", nil, false, &llm.ConfigurationError{Message: fmt.Sprintf("google model %q does not support tool-result images: multimodal tool results require a Gemini 3+ model", res.WireID)}
 						}

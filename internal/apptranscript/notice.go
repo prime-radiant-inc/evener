@@ -46,6 +46,12 @@ func CommunicateItem(turnID string, entryIndex int, entry schema.Turn) (appwire.
 			CausalKnown: entry.CausalKnown, Causal: provenance.Clone(entry.Causal),
 		},
 	}
+	// A send_and_await_answer raise ends the turn without being the reply a
+	// Manager's completion watch waits for; the projection names that wait so a
+	// replay reaches the same conclusion as the live observation.
+	if entry.Communicate.AwaitAnswer {
+		item.Observation.EndReason = "await_answer"
+	}
 	// Older Hub watchers still recognize terminal replies by this wire value.
 	// It is a projection default, not an option in the communicate tool.
 	if item.Observation.EndTurn && item.Observation.EndReason == "" {
@@ -173,6 +179,22 @@ func NoticeItem(turnID string, entryIndex int, entry schema.Turn) (appwire.Threa
 	item.Actor = projectedActor(entry.Notice.Actor)
 	item.StartedAt = entryStartedAt(entry)
 	return item, true
+}
+
+// CompletionItem projects the explanation a completion record carries for
+// an unconfirmed outcome: the harness stopped before its reply, so the row
+// is the one account of the settle anyone can read after a reload. A
+// status-only completion (the native shape, and any confirmed outcome)
+// projects nothing.
+func CompletionItem(turnID string, entryIndex int, entry schema.Turn) (appwire.ThreadItem, bool) {
+	if entry.Kind != schema.TurnCompletion {
+		return appwire.ThreadItem{}, false
+	}
+	announcement := NoticeAnnouncement{
+		EventKind: appwire.ThreadItemEventKindTurnUncertain,
+		Text:      entry.Message.Text(),
+	}
+	return SystemMessage(announcement, fmt.Sprintf("item_turn_uncertain_%d", entryIndex), turnID)
 }
 
 func projectedActor(actor schema.SessionActor) *appwire.SessionActor {

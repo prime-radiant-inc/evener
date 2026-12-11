@@ -138,10 +138,18 @@ const (
 	MethodEvenerActivityRead             = "evener/activity/read"
 	MethodEvenerNoticesList              = "evener/notices/list"
 	MethodEvenerHarnessesList            = "evener/harnesses/list"
+	MethodEvenerHarnessList              = "evener/harness/list"
+	MethodEvenerHarnessAction            = "evener/harness/action"
+	MethodEvenerHarnessOptions           = "evener/harness/options"
 	MethodEvenerUpgrade                  = "evener/upgrade"
 	MethodEvenerUpdateCheck              = "evener/update/check"
 	MethodEvenerUpdateApply              = "evener/update/apply"
 	MethodEvenerHubRestart               = "evener/hub/restart"
+	MethodEvenerHubScheduleList          = "evener/hub/schedule/list"
+	MethodEvenerHubScheduleRuns          = "evener/hub/schedule/runs"
+	MethodEvenerHubScheduleSetEnabled    = "evener/hub/schedule/set_enabled"
+	MethodEvenerHubScheduleRunNow        = "evener/hub/schedule/run_now"
+	MethodEvenerHubScheduleDelete        = "evener/hub/schedule/delete"
 	MethodEvenerAuthStatus               = "evener/auth/status"
 	MethodEvenerAuthTest                 = "evener/auth/test"
 	MethodEvenerAuthLoginStart           = "evener/auth/login/start"
@@ -199,6 +207,7 @@ const (
 	// (daemon serves it; hub relays). It is a UI-only request, never advertised to
 	// the model.
 	MethodEvenerSandboxEscalationResolve = "evener/sandbox/escalation/resolve"
+	MethodEvenerACPPermissionResolve     = "evener/acp/permission/resolve"
 	// MethodEvenerDelegateStop ends one subagent's current run at the user's
 	// request (S6): that subagent alone, never the subagents it started. It
 	// targets the root session (ref/threadId) and names the delegate.
@@ -384,6 +393,7 @@ const (
 	// card. Emitted exactly once per escalation, from the convergence point in
 	// agent/session_escalation.go's escalateOnSandboxDenial.
 	NotifyEvenerSandboxEscalationResolved = "evener/sandbox/escalation/resolved"
+	NotifyEvenerACPPermissionsChanged     = "evener/acp/permissions/changed"
 	// NotifyEvenerHostNotification re-emits one host-owned config notification
 	// (evener/auth/updated, evener/launch/updated, evener/marketplace/updated,
 	// evener/plugin/updated, evener/settings/agentsDoc/changed) tagged with the
@@ -392,6 +402,9 @@ const (
 	// HostNotificationParams: the emitter is this component's hub-side fan-out,
 	// and the browser-side consumer that unwraps it is component 07b.
 	NotifyEvenerHostNotification = "evener/host/notification"
+	// NotifyEvenerHubScheduleUpdated broadcasts that the hub's scheduled jobs
+	// or their run state changed so open Schedules panes refresh immediately.
+	NotifyEvenerHubScheduleUpdated = "evener/hub/schedule/updated"
 )
 
 const (
@@ -403,6 +416,8 @@ const (
 	ThreadStatusNotLoaded   = "notLoaded"
 	ThreadStatusSystemError = "systemError"
 )
+
+const ThreadActiveFlagWaitingOnApproval = "waitingOnApproval"
 
 const (
 	TurnStatusInProgress  = "inProgress"

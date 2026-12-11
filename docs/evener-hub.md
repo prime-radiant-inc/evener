@@ -288,11 +288,13 @@ field is absent.
 | --- | --- | --- |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement interval; `"0s"` disables it. See above. |
 | `daemon_nice` | `0` | Unix scheduling niceness from `0` to `19` for every session daemon the hub spawns or resumes, inherited by the shells and builds those daemons start. Unix only; a value the hub cannot apply logs a warning and the daemon starts at the hub's priority. |
+| `resume_killed_sessions_on_boot` | `false` | Opt-in: a boot resumes the sessions whose daemons died with the previous hub instance (a `KillMode=control-group` restart, a machine freeze), returning them through the ordinary resume path. The live-set that decides which sessions is recorded only while the knob is on, and a knob-off boot discards it. See [Restarting the hub](#restarting-the-hub). |
 | `plugin_auto_upgrade` | `true` | Master switch for the background plugin upgrade daemon. A plugin still opts in individually. |
 | `plugin_auto_upgrade_interval` | `"12h"` | How often marketplaces refresh and opted-in plugins are re-checked. |
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health probe; also bounds how long a hung remote holds a deploy gate. |
 | `host_min_free_space_bytes` | 512 MiB | Free space each state root needs before the hub reports itself healthy. |
 | `host_tombstone_retention` | `"168h"` | How long a removed host's tombstone is retained before pruning. |
+| `navigation_cache_bytes` | 64 MiB | Byte budget for the navigation delta history kept for clients holding an older base; a representation the budget cannot hold is not retained, so the client's next read returns a full snapshot. |
 | `public_url` | unset | HTTP(S) origin advertised for pairing and browser login; otherwise use the observed browser origin for pairing and the bound listener for startup login. |
 
 Write every duration as a TOML string, such as `"30s"` or `"1h"`. A bare integer
@@ -456,6 +458,38 @@ cgroup. Hub-spawned session daemons start in their own session
 which detaches them from the hub's terminal but not its cgroup, so
 `systemctl restart` would kill active daemons mid-turn. `KillMode=process`
 signals only the hub, so the daemons keep running.
+
+A hub that starts under a systemd service whose KillMode would kill those
+daemons anyway says so in its startup log, once per unit and mode; a later
+boot that finds the mode safe clears the note, so a regression warns again.
+
+Sessions stopped by such a restart do not have to stay stopped. With
+`resume_killed_sessions_on_boot = true`, the hub records a durable live-set of
+the sessions it believes live, and each boot resumes exactly the rows whose
+daemon it finds gone: a leftover rendezvous file whose process the shared
+verifier says is not the daemon (a hard kill, a machine freeze, a power loss,
+even one older than the roster's crash retention), or no leftover at all with
+no live row for the session (the supervised restart itself, where every
+daemon gets SIGTERM, tears down cleanly and removes its own file). A daemon
+that survived the restart is left running. A session that comes back does so
+through the ordinary resume path, and what happens to an interrupted turn
+follows how the daemon died: a turn still running when a hard kill took the
+daemon is reclaimed by the replacement daemon and continues on its own,
+while the turn a SIGTERM interrupted — the supervised restart itself —
+settles as cleanly interrupted and waits for the next message, because a
+graceful shutdown finalizes the turn rather than leaving it in flight. The knob is off by default, because an
+unattended resume can repeat a side-effectful tool call whose external effect
+already happened ([handle completion, cancellation and
+retries](automation.md#handle-completion-cancellation-and-retries)). The
+live-set is recorded only while the knob is on, and a boot with the knob off
+discards it, so sessions that stopped before the knob was enabled are never
+resumed. The set freezes when the hub begins shutting down, so a daemon whose
+departure is observed in that window — it died with the hub, not before it —
+stays recorded for the next boot to adjudicate. Sessions that stopped while a
+hub was watching are not recorded, and
+force-stopped sessions are never resurrected: the resume goes through the same
+automatic path a user action's retry uses, so every fence that governs an
+ordinary resume governs these too.
 
 A supervisor that cannot scope its stop signal to one process should send
 `kill -TERM <hub-pid>` to the hub PID, wait for the process to exit, then start

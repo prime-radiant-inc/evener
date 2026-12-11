@@ -68,7 +68,8 @@ func evenerUsageFromCumulative(u schema.CumulativeUsage) *appwire.EvenerUsage {
 // pastEntryCost is costFor over the instance and model a past session
 // recorded, the pair every one of its persisted figures is priced at.
 func pastEntryCost(cfg hubcore.WebConfig, entry hubcore.PastEntry) *registry.Cost {
-	return costFor(cfg.Registry, entry.Meta.ProfileID, entry.Meta.Model)
+	row := entry.Row()
+	return costFor(cfg.Registry, row.ProfileID, row.Model)
 }
 
 // pastEntryReasoningFacts is the daemonless read's reasoning facts: the effort
@@ -81,8 +82,9 @@ func pastEntryCost(cfg hubcore.WebConfig, entry hubcore.PastEntry) *registry.Cos
 // already answer from, so both projections agree on them for the same row. A
 // row the registry cannot resolve reports an empty ladder, no support claim
 // and no default rather than a guess.
-func pastEntryReasoningFacts(cfg hubcore.WebConfig, entry hubcore.PastEntry) (effort string, levels []string, supportsReasoning bool, defaultEffort string) {
-	effort = entry.Meta.Config.ReasoningEffort
+func pastEntryReasoningFacts(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta) (effort string, levels []string, supportsReasoning bool, defaultEffort string) {
+	row := entry.Row()
+	effort = meta.Config.ReasoningEffort
 	if cfg.Registry == nil {
 		return effort, nil, false, ""
 	}
@@ -90,7 +92,7 @@ func pastEntryReasoningFacts(cfg hubcore.WebConfig, entry hubcore.PastEntry) (ef
 	if r == nil {
 		return effort, nil, false, ""
 	}
-	res, err := r.ResolveInstanceModelFacts(entry.Meta.ProfileID, entry.Meta.Model)
+	res, err := r.ResolveInstanceModelFacts(row.ProfileID, row.Model)
 	if err != nil {
 		return effort, nil, false, ""
 	}
@@ -108,16 +110,23 @@ func pastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if !ok {
 		return appwire.Thread{}, false, nil
 	}
-	thread, err := pastEntryThread(ctx, cfg, entry, params.IncludeTurns)
+	// One read, one revision: the summary projection, skill catalog, and
+	// derived-totals cut all consume the meta decoded here instead of each
+	// re-reading the same file mid-request.
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.Thread{}, true, err
+	}
+	thread, err := pastEntryThread(ctx, cfg, entry, meta, params.IncludeTurns)
 	if err != nil {
 		return thread, true, err
 	}
-	thread = attachPastThreadSkillCatalog(entry, thread)
+	thread = attachPastThreadSkillCatalog(meta, thread)
 	// One thread, one transcript: this path can afford the full-transcript
 	// scans the per-entry list sweeps cannot (see stampDerivedTotals).
 	// One combined scan answers both figures; two separate ones would read and
 	// decode the same immutable bytes twice.
-	return stampDerivedTotals(cfg, entry, thread), true, nil
+	return stampDerivedTotals(cfg, entry, meta, thread), true, nil
 }
 
 // afterSavedSubscriptionCapture lets tests hold a saved read between its
@@ -157,9 +166,9 @@ func unavailableThreadReadResponseOwned(
 		captured, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, params.ThreadID, "", func() (bool, error) {
 			delivery := ""
 			// Use one retained candidate for delivery identity and disk projection.
-			entry, hasPast = pastEntryForRead(cfg, params)
-			if hasPast && entry.ID != "" {
-				delivery = "local:" + entry.ID
+			entry, hasPast = savedEntryForRead(ctx, cfg, params)
+			if hasPast && entry.Row().ID != "" {
+				delivery = "local:" + entry.Row().ID
 			} else if cfg.Roster != nil {
 				if _, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
 					delivery = normalizedAdmissionRef(params)
@@ -194,7 +203,7 @@ func unavailableThreadReadResponseOwned(
 			return appwire.ThreadReadResponse{}, false, nil
 		}
 	} else {
-		entry, hasPast = pastEntryForRead(cfg, params)
+		entry, hasPast = savedEntryForRead(ctx, cfg, params)
 	}
 	if hasPast {
 		response, ok, err := pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -377,13 +386,13 @@ func pastThreadTurnsListOwned(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	entry, ok := pastEntryForRead(cfg, readParams)
+	entry, ok := savedEntryForRead(ctx, cfg, readParams)
 	if !ok {
 		return appwire.ThreadTurnsListResponse{}, false, nil
 	}
 	if params.TurnWindow != nil {
 		loaded, _, err := resolveTranscriptWindowContinuation(ctx, params, itemLimit, func(ctx context.Context, selector *appwire.ThreadTurnWindow) (transcriptWindowLoadedRange, error) {
-			page, loadErr := pastEntryTurnWindowItems(ctx, entry, *selector, false, params.Ref)
+			page, loadErr := pastEntryTurnWindowItems(ctx, entry, *selector, false, 0, params.Ref)
 			if loadErr != nil {
 				return transcriptWindowLoadedRange{}, loadErr
 			}
@@ -395,12 +404,13 @@ func pastThreadTurnsListOwned(
 			return appwire.ThreadTurnsListResponse{}, true, err
 		}
 		candidates := loaded.Result
-		base := appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID, CWD: entry.Meta.EnvInfo.WorkingDir}
+		row := entry.Row()
+		base := appwire.Thread{ID: row.ID, SessionID: row.ID, CWD: row.WorkingDir}
 		options := transcriptWindowOptionsFor(
 			candidates, params.ThreadWindowParams, itemLimit,
 			transcriptWindowAppliedBySavedIndex, appitempaging.FetchCursorOriginSavedIndex,
 		)
-		options.JournalTarget = entry.Meta.ID
+		options.JournalTarget = entry.Row().ID
 		options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 			return canonicalizeTranscriptItemCandidatesWith(base, candidates, func(thread appwire.Thread) appwire.Thread {
 				return stampItemPageTurns(cfg, entry, thread)
@@ -423,7 +433,8 @@ func pastThreadTurnsListOwned(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	base := appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID, CWD: entry.Meta.EnvInfo.WorkingDir}
+	row := entry.Row()
+	base := appwire.Thread{ID: row.ID, SessionID: row.ID, CWD: row.WorkingDir}
 	packed, packErr := packThreadTurnsItemCandidatesWithOptions(page.candidateResult(), func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
 		return response, nil
 	}, packItemCandidatesOptions{
@@ -469,16 +480,38 @@ func pastEntryItemReadResponseOwned(
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	thread, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
-		turns:       false,
-		tasks:       true,
-		diagnostics: fullDiagnostics,
-		projects:    true,
-	})
-	if err != nil {
-		return appwire.ThreadReadResponse{}, true, err
+	// One read, one revision: the projection, skill catalog, page totals, and
+	// derived stamps all consume the meta decoded here. The metadata file is a
+	// detail read, though: the roster offers this session from its resident row
+	// when the file cannot be read, so the read degrades to that same row
+	// projection — the transcript and its targets stay readable from the index,
+	// and only the fields and totals the metadata carried are omitted.
+	meta, metaErr := entry.MetaFor()
+	degraded := metaErr != nil
+	includeTotals := !degraded
+	divergenceTurn := 0
+	if !degraded {
+		divergenceTurn = meta.DivergenceTurn
 	}
-	thread = attachPastThreadSkills(entry, thread, fullDiagnostics)
+	var thread appwire.Thread
+	if degraded {
+		degradedThread, err := pastEntryThreadForDegradedRead(ctx, cfg, entry)
+		if err != nil {
+			return appwire.ThreadReadResponse{}, true, err
+		}
+		thread = degradedThread
+	} else {
+		projected, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
+			turns:       false,
+			tasks:       true,
+			diagnostics: fullDiagnostics,
+			projects:    true,
+		})
+		if err != nil {
+			return appwire.ThreadReadResponse{}, true, err
+		}
+		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
+	}
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
 		var snapshot appwire.SnapshotIdentity
@@ -502,31 +535,43 @@ func pastEntryItemReadResponseOwned(
 	}
 	if !params.IncludeTurns {
 		if appwire.HistoryServingFactsRequested(ctx) {
-			page, err := pastEntryLatestItems(ctx, entry, "", 1, nil, false, params.Ref)
+			page, err := pastEntryLatestItems(ctx, entry, "", 1, nil, false, 0, params.Ref)
 			if err != nil {
 				return appwire.ThreadReadResponse{}, true, err
 			}
 			thread.Evener.LatestExecutionTurnID = page.LatestExecutionTurnID
-			return appwire.ThreadReadResponse{Thread: stampDerivedTotals(cfg, entry, thread), RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
+			if includeTotals {
+				thread = stampDerivedTotals(cfg, entry, meta, thread)
+			}
+			return appwire.ThreadReadResponse{Thread: thread, RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
+		}
+		if includeTotals {
+			thread = stampDerivedTotals(cfg, entry, meta, thread)
 		}
 		return appwire.ThreadReadResponse{
-			Thread:            stampDerivedTotals(cfg, entry, thread),
+			Thread:            thread,
 			RequestGeneration: params.RequestGeneration,
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
+	}
+	// The hub's saved index serves bounded turn reads without a daemon. A
+	// delegated ACP child's transcript belongs to its owning root, so its saved
+	// row keeps the fixed saved-ACP set instead of claiming a hub window.
+	if !meta.IsSubagent || thread.Evener.Harness == "" {
+		thread.Evener.Capabilities.WindowRead = true
 	}
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	if params.ItemsView == appwire.ItemsViewOutline {
-		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, thread, itemLimit)
+		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, meta, thread, itemLimit, includeTotals)
 	}
 	var page pastItemPage
 	if params.TurnWindow != nil {
-		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, true, params.Ref)
+		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, includeTotals, divergenceTurn, params.Ref)
 	} else {
-		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, true, params.Ref)
+		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, includeTotals, divergenceTurn, params.Ref)
 	}
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -537,7 +582,7 @@ func pastEntryItemReadResponseOwned(
 				candidates, params.ThreadWindowParams, itemLimit,
 				transcriptWindowAppliedBySavedIndex, appitempaging.FetchCursorOriginSavedIndex,
 			)
-			options.JournalTarget = entry.Meta.ID
+			options.JournalTarget = entry.Row().ID
 			options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 				return canonicalizeTranscriptItemCandidatesWith(thread, candidates, func(candidateThread appwire.Thread) appwire.Thread {
 					return stampItemPageTurns(cfg, entry, candidateThread)
@@ -550,7 +595,9 @@ func pastEntryItemReadResponseOwned(
 			return packThreadReadWindowItemCandidates(candidates, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 				thread.Turns = response.Thread.Turns
 				stampPastTurnCosts(pastEntryCost(cfg, entry), thread.Turns)
-				thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+				if includeTotals {
+					thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+				}
 				response.Thread = thread
 				response.LatestExecutionTurnID = page.LatestExecutionTurnID
 				return response, nil
@@ -568,7 +615,9 @@ func pastEntryItemReadResponseOwned(
 	}
 	packed, packErr := pack(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+		if includeTotals {
+			thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		}
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -593,15 +642,23 @@ func pastEntryOutlineReadResponse(
 	cfg hubcore.WebConfig,
 	params appwire.ThreadReadParams,
 	entry hubcore.PastEntry,
+	meta schema.SessionMeta,
 	thread appwire.Thread,
 	itemLimit int,
+	includeTotals bool,
 ) (appwire.ThreadReadResponse, bool, error) {
-	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, true, params.Ref)
+	divergenceTurn := 0
+	if includeTotals {
+		divergenceTurn = meta.DivergenceTurn
+	}
+	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, includeTotals, divergenceTurn, params.Ref)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	thread.Turns = nil
-	thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+	if includeTotals {
+		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+	}
 	if page.DeltaOnly {
 		response := stampSavedOutlineRead(appwire.ThreadReadResponse{Thread: thread}, page, params)
 		response.Changes = pastHistoryChanges(cfg, entry, page.Changes, nil)
@@ -609,7 +666,9 @@ func pastEntryOutlineReadResponse(
 	}
 	packed, packErr := packThreadReadItemCandidatesWithOptions(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+		if includeTotals {
+			thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		}
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -724,7 +783,7 @@ func enrichFetchedHistoryItems(
 // fetchSavedHistoryItems answers items/fetch from the saved index. Positions
 // from another incarnation are stale, never a partial answer.
 func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, bool, error) {
-	entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 	if !ok {
 		return appwire.ThreadHistoryItemsFetchResponse{}, false, nil
 	}
@@ -749,8 +808,9 @@ func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params a
 		if err != nil {
 			return err
 		}
+		row := entry.Row()
 		carrier := appwire.Thread{
-			ID: entry.Meta.ID, SessionID: entry.Meta.ID, CWD: entry.Meta.EnvInfo.WorkingDir,
+			ID: row.ID, SessionID: row.ID, CWD: row.WorkingDir,
 			Turns: []appwire.Turn{{Items: items}},
 		}
 		carrier = stampItemPageTurns(cfg, entry, carrier)
@@ -841,7 +901,7 @@ func pastItemPageFromWindow(entry hubcore.PastEntry, window transcriptindex.Wind
 // usable ref of its own — a bare threadId, or a ref this hub cannot parse —
 // binds the resolved journal instead.
 func pastCursorIdentity(entry hubcore.PastEntry, incarnation, requestRef string) appitempaging.CursorIdentity {
-	threadRef := appwire.LocalRef(entry.Meta.ID).String()
+	threadRef := appwire.LocalRef(entry.Row().ID).String()
 	if ref, err := appwire.ParseRef(requestRef); err == nil && ref.SourceID == appwire.LocalSourceID {
 		threadRef = requestRef
 	}
@@ -942,7 +1002,7 @@ func answerPastTranscriptIndexError(entry hubcore.PastEntry, err error) error {
 // snapshot of the same incarnation, what changed since it. Only a caller that
 // returns the session totals (thread/read) asks for them with includeTotals; a
 // history page discards them and must not pay to derive them.
-func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsView string, limit int, held *appwire.SnapshotIdentity, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsView string, limit int, held *appwire.SnapshotIdentity, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		var window transcriptindex.Window
@@ -965,7 +1025,7 @@ func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsVie
 		page = pastItemPageFromWindow(entry, window, requestRef)
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		page.Changes = changes
 		return nil
@@ -973,7 +1033,7 @@ func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsVie
 	return page, err
 }
 
-func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, selector appwire.ThreadTurnWindow, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, selector appwire.ThreadTurnWindow, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		resolved, err := index.ResolveTurnWindow(selector)
@@ -997,7 +1057,7 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 		}
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		return nil
 	})
@@ -1007,7 +1067,7 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 // pastEntryOutlineItems reads one outline page, or the delta since held when
 // the index can still answer it. A held snapshot that cannot be resumed by the
 // same incarnation yields a replacing window in the same round trip.
-func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit int, held *appwire.SnapshotIdentity, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit int, held *appwire.SnapshotIdentity, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		latest, err := index.Latest(1)
@@ -1026,7 +1086,7 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 				page.DeltaOnly = true
 				page.AsOf = asOf
 				if includeTotals {
-					page.Derived = pastIndexDerivedTotals(index, entry)
+					page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 				}
 				return nil
 			}
@@ -1039,7 +1099,7 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 		page.ReplacedHeldHistory = held != nil
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		return nil
 	})
@@ -1048,9 +1108,11 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 
 // pastIndexDerivedTotals reads the session's own-span totals from the index, or
 // nil when the index cannot answer them (a quarantined line), leaving the
-// caller to fall back to the transcript scan.
-func pastIndexDerivedTotals(index pastTranscriptView, entry hubcore.PastEntry) *pastDerivedTotals {
-	usage, failures, err := index.DerivedTotals(entry.Meta.DivergenceTurn)
+// caller to fall back to the transcript scan. The divergence cut comes from
+// the revision the calling read already decoded, so the totals answer the
+// same revision the summary and skills served.
+func pastIndexDerivedTotals(index pastTranscriptView, divergenceTurn int) *pastDerivedTotals {
+	usage, failures, err := index.DerivedTotals(divergenceTurn)
 	if err != nil {
 		return nil
 	}
@@ -1065,7 +1127,7 @@ func pastIndexDerivedTotals(index pastTranscriptView, entry hubcore.PastEntry) *
 func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params appwire.ThreadTurnsListParams, limit int) (pastItemPage, error) {
 	if params.Cursor == "" && params.Before == nil {
 		if params.ItemsView != appwire.ItemsViewOutline {
-			return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false, params.Ref)
+			return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false, 0, params.Ref)
 		}
 		var page pastItemPage
 		err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
@@ -1143,17 +1205,18 @@ func pastHistoryChanges(cfg hubcore.WebConfig, entry hubcore.PastEntry, changes 
 	stampPastTurnCosts(pastEntryCost(cfg, entry), turns)
 	// The image passes work on a thread's turns; the changed items ride in
 	// one carrier turn through them.
+	row := entry.Row()
 	carrier := appwire.Thread{
-		ID: entry.Meta.ID, SessionID: entry.Meta.ID, CWD: entry.Meta.EnvInfo.WorkingDir,
+		ID: row.ID, SessionID: row.ID, CWD: row.WorkingDir,
 		Turns: []appwire.Turn{{Items: items}},
 	}
-	stampSessionImageURLs(entry.Meta.ID, carrier.Turns)
+	stampSessionImageURLs(row.ID, carrier.Turns)
 	carrier = reconcileAndEnrichPastThread(entry, carrier)
 	return &appwire.HistoryChanges{Turns: turns, Items: carrier.Turns[0].Items}
 }
 
 func stampItemPageTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	stampSessionImageURLs(entry.Meta.ID, thread.Turns)
+	stampSessionImageURLs(entry.Row().ID, thread.Turns)
 	stampPastTurnCosts(pastEntryCost(cfg, entry), thread.Turns)
 	return reconcileAndEnrichPastThread(entry, thread)
 }
@@ -1256,7 +1319,20 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	past, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
+	meta, err := entry.MetaFor()
+	if err != nil {
+		// The live window is the whole answer; saved metadata only enriches it.
+		// An unreadable saved meta must not discard the response a healthy
+		// daemon supplied (and roll back the subscription it established).
+		if includePastTurns {
+			return appwire.Thread{}, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return appwire.Thread{}, ctxErr
+		}
+		return live, nil
+	}
+	past, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
 		turns:       includePastTurns,
 		tasks:       live.Evener.Tasks == nil,
 		diagnostics: live.Evener.Diagnostics == nil && fullDiagnostics,
@@ -1265,8 +1341,25 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 		return appwire.Thread{}, err
 	}
 	if live.Evener.Diagnostics == nil {
-		past = attachPastThreadSkills(entry, past, fullDiagnostics)
+		past = attachPastThreadSkills(meta, past, fullDiagnostics)
 	}
+	return fillLiveWindowFromPast(live, past, includePastTurns), nil
+}
+
+// mergeSavedPastThreadForRead fills a live read's missing fields from the saved
+// item page the same request already projected, instead of re-reading the
+// session's metadata: one read, one decode. The saved page's roots describe the
+// same session, so the live thread inherits them where it names none.
+func mergeSavedPastThreadForRead(live appwire.Thread, saved appwire.ThreadReadResponse, includePastTurns bool) appwire.Thread {
+	if !liveThreadCanMergeLocalPast(live) {
+		return live
+	}
+	return fillLiveWindowFromPast(live, saved.Thread, includePastTurns)
+}
+
+// fillLiveWindowFromPast fills a live window's missing fields from a saved
+// projection of the same session.
+func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) appwire.Thread {
 	if live.ID == "" {
 		live.ID = past.ID
 	}
@@ -1313,6 +1406,9 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	if live.Evener.Profile == "" {
 		live.Evener.Profile = past.Evener.Profile
 	}
+	if live.Evener.Harness == "" {
+		live.Evener.Harness = past.Evener.Harness
+	}
 	if live.Evener.ForkLabel == "" {
 		live.Evener.ForkLabel = past.Evener.ForkLabel
 	}
@@ -1322,10 +1418,16 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	if live.Evener.Diagnostics == nil {
 		live.Evener.Diagnostics = past.Evener.Diagnostics
 	}
+	if live.Evener.ArtifactsDir == "" {
+		live.Evener.ArtifactsDir = past.Evener.ArtifactsDir
+	}
+	if live.Evener.ScratchDir == "" {
+		live.Evener.ScratchDir = past.Evener.ScratchDir
+	}
 	if includePastTurns && len(live.Turns) == 0 {
 		live.Turns = past.Turns
 	}
-	return live, nil
+	return live
 }
 
 // discoverPastThreadSkillCatalog discovers the current user advertisement view
@@ -1360,20 +1462,20 @@ func pastThreadSkillAvailability(meta schema.SessionMeta) skill.SessionAvailabil
 	}
 }
 
-func discoverPastThreadSkills(entry hubcore.PastEntry) pastThreadSkillCatalog {
+func discoverPastThreadSkills(meta schema.SessionMeta) pastThreadSkillCatalog {
 	home, _ := os.UserHomeDir()
-	sources, pluginDiagnostics := plugin.SkillSources(entry.Meta.Config.PluginDirs)
+	sources, pluginDiagnostics := plugin.SkillSources(meta.Config.PluginDirs)
 	var env execenv.ExecutionEnvironment
-	if cwd := strings.TrimSpace(entry.Meta.EnvInfo.WorkingDir); cwd != "" {
+	if cwd := strings.TrimSpace(meta.EnvInfo.WorkingDir); cwd != "" {
 		env = execenv.NewLocalExecutionEnvironment(cwd)
 	}
 	catalog := skill.Discover(env, skill.DiscoverOptions{
 		HomeDir:       home,
 		UserSkillsDir: userdirs.UserSkills(userdirs.DefaultConfigRoot()),
-		ExtraDirs:     entry.Meta.Config.SkillsDirs,
+		ExtraDirs:     meta.Config.SkillsDirs,
 		Plugins:       sources,
 	})
-	entries := catalog.UserEntriesForSession(pastThreadSkillAvailability(entry.Meta))
+	entries := catalog.UserEntriesForSession(pastThreadSkillAvailability(meta))
 	result := make([]appwire.EvenerSkillInfo, 0, len(entries))
 	for _, entry := range entries {
 		result = append(result, appwire.EvenerSkillInfo{
@@ -1414,12 +1516,15 @@ func pastThreadSkillDiagnostic(d skill.Diagnostic) appwire.EvenerSkillDiagnostic
 	}
 }
 
-func attachPastThreadSkillCatalog(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	return attachPastThreadSkills(entry, thread, true)
+func attachPastThreadSkillCatalog(meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
+	return attachPastThreadSkills(meta, thread, true)
 }
 
-func attachPastThreadSkills(entry hubcore.PastEntry, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
-	catalog := discoverPastThreadSkillCatalog(entry)
+func attachPastThreadSkills(meta schema.SessionMeta, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
+	if thread.Evener.Harness != "" {
+		return thread
+	}
+	catalog := discoverPastThreadSkillCatalog(meta)
 	var diagnostics []appwire.EvenerSkillDiagnostic
 	if includeDiagnostics {
 		diagnostics = catalog.Diagnostics
@@ -1439,12 +1544,12 @@ func attachPastThreadSkills(entry hubcore.PastEntry, thread appwire.Thread, incl
 // delegate. Its counterpart for the session that alias resolves to is
 // hubForkResolvedSessionFenced: a fence added here is owed there too, or a
 // stable-ref client is advertised a fork the RPC refuses.
-func hubCanForkThread(cfg hubcore.WebConfig, thread appwire.Thread) bool {
+func hubCanForkThread(f *hubThreadFacts, thread appwire.Thread) bool {
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return false
 	}
-	return !hubForkLiveDelegateFenced(cfg, ref.ThreadID)
+	return !hubForkLiveDelegateFencedFrom(f, ref.ThreadID)
 }
 
 // hubForkLiveDelegateFenced reports whether a live parent daemon is currently
@@ -1457,7 +1562,11 @@ func hubCanForkThread(cfg hubcore.WebConfig, thread appwire.Thread) bool {
 // part of the live alias population, so either alone lets the advertised
 // capability and the RPC's answer diverge.
 func hubForkLiveDelegateFenced(cfg hubcore.WebConfig, threadID string) bool {
-	return cfg.Roster != nil && cfg.Roster.IsSubagentActive(threadID)
+	return hubForkLiveDelegateFencedFrom(liveThreadFacts(cfg), threadID)
+}
+
+func hubForkLiveDelegateFencedFrom(f *hubThreadFacts, threadID string) bool {
+	return f.subagentActive(threadID)
 }
 
 // hubForkRecoveryFenced reads the recovery signals that have a producer: the
@@ -1517,16 +1626,32 @@ func hubForkIdentityFenced(cfg hubcore.WebConfig, threadID string, owner forkThr
 	return state.ResumeRequired || state.Stopping > 0
 }
 
+// applyHubThreadFacts stamps the capability verdicts and kind a thread carries
+// whatever its source, without resolving the artifact and scratch roots, which
+// a saved row answers only once its detail is loaded.
+func applyHubThreadFacts(ctx context.Context, cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	return applyHubThreadFactsFrom(hubThreadFactsFor(ctx, cfg), thread)
+}
+
+// applyHubThreadFactsFrom is applyHubThreadFacts over facts the caller already
+// holds: a list request stamps every row from one publication, a single-thread
+// read from the live roster.
+func applyHubThreadFactsFrom(f *hubThreadFacts, thread appwire.Thread) appwire.Thread {
+	thread = applyHubForkCapabilityFrom(f, thread)
+	thread = stampHubThreadKind(f.cfg, thread)
+	thread.Evener.Capabilities.PageBefore = hubPagesBeforeFrom(f, thread.Evener.Ref)
+	thread.Evener.Capabilities.VoiceArm = hubVoiceArmFrom(f, thread)
+	return thread
+}
+
 // applyHubCapabilities stamps the capability bits the hub owns, not the
-// daemon, on a thread it serves: fork (applyHubForkCapability) and pageBefore
-// (hubPagesBefore), plus the session's retained artifacts and scratch
-// directories. Every path that serves a thread applies it, so a session reads
-// the same from thread/list and thread/read (#1840).
+// daemon, on a thread it serves: fork (applyHubForkCapability), pageBefore
+// (hubPagesBefore), and the session's retained artifacts and scratch
+// directories. Every live path that serves a thread applies it, so a session
+// reads the same from thread/list and thread/read (#1840). A saved row's roots
+// come from its own state directory and meta instead (pastEntryThreadSummary).
 func applyHubCapabilities(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
-	thread = applyHubForkCapability(cfg, thread)
-	thread = stampHubThreadKind(cfg, thread)
-	thread.Evener.Capabilities.PageBefore = hubPagesBefore(cfg, thread.Evener.Ref)
-	thread.Evener.Capabilities.VoiceArm = hubVoiceArm(cfg, thread)
+	thread = applyHubThreadFactsFrom(liveThreadFacts(cfg), thread)
 	// The roots of a remote thread live on the host that serves it, so this
 	// hub cannot resolve them. Keep the owning source's answer when the thread's
 	// own source is the ref's host; any other value names no path this hub can
@@ -1556,10 +1681,10 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if !ok {
 		return thread
 	}
-	switch {
-	case entry.Meta.IsSubagent:
+	switch row := entry.Row(); {
+	case row.IsSubagent:
 		thread.Evener.Kind = "subagent"
-	case entry.Meta.ParentSessionID != "":
+	case row.ParentSessionID != "":
 		thread.Evener.Kind = "fork"
 	}
 	return thread
@@ -1571,7 +1696,11 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 // with a separate preflight. The provider list is only consulted once a session
 // passes admission, so the saved rows of a list pay one predicate walk.
 func hubVoiceArm(cfg hubcore.WebConfig, thread appwire.Thread) bool {
-	return voiceSessionRefusal(thread.Evener, thread.Evener.InstanceID) == "" && hubHasOpenAIVoice(cfg)
+	return hubVoiceArmFrom(liveThreadFacts(cfg), thread)
+}
+
+func hubVoiceArmFrom(f *hubThreadFacts, thread appwire.Thread) bool {
+	return voiceSessionRefusal(thread.Evener, thread.Evener.InstanceID) == "" && f.voiceAvailable()
 }
 
 // hubHasOpenAIVoice reports whether this hub has an OpenAI voice instance that
@@ -1599,6 +1728,23 @@ func hubArtifactsDir(cfg hubcore.WebConfig, ref string) string {
 	return sessionArtifactsRoot(context.Background(), cfg, ref)
 }
 
+// stampSavedArtifactsDir stamps the artifacts root a saved session's document
+// route serves. It resolves from the indexed session and its state directory,
+// never from the metadata file, so a row whose metadata cannot be read still
+// advertises the directory its retained artifacts live in.
+func stampSavedArtifactsDir(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	thread.Evener.ArtifactsDir = sessionArtifactsRoot(ctx, cfg, thread.Evener.Ref)
+	if thread.Evener.ArtifactsDir == "" {
+		// An incompatible daemon is not in the roster's live set, so resolving
+		// the stable ref finds nothing. The saved entry's own state directory
+		// is the same root the document route serves these files from.
+		if dir, dirErr := schema.SessionArtifactsDir(entry.StateDir, entry.Row().ID); dirErr == nil {
+			thread.Evener.ArtifactsDir = dir
+		}
+	}
+	return thread
+}
+
 // hubScratchDir is the session's named scratch directory, announced on the
 // thread beside ArtifactsDir. It answers from sessionScratchRoot
 // (scratch_serve.go), the same resolver the doc routes serve from, so the
@@ -1606,6 +1752,33 @@ func hubArtifactsDir(cfg hubcore.WebConfig, ref string) string {
 // unparseable ref names nothing on this hub and stays empty.
 func hubScratchDir(cfg hubcore.WebConfig, ref string) string {
 	return sessionScratchRoot(context.Background(), cfg, ref)
+}
+
+// hubScratchDirForSavedEntry is hubScratchDir for a saved thread whose scratch
+// answer the caller already resolved from the session's own recorded facts:
+// its meta, or the resident row when the metadata file cannot be read. When
+// the stable ref still names that session in the same state directory, that
+// answer is the fresh read the resolver would perform — a roster-live session
+// keeps the fresh read only because a resume may have rewritten its recorded
+// scratch base — so it answers directly. A ref that followed a Clear to
+// another session keeps the resolver.
+func hubScratchDirForSavedEntry(ctx context.Context, cfg hubcore.WebConfig, ref, session, stateDir, saved string) string {
+	resolvedStateDir, resolvedSession, ok := docSessionScope(ctx, cfg, ref)
+	if ok && resolvedSession == session && resolvedStateDir == stateDir {
+		return saved
+	}
+	return hubScratchDir(cfg, ref)
+}
+
+// stampSavedScratchDir stamps the scratch directory a saved session's document
+// route serves: the caller's resolution from the session's own recorded facts
+// when it names one, else the resolver's answer.
+func stampSavedScratchDir(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, saved string) appwire.Thread {
+	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(ctx, cfg, thread.Evener.Ref, entry.Row().ID, entry.StateDir, saved)
+	if thread.Evener.ScratchDir == "" {
+		thread.Evener.ScratchDir = saved
+	}
+	return thread
 }
 
 // hubPagesBefore is the hub's answer to ThreadCapabilities.PageBefore: whether
@@ -1617,8 +1790,12 @@ func hubScratchDir(cfg hubcore.WebConfig, ref string) string {
 // advertise one. A live delegate is a read-only alias its parent daemon owns
 // (the same signal fork is fenced on).
 func hubPagesBefore(cfg hubcore.WebConfig, ref string) bool {
+	return hubPagesBeforeFrom(liveThreadFacts(cfg), ref)
+}
+
+func hubPagesBeforeFrom(f *hubThreadFacts, ref string) bool {
 	parsed, err := appwire.ParseRef(ref)
-	return err == nil && parsed.SourceID == appwire.LocalSourceID && !hubForkLiveDelegateFenced(cfg, parsed.ThreadID)
+	return err == nil && parsed.SourceID == appwire.LocalSourceID && !f.subagentActive(parsed.ThreadID)
 }
 
 // applyHubForkCapability projects the hub's fork authority after the common
@@ -1661,6 +1838,15 @@ func hubPagesBefore(cfg hubcore.WebConfig, ref string) bool {
 // refusal is retryable and carries the reason, and the hub logs the claim it
 // could not verify.
 func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	return applyHubForkCapabilityFrom(liveThreadFacts(cfg), thread)
+}
+
+func applyHubForkCapabilityFrom(f *hubThreadFacts, thread appwire.Thread) appwire.Thread {
+	cfg := f.cfg
+	if thread.Evener.Harness != "" {
+		thread.Evener.Capabilities.ForkFromTurn = false
+		return thread
+	}
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		if err != nil {
@@ -1670,7 +1856,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 		}
 		return thread
 	}
-	if cfg.Roster != nil && (cfg.Roster.OwnershipError() != nil || unconfirmedDaemonForThread(cfg.Roster, ref.ThreadID)) {
+	if cfg.Roster != nil && (f.ownershipError() != nil || f.unconfirmed(ref.ThreadID)) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
 	}
@@ -1684,7 +1870,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	// check (a scan of the roster's byPID map, no snapshot) and the recovery
 	// signals the thread already carries. They are cheap next to what follows
 	// and they settle most threads on their own.
-	if !storageAvailable || !hubCanForkThread(cfg, thread) || hubForkRecoveryFenced(thread) {
+	if !storageAvailable || !hubCanForkThread(f, thread) || hubForkRecoveryFenced(thread) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
 	}
@@ -1693,7 +1879,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	// means two full roster snapshot clone-and-sorts for every saved session in
 	// a list response. Nothing above it pays that, so a thread already fenced
 	// never reaches it.
-	owner := forkThreadOwnerFor(cfg, ref.ThreadID)
+	owner := f.owner(ref.ThreadID)
 	if hubForkRecoveryFencedNow(cfg, thread, owner) {
 		thread.Evener.Capabilities.ForkFromTurn = false
 		return thread
@@ -1711,7 +1897,7 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 	sessionID := forkTargetSessionIDFor(cfg, ref.ThreadID, owner)
 	thread.Evener.Capabilities.ForkFromTurn =
 		!hubForkDeletionFenced(cfg, thread.Evener.Ref, ref.ThreadID, sessionID) &&
-			!hubForkResolvedSessionFenced(cfg, ref.ThreadID, sessionID)
+			!hubForkResolvedSessionFenced(f, ref.ThreadID, sessionID)
 	return thread
 }
 
@@ -1724,14 +1910,14 @@ func applyHubForkCapability(cfg hubcore.WebConfig, thread appwire.Thread) appwir
 // hubCanForkThread's and hubForkRecoveryFencedNow's; this covers the session
 // neither of them sees. Deletion is the same question for the same pair and is
 // hubForkDeletionFenced's, which takes the same resolution.
-func hubForkResolvedSessionFenced(cfg hubcore.WebConfig, threadID, sessionID string) bool {
+func hubForkResolvedSessionFenced(f *hubThreadFacts, threadID, sessionID string) bool {
 	if sessionID == "" || sessionID == threadID {
 		return false
 	}
-	if hubForkLiveDelegateFenced(cfg, sessionID) {
+	if hubForkLiveDelegateFencedFrom(f, sessionID) {
 		return true
 	}
-	return hubForkIdentityFenced(cfg, sessionID, forkThreadOwnerFor(cfg, sessionID))
+	return hubForkIdentityFenced(f.cfg, sessionID, f.owner(sessionID))
 }
 
 // hubForkDeletionFenced reports whether the thread a client is holding, or the
@@ -1825,64 +2011,204 @@ func (e listOwnershipError) Error() string { return e.err.Error() }
 
 func (e listOwnershipError) Unwrap() error { return e.err }
 
-func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+// pastRowThreadTitle is the pane title and the wire Name a saved row serves.
+// title is the display name (generated name, else prompt, else the id). name,
+// the wire Name field, feeds the pane header and browser tab title (kata b309)
+// as well as the TUI's tree title: unlike title, a session with neither a
+// generated name nor a prompt gets the same short form the rail row already
+// renders (kspb's nodeTitle), rather than SessionDisplayName's bare-ID last
+// resort, which is unreadable in a one-line title.
+func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
+	title = schema.SessionDisplayName(row.Meta())
+	name = title
+	if name == "" || name == strings.TrimSpace(row.ID) {
+		name = hubcore.ShortID(strings.TrimSpace(row.ID))
+	}
+	return title, name
+}
+
+// pastRowThreadIdentity derives a saved row's local ref, parent ref and kind.
+// The list projection and the full saved-row construction must answer these
+// identically, so both derive them here.
+func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
+	ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+	if row.ParentSessionID != "" {
+		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
+	}
+	kind = "session"
+	if row.IsSubagent {
+		kind = "subagent"
+	} else if row.ParentSessionID != "" {
+		kind = "fork"
+	}
+	return ref, parentRef, kind
+}
+
+// pastRowThreadBase is the saved row's merge-visible projection: identity,
+// title, ordering timestamps, and project fields. pastEntryThreadSummary
+// builds the served row on top of it (status, notes, usage, capabilities,
+// roots), and the live-row merge of a thread list copies from it directly —
+// the fields a merge consumes are the ones this constructor owns, so the two
+// paths cannot drift. Status, notes, cost, reasoning, resume requirements,
+// roots, and capabilities stay with their own paths, as does the harness
+// label, whose read-only effects each path applies through
+// applyArchiveHarnessIdentity.
+func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
+	title, name := pastRowThreadTitle(row)
+	ref, parentRef, kind := pastRowThreadIdentity(row)
+	cwd := row.WorkingDir
+	return appwire.Thread{
+		ID:            row.ID,
+		SessionID:     row.ID,
+		Preview:       title,
+		Name:          name,
+		ModelProvider: row.Model,
+		CreatedAt:     hubcore.UnixSeconds(hubcore.OrderCreatedAt(row.CreatedAt, row.UpdatedAt)),
+		UpdatedAt:     hubcore.UnixSeconds(hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)),
+		Path:          filepath.Base(cwd),
+		CWD:           cwd,
+		Source:        "local",
+		Evener: appwire.EvenerThread{
+			Ref:       ref,
+			ParentRef: parentRef,
+			Kind:      kind,
+			Profile:   row.ProfileID,
+			ForkLabel: row.ForkLabel,
+		},
+	}
+}
+
+// applyArchiveHarnessIdentity carries the ACP-harness arm's read-only
+// effects onto a saved row's identity: a labeled archive — or even an
+// unreadably marked one — must not reach a client as a native identity, so
+// the label lands and the profile and model it would contradict clear. Both
+// saved-row paths (the full construction and the live-row merge) apply it.
+func applyArchiveHarnessIdentity(harness string, markerErr error, thread *appwire.Thread) {
+	if harness != "" || markerErr != nil {
+		thread.Evener.Harness = harness
+		thread.Evener.Profile = ""
+		thread.ModelProvider = ""
+	}
+}
+
+// pastRowThreadStatus is the status a saved row reports: the roster's live
+// subagent state when it has one, else not-loaded, with the restart-required
+// ownership walk overriding it. The walk's discovery failure is reported apart
+// from other errors so a caller can degrade the row to read-only; any other
+// failure must reach the caller.
+func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore.PastRow) (status string, discoveryFailure bool, err error) {
+	status = appwire.ThreadStatusNotLoaded
+	if subState, live := hubThreadFactsFor(ctx, cfg).subagentState(row.ID); live {
+		// subState is already AppWire vocabulary (the daemon's projected
+		// thread status); "" means an old daemon carried no per-descendant
+		// states, so keep the historical listed-means-working fallback.
+		subState = strings.TrimSpace(subState)
+		if subState == "" {
+			subState = appwire.ThreadStatusActive
+		}
+		status = subState
+	}
+	_, required, err := restartRequiredDaemon(ctx, cfg, localAppRef(row.ID), row.ID)
+	if err != nil {
+		return status, isDaemonDiscoveryError(err), err
+	}
+	if required {
+		status = appwire.ThreadStatusRestartRequired
+	}
+	return status, false, nil
+}
+
+// pastEntryThreadSkeleton is the roster projection the resident row fields
+// answer: identity, title, project, lifecycle status, and the capability
+// verdicts. A list filters and orders the whole roster on it, so the page that
+// survives paging is selected without decoding a meta.json per saved session;
+// that page's detail is filled afterwards (fillPastThreadDetails), and the
+// roots and counters it adds are the only fields a skeleton lacks.
+func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
-	// A single unreadable or undecodable mutations journal must not fail the
-	// whole roster. Every sibling per-entry read in this function degrades
-	// instead (pastEntryCost returns nil, ownership errors are swallowed,
-	// mergePastMetadataForList tolerates non-ctx errors), so a corrupt journal
-	// reads as "no canonical note" here too. The read itself is the lightweight
-	// top-level projection, not the strict authority decode: this function runs
-	// once per past entry, only displays the note, and must not decode and
-	// validate a journal-sized snapshot for it.
-	if note, _, err := agent.ReadPersistedHumanNote(entry.StateDir, entry.Meta.ID); err == nil {
-		entry.Meta.HumanNote = note
-	} else {
-		entry.Meta.HumanNote = ""
+	row := entry.Row()
+	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
+	thread := pastRowThreadBase(row)
+	thread.Status = appwire.ThreadStatus{Type: status}
+	// A past session has no live daemon, so it has no instance id of its own;
+	// InstanceID falls back to the thread id, the same rule the daemon-backed
+	// read and the full summary use.
+	thread.Evener.InstanceID = row.ID
+	thread.Evener.Capabilities = pastThreadCapabilities()
+	harness, markerErr := listedACPHarnessForRow(row, entry)
+	applyArchiveHarnessIdentity(harness, markerErr, &thread)
+	thread = applyHubThreadFacts(ctx, cfg, thread)
+	if harness != "" || markerErr != nil {
+		requireArchiveResume(&thread, row.IsSubagent)
 	}
-	title := schema.SessionDisplayName(entry.Meta)
-	if title == "" {
-		title = entry.Meta.ID
-	}
-	// name is the wire Name field, which feeds the pane header and browser
-	// tab title (kata b309) as well as the TUI's tree title. Unlike Preview
-	// (title, above — the full-text fallback), a session with neither a
-	// generated name nor a prompt gets the same short form the rail row
-	// already renders (kspb's nodeTitle), rather than SessionDisplayName's
-	// bare-ID last resort, which is unreadable in a one-line title.
-	name := title
-	if name == "" || name == strings.TrimSpace(entry.Meta.ID) {
-		name = hubcore.ShortID(strings.TrimSpace(entry.Meta.ID))
-	}
-	cwd := entry.Meta.EnvInfo.WorkingDir
-	ref := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()
-	parentRef := ""
-	if entry.Meta.ParentSessionID != "" {
-		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ParentSessionID}.String()
-	}
-	kind := "session"
-	if entry.Meta.IsSubagent {
-		kind = "subagent"
-	} else if entry.Meta.ParentSessionID != "" {
-		kind = "fork"
-	}
-	createdAt := hubcore.OrderCreatedAt(entry.Meta.CreatedAt, entry.Meta.UpdatedAt)
-	updatedAt := hubcore.OrderUpdatedAt(entry.Meta.UpdatedAt, entry.Meta.CreatedAt)
-	status := appwire.ThreadStatusNotLoaded
-	if cfg.Roster != nil {
-		if subState, live := cfg.Roster.SubagentState(entry.Meta.ID); live {
-			// subState is already AppWire vocabulary (the daemon's projected
-			// thread status); "" means an old daemon carried no per-descendant
-			// states, so keep the historical listed-means-working fallback.
-			subState = strings.TrimSpace(subState)
-			if subState == "" {
-				subState = appwire.ThreadStatusActive
-			}
-			status = subState
+	if statusErr != nil {
+		if !discoveryFailure {
+			// The projected row rides beside the error so the roster can answer
+			// it read-only; every strict read returns the error.
+			return thread, listOwnershipError{err: statusErr}
 		}
+		thread.Evener.Capabilities = readablePastCapabilities()
+	} else if status == appwire.ThreadStatusRestartRequired {
+		thread.Evener.Capabilities = readablePastCapabilities()
 	}
+	return thread, nil
+}
+
+func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	thread, err := pastEntryThreadSkeleton(ctx, cfg, entry)
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Row().ID)
+	thread = stampSavedArtifactsDir(ctx, cfg, entry, thread)
+	// The scratch identity is resident (ScratchTempDir, tree, owner), so the
+	// degraded read answers the same directory the unreadable metadata would
+	// have. A ref that followed a Clear keeps the resolver, as on a healthy
+	// read.
+	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
+	thread = stampPastHumanNote(entry, thread)
+	return annotateThreadProject(thread), nil
+}
+
+func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	return pastEntryThreadSummary(ctx, cfg, entry, meta, listedACPHarness)
+}
+
+// readPersistedHumanNote is pastEntryThreadSummary's note seam. It exists as
+// a var so tests can prove the live-row merge of a thread list never pays for
+// the saved row's construction (the #4692 discipline: swap the disk-backed
+// leg, count, and assert the cheap path never reaches it).
+var readPersistedHumanNote = agent.ReadPersistedHumanNote
+
+// stampPastHumanNote stamps the canonical human note from the session's
+// client mutation snapshot. A single unreadable or undecodable snapshot must
+// not fail the whole roster: every sibling per-entry read degrades instead,
+// and a corrupt journal reads as "no canonical note". The read is the
+// lightweight top-level projection, not the strict authority decode: it runs
+// once per past entry, only displays the note, and must not decode a
+// journal-sized snapshot.
+func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	note, _, err := readPersistedHumanNote(entry.StateDir, entry.Row().ID)
+	if err != nil {
+		thread.Evener.HumanNote = ""
+		return thread
+	}
+	thread.Evener.HumanNote = note
+	return thread
+}
+
+func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return appwire.Thread{}, err
+	}
+	row := entry.Row()
+	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	// cumulativeUsage is the persisted full-session token total; the cost stamp
 	// derives its "~$X.XX" from it at the session model's price (empty when
 	// there is no usage or the model is uncataloged), mirroring the per-turn
@@ -1892,7 +2218,7 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// runs once per entry on the list and transcript-target sweeps. The
 	// single-thread read paths recover the figure from the transcript instead —
 	// see stampDerivedTotals.
-	cumulativeUsage := evenerUsageFromCumulative(entry.Meta.CumulativeUsage)
+	cumulativeUsage := evenerUsageFromCumulative(meta.CumulativeUsage)
 	// The reasoning facts mirror the live envelope (cmd/evener/serve.go's
 	// liveThreadEnvelopeSource.ReasoningInfo): the current effort is the
 	// session's own persisted setting (Config.ReasoningEffort, written by
@@ -1903,88 +2229,74 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// footer's effort control renders beside the model picker on a cold
 	// session too. A row the registry cannot resolve stays honestly absent: no
 	// fabricated ladder, no invented capability, no guessed default.
-	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry)
-	thread := appwire.Thread{
-		ID:            entry.Meta.ID,
-		SessionID:     entry.Meta.ID,
-		Preview:       title,
-		Name:          name,
-		ModelProvider: entry.Meta.Model,
-		CreatedAt:     hubcore.UnixSeconds(createdAt),
-		UpdatedAt:     hubcore.UnixSeconds(updatedAt),
-		Status:        appwire.ThreadStatus{Type: status},
-		Path:          filepath.Base(cwd),
-		CWD:           cwd,
-		Source:        "local",
-		// A past session has no live daemon, so it has no instance id of its own;
-		// InstanceID falls back to the thread id, the same rule the daemon-backed
-		// read uses. Frontends key their fork/queue affordances on instanceId, and
-		// the hub advertises forkFromTurn on these sessions, so the wire must carry
-		// one. AskPending stays false: a past session has no live ask to be pending.
-		Evener: appwire.EvenerThread{
-			Ref:                    ref,
-			InstanceID:             entry.Meta.ID,
-			Manager:                entry.Meta.Manager,
-			ParentRef:              parentRef,
-			Kind:                   kind,
-			ForkLabel:              entry.Meta.ForkLabel,
-			Profile:                entry.Meta.ProfileID,
-			Goal:                   persistedGoalState(entry.Meta.Goal),
-			HumanNote:              entry.Meta.HumanNote,
-			AgentNote:              agent.SanitizeNoteTextForDisplay(entry.Meta.AgentNote),
-			SessionURLs:            persistedSessionURLs(entry.Meta.SessionURLs),
-			Capabilities:           pastThreadCapabilities(),
-			WorkMillis:             entry.Meta.WorkMillis,
-			Usage:                  cumulativeUsage,
-			Cost:                   appwire.EstimateCost(pastEntryCost(cfg, entry), cumulativeUsage),
-			ReasoningEffort:        reasoningEffort,
-			ReasoningEffortLevels:  reasoningEffortLevels,
-			SupportsReasoning:      supportsReasoning,
-			DefaultReasoningEffort: defaultReasoningEffort,
-			// ActiveTurnStartedAt stays 0 because the parent status payload does not
-			// expose the in-process child's turn start time.
-		},
-	}
-	thread = applyThreadResumeRequirement(ctx, cfg, ref, entry.Meta.ID, thread)
-	if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, ref, entry.Meta.ID); ownershipErr != nil {
-		if !isDaemonDiscoveryError(ownershipErr) {
+	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
+	thread := pastRowThreadBase(row)
+	thread.Status = appwire.ThreadStatus{Type: status}
+	// A past session has no live daemon, so it has no instance id of its own;
+	// InstanceID falls back to the thread id, the same rule the daemon-backed
+	// read uses. Frontends key their fork/queue affordances on instanceId, and
+	// the hub advertises forkFromTurn on these sessions, so the wire must carry
+	// one. AskPending stays false: a past session has no live ask to be pending.
+	thread.Evener.InstanceID = row.ID
+	thread.Evener.Manager = row.Manager
+	thread.Evener.Goal = persistedGoalState(meta.Goal)
+	thread = stampPastHumanNote(entry, thread)
+	thread.Evener.AgentNote = agent.SanitizeNoteTextForDisplay(meta.AgentNote)
+	thread.Evener.SessionURLs = persistedSessionURLs(meta.SessionURLs)
+	thread.Evener.Capabilities = pastThreadCapabilities()
+	thread.Evener.WorkMillis = meta.WorkMillis
+	thread.Evener.Usage = cumulativeUsage
+	thread.Evener.Cost = appwire.EstimateCost(pastEntryCost(cfg, entry), cumulativeUsage)
+	thread.Evener.ReasoningEffort = reasoningEffort
+	thread.Evener.ReasoningEffortLevels = reasoningEffortLevels
+	thread.Evener.SupportsReasoning = supportsReasoning
+	thread.Evener.DefaultReasoningEffort = defaultReasoningEffort
+	// ActiveTurnStartedAt stays 0 because the parent status payload does not
+	// expose the in-process child's turn start time.
+	harness, markerErr := archiveHarness(entry)
+	applyArchiveHarnessIdentity(harness, markerErr, &thread)
+	thread = applyThreadResumeRequirement(ctx, cfg, thread.Evener.Ref, row.ID, thread)
+	if statusErr != nil {
+		if !discoveryFailure {
 			// The filled row rides beside the error so the roster projection can
 			// answer it read-only; every strict read returns the error.
-			return thread, listOwnershipError{err: ownershipErr}
+			return thread, listOwnershipError{err: statusErr}
 		}
 		thread.Evener.Capabilities = readablePastCapabilities()
-	} else if required {
-		thread.Status.Type = appwire.ThreadStatusRestartRequired
+	} else if status == appwire.ThreadStatusRestartRequired {
 		thread.Evener.Capabilities = readablePastCapabilities()
 	} else {
-		thread = applyHubCapabilities(cfg, thread)
+		// The roots are stamped below from the meta this caller already
+		// decoded; applyHubCapabilities would resolve them through
+		// sessionScratchRoot and decode the same meta.json again.
+		thread = applyHubThreadFacts(ctx, cfg, thread)
+	}
+	if harness != "" || markerErr != nil {
+		// A child a live root still runs is that root's live alias, not an
+		// archive: its capabilities stay what the owner negotiates.
+		if archiveOwnedByLiveChild(cfg, meta.ID) {
+			thread.Evener.Capabilities = appwire.ThreadCapabilities{}
+			thread.Evener.ResumeRequired = false
+			thread.Evener.ResumeOnlyFoldable = false
+		} else {
+			requireArchiveResume(&thread, meta.IsSubagent)
+			thread.Evener.Capabilities.SharedNotes = archiveSharedNotes(meta.MCPToolsEnabled, false)
+		}
 	}
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build
 	// still names the root the document routes serve from, so its links work.
-	thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
-	if thread.Evener.ArtifactsDir == "" {
-		// An incompatible daemon is not in the roster's live set, so resolving
-		// the stable ref finds nothing. The saved entry's own state directory
-		// is the same root the document route serves these files from.
-		if dir, dirErr := schema.SessionArtifactsDir(entry.StateDir, entry.Meta.ID); dirErr == nil {
-			thread.Evener.ArtifactsDir = dir
-		}
-	}
-	// The scratch directory is the same kind of place, and the saved entry's
-	// own meta already carries what resolves it, so an unavailable daemon
-	// changes nothing either.
-	thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
-	if thread.Evener.ScratchDir == "" {
-		thread.Evener.ScratchDir = scratchDirFromMeta(entry.Meta)
-	}
-	thread.Evener.VisionModel = entry.Meta.VisionModel
-	thread.Evener.Access = appwire.SessionAccess(entry.Meta.Config.Sandbox, entry.Meta.Config.SandboxNet)
+	thread = stampSavedArtifactsDir(ctx, cfg, entry, thread)
+	// The scratch directory is the same kind of place, and its recorded facts —
+	// from the metadata on a healthy read — resolve it without a second decode.
+	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(meta))
+	thread.Evener.VisionModel = meta.VisionModel
+	thread.Evener.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
 	return thread, nil
 }
 
-func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, includeTurns bool) (appwire.Thread, error) {
-	return projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
+func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, includeTurns bool) (appwire.Thread, error) {
+	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
 }
 
 // A live merge requests only missing fields. In particular, reconstructing
@@ -2002,20 +2314,21 @@ type pastEntryThreadProjection struct {
 	projects bool
 }
 
-func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, projection pastEntryThreadProjection) (appwire.Thread, error) {
-	thread, err := pastEntryThreadForList(ctx, cfg, entry)
+func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, projection pastEntryThreadProjection) (appwire.Thread, error) {
+	thread, err := pastEntryThreadSummary(ctx, cfg, entry, meta, savedACPHarness)
 	if err != nil {
 		return appwire.Thread{}, err
 	}
-	branch, origin := entry.Meta.EnvInfo.GitBranch, sanitizeGitRemote(entry.Meta.EnvInfo.GitOriginURL)
+	row := entry.Row()
+	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
 	if branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}
 	if projection.tasks {
-		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Meta.ID)
+		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
 	}
 	if projection.diagnostics {
-		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry)
+		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry, meta)
 		if err != nil {
 			return appwire.Thread{}, err
 		}
@@ -2051,12 +2364,13 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	return thread, nil
 }
 
-func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry) ([]agent.DelegateStatusInfo, []string, error) {
-	sessionID := strings.TrimSpace(entry.Meta.ID)
+func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry, meta schema.SessionMeta) ([]agent.DelegateStatusInfo, []string, error) {
+	row := entry.Row()
+	sessionID := strings.TrimSpace(row.ID)
 	if schema.ValidateSessionID(sessionID) != nil {
 		return nil, nil, nil //nolint:nilerr // malformed stored metadata has no safe delegate projection; the thread itself remains readable
 	}
-	rootID := strings.TrimSpace(entry.Meta.JobTreeRootSessionID)
+	rootID := strings.TrimSpace(row.JobTreeRootSessionID)
 	if rootID == "" {
 		rootID = sessionID
 	}
@@ -2070,7 +2384,7 @@ func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry) ([]ag
 		}
 		return nil, nil, err
 	}
-	return agent.LoadSessionDelegateStatus(ctx, entry.StateDir, sessionID)
+	return agent.LoadSessionDelegateStatus(ctx, entry.StateDir, sessionID, meta)
 }
 
 // persistedTaskAggregate returns a task count only when the session has a
@@ -2179,8 +2493,8 @@ var pastTranscriptCache = apptranscript.NewTurnCache()
 // renders an absent total as nothing rather than "↑0 ↓0" and an absent count as
 // nothing rather than "clean", and a missing figure is no reason to fail the
 // whole thread projection.
-func stampDerivedTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	return stampDerivedTotalsWith(cfg, entry, thread, nil)
+func stampDerivedTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
+	return stampDerivedTotalsWith(cfg, entry, meta, thread, nil)
 }
 
 // pastDerivedTotalsScan is the transcript-scan fallback for a read that holds no
@@ -2195,15 +2509,16 @@ var pastDerivedTotalsScan = func(path string, fromEntryOrdinal int) (*appwire.Ev
 // runs; the precedence is the one the scan path has always held — a meta
 // cumulative usage wins over a derived one, and the failure count is always
 // stamped. With no derived answer it falls back to the transcript scan exactly
-// as before.
-func stampDerivedTotalsWith(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, derived *pastDerivedTotals) appwire.Thread {
+// as before. The meta (and its divergence cut) is the revision the calling read
+// already decoded, so every figure answers the same revision.
+func stampDerivedTotalsWith(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread, derived *pastDerivedTotals) appwire.Thread {
 	if derived != nil {
 		return stampTotals(cfg, entry, thread, derived.usage, derived.failures)
 	}
 	if thread.Evener.Usage != nil {
-		return stampDerivedFailureCount(entry, thread)
+		return stampDerivedFailureCount(entry, meta, thread)
 	}
-	total, failures, err := pastDerivedTotalsScan(pastTranscriptPath(entry), entry.Meta.DivergenceTurn)
+	total, failures, err := pastDerivedTotalsScan(pastTranscriptPath(entry), meta.DivergenceTurn)
 	if err != nil {
 		return thread
 	}
@@ -2228,8 +2543,8 @@ func stampTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.
 // span for the failure count alone. The full rationale — why the count is
 // derived server-side, the divergence cut, error-means-absent — is stamped above
 // stampDerivedTotals.
-func stampDerivedFailureCount(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	count, err := pastTranscriptCache.FailedToolCallsFromFile(pastTranscriptPath(entry), transcript.DefaultMaxLineBytes, entry.Meta.DivergenceTurn)
+func stampDerivedFailureCount(entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
+	count, err := pastTranscriptCache.FailedToolCallsFromFile(pastTranscriptPath(entry), transcript.DefaultMaxLineBytes, meta.DivergenceTurn)
 	if err != nil {
 		return thread
 	}
@@ -2239,7 +2554,7 @@ func stampDerivedFailureCount(entry hubcore.PastEntry, thread appwire.Thread) ap
 
 // pastTranscriptPath is where a saved session's transcript lives.
 func pastTranscriptPath(entry hubcore.PastEntry) string {
-	return schema.SessionTranscriptPath(entry.StateDir, entry.Meta.ID)
+	return schema.SessionTranscriptPath(entry.StateDir, entry.Row().ID)
 }
 
 // computePastEntryTurns projects a saved session's whole transcript into full
@@ -2259,7 +2574,7 @@ func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]ap
 	// agentMessage. The paged read (pastEntryLatestItems) flushes internally via
 	// the item-window path; the full read must flush explicitly so both agree.
 	apptranscript.FlushUnpairedCommunicates(&turns, reg)
-	stampSessionImageURLs(entry.Meta.ID, turns)
+	stampSessionImageURLs(entry.Row().ID, turns)
 	// ItemTurnsFromFile only has the per-round usage persisted in the transcript;
 	// it doesn't know the session's instance and model, so the cost estimate
 	// is stamped here as a post-pass against the row those resolve to.

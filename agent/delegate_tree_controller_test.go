@@ -439,7 +439,8 @@ var delegateControllerLifecycleMethods = map[string]bool{
 
 var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancyInventoryKey]int{
 	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "ReserveCreate"}:                                                          1,
-	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "AbortStart"}:                                                             1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "RegisterInlineWaiter"}:                                                   1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "AbortStart"}:                                                             2,
 	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "CommitStart"}:                                                            1,
 	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "AttachRuntime"}:                                                          1,
 	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "BeginStartInput"}:                                                        1,
@@ -450,12 +451,15 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "Steer"}:                                                                      1,
 	{filename: "delegate_send.go", function: "(*Session).reserveStartAfterFinalization", kind: "lifecycle method", symbol: "ReserveStart"}:                                             2,
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "RegisterInlineWaiter"}:                                                       1,
-	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "AbortStart"}:                                                                 3,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "AbortStart"}:                                                                 1,
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "CommitStart"}:                                                                1,
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "AttachRuntime"}:                                                              2,
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "BeginStartInput"}:                                                            1,
 	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "CompleteStartInput"}:                                                         2,
 	{filename: "delegate_send.go", function: "(delegateRuntime).waitInline", kind: "lifecycle method", symbol: "waitForDelegateInline"}:                                                1,
+	{filename: "delegate_inline.go", function: "(*sessionCodeAgentHost).Wait", kind: "lifecycle method", symbol: "waitForDelegateInline"}:                                              1,
+	{filename: "delegate_inline.go", function: "(*sessionCodeAgentHost).Wait", kind: "delivery commit method", symbol: "Complete"}:                                                     1,
+	{filename: "delegate_inline.go", function: "abortResolutionCommits", kind: "delivery commit method", symbol: "Complete"}:                                                           2,
 	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "ReserveAttention"}:                                     1,
 	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "CommitStart"}:                                          1,
 	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "AbortStart"}:                                           1,
@@ -477,12 +481,13 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "delegate_tree_steer.go", function: "(*delegateTreeController).Steer", kind: "lifecycle method", symbol: "AbortSteerPersistence"}:                                       1,
 	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "BeginModelRequest"}:                                    1,
 	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "CompleteModelRequest"}:                                 1,
-	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "AbortModelRequest"}:                                    1,
+	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "AbortModelRequest"}:                                    2,
 	{filename: "session_tools_delegate.go", function: "delegateSendTool", kind: "delivery commit method", symbol: "Complete"}:                                                          1,
 	{filename: "session_tools.go", function: "abortDelegateToolCallDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                               1,
 	{filename: "session_tools.go", function: "(*Session).abortDelegateDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                            1,
+	{filename: "session_tools.go", function: "(*Session).abortQueuedDelegateDeliveryCommitsFor", kind: "delivery commit method", symbol: "Complete"}:                                   1,
 	{filename: "session_tools.go", function: "(*Session).queueDelegateDeliveryCommit", kind: "delivery commit method", symbol: "Complete"}:                                             1,
-	{filename: "session_tools.go", function: "(*Session).execTool", kind: "lifecycle method", symbol: "BeginTool"}:                                                                     1,
+	{filename: "session_tools.go", function: "(*Session).admitToolExecution", kind: "lifecycle method", symbol: "BeginTool"}:                                                           1,
 	{filename: "delegate_tree_finish.go", function: "(*delegateTreeController).BeginSettlement", kind: "lifecycle method", symbol: "BeginFinalization"}:                                1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "BeginRunFinalization"}:                                                                  1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "CompleteSettlement"}:                                                                    1,
@@ -497,7 +502,7 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "delegate_delivery.go", function: "(*Session).acceptDelegateDeliveryPlan", kind: "dormant function", symbol: "deliverDelegatePacket"}:                                   1,
 	{filename: "delegate_delivery.go", function: "(*Session).flushPendingDelegateDeliveries", kind: "dormant function", symbol: "deliverDelegatePacket"}:                               1,
 	{filename: "delegate_delivery.go", function: "deliverDelegatePacket", kind: "lifecycle method", symbol: "BeginDelivery"}:                                                           1,
-	{filename: "delegate_delivery.go", function: "deliverDelegatePacket", kind: "lifecycle method", symbol: "CompleteDelivery"}:                                                        5,
+	{filename: "delegate_delivery.go", function: "deliverDelegatePacket", kind: "lifecycle method", symbol: "CompleteDelivery"}:                                                        6,
 	{filename: "delegate_delivery.go", function: "(*delegateToolResultCommit).Complete", kind: "lifecycle method", symbol: "CompleteDelivery"}:                                         1,
 	{filename: "delegate_delivery.go", function: "completeDelegateDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                                1,
 	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionResolved"}:         1,
@@ -545,7 +550,7 @@ func delegateControllerOmittedProductionFiles(production, loaded []string) []str
 			omitted = append(omitted, filename)
 		}
 	}
-	sort.Strings(omitted)
+	slices.Sort(omitted)
 	return omitted
 }
 
@@ -604,7 +609,7 @@ func delegateControllerProductionFiles(directory string) ([]string, error) {
 		}
 		production = append(production, name)
 	}
-	sort.Strings(production)
+	slices.Sort(production)
 	return production, nil
 }
 

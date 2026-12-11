@@ -299,11 +299,21 @@ defines snapshot selection, floor/EOF semantics and the current protocol.
 session's wire state and its facts (a pending question or approval, running
 children, an unreachable source) into an `AttentionClass`. It accepts the raw
 `ThreadStatus.type` vocabulary and the navigation summary's, through
-`normalizeWireState`. `attentionNeedsYou` names the needs-you family and
-`approvalWaiting` states the approval half of the rule the hub's
+`normalizeWireState`. Below the needs-you classes and `working`, any wake fact
+(the row's `wake_pending`, or the job, armed-watch and running-child counts an
+older hub already sends) reads a resting session as `waiting`: it will wake on
+its own, needs no one, and `attentionNeedsYou` says false for it, while a
+nonblocking warning with live work behind it keeps its `working` presentation.
+`wakeFacts(row)` derives those facts from a navigation summary so callers
+cannot drift from `boardState`. `attentionNeedsYou` names the needs-you family
+and `approvalWaiting` states the approval half of the rule the hub's
 `hubapi.AttentionState` shares; the cases both run live in
-`testdata/attention`. Clients map the class onto their own presentation and keep
-no precedence table of their own.
+`testdata/attention`. Clients map the class onto their own presentation and
+keep no precedence table of their own. A waiting session is still in flight:
+Live's bands file it in Working, after the sessions whose own turn runs, with a
+why line naming what will wake it, and the web maps it onto the working
+notification level. Its `CadenceState` is `working` while running children
+wake it and the idle family otherwise.
 
 ## Search grouping
 

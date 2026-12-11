@@ -319,10 +319,19 @@ export async function deleteProject(
 }
 
 /** Deletes one ended or crashed local session through the typed hub method.
- * Live or concurrently reserved targets resolve in `skipped`; validation and
- * server failures reject through AppWire. */
-export async function deleteSession(client: AppwireClientLike, ref: string): Promise<SessionDeleteResponse> {
-  const response = await client.request("evener/session/delete", { ref });
+ * `includeChildren` is sent only after the caller showed the tree-delete
+ * confirmation for an ACP root; every other row deletes just itself. Live or
+ * concurrently reserved targets resolve in `skipped`; validation and server
+ * failures reject through AppWire. */
+export async function deleteSession(
+  client: AppwireClientLike,
+  ref: string,
+  options: { includeChildren?: boolean } = {},
+): Promise<SessionDeleteResponse> {
+  const response = await client.request("evener/session/delete", {
+    ref,
+    ...(options.includeChildren ? { includeChildren: true } : {}),
+  });
   markDeletedSessionCaches(response.deleted);
   void refreshLoadedArchivedLists();
   return response;

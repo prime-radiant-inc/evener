@@ -5,7 +5,9 @@ package execenv
 import (
 	"context"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -219,3 +221,52 @@ func (c *scriptedCommandRuntime) ExitCode(error) (int, bool) { return 0, false }
 func (c *scriptedCommandRuntime) Terminate() { c.terminateCalls++ }
 
 func (c *scriptedCommandRuntime) Kill() { c.killCalls++ }
+
+func TestOversizedShellScriptPreservesStdin(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	t.Cleanup(env.Cleanup)
+
+	const body = "stdin_data=$(cat)\nprintf 'STDIN_LEN=%d AFTER=ok\\n' \"${#stdin_data}\"\n"
+	smallCmd := "# small\n" + body
+	// Exceed Linux's 128 KiB MAX_ARG_STRLEN single-argv limit so this covers both
+	// E2BIG avoidance and stdin preservation in one test.
+	largeCmd := "# " + strings.Repeat("p", 140<<10) + "\n" + body
+
+	smallRes, err := env.ExecCommand(context.Background(), smallCmd, 10_000, "", nil)
+	if err != nil {
+		t.Fatalf("small ExecCommand: %v (stderr=%q)", err, smallRes.Stderr)
+	}
+	largeRes, err := env.ExecCommand(context.Background(), largeCmd, 10_000, "", nil)
+	if err != nil {
+		t.Fatalf("large ExecCommand: %v (stderr=%q)", err, largeRes.Stderr)
+	}
+	if smallRes.Stdout != "STDIN_LEN=0 AFTER=ok\n" {
+		t.Fatalf("small stdout = %q, want STDIN_LEN=0 AFTER=ok\\n", smallRes.Stdout)
+	}
+	if largeRes.Stdout != smallRes.Stdout {
+		t.Fatalf("large stdout = %q, want exact parity with small stdout %q (cat consumed rest of script from stdin)", largeRes.Stdout, smallRes.Stdout)
+	}
+
+	// Relative EVENER_SCRATCH_DIR in child env must resolve against workingDir
+	// (which differs from the test process cwd) so bash opens the exact file
+	// Evener created and Wait cleans it up cleanly.
+	relRes, err := env.ExecCommand(context.Background(), largeCmd, 10_000, dir, map[string]string{
+		"EVENER_SCRATCH_DIR": "rel-scratch",
+	})
+	if err != nil {
+		t.Fatalf("large ExecCommand with relative EVENER_SCRATCH_DIR: %v (stderr=%q)", err, relRes.Stderr)
+	}
+	if relRes.Stdout != smallRes.Stdout {
+		t.Fatalf("relative scratch stdout = %q, want %q", relRes.Stdout, smallRes.Stdout)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "rel-scratch"))
+	if err != nil {
+		t.Fatalf("ReadDir(rel-scratch): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover temp script files in rel-scratch: %v", entries)
+	}
+}

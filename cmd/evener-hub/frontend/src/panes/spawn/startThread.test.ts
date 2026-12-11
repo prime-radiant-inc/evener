@@ -241,6 +241,32 @@ test("passes the direct optional fields (harness/model/provider/effort/overrides
   });
 });
 
+// ACP harness config option choices ride thread/start as configOptions.
+test("passes harness config option choices through", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:r"));
+
+  await startThread(fake, {
+    cwd: "/tmp/p",
+    prompt: "go",
+    harness: "claude",
+    harnessConfigOptions: [
+      { configId: "model", value: "opus" },
+      { configId: "effort", value: "high" },
+    ],
+  });
+
+  expect(fake.calls[0]?.params).toEqual({
+    cwd: "/tmp/p",
+    input: [{ type: "text", text: "go" }],
+    harness: "claude",
+    configOptions: [
+      { configId: "model", value: "opus" },
+      { configId: "effort", value: "high" },
+    ],
+  });
+});
+
 // Component 06b: the host picker threads an explicit launch source. A LOCAL
 // choice stays off the wire entirely so the single-host request is
 // byte-identical to what it was before the picker existed.
@@ -323,6 +349,27 @@ test("spawnRequestFingerprint omits clientMutationId and raw attachment bytes wh
   });
   expect(fpA).not.toContain(imageA);
   expect(fpA).not.toBe(fpB);
+});
+
+// A file pill picked over prose that already spells the same mention changes
+// no byte a start can send, so a retry must reuse the same mutation id rather
+// than mint a fresh one (which a lost first reply could turn into two starts).
+test("spawnRequestFingerprint ignores editing-only file mention identity", () => {
+  const base: SpawnRequest = { cwd: "/tmp/p", prompt: "see @docs/a.md" };
+  const pilled: SpawnRequest = {
+    ...base,
+    mentions: [{ kind: "file", name: "@docs/a.md", offset: 4 }],
+  };
+  expect(spawnRequestFingerprint(pilled)).toBe(spawnRequestFingerprint(base));
+  const selected: SpawnRequest = {
+    ...base,
+    skillNames: ["review"],
+    mentions: [
+      { kind: "file", name: "@docs/a.md", offset: 4 },
+      { kind: "skill", name: "review", offset: 0 },
+    ],
+  };
+  expect(spawnRequestFingerprint(selected)).toContain("review");
 });
 
 // A staged file holds its bytes as a Blob until the wire boundary: the launch

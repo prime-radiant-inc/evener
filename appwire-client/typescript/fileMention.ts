@@ -145,25 +145,118 @@ export function parseFileMentionToken(
         }
       }
     }
-    let end = caret;
-    while (end < maxEnd) {
-      const ch = text.charAt(end);
-      if (UNQUOTED_STOP_RE.test(ch)) break;
-      if (ch === "[") {
-        bracketDepth += 1;
-      } else if (ch === "]") {
-        if (bracketDepth === 0) break;
-        bracketDepth -= 1;
-      }
-      end += 1;
-    }
-    while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) {
-      end -= 1;
-    }
+    const end = unquotedMentionEnd(text, caret, maxEnd, bracketDepth);
     return { start: i, end, query, quoted: false };
   }
 
   return null;
+}
+
+/** Net bracket depth of a mention's own query text, by the token parser's
+ * own rule: `[` opens, `]` closes only while a `[` is open. */
+function mentionBracketDepth(query: string): number {
+  let depth = 0;
+  for (const ch of query) {
+    if (ch === "[") depth += 1;
+    else if (ch === "]" && depth > 0) depth -= 1;
+  }
+  return depth;
+}
+
+/** The unquoted mention end the token parser chooses from `caret`: scan
+ * forward to the next stop character (an unmatched `]` stops it too), then
+ * strip trailing punctuation back no further than the caret. `bracketDepth`
+ * carries the query's own open brackets, so a label like `@docs/[0` keeps
+ * consuming `]` past it exactly as the parser's forward extension does. */
+function unquotedMentionEnd(text: string, caret: number, maxEnd: number, bracketDepth: number): number {
+  let end = caret;
+  while (end < maxEnd) {
+    const ch = text.charAt(end);
+    if (UNQUOTED_STOP_RE.test(ch)) break;
+    if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    }
+    end += 1;
+  }
+  while (end > caret && UNQUOTED_TRAILING_PUNCT_RE.test(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return end;
+}
+
+/** The mention text one path serializes to: `@path`, or `@"path"` when the
+ * path contains whitespace or quotes or starts with its own `@`. */
+export function formatFileMention(path: string): string {
+  const needsQuotes = path.startsWith("@") || /[\s"]/u.test(path);
+  return needsQuotes ? `@"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `@${path}`;
+}
+
+/** Whether a character may directly precede an `@` mention start: the token
+ * parser's own boundary class (whitespace and open punctuation). */
+export function isValidFileMentionBoundary(character: string): boolean {
+  return VALID_AT_BOUNDARY_RE.test(character);
+}
+
+/** Whether a character directly after a committed mention bounds it, so no
+ * separator is needed: the splice's own trailing-space rule, which skips the
+ * space before whitespace or closing punctuation. */
+export function isFileMentionSuffixBoundary(character: string): boolean {
+  return PUNCTUATION_OR_SPACE_HEAD_RE.test(character);
+}
+
+/** Whether `label` at `offset` still reads as one whole mention, judged
+ * locally on the mention's own span so surrounding prose cannot derail the
+ * answer: the label must match, the preceding character (if any) must be a
+ * valid `@` boundary, and the text after an unquoted label must not extend
+ * the path (the token parser's stop and trailing-punctuation rules, applied
+ * from the label's end). A quoted label is bounded by its closing quote, so
+ * nothing after it can extend the mention. Suffix-rule punctuation directly
+ * after a bracket-free label bounds it, so a pick inside prose like
+ * `(@pick)—then` or `@pick...then` stays byte-identical to the plain splice
+ * and a saved draft restores it as a pill; text the person later types
+ * against the label answers fileMentionExtendsAt instead, so an extension
+ * like `.bak` separates while a sentence-ending period bounds by the
+ * parser's trailing strip. A label carrying its own open brackets keeps the
+ * parser's bracket grammar, where a `]` that closes one belongs to the
+ * label. Locality matters: delegating to the whole-text token scan would
+ * let an earlier abandoned `@"` query swallow the check and drive a
+ * separator into a whole chip on every edit. */
+export function completeFileMentionAt(text: string, offset: number, label: string): boolean {
+  if (offset < 0 || !text.startsWith(label, offset)) return false;
+  if (offset > 0 && !isValidFileMentionBoundary(text.charAt(offset - 1))) return false;
+  if (label.startsWith('@"') && label.endsWith('"')) return true;
+  const caret = offset + label.length;
+  const depth = mentionBracketDepth(label.slice(1));
+  if (depth === 0 && isFileMentionSuffixBoundary(text.charAt(caret))) return true;
+  const end = unquotedMentionEnd(text, caret, text.length, depth);
+  return end === caret;
+}
+
+/** The text the token parser's own forward scan reads past an unquoted
+ * label's end: empty when something bounds the label, the would-be
+ * extension otherwise. The integrity rule compares this region across an
+ * edit: a region that changed is text the person just shaped against the
+ * pill and answers the scan, while an unchanged region keeps the judgment
+ * the edit that produced it already earned. */
+function fileMentionConsumedSuffix(text: string, offset: number, label: string): string {
+  if (label.startsWith('@"') && label.endsWith('"')) return "";
+  const caret = offset + label.length;
+  const depth = mentionBracketDepth(label.slice(1));
+  return text.slice(caret, unquotedMentionEnd(text, caret, text.length, depth));
+}
+
+/** Whether the token parser's own forward scan reads past an unquoted
+ * label's end, with no suffix-boundary shortcut. The integrity rule applies
+ * this only to text the person just typed against an existing pill: a fresh
+ * pick answers the splice's suffix rule instead (completeFileMentionAt), so
+ * the commit stays byte-identical to the plain splice, while typed
+ * extensions separate and a sentence-ending period bounds by the scan's
+ * own trailing-punctuation strip. */
+export function fileMentionExtendsAt(text: string, offset: number, label: string): boolean {
+  return fileMentionConsumedSuffix(text, offset, label) !== "";
 }
 
 export function spliceFileMention(
@@ -176,11 +269,10 @@ export function spliceFileMention(
 
   const isDir = item.kind === "dir";
   const rawPath = isDir ? `${item.path.replace(/\/+$/, "")}/` : item.path;
-  const needsQuotes = rawPath.startsWith("@") || /[\s"]/u.test(rawPath);
-  const formatted = needsQuotes ? `@"${rawPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `@${rawPath}`;
+  const formatted = formatFileMention(rawPath);
 
   if (isDir) {
-    const caretOffset = needsQuotes ? formatted.length - 1 : formatted.length;
+    const caretOffset = formatted.startsWith('@"') ? formatted.length - 1 : formatted.length;
     return {
       text: before + formatted + suffix,
       caret: before.length + caretOffset,

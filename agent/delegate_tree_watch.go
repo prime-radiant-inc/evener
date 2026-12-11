@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -313,14 +314,11 @@ func exactUnacknowledgedStableWatchSends(events []jobstore.Event) []jobstore.Wat
 	for _, state := range pending {
 		states = append(states, state)
 	}
-	sort.Slice(states, func(i, j int) bool {
-		if watchSendStateLess(&states[i], &states[j]) {
-			return true
+	slices.SortFunc(states, func(a, b jobstore.WatchSendState) int {
+		if c := compareWatchSendState(&a, &b); c != 0 {
+			return c
 		}
-		if watchSendStateLess(&states[j], &states[i]) {
-			return false
-		}
-		return states[i].DeliveryID < states[j].DeliveryID
+		return cmp.Compare(a.DeliveryID, b.DeliveryID)
 	})
 	return states
 }
@@ -376,7 +374,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 	for path := range paths {
 		storePaths = append(storePaths, path)
 	}
-	sort.Strings(storePaths)
+	slices.Sort(storePaths)
 	return stableWatchBootstrapSnapshot{
 		stateDir:      c.stateDir,
 		storePaths:    storePaths,
@@ -405,11 +403,11 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 			current[stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}] = struct{}{}
 		}
 	}
-	sort.Slice(pending, func(i, j int) bool {
-		if pending[i].DeliveryID != pending[j].DeliveryID {
-			return pending[i].DeliveryID < pending[j].DeliveryID
+	slices.SortFunc(pending, func(a, b jobstore.WatchSendState) int {
+		if c := cmp.Compare(a.DeliveryID, b.DeliveryID); c != 0 {
+			return c
 		}
-		return pending[i].UpdateSeq < pending[j].UpdateSeq
+		return cmp.Compare(a.UpdateSeq, b.UpdateSeq)
 	})
 	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
 		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}

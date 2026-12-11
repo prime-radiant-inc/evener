@@ -94,14 +94,10 @@
   }
 }
 
-/* Compact settled and redacted summaries are intent-level chrome: the same
- * railed label geometry as the full live row, but UI-sized like the live
- * compact Loader and neighboring intent rows. The wrapper, not the icon, owns
- * the pull; the text remains the flex item that yields to the chevron. */
+/* Settled and redacted summaries keep the live label's rail geometry. */
 .compactSummary {
   composes: label;
   margin-bottom: 0;
-  font-size: var(--font-size-ui);
 }
 
 /* The thinking body is ALWAYS italic (Jesse, 2026-08-03): a thought reads
@@ -139,13 +135,12 @@
   min-width: 0;
 }
 
-/* Loader owns the live label's UI font size; this wrapper owns the matching
- * intent-line height without changing the widget or the expanded body. */
+/* The compact label and its token count keep the same type as a thought settles. */
 .compactSummary,
 .compactLiveSummary {
   flex: 0 1 auto;
   min-width: 0;
-  line-height: var(--line-height-title);
+  font: var(--font-transcript-activity);
 }
 
 .compactLiveSummary {

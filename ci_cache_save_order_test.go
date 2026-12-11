@@ -556,7 +556,7 @@ func TestBuiltInToolchainCachesStayOff(t *testing.T) {
 		".github/workflows/ci.yml",
 		".github/workflows/docs.yml",
 		".github/workflows/hub-lock-proof.yml",
-		".github/workflows/ios-qualification.yml",
+		".github/workflows/ios-swift.yml",
 	}
 	check := func(where string, steps []cacheWorkflowStep) {
 		for _, step := range steps {
@@ -755,26 +755,6 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 			t.Errorf("go-cache-save saves %q at step %d, before the delete at %d", save, at, deleted)
 		}
 	}
-
-	ios := readCacheWorkflow(t, ".github/workflows/ios-qualification.yml")["simulator-build"]
-	deleted = index(ios.Steps, "Delete the DerivedData cache entry this save supersedes")
-	save := index(ios.Steps, "Save the DerivedData build cache")
-	if deleted == -1 || save == -1 {
-		t.Fatalf("ios-qualification simulator-build: delete step %d, save step %d, want both", deleted, save)
-	}
-	if save < deleted {
-		t.Errorf("ios-qualification simulator-build: save at %d runs before the delete at %d", save, deleted)
-	}
-	if got := ios.Permissions["actions"]; got != "write" {
-		t.Errorf("ios-qualification simulator-build: actions %q, want write for the delete", got)
-	}
-	if got := ios.Steps[deleted].If; !strings.Contains(got, "github.event_name == 'push'") || !strings.Contains(got, "refs/heads/main") {
-		t.Errorf("ios-qualification delete if = %q, want a main-push guard", got)
-	}
-	if env := ios.Steps[deleted].Env; env["PREFIX"] != "${{ steps.deriveddata-cache.outputs.prefix }}" ||
-		env["KEPT_KEY"] != "${{ steps.deriveddata-cache.outputs.prefix }}${{ github.sha }}" {
-		t.Errorf("ios-qualification delete env = %v, want the restore prefix and this commit's key", env)
-	}
 }
 
 // actions: write belongs to the jobs that delete a superseded cache entry and
@@ -787,7 +767,7 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 // pull_request and merge_group that code is what the branch author wrote
 // (PR #7434 review).
 func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
-	workflows := append(slices.Clone(goCacheWorkflows), ".github/workflows/ios-qualification.yml")
+	workflows := append(slices.Clone(goCacheWorkflows), ".github/workflows/ios-swift.yml")
 	granted, checkouts := 0, 0
 	for _, path := range workflows {
 		if got := readWorkflowGrants(t, path)["actions"]; got != "" && got != "none" {
@@ -800,8 +780,6 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 			granted++
 			saves := false
 			for _, step := range job.Steps {
-				// The iOS lane saves its DerivedData tree with a plain
-				// actions/cache/save step instead of go-cache-save.
 				if step.Uses == "./.github/actions/go-cache-save" || step.Uses == "actions/cache/save@v6" {
 					saves = true
 				}

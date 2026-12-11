@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
@@ -174,11 +175,22 @@ func navigationScalingFixtureWithWorkingDir(tb testing.TB, daemons, pastSessions
 	}
 	past := hubcore.NewPastIndex("")
 	past.SeedForTest(metas)
-	return NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: past, Roster: roster})
+	// A hub always builds with its published remote cache (buildWeb wires the
+	// runtime's), and the capture keys its shared metas projection on that
+	// cache's generation, so the fixture carries one too.
+	return NewWebServer(hubcore.WebConfig{
+		HubAddr:           "127.0.0.1:9180",
+		Past:              past,
+		Roster:            roster,
+		RemoteThreadCache: &hubcore.RemoteThreadCache{},
+	})
 }
 
 func BenchmarkNavigationSnapshotInputs(b *testing.B) {
 	web := navigationScalingFixture(b, 150, 5000)
+	// One warm capture fills the shared metas projection, so the measurement
+	// is the unchanged-generation cost a running hub pays per tick.
+	web.navigationSnapshotInputs(b.Context())
 	b.ResetTimer()
 	for range b.N {
 		web.navigationSnapshotInputs(b.Context())
@@ -200,6 +212,7 @@ func BenchmarkNavigationSnapshotInputsExistingDirectories(b *testing.B) {
 	web := navigationScalingFixtureWithWorkingDir(b, 150, 5000, func(i int) string {
 		return dirs[i%len(dirs)]
 	})
+	web.navigationSnapshotInputs(b.Context())
 	b.ResetTimer()
 	for range b.N {
 		web.navigationSnapshotInputs(b.Context())
@@ -209,11 +222,46 @@ func BenchmarkNavigationSnapshotInputsExistingDirectories(b *testing.B) {
 func BenchmarkNavigationCapture(b *testing.B) {
 	web := navigationScalingFixture(b, 150, 5000)
 	source := webNavigationSource{web: web}
+	// Warm the capture's shared metas projection: a running hub rebuilds the
+	// tree every tick, but only reprojects the rows when their generations move.
+	if _, err := source.Capture(b.Context(), "generation", time.Now()); err != nil {
+		b.Fatal(err)
+	}
 	b.ResetTimer()
 	for range b.N {
 		if _, err := source.Capture(b.Context(), "generation", time.Now()); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkNavigationWakeUnchanged measures the replayed idle wake: the
+// revision matches the last completed wake's, so the tick republishes the
+// broker's last view and re-resolves project identity (rebuilding only on
+// drift) instead of rebuilding the snapshot and re-deriving attention.
+// BenchmarkNavigationWakeChanged is the same wake with the revision moved
+// first, the poke shape: it rebuilds the snapshot and re-derives attention
+// from it.
+func BenchmarkNavigationWakeUnchanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(*hubcore.InputsVersion) {})
+}
+
+func BenchmarkNavigationWakeChanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(inputs *hubcore.InputsVersion) { inputs.Bump() })
+}
+
+func benchmarkNavigationWake(b *testing.B, beforeWake func(*hubcore.InputsVersion)) {
+	web := navigationScalingFixture(b, 150, 5000)
+	inputs := &hubcore.InputsVersion{}
+	web.cfg.Inputs = inputs
+	archive := closeOnCleanup(b, hubcore.NewArchiveStore(filepath.Join(b.TempDir(), "index.db")))
+	watcher := hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {})
+	gate := &wakeRevisionGate{}
+	runHubAttention(b.Context(), web, archive, watcher, gate)
+	b.ResetTimer()
+	for range b.N {
+		beforeWake(inputs)
+		runHubAttention(b.Context(), web, archive, watcher, gate)
 	}
 }
 
@@ -243,7 +291,11 @@ func TestNavigationOwnershipWalksOnlyAffectedSessions(t *testing.T) {
 	daemon := web.cfg.Roster.List()[0]
 	child, grandchild := mustSessionID(t), mustSessionID(t)
 	now := time.Now()
-	metas := web.cfg.Past.AllMetas()
+	rows := web.cfg.Past.Rows()
+	metas := make([]schema.SessionMeta, 0, len(rows)+2)
+	for _, row := range rows {
+		metas = append(metas, row.Meta())
+	}
 	metas = append(metas,
 		schema.SessionMeta{ID: child, ParentSessionID: daemon.SessionID, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},
 		schema.SessionMeta{ID: grandchild, ParentSessionID: child, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},

@@ -13,8 +13,9 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // errNoLaunchConfigRoot is what a launch settings write answers when no user
@@ -45,8 +46,8 @@ type hubLaunchController struct {
 	// (HubSpawner injects the same default into the daemon argv).
 	hubAPILogDefault bool
 
-	commitMu    sync.Mutex
-	onCommitted func(launchCommitted)
+	commitMu sync.Mutex
+	hook     hubcore.CommitHook[launchCommitted]
 }
 
 // launchCommitted is one launch settings write that applied: cwd and layer are
@@ -67,16 +68,12 @@ func (c *hubLaunchController) OnCommitted(fn func(launchCommitted)) {
 	}
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
-	c.onCommitted = fn
+	c.hook.OnCommitted(fn)
 }
 
 func (c *hubLaunchController) committed(cwd, layer string) {
 	c.commitMu.Lock()
-	onCommitted := c.onCommitted
-	c.commitMu.Unlock()
-	if onCommitted != nil {
-		onCommitted(launchCommitted{CWD: cwd, Layer: layer})
-	}
+	c.hook.FireOutside(true, c.commitMu.Unlock, launchCommitted{CWD: cwd, Layer: layer})
 }
 
 var (

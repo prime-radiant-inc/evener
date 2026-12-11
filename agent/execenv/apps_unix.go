@@ -28,12 +28,13 @@ func (e *LocalExecutionEnvironment) BindAppsDir(state, rel string) error {
 	if err != nil {
 		return err
 	}
-	base, err := openRootDir(state)
+	host := newScratchSandboxFS(state)
+	defer host.retire()
+	base, err := host.rootFd(state)
 	if err != nil {
 		return err
 	}
-	defer unix.Close(base)
-	if err = ensureDirsModeBeneath(base, rel, 0700); err != nil {
+	if err = host.mkdirNode("display_html", filepath.Join(state, rel), 0o700, false, true); err != nil {
 		return err
 	}
 	fd, err := openBeneathRoot(base, rel, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

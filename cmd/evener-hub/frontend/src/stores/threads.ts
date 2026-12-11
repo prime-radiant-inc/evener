@@ -4,6 +4,7 @@ import {
   type ImageMarkerRange,
   isTurnError,
   liveBootGeneration,
+  needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
   TURN_CONTINUATION_TEXT,
@@ -40,6 +41,7 @@ import {
   acquireThreadSubscription,
   applyHistoryReadFailure,
   applyNotification,
+  applyReadModel,
   applyReadResponse,
   buildDehydratedComposerInput,
   buildDehydratedInput,
@@ -52,6 +54,7 @@ import {
   ErrorTranscriptHistoryFailed,
   errorText,
   frontierFromCursor,
+  historyFallback,
   hostRequest,
   hydrateThread,
   type InputAttachment,
@@ -67,6 +70,7 @@ import {
   mutationErrorData,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
+  readDisposition,
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
@@ -107,7 +111,7 @@ import {
   type WebInputAttachment,
 } from "./attachmentHydration";
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
-import type { BodyHydrator } from "./bodyHydrator";
+import { type BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
 import {
   applyCacheGapRule,
@@ -159,6 +163,7 @@ import {
   commitOutlineRead,
   countOutlineCache,
   deleteOutlineCacheRefs,
+  hasIdentityOnlyRows,
   hasOutlineSession,
   hasTranscriptCachePort,
   hydrateOmittedAskUser,
@@ -170,18 +175,18 @@ import {
   outlineProtocolEnabled,
   outlineReadParams,
   outlineReadsDisabled,
-  outlineSessionPaused,
+  pausedOutlineSession,
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
-  settleOutlineWrites,
   settleOutlineWritesForTests,
   stashOlderOutlinePage,
   subscribeOutlineCacheWrites,
   takePrefetchedOlderPage,
 } from "./outlineTranscriptSync";
+import { filterOverlayNotices } from "./overlayNotices";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
@@ -422,6 +427,7 @@ export interface ThreadsStoreState {
   // settles; a failure is published to resumeFailures rather than thrown, and
   // the identity-follow effect carries the draft and navigates.
   resumeSession(ref: string): Promise<void>;
+  reconnectHarness(ref: string): Promise<void>;
   releaseThread(ref: string): void;
   releaseThreadAndWait(ref: string): Promise<void>;
   // Additive, leaner subscription to a child thread for a delegate card's
@@ -604,6 +610,18 @@ const previewEntries = new Map<string, { count: number; token?: number }>();
 // the pruned notice-only projection is held here across the cache lookup.
 const heldBackgroundOverlays = new Map<string, ThreadModel["overlay"]>();
 
+// Returns notices withheld while a pruned display restored its recorded
+// bodies. The restoring paint consumes the hold itself; this covers a lookup
+// that was superseded or outpaced by the read.
+function releaseHeldBackgroundOverlay(ref: string): void {
+  const held = heldBackgroundOverlays.get(ref);
+  if (held === undefined) return;
+  heldBackgroundOverlays.delete(ref);
+  const withheld = threadsStore.getState().threads.get(ref);
+  if (withheld?.history === undefined) return;
+  putThreadModel(ref, withDisplay(withheld, withheld.history, { ...held, ...(withheld.overlay ?? {}) }));
+}
+
 type HeldHistoryItem = NonNullable<ThreadModel["history"]>["turns"][number]["items"][number];
 
 function historyItemKey(item: HeldHistoryItem): string {
@@ -611,16 +629,50 @@ function historyItemKey(item: HeldHistoryItem): string {
 }
 
 function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
-  return model?.history?.turns.some((turn) => turn.items.some((item) => itemIsIdentityOnly(item))) === true;
+  return hasIdentityOnlyRows(model);
 }
 
-function filterOverlayNotices(
-  overlay: ThreadModel["overlay"] | undefined,
-  keepNotice: boolean,
-): NonNullable<ThreadModel["overlay"]> {
-  return Object.fromEntries(
-    Object.entries(overlay ?? {}).filter(([, entry]) => (entry?.kind === "notice") === keepNotice),
-  ) as NonNullable<ThreadModel["overlay"]>;
+function hasDisplayableItems(model: ThreadModel): boolean {
+  return model.turns.some((turn) => turn.items.length > 0);
+}
+
+function hasOmittedBodyRows(model: ThreadModel | undefined): boolean {
+  return model?.history?.turns.some((turn) => turn.items.some((item) => item.bodyOmitted === true)) === true;
+}
+
+// A background-normalized display cannot act as a held-snapshot baseline: an
+// empty delta from the source would leave its omitted bodies missing. An
+// outline session keeps a complete slim outline, so only a pruned display or a
+// legacy session's stripped bodies need a fresh window.
+function needsBackgroundBodyRefresh(ref: string, model: ThreadModel | undefined): boolean {
+  if (hasPrunedIdentityRows(model)) return true;
+  return !hasOutlineSession(ref) && hasOmittedBodyRows(model);
+}
+
+// A background session keeps a readable transcript resident. An outline
+// session's capture already normalized its rows and reclaims heavy bodies when
+// the tab leaves; a legacy session is normalized here so only heavy bodies
+// move out of memory, keeping every summary, message and event kind.
+function normalizeBackgroundHistoryBodies(ref: string, model: ThreadModel): ThreadModel {
+  if (hasOutlineSession(ref) || model.history === undefined) return model;
+  let stripped = false;
+  const history = {
+    ...model.history,
+    turns: model.history.turns.map((turn) => {
+      let turnStripped = false;
+      const items = turn.items.map((item) => {
+        if (item.bodyOmitted === true) return item;
+        const outline = normalizeItemToOutline(item);
+        if (outline.bodyOmitted === true) turnStripped = true;
+        return outline;
+      });
+      if (!turnStripped) return turn;
+      stripped = true;
+      return { ...turn, items };
+    }),
+  };
+  if (!stripped) return model;
+  return withDisplay(model, history, model.overlay ?? {});
 }
 
 /**
@@ -739,12 +791,11 @@ export async function previewCachedThread(ref: string): Promise<void> {
   const stillValid = (): boolean =>
     previewEntries.get(ref) === entry && entry.token === openingToken && canPreviewCachedThread(ref);
   try {
-    if (hasPrunedIdentityRows(threadsStore.getState().threads.get(ref))) {
-      await settleOutlineWrites(5000);
-      if (!stillValid()) return;
-    }
-    const opened = await openCachedOutline(undefined, ref, { stillValid });
+    const opened = await openCachedOutline(undefined, ref, { readerOpened: true, stillValid });
     if (opened?.model === undefined || !stillValid()) return;
+    // A poisoned cache with no displayable rows left is not a preview: painting
+    // it would show a blank pane until the authoritative read answers.
+    if (hasPrunedIdentityRows(opened.model) && !hasDisplayableItems(opened.model)) return;
     const current = threadsStore.getState().threads.get(ref);
     if (current === undefined) {
       putThreadModel(ref, opened.model);
@@ -3699,7 +3750,7 @@ export async function updateRecoveryMutation(
     ),
     durable,
     composerText ?? text,
-    mentions,
+    durableComposerMentions(mentions),
     consumeRecoveryIds,
     localDraftRevisionId,
     expectedCompositionRevision,
@@ -3743,7 +3794,7 @@ export async function preserveRecoveryMutation(
     ),
     durable,
     text,
-    mentions,
+    durableComposerMentions(mentions),
     compositionOwnerId,
     localDraftRevisionId,
     adoptedImageMarkers,
@@ -3989,8 +4040,8 @@ function clearThreadRepairingIfUnowned(ref: string): void {
 interface ThreadHydration {
   model: ThreadModel;
   response: ThreadReadResponse;
+  heldSnapshotLength?: number;
   fixtureNotifications: ReceivedTranscriptUpdate[];
-  discardHeldHistory?: true;
   // The source identity this read names for the ref, already filtered through
   // `liveBootGeneration`: a `daemonless` success is saved-history provenance
   // and names no source. The publication gates below adopt it, so a superseded
@@ -4093,14 +4144,20 @@ async function readThreadHydration(
   const tracked = read.kind === "thread";
   const signal = tracked ? read.signal : undefined;
   const includeTurns = tracked || read.includeTurns;
+  // Ownership without this attempt's pending marker: the commit re-checks it
+  // after a deferred lookup, when the attempt may already be retired.
+  const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : (watchRefCounts.get(ref) ?? 0) > 0);
   const stillOwned = (): boolean =>
-    tracked
-      ? pendingThreadHydrations.get(ref) === pending && canonicalThreadOwnerActive(ref)
-      : pendingWatchedHydrations.get(ref) === pending && (watchRefCounts.get(ref) ?? 0) > 0;
+    (tracked ? pendingThreadHydrations.get(ref) === pending : pendingWatchedHydrations.get(ref) === pending) &&
+    ownsRef();
   let response: ThreadReadResponse;
   // A cached display is never a source baseline: the outline open below either
   // produces a fence-verified held snapshot or nothing at all.
-  let discardHeldHistory = false;
+  // A tracked refresh over a pruned or background-normalized display keeps its
+  // base model for a terminal-failure diagnostic but must not continue that
+  // history.
+  const refreshDiscardsBase = tracked && needsBackgroundBodyRefresh(ref, pending.baseModel);
+  let discardHeldHistory = refreshDiscardsBase;
   const unconfirmedPreview = pending.baseModel !== undefined && !displayConfirmedLive(pending.baseModel);
   if (unconfirmedPreview && (!outlineProtocolEnabled(client) || outlineReadsDisabled(ref))) {
     discardHeldHistory = true;
@@ -4115,66 +4172,100 @@ async function readThreadHydration(
   const releaseLease = () => lease.release();
   signal?.addEventListener("abort", releaseLease, { once: true });
   let held = discardHeldHistory ? undefined : heldSnapshotFor(pending.baseModel);
-  // An outline peer can paint the fence-verified cached outline before the
-  // network read answers. The read then names that cache as what it holds, so
-  // the server can confirm or extend it instead of sending the whole window.
-  let outlineOpen: Awaited<ReturnType<typeof openCachedOutline>>;
+  let poisonedOutline = false;
+  // The cache is a preview, never the wire baseline: this read starts now and a
+  // later cached result may paint only while nothing newer has landed. A disk
+  // snapshot the client has not read yet cannot be claimed as what it holds.
+  let wireAnswered = false;
+  let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
+  let paintedPreview: ThreadModel | undefined;
+  let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
   // The pane holds paging and opening placement while a tracked cached open
   // runs: the rows it paints have no bodies yet, and geometry cannot tell that
   // first paint from a settled empty turn. A background open gates nothing.
   let openingToken: number | undefined;
-  try {
-    if (outlineProtocolEnabled(client) && includeTurns && !discardHeldHistory) {
-      if (tracked && canonicalThreadOwnerActive(ref)) openingToken = beginLocalOpening(ref);
-      outlineOpen = await openCachedOutline(client, ref, {
-        stillValid: () =>
-          stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
-      });
-      if (
-        pending.baseModel === undefined &&
-        outlineOpen?.model !== undefined &&
-        outlineOpen.heldSnapshot !== undefined
-      ) {
-        if (stillOwned()) {
-          if (tracked) putThreadModel(ref, outlineOpen.model);
-          else putWatchedThreadModel(ref, outlineOpen.model);
-          pending.baseModel = outlineOpen.model;
-          held = outlineOpen.heldSnapshot;
-        }
-      } else if (pending.baseModel === undefined && outlineOpen?.heldSnapshot !== undefined) {
-        held = outlineOpen.heldSnapshot;
-      } else if (unconfirmedPreview) {
-        const matchesCache =
-          outlineOpen?.heldSnapshot !== undefined &&
-          held?.incarnation === outlineOpen.heldSnapshot.incarnation &&
-          held.length === outlineOpen.heldSnapshot.length;
-        if (!matchesCache) {
-          // Cache row disappeared or advanced before readiness: fetch fresh.
-          held = undefined;
-          discardHeldHistory = true;
-          if (outlineOpen?.session === undefined) closeOutlineSession(ref);
-        }
-      } else if (outlineOpen !== undefined && outlineSessionPaused(ref)) {
-        // Reconcile a paused outline session from the last committed cache
-        // snapshot (or a full read if the durable row is gone) so rows from a
-        // failed live batch are re-fetched instead of skipped.
-        held = outlineOpen.heldSnapshot;
-      }
+  const settleOpening = (): void => {
+    if (openingToken === undefined) return;
+    settleLocalOpening(ref, openingToken);
+    openingToken = undefined;
+    releaseHeldBackgroundOverlay(ref);
+  };
+  const applyCachedOpen = (opened: Awaited<ReturnType<typeof openCachedOutline>>): void => {
+    openedOutline = opened;
+    const cached = opened?.model;
+    if (cached === undefined || !stillOwned()) return;
+    // A cached open that resolves after the wire answered must not install its
+    // session or paint over the answer, even when the answer changed no thread
+    // object this attempt can compare (a watched-only projection).
+    if (wireAnswered) return;
+    const state = threadsStore.getState();
+    if (state.deletedRefs.has(ref) || outlineWritesSuppressed(ref)) return;
+    const current = state.threads.get(ref);
+    if (current !== displayedPreview) return;
+    if (hasPrunedIdentityRows(cached)) {
+      // A poisoned row is not a baseline: an empty delta would preserve its
+      // holes. Keep its session and fence so this read's commit replaces the
+      // bad row, and its model only as the terminal-failure base.
+      poisonedOutline = true;
+      discardHeldHistory = true;
+      if (pending.baseModel === undefined) pending.baseModel = cached;
+      if (!hasDisplayableItems(cached)) return;
     }
-  } finally {
-    if (openingToken !== undefined) settleLocalOpening(ref, openingToken);
+    let restored = cached;
+    if (current !== undefined) {
+      if (!hasPrunedIdentityRows(current)) return;
+      const currentIncarnation = current.history?.incarnation;
+      const cachedIncarnation = cached.history?.incarnation;
+      if (
+        currentIncarnation !== undefined &&
+        cachedIncarnation !== undefined &&
+        currentIncarnation !== cachedIncarnation
+      ) {
+        return;
+      }
+      const heldOverlay = heldBackgroundOverlays.get(ref);
+      heldBackgroundOverlays.delete(ref);
+      restored = mergeCachedOutline(current, cached, heldOverlay);
+    }
+    if (tracked) putThreadModel(ref, restored);
+    else putWatchedThreadModel(ref, restored);
+    if (pending.baseModel === undefined) paintedPreview = restored;
+    hydrateOmittedAskUser(ref, restored);
+  };
+  let displayedPreview: ThreadModel | undefined;
+  if (outlineProtocolEnabled(client) && includeTurns) {
+    const repair = pausedOutlineSession(ref);
+    if (repair) {
+      // Replay the failed batch from the last committed cut the display still holds.
+      held =
+        repair.cacheWritten && held?.incarnation === repair.incarnation && held.length >= repair.cacheSnapshotLength
+          ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength }
+          : undefined;
+    }
+    if (tracked && ownsRef()) openingToken = beginLocalOpening(ref);
+    displayedPreview = threadsStore.getState().threads.get(ref);
+    cachedOpen = openCachedOutline(client, ref, {
+      readerOpened: foregroundHolds(ref) > 0,
+      stillValid: () =>
+        !repair &&
+        !wireAnswered &&
+        stillOwned() &&
+        !threadsStore.getState().deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref),
+    });
+    void cachedOpen
+      .then(applyCachedOpen)
+      .catch(() => undefined)
+      .finally(settleOpening);
   }
-  // The cache open may have straddled a deletion. A durably deleted ref must
-  // not reach the wire at all: the pane's own mount is what would repopulate it.
+  // A durably deleted ref must not reach the wire: the pane's mount would repopulate it.
   if (threadsStore.getState().deletedRefs.has(ref)) throw new Error("Thread hydration target was deleted");
+  let params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, held);
   try {
     try {
       if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
-      response = await readThreadForgettingConfirmed(
-        ref,
-        lease,
-        threadReadParams(ref, client, includeTurns, pending.requestGeneration, held),
-      );
+      response = await readThreadForgettingConfirmed(ref, lease, params);
+      wireAnswered = true;
     } catch (err) {
       if (signal?.aborted) throw err;
       const outlineUnsupported = isOutlineUnsupportedError(err);
@@ -4185,11 +4276,9 @@ async function readThreadHydration(
       // The serving peer cannot answer an outline view. Stay in the legacy
       // full view for this ref, in this and every later read.
       if (outlineUnsupported) noteOutlineUnsupported(ref);
-      response = await readThreadForgettingConfirmed(
-        ref,
-        lease,
-        threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined),
-      );
+      params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
+      response = await readThreadForgettingConfirmed(ref, lease, params);
+      wireAnswered = true;
       discardHeldHistory = true;
     }
   } catch (err) {
@@ -4214,6 +4303,19 @@ async function readThreadHydration(
     // read to succeed, never auto-retrying in a loop. Applied only against
     // this hydration's own base model (superseded generations are ignored by
     // applyHistoryReadFailure itself).
+    // A cold read has no wire baseline. Its terminal diagnostic belongs on the
+    // preview this reader can actually see, including a late cache hit.
+    if (isTranscriptHistoryFailedError(err) && pending.baseModel === undefined && cachedOpen !== undefined) {
+      await cachedOpen.catch(() => undefined);
+      const state = threadsStore.getState();
+      if (
+        hydrationAttemptOwnsRef(ref, pending, tracked) &&
+        !state.deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref)
+      ) {
+        pending.baseModel ??= (tracked ? state.threads : state.watchedThreads).get(ref);
+      }
+    }
     if (isTranscriptHistoryFailedError(err) && pending.baseModel) {
       const ownsAttempt = hydrationAttemptOwnsRef(ref, pending, tracked);
       // A rejection from a superseded attempt may change no activity: the
@@ -4249,16 +4351,14 @@ async function readThreadHydration(
   } finally {
     signal?.removeEventListener("abort", releaseLease);
     if (lease !== ownerLease) lease.release();
+    settleOpening();
   }
   // A delta that no longer answers the history this client holds is a stale
   // reply, not a page. Re-read without a held snapshot so the session is
   // resynchronized instead of staying behind the source.
   if (outlineProtocolEnabled(client) && outlineDeltaDiscarded(pending.baseModel?.history, response)) {
-    response = await readThreadForgettingConfirmed(
-      ref,
-      ownerLease,
-      threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined),
-    );
+    params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
+    response = await readThreadForgettingConfirmed(ref, ownerLease, params);
     discardHeldHistory = true;
   }
   if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
@@ -4279,9 +4379,12 @@ async function readThreadHydration(
   // watched read never asked for history: its absent cursor is not a
   // source-named end of older history (#5585).
   const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
+  // A saved fallback window cannot erase the intact older rows a poisoned
+  // cached open still holds; only an authoritative window replaces them.
+  const preserveFallback = (poisonedOutline || refreshDiscardsBase) && historyFallback(response);
   const model =
-    !discardHeldHistory && pending.baseModel?.history !== undefined
-      ? tracked
+    (!discardHeldHistory || preserveFallback) && pending.baseModel?.history !== undefined
+      ? tracked && !preserveFallback
         ? applyCacheGapRule(
             ref,
             pending.baseModel,
@@ -4301,19 +4404,24 @@ async function readThreadHydration(
   // overlay slots or replaying their already-represented deltas.
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
+  const heldSnapshotLength = params.heldSnapshot?.length;
   if (outlineProtocolEnabled(client) && !isDiscardedReadResult(pending, cutModel)) {
-    const stillValid = () =>
-      stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref);
+    // Authorize the in-memory session synchronously so the display and live
+    // capture never wait for disk; only the durable write waits for the fence
+    // the attempt's lookup captured, and a lookup that yielded none stays a
+    // miss instead of borrowing a later one.
     void commitOutlineRead({
       client,
       ref,
       model: cutModel,
       response,
-      ...(outlineOpen === undefined ? {} : { fence: outlineOpen.fence }),
-      ...(outlineOpen?.session === undefined
+      heldSnapshotLength,
+      ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
+      ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
+      ...(openedOutline?.session === undefined
         ? {}
-        : { cachedKey: outlineOpen.session.cacheKey, requestedRefs: outlineOpen.session.requestedRefs }),
-      stillValid,
+        : { cachedKey: openedOutline.session.cacheKey, requestedRefs: openedOutline.session.requestedRefs }),
+      stillValid: () => ownsRef() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
     });
   }
   applyHydrationResponseCut(pending, ref, cutModel);
@@ -4325,11 +4433,17 @@ async function readThreadHydration(
   // and retire the replacement's holds.
   const sourceBootGeneration = liveBootGeneration(response.bootGeneration);
   return {
-    model: cutModel,
+    model:
+      !discardHeldHistory &&
+      paintedPreview?.history &&
+      readDisposition(paintedPreview.history, response) === "merge" &&
+      (historyFallback(response) || response.snapshot?.length === paintedPreview.history.length)
+        ? applyReadModel(paintedPreview, cutModel, response.changes)
+        : cutModel,
     response,
+    heldSnapshotLength,
     fixtureNotifications,
     sourceBootGeneration,
-    ...(discardHeldHistory ? { discardHeldHistory: true } : {}),
   };
 }
 
@@ -4617,6 +4731,15 @@ interface ComposerSubmission {
   adoptedImageRanges?: readonly ImageMarkerRange[];
 }
 
+/** Mentions a durable record may carry. File mention identity is
+ * editing-layer only: composerText already spells the inclusion, and the
+ * contract restores a queued or recovered row's file mention as ordinary
+ * text, so a durable row keeps skill and command identities but never a
+ * pill. */
+function durableComposerMentions(mentions?: readonly ComposerMention[]): readonly ComposerMention[] | undefined {
+  return mentions?.filter((mention) => mention.kind !== "file");
+}
+
 async function composerMutationIntent(
   ref: string,
   route: ComposerMutationRoute,
@@ -4672,7 +4795,7 @@ async function composerMutationIntent(
     instanceId: model?.instanceId,
     attachments: durable,
     composerText: text,
-    composerMentions: mentions,
+    composerMentions: durableComposerMentions(mentions),
     // The missing-reference provenance rides the row: a record that restores
     // the text but not this fact would send the adopted anchor as prose, and
     // a number list alone would mark an identical literal beside it too.
@@ -6062,7 +6185,9 @@ function publishThreadHydration(
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
   const captured = captureOutlineHistory(ref, hydrated);
-  const outlineModel = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(captured) : captured;
+  const outlineModel = isEntryTranscriptBackgroundOnly(ref)
+    ? normalizeBackgroundHistoryBodies(ref, captured)
+    : captured;
   // A frame buffered across this read's cut can invalidate the history it
   // replayed onto. The store's ordinary fold does not see a pending ref's
   // frames, so this publish is the one place that reacts: publish the
@@ -6082,6 +6207,7 @@ function publishThreadHydration(
     capabilities: hydrated.capabilities,
     capabilitySource: hydrated.capabilitySource,
     instanceId: hydrated.instanceId,
+    ...(hydrated.harness === undefined ? {} : { harness: hydrated.harness }),
     resumeRequired: hydrated.resumeRequired,
     resumeOnlyFoldable: hydrated.resumeOnlyFoldable,
   });
@@ -6236,6 +6362,7 @@ async function publishAndReconcileThreadHydration(
       ref,
       model: published,
       response: hydration.response,
+      heldSnapshotLength: hydration.heldSnapshotLength,
       readFreshFence: true,
       stillValid: () =>
         canonicalThreadOwnerActive(ref) &&
@@ -6790,7 +6917,7 @@ function handleNotification(n: AnyNotification): void {
   const nextThreads = applyThreadUpdates(threads, threadUpdates, (ref, model) => {
     const captured = liveHistory ? captureOutlineHistory(ref, model, threads.get(ref), true) : model;
     if (liveOverlay) captureOutlineOverlay(ref, captured);
-    const displayed = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(captured) : captured;
+    const displayed = isEntryTranscriptBackgroundOnly(ref) ? normalizeBackgroundHistoryBodies(ref, captured) : captured;
     // A fresh foreground lifetime is restoring this display from the durable
     // outline; frames that land during the lookup keep their live bodies but
     // must not publish the held notices.
@@ -7291,7 +7418,8 @@ async function refreshTrackedThreadNow(
   if (threadsStore.getState().deletedRefs.has(ref)) return undefined;
   const previous = pendingThreadHydrations.get(ref);
   if (!targetedResync && previous?.client === client && previous.epoch === epoch) return undefined;
-  const pending = beginThreadHydration(ref, client, threadsStore.getState().threads.get(ref), epoch);
+  const existing = threadsStore.getState().threads.get(ref);
+  const pending = beginThreadHydration(ref, client, existing, epoch);
   const retirePending = () => retirePendingHydration(ref, pending, pendingThreadHydrations);
   signal?.addEventListener("abort", retirePending, { once: true });
   const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
@@ -8082,114 +8210,33 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // cache-painted model carries no live status and cannot answer
       // live-only session fields such as skills.
       if (count > 0) return;
-      // A live-confirmed model needs no re-read unless background pruning
-      // stripped its recorded rows to identities (outline or legacy peer).
-      if (displayConfirmedLive(displayed) && !hasPrunedIdentityRows(displayed)) {
+      // A live-confirmed model needs no re-read unless a background pass
+      // stripped its recorded bodies (an outline peer's identity rows, or a
+      // legacy peer's omitted heavy bodies).
+      if (displayConfirmedLive(displayed) && !needsBackgroundBodyRefresh(ref, displayed)) {
         return;
       }
     }
-    // The local restore (spec, "The load seam"): durable outline rows paint the
-    // window before the read. A display that already carries a live session
-    // model can take its bodies from a complete outline without another read,
-    // and a background-pruned display restores its held window from the cache
-    // even when older pages remain. A fresh open still confirms against the
-    // source, because the outline does not carry live-only session fields such
-    // as skills and capabilities. A clear-suppressed ref owes an authoritative
-    // read instead, and a cache row from another incarnation cannot answer this
-    // display.
+    // A fresh foreground lifetime over a background-pruned projection holds
+    // that projection's notices back until the durable rows restore the
+    // recorded bodies; the cache preview runs alongside the read, so a slow
+    // lookup never delays the answer this mount owes.
     if (
       displayed !== undefined &&
-      (displayConfirmedLive(displayed) || hasPrunedIdentityRows(displayed)) &&
+      count === 0 &&
+      hasOutlineSession(ref) &&
+      hasPrunedIdentityRows(displayed) &&
       !needsClearLifetimeReconciliation(ref) &&
       !inflightHydrates.has(ref) &&
       client.state === "ready"
     ) {
-      // A fresh foreground lifetime over a background-pruned projection holds
-      // that projection's overlay back until the durable rows restore the
-      // recorded bodies. Otherwise the historical notice would be the only
-      // content painted while the opening is pending. The pending mark is set
-      // synchronously, so the opening is observable across the cache lookup.
-      const pruned =
-        displayed !== undefined && count === 0 && hasOutlineSession(ref) && hasPrunedIdentityRows(displayed);
-      let openingToken: number | undefined;
-      if (pruned) {
-        heldBackgroundOverlays.set(ref, filterOverlayNotices(displayed.overlay, true));
-        const stripped = filterOverlayNotices(displayed.overlay, false);
-        const shown =
-          displayed.history === undefined
-            ? { ...displayed, overlay: stripped }
-            : withDisplay(displayed, displayed.history, stripped);
-        putThreadModel(ref, shown);
-        openingToken = beginLocalOpening(ref);
-      }
-      try {
-        await settleOutlineWrites(5000);
-        const opened = await openCachedOutline(client, ref, {
-          stillValid: () =>
-            ensureGenerations.get(ref) === generation &&
-            foregroundHolds(ref) > 0 &&
-            !threadsStore.getState().deletedRefs.has(ref) &&
-            !outlineWritesSuppressed(ref),
-        });
-        const current = threadsStore.getState().threads.get(ref);
-        const holdsOpenedWindow =
-          current !== undefined &&
-          displayConfirmedLive(current) &&
-          opened?.model !== undefined &&
-          current.history?.incarnation !== undefined &&
-          current.history.invalidatedAtGeneration === undefined &&
-          current.history.incarnation === opened.model.history?.incarnation &&
-          current.history.length === opened.model.history?.length;
-        const openedModel =
-          current !== undefined &&
-          opened?.model !== undefined &&
-          (pruned || (opened.session?.outlineComplete === true && holdsOpenedWindow))
-            ? opened.model
-            : undefined;
-        const sameIncarnation =
-          current === undefined ||
-          current.history?.incarnation === undefined ||
-          openedModel?.history?.incarnation === undefined ||
-          current.history.incarnation === openedModel.history.incarnation;
-        const sameGeneration = ensureGenerations.get(ref) === generation;
-        const holds = foregroundHolds(ref);
-        const deleted = threadsStore.getState().deletedRefs.has(ref);
-        const suppressed = outlineWritesSuppressed(ref);
-        const releaseHeldOverlay = () => {
-          const held = heldBackgroundOverlays.get(ref);
-          if (held === undefined) return;
-          heldBackgroundOverlays.delete(ref);
-          const withheld = threadsStore.getState().threads.get(ref);
-          if (withheld?.history !== undefined) {
-            putThreadModel(ref, withDisplay(withheld, withheld.history, { ...held, ...(withheld.overlay ?? {}) }));
-          }
-        };
-        // A claim superseded while the cache lookup ran no longer owns the
-        // ref: the newer claim (or the release) restores the same durable
-        // rows and owns the read. Only the withheld background overlay still
-        // belongs to this display.
-        if (!sameGeneration || holds === 0) {
-          releaseHeldOverlay();
-          return;
-        }
-        if (current !== undefined && openedModel !== undefined && sameIncarnation && !deleted && !suppressed) {
-          const held = heldBackgroundOverlays.get(ref);
-          heldBackgroundOverlays.delete(ref);
-          const restored = mergeCachedOutline(current, openedModel, held);
-          putThreadModel(ref, restored);
-          hydrateOmittedAskUser(ref, restored);
-          if (
-            !hasPrunedIdentityRows(restored) &&
-            (opened?.session?.outlineComplete === true || (pruned && holdsOpenedWindow))
-          ) {
-            return;
-          }
-        } else {
-          releaseHeldOverlay();
-        }
-      } finally {
-        if (openingToken !== undefined) settleLocalOpening(ref, openingToken);
-      }
+      heldBackgroundOverlays.set(ref, filterOverlayNotices(displayed.overlay, true));
+      const stripped = filterOverlayNotices(displayed.overlay, false);
+      const shown =
+        displayed.history === undefined
+          ? { ...displayed, overlay: stripped }
+          : withDisplay(displayed, displayed.history, stripped);
+      putThreadModel(ref, shown);
     } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
       // Yield one microtask before issuing a cold wire read so a same-tick
       // claim handoff (such as a pane's layout-committed readView superseding
@@ -8206,30 +8253,21 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // hydration, and the re-arm loop below replaces an attempt whose
     // publish was refused. A held model arms at the current epoch, since a
     // ready pass has already gone by and nothing would replace a stale
-    // arming that serves it. The cached-outline lookup itself runs inside
-    // the attempt (readThreadHydration), serial before the network read and
-    // bounded by its own deadline; the creator alone publishes and arms,
+    // arming that serves it. The cached-outline lookup runs alongside the
+    // network read in readThreadHydration; the creator alone publishes and arms,
     // and a joiner sees the shell (threads.has) or the hydration
     // (inflightHydrates) and joins that instead.
-    // A model still carrying background-pruned identity rows cannot act as a
-    // heldSnapshot baseline: an empty delta from the source would leave those
-    // rows empty, so omit the base and let the read fetch a fresh window.
     const currentBeforeRead = needsClearLifetimeReconciliation(ref)
       ? undefined
       : threadsStore.getState().threads.get(ref);
-    let cachedBase: ThreadModel | undefined = hasPrunedIdentityRows(currentBeforeRead) ? undefined : currentBeforeRead;
+    let cachedBase: ThreadModel | undefined = currentBeforeRead;
 
     const startHydration = (
       hydrationClient: AppwireClientLike,
       hydrationEpoch: number,
     ): Promise<ThreadModel | null> => {
       const storeModel = needsClearLifetimeReconciliation(ref) ? undefined : threadsStore.getState().threads.get(ref);
-      const pending = beginThreadHydration(
-        ref,
-        hydrationClient,
-        cachedBase ?? (hasPrunedIdentityRows(storeModel) ? undefined : storeModel),
-        hydrationEpoch,
-      );
+      const pending = beginThreadHydration(ref, hydrationClient, cachedBase ?? storeModel, hydrationEpoch);
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
       const hydration = readThreadHydration(hydrationClient, ref, Date.now(), pending, { kind: "thread" })
         .then(async (result) => {
@@ -8602,6 +8640,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
 
   resumeSession(ref) {
     return resumeFencedForSend(ref);
+  },
+
+  async reconnectHarness(ref) {
+    const model = threadsStore.getState().threads.get(ref);
+    if (!model || !needsHarnessReconnect(model)) return;
+    // Loading saved history must leave queued prompts for an explicit retry.
+    await cancelUnattemptedMutations(ref);
+    const client = await requireReadyClient();
+    await client.resumeThread(ref);
+    await threadsStore.getState().refreshThread(ref);
   },
 
   async loadOlderTurns(ref) {

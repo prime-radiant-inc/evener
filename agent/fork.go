@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -319,6 +321,18 @@ func resolveEffectiveSavedSystemPrompt(loadMeta func(id string) (schema.SessionM
 	return header, false
 }
 
+// isOSFilesystem reports whether fs is backed by the host filesystem, which is
+// the only case where a session's code_workspace/ lives in a real directory
+// that CopyGeneration can copy.
+func isOSFilesystem(fs afero.Fs) bool {
+	switch fs.(type) {
+	case *afero.OsFs, afero.OsFs:
+		return true
+	default:
+		return false
+	}
+}
+
 func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader transcript.Header, parentMeta schema.SessionMeta, prefixEntries []transcript.Entry, divergenceTurn int, editedMessage *string, config *schema.ConfigSnapshot, options forkOptions, deps forkSessionDeps) (string, error) {
 	// Mint a new child session ID.
 	childID, err := identifier.NewSessionID()
@@ -385,6 +399,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	// Safety net for early error returns; the success path closes tw explicitly
 	// below and checks that error, after which this defer is a no-op.
 	published := false
+	var copiedWorkspaceDir string
 	defer func() {
 		_ = tw.Close()
 		if !published {
@@ -392,6 +407,9 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 				_ = RemoveSessionArtifacts(stateDir, childID)
 			}
 			_ = fs.Remove(childTranscriptPath)
+			if copiedWorkspaceDir != "" {
+				_ = os.RemoveAll(copiedWorkspaceDir)
+			}
 		}
 	}()
 
@@ -409,6 +427,36 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		}
 		if entry.Turn.Kind == schema.TurnUserInput {
 			acceptedInputTurns++
+		}
+	}
+
+	// Copy the code_workspace generation named by the copied prefix under
+	// .gc.lock so forks, forks-of-forks, and asides remain self-contained even
+	// after the parent session is deleted. A generation the parent already
+	// reclaimed turns into an empty workspace with a steering boundary notice:
+	// the copied history must not claim variables the fork cannot resolve.
+	if latestGen, _ := latestCommittedWorkspaceFromTranscript(prefixEntries); latestGen != "" && strings.TrimSpace(stateDir) != "" && isOSFilesystem(fs) {
+		srcSessionDir := schema.SessionWorkDir(stateDir, parentID)
+		dstSessionDir := schema.SessionWorkDir(stateDir, childID)
+		// Record the destination before copying so the rollback defer removes a
+		// partial copy on any later failure.
+		copiedWorkspaceDir = filepath.Join(dstSessionDir, codemode.WorkspaceDirName)
+		err := codemode.CopyGeneration(srcSessionDir, dstSessionDir, latestGen)
+		switch {
+		case errors.Is(err, codemode.ErrPrunedGeneration):
+			_ = os.RemoveAll(copiedWorkspaceDir)
+			copiedWorkspaceDir = ""
+			notice := schema.NewTurn(schema.TurnSteering, llm.User("The parent's code workspace generation for this fork's inherited history was already pruned, so variables from those earlier code cells are unavailable in this session."))
+			// Written with no session to run it: a delivery turn of its own.
+			if _, err := tw.Record(notice, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceDelivery}); err != nil {
+				return "", fmt.Errorf("append pruned workspace notice to child transcript: %w", err)
+			}
+		case err != nil:
+			return "", fmt.Errorf("copy prefix code workspace: %w", err)
+		default:
+			if err := codemode.NewWorkspaceStore(dstSessionDir).PromoteHead(latestGen); err != nil {
+				return "", fmt.Errorf("promote forked code workspace head: %w", err)
+			}
 		}
 	}
 

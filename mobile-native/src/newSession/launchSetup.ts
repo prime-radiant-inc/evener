@@ -26,6 +26,7 @@ export interface ModelChoice {
 export interface LaunchSetup {
 	/** "local" is the hub's own machine; anything else is a host's name. */
 	host: string;
+	harness?: string;
 	cwd: string;
 	/** null is the hub's default model. */
 	model: ModelChoice | null;
@@ -166,9 +167,18 @@ export function networkApplies(access: AccessLevel): boolean {
 	return access.mode !== FULL_ACCESS.mode;
 }
 
+/** A confinement the draft remembers that an installed (ACP) harness cannot
+ * honor: a real sandbox choice, not the no-sandbox "off". */
+export function heldConfinement(sandbox: string | undefined): boolean {
+	if (typeof sandbox !== "string") return false;
+	const value = sandbox.trim().toLowerCase();
+	return value !== "" && value !== "off";
+}
+
 /** The creation form's fields as a setup. */
 export function setupOf(form: {
 	source: string;
+	harness?: string;
 	cwd: string;
 	model: ModelChoice | null;
 	reasoning: string;
@@ -176,6 +186,7 @@ export function setupOf(form: {
 }): LaunchSetup {
 	return {
 		host: form.source,
+		...(form.harness ? { harness: form.harness } : {}),
 		cwd: form.cwd.trim(),
 		model: form.model ? { provider: form.model.provider, model: form.model.model } : null,
 		effort: form.reasoning,

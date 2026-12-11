@@ -1703,9 +1703,10 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
     const state = displayState(item.choice.summary);
     const askPending = item.choice.summary.ask_pending === true;
     const approvalPending = item.choice.summary.approval_pending === true;
+    const awaitingAnswer = item.choice.summary.awaiting_answer === true;
     return (
       <>
-        <StatusDot state={cadenceStateFor(state, { askPending, approvalPending })} />
+        <StatusDot state={cadenceStateFor(state, { askPending, approvalPending, awaitingAnswer })} />
         <span className={CLASS.title}>{item.choice.summary.title}</span>
         {refusal ? <span className={CLASS.unavailable}>{refusal}</span> : <span className={CLASS.hint}>needs you</span>}
       </>
@@ -1775,6 +1776,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           {
             askPending: item.row.result.askPending === true,
             approvalPending: item.row.result.approvalPending === true,
+            awaitingAnswer: item.row.result.awaitingAnswer === true,
           },
         )}
       />

@@ -71,21 +71,26 @@ States: `idle`, `active`, `awaiting`, `closed`. `closed` is terminal.
 `active` returns to `idle` or `awaiting`; `awaiting` returns to `active` when
 the human answers, or to `idle` when autonomous work takes over.
 
-The daemon enters `awaiting` when an `ask_user` question is pending. A final
-reply or quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park) rests `idle`. `WireState` may raise a resting
-state to `active` when the session owns work that can start its next turn
-without user input.
+The daemon enters `awaiting` when an `ask_user` question is pending or when a
+`communicate` call used `next="send_and_await_answer"` to stop for a free-form
+answer or partner action. A final reply clears either pause and rests `idle`; a
+quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
+keeps an awaiting-answer pause. `WireState` may raise a resting state to
+`active` when the session owns work that can start its next turn without user
+input.
 
 ### Thread status
 
 Observed states, no owner transitions: `idle`, `active`, `awaiting`,
 `warning`, `closed`, `notLoaded`, `systemError`, `restartRequired`. On navigation
-surfaces, a pending question or approval keeps its attention state. Legacy or
-remote wire frames that report `awaiting` without a pending question or approval
-normalize to Idle rather than Needs you. Clients normalize `closed` to `ended`
-and `systemError` to `errored`. `idle` and `systemError` are resting;
-`systemError` is a failed rest, which is why resting is a declared fact rather
-than a class comparison.
+surfaces, a pending question, an awaited answer (`awaitingAnswer`), or a pending
+approval keeps its attention state; an `ask_user` question and a `communicate`
+call with `next="send_and_await_answer"` are the producers of an `awaiting`
+turn. Legacy or remote wire frames that report `awaiting` without a pending
+question, an awaited answer, or an approval normalize to Idle rather than Needs
+you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
+`idle` and `systemError` are resting; `systemError` is a failed rest, which is
+why resting is a declared fact rather than a class comparison.
 
 ### Turn
 
@@ -155,6 +160,8 @@ projection state the same fact; do not introduce a third.
 States: `open`, `in_progress`, `done`, `cancelled`. The task store accepts every
 non-self transition; `done` and `cancelled` are settled but not terminal
 because reopening clears `completed_at`. Only one task may be `in_progress`.
+Writers from every session sharing the store serialize across processes, so an
+ACP harness and its parent cannot interleave a read-modify-write.
 
 ### Goal
 
@@ -198,7 +205,7 @@ owner; a presentation classifier is not another transaction owner.
 | Transcript index turn window | `open`, `closed` (`Open` and `Started` markers) | [`internal/transcriptindex`](../../internal/transcriptindex), [`internal/apptranscript`](../../internal/apptranscript) |
 | Client mutation operation | `inFlight`, `applied`, `rejected`, `terminal`; disposition `reserved`, `replayed`, `joined` | [`agent/session_client_mutation`](../../agent/session_client_mutation.go) |
 | SSH connection | `disconnected`, `preflighting`, `deploying`, `restarting`, `attaching`, `attached`, `reconnecting` | [`cmd/evener-hub/internal/sshconn`](../../cmd/evener-hub/internal/sshconn) |
-| Launch configuration trust classification | `absent`, `untrusted`, `trusted`, `changed`, `rejected` | [`launchconfig`](../../cmd/evener-hub/internal/launchconfig), classifies configuration and trust evidence |
+| Launch configuration trust classification | `absent`, `untrusted`, `trusted`, `changed`, `rejected` | [`launchconfig`](../../internal/launchconfig), classifies configuration and trust evidence |
 | Session deletion | `deleting`, `deleted` | [`hubcore/deletion_store.go`](../../cmd/evener-hub/internal/hubcore/deletion_store.go) |
 | Favorite authority classification | `complete`, `incomplete`, `ambiguous`; decision `valid`, `confirmed-invalid`, `dormant` | [`hubcore/favorite_authority.go`](../../cmd/evener-hub/internal/hubcore/favorite_authority.go), a pure read-time classifier that leaves stored decisions intact |
 | Model availability | `success`, `empty-success`, `failure`, `timeout`, `limited` | [`agent/internal/modelavailability`](../../agent/internal/modelavailability) |
@@ -207,7 +214,7 @@ owner; a presentation classifier is not another transaction owner.
 | Client connection | `idle`, `connecting`, `ready`, `reconnecting`, `closed` | [`appwire-client`](../../appwire-client/typescript/client.ts) |
 | Provider sign-in (phone) | `idle`, `starting`, `device`, `browser`, `authorized`, `expired`, `error` | [`mobile-native/providerSignIn.ts`](../../mobile-native/src/providerSignIn.ts) |
 | Provider credential editor (web) | `idle`, `saving`, `refreshing`, `checking`, `review`, `result`; push state `idle`, `pending`, outcome | [`ProviderConnection.tsx`](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.tsx) |
-| Plugin display classification (web) | `failed` (broken), `ended` (disabled), `idle` (installed and enabled) | [`InstalledSection.tsx`](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/InstalledSection.tsx), not plugin installation or removal authority |
+| Plugin display classification (web) | `failed` (broken), `ended` (disabled), `idle` (installed and enabled) | [`PluginRow.tsx`](../../cmd/evener-hub/frontend/src/panes/plugins/PluginRow.tsx), not plugin installation or removal authority |
 | Workspace, pane lifetime, user interface reading demand | Client runtime records | [`shell/workspace.ts`](../../cmd/evener-hub/frontend/src/shell/workspace.ts), [`shell/paneLifetime.ts`](../../cmd/evener-hub/frontend/src/shell/paneLifetime.ts) |
 | Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); native [SQLite-backed runtime](../../mobile-native/src/nativeMutationRuntime.ts) |
 

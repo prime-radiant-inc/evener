@@ -1,6 +1,6 @@
-import { testThread } from "../threadTestUtils";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import "fake-indexeddb/auto";
-import { hydrateThread, type ThreadReadResponse } from "@evener/appwire-client";
+import { hydrateThread } from "@evener/appwire-client";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -27,20 +27,10 @@ afterEach(() => {
 });
 const connectFakeClient = () => connectReadyFakeClient((fake) => fake.on("thread/unsubscribe", () => ({})));
 
-function readResponse(ref: string, requestGeneration?: number): ThreadReadResponse {
-  return {
-    thread: testThread(ref),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: requestGeneration ?? 1,
-  };
-}
-
 describe("useThreadsStore.releaseThread", () => {
   test("refcounts panes; stops tracking only when the last pane releases", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a"); // pane 1
     await threadsStore.getState().ensureThread("ref_a"); // pane 2 (refcount 2, no re-read)
 
@@ -54,7 +44,7 @@ describe("useThreadsStore.releaseThread", () => {
 
   test("session and panel lifecycle claims survive close and remount reordering until the final reference releases", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
 
     await threadsStore.getState().ensureThread("ref_a"); // session pane mounts
     await threadsStore.getState().ensureThread("ref_a"); // panel pane mounts
@@ -80,7 +70,7 @@ describe("useThreadsStore.releaseThread", () => {
 
   test("the final pane release unsubscribes the ref on the wire; earlier releases do not", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a"); // pane 1
     await threadsStore.getState().ensureThread("ref_a"); // pane 2
 
@@ -96,7 +86,7 @@ describe("useThreadsStore.releaseThread", () => {
 
   test("a released-then-re-ensured ref re-subscribes with subscribe:true again", async () => {
     const fake = connectFakeClient();
-    fake.on("thread/read", (params) => readResponse("ref_a", params.requestGeneration));
+    fake.on("thread/read", (params) => readResponse("ref_a", {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
     threadsStore.getState().releaseThread("ref_a");
     expect(threadsStore.getState().threads.has("ref_a")).toBe(false);

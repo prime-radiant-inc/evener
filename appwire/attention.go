@@ -4,7 +4,10 @@ import "slices"
 
 // AttentionEntry is one live session's derived attention level plus the
 // labels notification clients need. Levels: "working" | "needs_you" |
-// "error" | "idle" (spec v5 semantics table). Computed by
+// "error" | "waiting" | "idle" (spec v5 semantics table). "waiting" is the
+// ended-turn rest with a wake source armed — a job the session owns, a
+// live child, or an armed watch will wake it — so it outranks "idle"
+// while asking nothing of a person. Computed by
 // cmd/evener-hub/internal/hubcore.DeriveAttention from hub-internal inputs
 // (archive decisions, live roster entries) that hubcore must not expose to
 // appwire — only this plain-data result crosses the boundary, in the
@@ -19,10 +22,8 @@ type AttentionEntry struct {
 	Project          string `json:"project"`
 	Level            string `json:"level"`
 	AskPending       bool   `json:"askPending,omitempty"`
-	// ApprovalPending is true while the session is blocked on a sandbox
-	// escalation a human must allow or deny (M7). It is why an
-	// escalation-promoted session's Level is needs_you; AskPending is the
-	// question's equivalent.
+	// ApprovalPending means a native sandbox escalation or an ACP permission
+	// needs a decision. AskPending marks an unanswered question.
 	ApprovalPending bool `json:"approvalPending,omitempty"`
 	// NeedsResponse is true while the session rests awaiting with no pending
 	// question: the shape an older daemon reported for a turn that ended
@@ -30,7 +31,12 @@ type AttentionEntry struct {
 	// plain reply and a finished turn both rest idle, and neither makes the
 	// session needs_you (#2629). Additive: an older hub omits it, decoding as
 	// false.
-	NeedsResponse     bool             `json:"needsResponse,omitempty"`
+	NeedsResponse bool `json:"needsResponse,omitempty"`
+	// AwaitingAnswer is true while the agent rests awaiting the human's reply
+	// to a send_and_await_answer raise. It needs a person like a question, yet
+	// it is not a pending ask: NeedsResponse stays false. Additive: an older
+	// hub omits it, decoding as false.
+	AwaitingAnswer    bool             `json:"awaitingAnswer,omitempty"`
 	PendingQuestion   *PendingQuestion `json:"pendingQuestion,omitempty"`
 	AskBootGeneration string           `json:"askBootGeneration,omitempty"`
 	AskRevision       uint64           `json:"askRevision,omitempty"`
@@ -47,6 +53,7 @@ func EqualAttentionEntry(a, b AttentionEntry) bool {
 	if a.Ref != b.Ref || a.RosterInstanceID != b.RosterInstanceID || a.ID != b.ID ||
 		a.Title != b.Title || a.Project != b.Project || a.Level != b.Level ||
 		a.AskPending != b.AskPending || a.ApprovalPending != b.ApprovalPending || a.NeedsResponse != b.NeedsResponse ||
+		a.AwaitingAnswer != b.AwaitingAnswer ||
 		a.AskBootGeneration != b.AskBootGeneration || a.AskRevision != b.AskRevision ||
 		a.CompositeTotal != b.CompositeTotal || a.CalllessCount != b.CalllessCount ||
 		a.AskPageable != b.AskPageable || a.PublishedAt != b.PublishedAt || !slices.Equal(a.CompositeList, b.CompositeList) {
@@ -74,6 +81,10 @@ type AttentionSummary struct {
 	NeedsYou int `json:"needsYou"`
 	Error    int `json:"error"`
 	Working  int `json:"working"`
+	// Waiting counts the level-"waiting" sessions (AttentionEntry). It is
+	// optional on the wire so a summary with none stays byte-identical to
+	// an older hub's.
+	Waiting int `json:"waiting,omitempty"`
 }
 
 // AttentionChanged is one session's level transition. camelCase: see

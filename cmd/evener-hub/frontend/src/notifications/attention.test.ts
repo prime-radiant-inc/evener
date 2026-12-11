@@ -29,6 +29,8 @@ describe("levelFromState", () => {
   test("warning is needs_you", () => expect(levelFromState("warning")).toBe("needs_you"));
   test("errored is error", () => expect(levelFromState("errored")).toBe("error"));
   test("idle is idle", () => expect(levelFromState("idle")).toBe("idle"));
+  test("waiting is working (a rest that will wake on its own is still in flight)", () =>
+    expect(levelFromState("idle", { wakePending: true, runningJobs: true, armedWatches: true })).toBe("working"));
   test("ended is idle", () => expect(levelFromState("ended")).toBe("idle"));
   test("unknown is idle", () => expect(levelFromState("notLoaded")).toBe("idle"));
 });
@@ -46,6 +48,7 @@ describe("snapshotFromNavigation", () => {
       level: "needs_you",
       askPending: true,
       approvalPending: false,
+      awaitingAnswer: false,
       needsResponse: false,
     });
     expect(snap.get("local:b")).toEqual<AttentionEntry>({
@@ -54,6 +57,7 @@ describe("snapshotFromNavigation", () => {
       level: "error",
       askPending: false,
       approvalPending: false,
+      awaitingAnswer: false,
       needsResponse: false,
     });
   });
@@ -67,6 +71,7 @@ describe("snapshotFromNavigation", () => {
       level: "needs_you",
       askPending: false,
       approvalPending: true,
+      awaitingAnswer: false,
       needsResponse: false,
     });
   });
@@ -80,6 +85,20 @@ describe("snapshotFromNavigation", () => {
     expect(snap.has("local:r")).toBe(false);
     expect(snap.has("local:i")).toBe(false);
   });
+  // A turn stopped on send_and_await_answer needs you, but it is not a
+  // needs_response rest: the reply resumes a live wait.
+  test("an awaited answer enters as needs_you, carrying awaitingAnswer and no needsResponse rest", () => {
+    const snap = snapshotFromNavigation([row({ ref: "local:wait", state: "awaiting", awaiting_answer: true })]);
+    expect(snap.get("local:wait")).toEqual<AttentionEntry>({
+      ref: "local:wait",
+      title: "local:wait",
+      level: "needs_you",
+      askPending: false,
+      approvalPending: false,
+      awaitingAnswer: true,
+      needsResponse: false,
+    });
+  });
   test("a failed row stays an error with an approval pending", () => {
     const snap = snapshotFromNavigation([row({ ref: "local:e", state: "errored", approval_pending: true })]);
     expect(snap.get("local:e")?.level).toBe("error");
@@ -87,6 +106,16 @@ describe("snapshotFromNavigation", () => {
   test("warning maps into the needs_you level", () => {
     const snap = snapshotFromNavigation([row({ ref: "local:w", state: "warning" })]);
     expect(snap.get("local:w")?.level).toBe("needs_you");
+  });
+  // A waiting rest raises nothing: it is a rest, and the wake source needs no
+  // person to act.
+  test("a resting row with a wake fact is absent, not a notification", () => {
+    const snap = snapshotFromNavigation([
+      row({ ref: "local:wait-job", state: "idle", running_job_count: 1 }),
+      row({ ref: "local:wait-watch", state: "awaiting", armed_watch_count: 1 }),
+      row({ ref: "local:wait-flag", state: "idle", wake_pending: true }),
+    ]);
+    expect(snap.size).toBe(0);
   });
 });
 
@@ -155,6 +184,29 @@ describe("detectFires", () => {
         (e) => e.ref,
       ),
     ).toEqual(["local:p"]);
+  });
+  test("asks and all: an awaited answer transition fires and stays quiet while it waits", () => {
+    const waiting = row({ ref: "local:wait", state: "awaiting", awaiting_answer: true });
+    expect(
+      detectFires(snap(row({ ref: "local:wait", state: "active" })), snap(waiting), asks).map((entry) => entry.ref),
+    ).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(waiting), asks)).toEqual([]);
+    expect(detectFires(snap(), snap(waiting), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    // Direct escalation during a background wake without an intermediate
+    // working sample: a new approval or terminal failure must still alert.
+    const approval = row({ ref: "local:wait", state: "active", approval_pending: true, awaiting_answer: true });
+    expect(detectFires(snap(waiting), snap(approval), asks).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(approval), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    const question = row({ ref: "local:wait", state: "awaiting", ask_pending: true, awaiting_answer: true });
+    expect(detectFires(snap(waiting), snap(question), asks).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(question), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    const failed = row({ ref: "local:wait", state: "errored", awaiting_answer: true });
+    expect(detectFires(snap(waiting), snap(failed), asks).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    expect(detectFires(snap(waiting), snap(failed), all).map((entry) => entry.ref)).toEqual(["local:wait"]);
+    // Repeating the same approval, question, or failure stays silent.
+    expect(detectFires(snap(approval), snap(approval), asks)).toEqual([]);
+    expect(detectFires(snap(question), snap(question), asks)).toEqual([]);
+    expect(detectFires(snap(failed), snap(failed), asks)).toEqual([]);
   });
   test("asks: an error transition fires", () => {
     expect(detectFires(snap(), snap(row({ ref: "local:e", state: "errored" })), asks).map((e) => e.ref)).toEqual([

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 // A read_file call that names an offset or a limit renders only the lines it
@@ -134,25 +135,6 @@ func clampLineBytes(raw []byte, maxRunes int) (prefix []byte, clamped bool, tota
 		return raw, false, runes
 	}
 	return raw[:cutPos], true, runes
-}
-
-// truncateLineUTF8Bytes slices raw at the last valid rune boundary <= maxBytes.
-func truncateLineUTF8Bytes(raw []byte, maxBytes int) []byte {
-	if maxBytes <= 0 {
-		return nil
-	}
-	if len(raw) <= maxBytes {
-		return raw
-	}
-	pos := 0
-	for pos < len(raw) {
-		_, size := utf8.DecodeRune(raw[pos:])
-		if pos+size > maxBytes {
-			break
-		}
-		pos += size
-	}
-	return raw[:pos]
 }
 
 func digitCount(n int) int {
@@ -295,7 +277,7 @@ func renderPreparedRows(rows []preparedRow, unnumbered bool, maxBytes int, tailK
 			effectiveMax = min(maxBytes, max(0, maxTotal-headerReserve-footerLen))
 		}
 		budget := max(0, effectiveMax-rowPrefixLen(r.num, unnumbered)-1)
-		r.content = truncateLineUTF8Bytes(raw, budget)
+		r.content = runetrim.CutBytes(raw, budget)
 		r.clamped = false
 		stoppedByBytes = true
 		singleLineOverflow = true
@@ -463,6 +445,10 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		truncatedBy = "lines"
 	}
 
+	headerLines := 0
+	if opts.unnumbered {
+		headerLines = 1
+	}
 	meta := ReadFileMeta{
 		StartLine:    rw.startLine,
 		EndLine:      rw.endLine,
@@ -471,6 +457,8 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		TruncatedBy:  truncatedBy,
 		ClampedLines: rw.clampedLines,
 		TailMode:     p.tailMode,
+		HeaderLines:  headerLines,
+		ShownLines:   rw.shownCount,
 	}
 
 	var out strings.Builder
@@ -684,6 +672,13 @@ func collectStringRows(window string, startLine, effLimit int, stopAtMaxBytes, s
 		}
 	}
 	return rows
+}
+
+// RenderTextReadRich renders text bytes exactly as read_file does: numbered
+// rows, limits, continuation and truncation notices, and the same metadata.
+// displayPath is used in notices and metadata.
+func RenderTextReadRich(displayPath string, data []byte, offsetLine, limitLines *int) (string, ReadFileMeta, error) {
+	return renderTextReadRich(displayPath, data, offsetLine, limitLines)
 }
 
 // renderTextReadRich turns the bytes a read loaded into read_file's result plus
@@ -1427,22 +1422,11 @@ func countRemainingLines(ctx context.Context, pending *[]byte, refill func() (bo
 	count := 0
 	sawBytes := inLine
 	for {
-		cur := *pending
-		if len(cur) > 0 {
-			sawBytes = true
-			pos := 0
-			for {
-				i := bytes.IndexByte(cur[pos:], '\n')
-				if i < 0 {
-					break
-				}
-				count++
-				pos += i + 1
-				sawBytes = false
-			}
-			if pos < len(cur) {
-				sawBytes = true
-			}
+		if cur := *pending; len(cur) > 0 {
+			count += bytes.Count(cur, []byte{'\n'})
+			// The chunk's last byte decides whether its tail is a line of
+			// its own; a newline-terminated chunk leaves no line in flight.
+			sawBytes = cur[len(cur)-1] != '\n'
 			*pending = nil
 		}
 		ok, err := refill()

@@ -286,7 +286,7 @@ func requireTranscriptHistoryFailed(t testing.TB, err error, ordinal uint64) {
 func readStaleSession(t *testing.T, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.ThreadReadResponse, error) {
 	t.Helper()
 	return dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 	})
 }
 
@@ -1337,7 +1337,7 @@ func TestARefresherRefusalRegistersThroughTheWiredLane(t *testing.T) {
 	// The lane's repair runs the real recipe when fed, so the refusal's
 	// registration is observable as that repair completing.
 	feed(func(_, refused string) error { return repairTranscriptIndex(path, refused) })
-	sessions := []hubcore.MessageSearchSession{{ID: entry.Meta.ID, TranscriptPath: path}}
+	sessions := []hubcore.MessageSearchSession{{ID: entry.Row().ID, TranscriptPath: path}}
 
 	// First cycle: the refusing read skips the session — nothing indexed,
 	// no failure recorded — and registers exactly one lane repair.
@@ -1406,7 +1406,7 @@ func TestProjectDeletionDropsTheRepairEntry(t *testing.T) {
 	<-held
 
 	// The project's deletion drops the registry entry while the repair runs.
-	if err := (&WebServer{}).removeProjectDeletionArtifacts(entry.StateDir, entry.Meta.ID); err != nil {
+	if err := (&WebServer{}).removeProjectDeletionArtifacts(entry.StateDir, entry.Row().ID); err != nil {
 		t.Fatal(err)
 	}
 	transcriptIndexRepairs.mu.Lock()
@@ -1636,7 +1636,7 @@ func TestADirectlyConstructedServerHealsAMissingSidecarOnItsOwn(t *testing.T) {
 		value, err := web.appRPC.Router().Dispatch(context.Background(), appwire.Request{
 			ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead,
 			Params: mustPagingJSON(t, appwire.ThreadReadParams{
-				Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+				Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 			}),
 		})
 		if err != nil {

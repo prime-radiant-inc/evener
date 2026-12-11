@@ -1,10 +1,11 @@
 package fspaths
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -99,11 +100,11 @@ func completePaths(params appwire.PathsCompleteParams, readDir func(string) ([]o
 		}
 		matches = append(matches, match{path: path, score: score})
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].score != matches[j].score {
-			return matches[i].score < matches[j].score
+	slices.SortFunc(matches, func(a, b match) int {
+		if c := cmp.Compare(a.score, b.score); c != 0 {
+			return c
 		}
-		return matches[i].path < matches[j].path
+		return cmp.Compare(a.path, b.path)
 	})
 	if params.Limit > 0 && len(matches) > params.Limit {
 		matches = matches[:params.Limit]

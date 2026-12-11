@@ -682,6 +682,38 @@ func TestRosterFingerprintIncludesPendingAskAndPendingEscalation(t *testing.T) {
 	}
 }
 
+// awaitingAnswer decides the Clear bit and the needs-you mark on its own, so a
+// probe that flips only it must invalidate navigation even while the status
+// sits on the same awaiting word.
+func TestRosterFingerprintIncludesAwaitingAnswer(t *testing.T) {
+	base := map[string]LiveEntry{"parent": {Status: "awaiting"}}
+	awaiting := map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}
+	if awaitingFingerprint := rosterFingerprint(awaiting); awaitingFingerprint == rosterFingerprint(base) {
+		t.Fatal("roster fingerprint must change when awaitingAnswer appears without a status change")
+	}
+	if rosterFingerprint(awaiting) != rosterFingerprint(map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}) {
+		t.Fatal("roster fingerprint must be stable across identical entries")
+	}
+}
+
+// The daemon's awaited answer rides the thread row through both probe
+// constructors: the full probe and the spawned read must publish the same
+// flag a local probe would.
+func TestProbeAndLiveEntryCarryAwaitingAnswer(t *testing.T) {
+	thread := appwire.Thread{
+		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+		Evener: appwire.EvenerThread{AwaitingAnswer: true},
+	}
+	result := ProbeResultFromThread(thread)
+	if !result.AwaitingAnswer {
+		t.Fatalf("probe result = %+v, want AwaitingAnswer from the root row", result)
+	}
+	entry := LiveEntryThreadFacts(LiveEntry{SessionID: "s1"}, result)
+	if !entry.AwaitingAnswer || entry.PendingAsk {
+		t.Fatalf("live entry = %+v, want awaitingAnswer alone", entry)
+	}
+}
+
 // A row names the oldest pending card's action and target. A card replaced
 // while another stays pending leaves PendingEscalation set, so the cards have to
 // move the fingerprint too, or navigation keeps showing the card that is gone.
@@ -1325,8 +1357,8 @@ func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *test
 	if !ok {
 		t.Fatal("expected 02wMz5Txv2enqVTitaig6F to remain indexed")
 	}
-	if !entry.Meta.UpdatedAt.Equal(base.Add(time.Minute)) {
-		t.Fatalf("expected the past index to reflect the re-read UpdatedAt, got %v", entry.Meta.UpdatedAt)
+	if !entry.Row().UpdatedAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("expected the past index to reflect the re-read UpdatedAt, got %v", entry.Row().UpdatedAt)
 	}
 }
 

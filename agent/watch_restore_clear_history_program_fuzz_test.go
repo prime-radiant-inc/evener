@@ -5,7 +5,7 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,7 +250,7 @@ func wrcRestoredStateSummary(t *testing.T, jm *jobManager) []string {
 			out = append(out, fmt.Sprintf("%s|%s|%s|%d", cfg.watchID, key.ResolvedWatchedIdentity, state.DeliveryID, state.UpdateSeq))
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

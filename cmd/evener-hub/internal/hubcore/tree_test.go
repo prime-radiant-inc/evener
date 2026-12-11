@@ -1730,7 +1730,7 @@ func fuzzScenarioAttentionRank(t *testing.T) {
 		{"unknown", false, false, 0},
 	}
 	for _, c := range cases {
-		if got := hubapi.AttentionRank(c.in, c.ask, c.approval); got != c.want {
+		if got := hubapi.AttentionRank(c.in, c.ask, c.approval, false); got != c.want {
 			t.Errorf("hubapi.AttentionRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
 		}
 	}
@@ -1752,7 +1752,7 @@ func fuzzScenarioRollupRank(t *testing.T) {
 		{"unknown", false, false, 0},
 	}
 	for _, c := range cases {
-		if got := hubapi.RollupRank(c.in, c.ask, c.approval); got != c.want {
+		if got := hubapi.RollupRank(c.in, c.ask, c.approval, false); got != c.want {
 			t.Errorf("hubapi.RollupRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
 		}
 	}
@@ -1961,10 +1961,10 @@ func fuzzScenarioOrderCreatedAt(t *testing.T) {
 }
 
 func fuzzScenarioAttentionRanks_Errored(t *testing.T) {
-	if hubapi.AttentionRank("errored", false, false) <= hubapi.AttentionRank("awaiting", true, false) {
+	if hubapi.AttentionRank("errored", false, false, false) <= hubapi.AttentionRank("awaiting", true, false, false) {
 		t.Fatal("errored must outrank awaiting")
 	}
-	if hubapi.RollupRank("errored", false, false) <= hubapi.RollupRank("awaiting", true, false) {
+	if hubapi.RollupRank("errored", false, false, false) <= hubapi.RollupRank("awaiting", true, false, false) {
 		t.Fatal("RollupRank: errored must outrank awaiting")
 	}
 }

@@ -1,13 +1,18 @@
 package skill
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/internal/bundled"
 )
 
 func portableWriteSkill(t *testing.T, dir, name, content string) string {
@@ -49,12 +54,8 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 	env := execenv.NewLocalExecutionEnvironment(cwd)
 	opts := DiscoverOptions{HomeDir: home, UserSkillsDir: user, ExtraDirs: []string{extra1, extra2}, Plugins: []PluginSource{{Name: "plug", Dir: plug}}}
 	initial := Discover(env, opts)
-	embedded, err := EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatal(err)
-	}
 	name := "doctoring-evener"
-	previous := filepath.Join(embedded, name, "SKILL.md")
+	previous := "bundled://" + name + "/SKILL.md"
 	if got := initial.Entries[name].Meta.SkillFile; got != previous {
 		t.Fatalf("embedded source=%q want=%q", got, previous)
 	}
@@ -92,6 +93,157 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 	if !found {
 		t.Fatalf("qualified collision missing: %+v", c.Diagnostics)
 	}
+}
+
+func TestBundledSkillsUseVirtualIdentity(t *testing.T) {
+	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir()})
+	bundledCount := 0
+	for name, d := range catalog.Entries {
+		if !d.Bundled {
+			continue
+		}
+		bundledCount++
+		dir, ok := strings.CutPrefix(d.Meta.Dir, "bundled://")
+		if !ok || !fs.ValidPath(dir) {
+			t.Fatalf("bundled %q has no virtual directory: %+v", name, d.Meta)
+		}
+		if d.Meta.SkillFile != d.Meta.Dir+"/SKILL.md" {
+			t.Fatalf("bundled %q source = %q, want %q", name, d.Meta.SkillFile, d.Meta.Dir+"/SKILL.md")
+		}
+		if filepath.IsAbs(d.Meta.Dir) || filepath.IsAbs(d.Meta.SkillFile) {
+			t.Fatalf("bundled %q identity is a filesystem path: %+v", name, d.Meta)
+		}
+		if _, err := fs.Stat(bundled.Skills(), dir+"/SKILL.md"); err != nil {
+			t.Fatalf("bundled %q does not name an embedded source: %v", name, err)
+		}
+	}
+	if bundledCount == 0 {
+		t.Fatal("discovery found no bundled skills")
+	}
+}
+
+func TestBundledSkillLoadsFromEmbed(t *testing.T) {
+	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir()})
+	descriptor, err := catalog.ResolveExact("doctoring-evener")
+	if err != nil || !descriptor.Bundled {
+		t.Fatalf("doctoring-evener descriptor = %+v, error = %v", descriptor, err)
+	}
+	wantBytes, err := fs.ReadFile(bundled.Skills(), "doctoring-evener/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, diagnostics, err := Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() = %v, diagnostics = %+v", err, diagnostics)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("Load() diagnostics = %+v, want none", diagnostics)
+	}
+	if !loaded.Descriptor.Bundled || loaded.Descriptor.Meta.Dir != descriptor.Meta.Dir || loaded.Descriptor.Meta.SkillFile != descriptor.Meta.SkillFile {
+		t.Fatalf("Load() identity = %+v, want the bundled descriptor", loaded.Descriptor)
+	}
+	wantDigest := sha256.Sum256(wantBytes)
+	if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
+		t.Fatalf("Load() digest = %q, want embedded digest %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
+	}
+	if strings.TrimSpace(loaded.Body) == "" {
+		t.Fatal("Load() returned an empty body for a bundled skill")
+	}
+}
+
+func TestBundledSkillOverrideStaysNonBundled(t *testing.T) {
+	extra := t.TempDir()
+	want := portableWriteSkill(t, extra, "doctoring-evener", "---\nname: doctoring-evener\ndescription: project override\n---\nOVERRIDE_d81f\n")
+	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{extra}})
+	descriptor, ok := catalog.Entries["doctoring-evener"]
+	if !ok || descriptor.Bundled || descriptor.Meta.SkillFile != want {
+		t.Fatalf("override descriptor = %+v, want the project source %q", descriptor, want)
+	}
+	loaded, _, err := Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() override = %v", err)
+	}
+	if loaded.Descriptor.Bundled || loaded.Body != "OVERRIDE_d81f\n" {
+		t.Fatalf("Load() override = %+v, want non-bundled project body", loaded)
+	}
+	found := false
+	for _, diagnostic := range catalog.Diagnostics {
+		if diagnostic.Category == "collision" && diagnostic.Source == want && diagnostic.OtherSource == "bundled://doctoring-evener/SKILL.md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing bundled collision diagnostic: %+v", catalog.Diagnostics)
+	}
+}
+
+func TestBundledReadDocUsesVirtualDirectory(t *testing.T) {
+	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir()})
+	descriptor, err := catalog.ResolveExact("using-code-mode")
+	if err != nil || !descriptor.Bundled {
+		t.Fatalf("using-code-mode descriptor = %+v, error = %v", descriptor, err)
+	}
+	wantBytes, err := fs.ReadFile(bundled.Skills(), "using-code-mode/references/tutorial.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, source, err := ReadBundledDoc(descriptor, "references/tutorial.md")
+	if err != nil {
+		t.Fatalf("ReadBundledDoc() = %v", err)
+	}
+	if content != string(wantBytes) || source != "bundled://using-code-mode/references/tutorial.md" {
+		t.Fatalf("ReadBundledDoc() source = %q, content matches = %v", source, content == string(wantBytes))
+	}
+}
+
+// Bundled discovery and loading address the embedded bundle directly. They must
+// never publish a cache directory under the process temp root, and discovery
+// must not write into a private home root either.
+func TestBundledDiscoveryAndLoadCreateNoTempDirs(t *testing.T) {
+	home := t.TempDir()
+	before := tempEntriesWithPrefix(t, "evener-skills-")
+	catalog := Discover(nil, DiscoverOptions{HomeDir: home})
+	loadedCount := 0
+	for name, descriptor := range catalog.Entries {
+		if !descriptor.Bundled {
+			continue
+		}
+		loadedCount++
+		if _, _, err := Load(descriptor); err != nil {
+			t.Fatalf("Load(%q): %v", name, err)
+		}
+	}
+	if loadedCount == 0 {
+		t.Fatal("discovery found no bundled skills")
+	}
+	for name := range tempEntriesWithPrefix(t, "evener-skills-") {
+		if !before[name] {
+			t.Fatalf("bundled discovery or loading created temp entry %q", name)
+		}
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatalf("ReadDir(home): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("bundled discovery wrote into the private home root: %v", entries)
+	}
+}
+
+func tempEntriesWithPrefix(t *testing.T, prefix string) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		t.Fatalf("ReadDir(os.TempDir()): %v", err)
+	}
+	out := make(map[string]bool)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			out[entry.Name()] = true
+		}
+	}
+	return out
 }
 
 func TestSkillDiscoveryInvalidWinnerAndDiagnostics(t *testing.T) {

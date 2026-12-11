@@ -83,7 +83,7 @@ type ArchiveStore struct {
 
 	// onChange, when set via SetOnChange, is fired after a successful Set or
 	// Delete. Nil is a safe no-op (existing tests construct stores without it).
-	onChange func()
+	hook onChangeHook
 
 	// cache holds the last successful Decisions read. Every Set and Delete
 	// through this store is the only writer of the table, so a write bumps
@@ -115,12 +115,10 @@ func (s *ArchiveStore) SetFs(fs afero.Fs) *ArchiveStore {
 
 // SetOnChange registers a callback fired after a successful Set or Delete.
 // Nil disables the hook.
-func (s *ArchiveStore) SetOnChange(fn func()) { s.onChange = fn }
+func (s *ArchiveStore) SetOnChange(fn func()) { s.hook.Set(fn) }
 
 func (s *ArchiveStore) fireChange() {
-	if s.onChange != nil {
-		s.onChange()
-	}
+	s.hook.Fire()
 }
 
 const createArchiveTable = `

@@ -83,6 +83,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		resultToolDef = existing.Definition
 		resultToolDef.Name = resultToolName
 	}
+	if deps.canAwaitAnswer != nil && deps.canAwaitAnswer() {
+		// The registry's copy validates the model's arguments, so it must
+		// advertise send_and_await_answer too; the tool-definition rebuild
+		// adapts the same value idempotently.
+		resultToolDef = tool.WithCommunicateAwaitAnswer(resultToolDef)
+	}
 	_, defaultEnvelope := unboundDefaultCommunicateEnvelope(resultToolDef, deps.communicateOutputBound)
 	structuredRequired := !defaultEnvelope
 	if err := reg.Register(tool.RegisteredTool{
@@ -95,7 +101,11 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			if err := deps.abort(ctx); err != nil {
 				return nil, err
 			}
+			canAwaitAnswer := deps.canAwaitAnswer != nil && deps.canAwaitAnswer()
 			if _, hasLegacy := args["end_turn"]; hasLegacy {
+				if canAwaitAnswer {
+					return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_await_answer", "send_and_continue", or "log_quietly_and_end_turn")`)
+				}
 				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_continue", or "log_quietly_and_end_turn")`)
 			}
 			next := tool.CommunicateNextSendAndEndTurn
@@ -109,7 +119,10 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 					next = s
 				}
 			}
-			if !slices.Contains(schema.CommunicateNextValues, next) {
+			if next == tool.CommunicateNextSendAndAwaitAnswer && !canAwaitAnswer {
+				return nil, errors.New(`communicate with next="send_and_await_answer" needs a human partner to answer; this session has none`)
+			}
+			if !slices.Contains(schema.CommunicateNextValuesWithAwaitAnswer, next) {
 				return nil, fmt.Errorf("unknown communicate next value %q", next)
 			}
 			message := ""
@@ -141,14 +154,15 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 				quietNote := schema.NormalizeQuietNote(message)
 				deps.recordQuietYield()
-				inbox := drainCommunicateInbox(deps)
+				inbox, inboxKeys := drainCommunicateInbox(deps)
 				accepted := true
 				companion, _ := ctx.Value(communicateCompanionKey{}).(*communicateCompanion)
 				b, _ := json.Marshal(map[string]any{"accepted": true, "next": next, "quiet": true, "inbox": inbox})
-				return tool.StateResult{Output: string(b), State: communicateEndState{
+				output := string(b)
+				return tool.StateResult{Output: output, State: communicateEndState{
 					Accepted: &accepted, EndTurn: &accepted, Quiet: &accepted, QuietNote: quietNote,
 					QuietCommentary: companion.claim(),
-				}}, nil
+				}, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 			}
 			if message == "" {
 				if !structuredRequired {
@@ -162,8 +176,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			if message == "" {
 				return nil, fmt.Errorf("communicate with next=%q requires a non-empty message", next)
 			}
-			endTurn := next == tool.CommunicateNextSendAndEndTurn
-			if endTurn && structuredRequired && !outputPresent {
+			awaitAnswer := next == tool.CommunicateNextSendAndAwaitAnswer
+			if awaitAnswer && meaningfulOutput {
+				return nil, errors.New(`communicate with next="send_and_await_answer" does not accept output`)
+			}
+			endTurn := next == tool.CommunicateNextSendAndEndTurn || awaitAnswer
+			if next == tool.CommunicateNextSendAndEndTurn && structuredRequired && !outputPresent {
 				return nil, errors.New("communicate requires output on a final reply with a result schema or allowed decisions")
 			}
 			effectiveOutput := originalOutput
@@ -180,9 +198,10 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			}
 
 			if err := deps.deliverCommunicate(events.CommunicateData{
-				CallID:  callIDFromContext(ctx),
-				EndTurn: endTurn,
-				Message: message,
+				CallID:      callIDFromContext(ctx),
+				EndTurn:     endTurn,
+				AwaitAnswer: awaitAnswer,
+				Message:     message,
 			}); err != nil {
 				// The transcript refused the entry (a poisoned or closed
 				// writer, or a served session failing closed): nothing
@@ -196,13 +215,16 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// The message is already in this transcript, so delivery never
 			// fails the call; the result says where the update stands.
 			var update *delegateUpdateDelivery
-			if !endTurn && deps.postDelegateUpdate != nil {
+			// InlineOnly generations forward concise progress telemetry to the
+			// owning cell without touching PendingDeliveries.
+			if !endTurn && deps.postDelegateUpdate != nil && (deps.inlineDelegateProgress == nil || !deps.inlineDelegateProgress(ctx, message)) {
 				update = deps.postDelegateUpdate(ctx, message)
 			}
 
 			inbox := []string{}
+			var inboxKeys map[int][]string
 			if endTurn {
-				inbox = drainCommunicateInbox(deps)
+				inbox, inboxKeys = drainCommunicateInbox(deps)
 			}
 
 			// send_and_continue calls never reach the terminal capture, so they stay
@@ -221,7 +243,11 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 						capturedOutput = json.RawMessage(`null`)
 					}
 				}
-				accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+				if deps.setCommunicateTerminalAwaitAnswer != nil {
+					accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, message, resultText, structuredText, capturedOutput, awaitAnswer)
+				} else if deps.setCommunicateTerminal != nil {
+					accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+				}
 			}
 
 			resp := map[string]any{
@@ -235,19 +261,27 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 					resp["reason"] = update.Reason
 				}
 			}
+			if awaitAnswer {
+				resp["await_answer"] = true
+			}
 			if endTurn && deps.runningJobIDs != nil {
 				if ids := deps.runningJobIDs(); len(ids) > 0 {
 					resp["warning"] = runningJobsEndTurnWarning(ids, deps.turnEndsProcess)
 				}
 			}
 			b, _ := json.Marshal(resp)
+			output := string(b)
 			// Durable acceptance evidence belongs in typed state, not display
 			// output: the registry may truncate the latter before transcript
 			// persistence. The result remains linked to this call by ToolCallID.
-			return tool.StateResult{Output: string(b), State: communicateEndState{
+			state := communicateEndState{
 				Accepted: &accepted, EndTurn: &endTurn,
-				BoundaryPending: accepted && endTurn && deps.communicateStopPending != nil && deps.communicateStopPending(),
-			}}, nil
+				BoundaryPending: accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending(),
+			}
+			if awaitAnswer {
+				state.AwaitAnswer = &accepted
+			}
+			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 		},
 	}); err != nil {
 		if resultToolName != tool.DefaultResultToolName {
@@ -266,15 +300,21 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	return nil
 }
 
-// drainCommunicateInbox drains daemon-authored steering into a terminal inbox.
-// Client-authored steering remains durable for the next wake. The inbox is
-// text-only, so daemon entries with images are also carried to the next round.
-func drainCommunicateInbox(deps *toolDeps) []string {
+// Client-authored steering stays queued for the next wake. Daemon entries
+// with images also stay queued; the terminal inbox delivers only their text.
+func drainCommunicateInbox(deps *toolDeps) ([]string, map[int][]string) {
 	drained := deps.drainSteering()
 	inbox := make([]string, 0, len(drained))
 	var deferred []steeringMessage
+	var keys map[int][]string
 	for _, msg := range drained {
 		if strings.TrimSpace(msg.Text) != "" {
+			if len(msg.SchemaDisclosureKeys) > 0 {
+				if keys == nil {
+					keys = make(map[int][]string)
+				}
+				keys[len(inbox)] = msg.SchemaDisclosureKeys
+			}
 			inbox = append(inbox, msg.Text)
 		}
 		if len(msg.Images) > 0 {
@@ -282,7 +322,56 @@ func drainCommunicateInbox(deps *toolDeps) []string {
 		}
 	}
 	deps.prependSteering(deferred)
-	return inbox
+	return inbox, keys
+}
+
+// Locate each item inside its own trusted inbox entry before clipping. An
+// identical item in a different entry can never satisfy this byte range.
+func inboxSchemaSpans(output string, inbox []string, keys map[int][]string) []tool.SchemaDisclosureSpan {
+	if len(keys) == 0 {
+		return nil
+	}
+	const inboxField = `,"inbox":`
+	_, rest, ok := strings.Cut(output, inboxField)
+	if !ok {
+		return nil
+	}
+	array := len(output) - len(rest)
+	dec := json.NewDecoder(strings.NewReader(output[array:]))
+	_, _ = dec.Token() // opening bracket of the array we just marshaled
+	var spans []tool.SchemaDisclosureSpan
+	remaining := len(keys)
+	for i := range inbox {
+		if remaining == 0 {
+			break
+		}
+		var entry json.RawMessage
+		if err := dec.Decode(&entry); err != nil {
+			break
+		}
+		if len(keys[i]) == 0 {
+			continue
+		}
+		remaining--
+		items := noticeSchemaItems(inbox[i])
+		if len(items) != len(keys[i]) {
+			continue
+		}
+		start := array + int(dec.InputOffset()) - len(entry)
+		from := 0
+		for j, item := range items {
+			encoded, _ := json.Marshal(string(item))
+			itemText := encoded[1 : len(encoded)-1]
+			at := bytes.Index(entry[from:], itemText)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + len(itemText)
+			spans = append(spans, tool.SchemaDisclosureSpan{Key: keys[i][j], Start: start + at, End: start + from})
+		}
+	}
+	return spans
 }
 
 var errQuietYieldWithoutWake = errors.New("nothing can wake this turn. Start the work or arm a watch before yielding, or send your final reply with the result tool")
@@ -546,6 +635,9 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
+				if rawDoc, ok := args["doc"].(string); ok && rawDoc != "" {
+					return deps.skillLoadDoc(ctx, fmt.Sprint(args["skill_name"]), rawDoc, callIDFromContext(ctx))
+				}
 				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
 			},
 		})

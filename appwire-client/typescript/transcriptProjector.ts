@@ -148,7 +148,7 @@ const HOOK_EVENT_KIND = "hook_completed";
 // The system events shown at every level: a persisted turn failure, a warning
 // notice, and an interrupted-turn notice are the rows a reader hunts for. This
 // decides visibility only; each client chooses how to draw them.
-const CRITICAL_SYSTEM_EVENT_KINDS = new Set(["error", "warning", "interrupted"]);
+const CRITICAL_SYSTEM_EVENT_KINDS = new Set(["error", "warning", "interrupted", "turn_uncertain"]);
 const TOOL_REPAIR_EVENT_KIND = "tool_repair";
 
 // ask_user is the current interaction tool. The other names are protocol/tool
@@ -456,8 +456,8 @@ function eligibleDisclosure(item: ItemModel): boolean {
   // Full's open-everything baseline; only an explicit reader choice opens it.
   // Keeping it out of the baseline inventory is that posture's other half.
   if (isMemoryContextNotice(item)) return false;
-  // Demoted quiet-yield commentary stays collapsed until the reader opens it,
-  // even at the Full preset.
+  // A quiet yield renders flat on every client - no component gives its
+  // item a disclosure - so its id never joins an expansion baseline.
   if (item.type === "systemMessage" && isQuietYield(item)) return false;
   // A visible system item may be a scaffold or a grouped diagnostic row. Keep
   // its source id available to the disclosure layer; grouping happens after

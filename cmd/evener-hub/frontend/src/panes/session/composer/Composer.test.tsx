@@ -36,6 +36,7 @@ import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import statusRowStyles from "../chrome/statusrow.module.css";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
@@ -45,6 +46,7 @@ import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import * as ImageEncoding from "./attachments/encodeImage";
 import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acpThread,
   Composer,
   currentWorkEvener,
   installCanvasStubs,
@@ -527,6 +529,22 @@ test("while ask_pending is open, the message textbox is hidden and the dock is n
   expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
 });
 
+// A turn stopped on send_and_await_answer waits for the composer's own reply:
+// askPending stays false, so the normal message surface stays editable and
+// the ask_user dock never takes over.
+test("an awaited answer keeps the message textbox open and the ask dock unmounted", async () => {
+  await mountComposer("ref_a", {
+    status: { type: "awaiting" },
+    evener: { ...currentWorkEvener({}), awaitingAnswer: true },
+  });
+
+  const editor = textarea();
+  expect(editor.getAttribute("contenteditable")).toBe("true");
+  expect(editor.getAttribute("aria-disabled")).toBeNull();
+  expect(screen.getByTestId("composer-input-card").hasAttribute("hidden")).toBe(false);
+  expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
+});
+
 test("renders current work directly before the compose card", async () => {
   await mountComposer("ref_a", {
     evener: currentWorkEvener({ task: true, goal: true }),
@@ -952,6 +970,32 @@ function deliverShareFiles(
   });
   deliver({ type: "shareCommit", path, id });
 }
+
+test("an ACP composer leaves a file-bearing iPhone share on the phone without merging its caption", async () => {
+  const ref = "local:one";
+  const path = "/s/local%3Aone";
+  const previous = window.location.href;
+  window.history.replaceState({}, "", path);
+  onTestFinished(() => window.history.replaceState({}, "", previous));
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  const source = createTestComposerSource(ref);
+  await mountComposerWithHandle(ref, acpThread(ref), { focused: true, source });
+  replaceEditorText(textarea(), "original");
+  deliverShareFile(path, "acp-file-share", "shared caption", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("bytes"),
+  });
+  await waitFor(() => expect(source.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(textarea().textContent).toBe("original");
+  expect(screen.queryByTestId("attachment-file")).toBeNull();
+  expect(toastKinds()).toEqual(["error"]);
+  expect(
+    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
+  ).toEqual([]);
+});
 
 test("a file-bearing iPhone share stages tiles, ignores redelivery, and acknowledges only after the turn commits", async () => {
   const path = "/s/local%3Aone";

@@ -118,8 +118,8 @@ func TestServerAppWireThreadList(t *testing.T) {
 func TestServerAppWireTasksList(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetTasksFunc(func() []appwire.Task {
-		return []appwire.Task{{ID: 1}}
+	srv.SetTasksFunc(func() ([]appwire.Task, error) {
+		return []appwire.Task{{ID: 1}}, nil
 	})
 
 	conn := srv.AppServer().NewConnection("test")
@@ -147,12 +147,12 @@ func TestServerAppWireTasksList(t *testing.T) {
 func TestServerAppWireTasksListAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		read func() []appwire.Task
+		read func() ([]appwire.Task, error)
 		want string
 	}{
 		{name: "no reader", want: "null"},
-		{name: "unavailable", read: func() []appwire.Task { return nil }, want: "null"},
-		{name: "empty authoritative list", read: func() []appwire.Task { return []appwire.Task{} }, want: "[]"},
+		{name: "unavailable", read: func() ([]appwire.Task, error) { return nil, nil }, want: "null"},
+		{name: "empty authoritative list", read: func() ([]appwire.Task, error) { return []appwire.Task{}, nil }, want: "[]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(ServerConfig{})

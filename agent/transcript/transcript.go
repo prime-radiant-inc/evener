@@ -1083,14 +1083,23 @@ func (w *Writer) Close() error {
 // Truncates any partial last line for crash recovery. Uses a single file handle
 // for the entire read-truncate-append sequence to avoid TOCTOU races.
 func OpenWriter(path string) (*Writer, error) {
-	w, _, err := openWriter(path, "")
+	w, _, _, err := openWriter(path, "", false)
 	return w, err
 }
 
 // OpenWriterForSession opens a transcript for resume, requiring its header to
 // belong to expectedSessionID and returning the validated semantic entries.
 func OpenWriterForSession(path, expectedSessionID string) (*Writer, []Entry, error) {
-	return openWriter(path, expectedSessionID)
+	writer, entries, _, err := openWriter(path, expectedSessionID, false)
+	return writer, entries, err
+}
+
+// OpenWriterForSessionWithRanges is OpenWriterForSession for the caller that
+// projects a retained resident history: it also returns the byte range each
+// entry was read from, in entry order. The entries themselves stay free of
+// provenance, so other readers keep the persisted shape.
+func OpenWriterForSessionWithRanges(path, expectedSessionID string) (*Writer, []Entry, []schema.TurnStored, error) {
+	return openWriter(path, expectedSessionID, true)
 }
 
 // OpenWriterForSessionWithFS is the filesystem-injecting form of
@@ -1103,11 +1112,12 @@ func OpenWriterForSession(path, expectedSessionID string) (*Writer, []Entry, err
 // pins the file by that name. Through any other filesystem each writer gets a
 // tail of its own, so two writers on one file through it are not coordinated.
 func OpenWriterForSessionWithFS(fs afero.Fs, path, expectedSessionID string) (*Writer, []Entry, error) {
-	return resumeWriter(fs, func() (afero.File, error) { return fs.OpenFile(path, os.O_RDWR, 0o644) }, expectedSessionID)
+	writer, entries, _, err := resumeWriterScan(fs, func() (afero.File, error) { return fs.OpenFile(path, os.O_RDWR, 0o644) }, expectedSessionID, false)
+	return writer, entries, err
 }
 
-func openWriter(path, expectedSessionID string) (*Writer, []Entry, error) {
-	return resumeWriter(afero.NewOsFs(), func() (afero.File, error) { return openTranscriptAppendFile(path) }, expectedSessionID)
+func openWriter(path, expectedSessionID string, wantRanges bool) (*Writer, []Entry, []schema.TurnStored, error) {
+	return resumeWriterScan(afero.NewOsFs(), func() (afero.File, error) { return openTranscriptAppendFile(path) }, expectedSessionID, wantRanges)
 }
 
 // openWriterFS is the filesystem-injecting seam used by tests and the
@@ -1118,22 +1128,20 @@ func openWriterFS(fs afero.Fs, path string) (*Writer, error) {
 	return w, err
 }
 
-// resumeWriter opens an existing transcript through open and rebuilds a writer
-// from its complete records.
-func resumeWriter(fs afero.Fs, open func() (afero.File, error), expectedSessionID string) (*Writer, []Entry, error) {
+func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSessionID string, wantRanges bool) (*Writer, []Entry, []schema.TurnStored, error) {
 	f, tail, err := openAppendTail(open)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Scan under the tail so another writer's append is either wholly before
 	// the scan or wholly after it: never a crash tail to truncate.
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
-	header, entries, nextSeq, recordedLength, err := scanForResume(f, expectedSessionID)
+	header, entries, stored, nextSeq, recordedLength, _, err := scanForResumeCounting(f, expectedSessionID, wantRanges)
 	if err != nil {
 		_ = f.Close() // cleanup on error path; the scan error is what matters
 		tail.release()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Another writer still open on the file may have used more of the sequence
 	// than the file shows; never go back below it.
@@ -1143,7 +1151,8 @@ func resumeWriter(fs afero.Fs, open func() (afero.File, error), expectedSessionI
 	// The scan cut any partial line off the end, so the file ends in whole
 	// records again; only the writer that left the line stays poisoned.
 	tail.poisoned.Store(false)
-	return newWriterOnTail(fs, f, tail, header, tail.moved()), entries, nil
+	writer := newWriterOnTail(fs, f, tail, header, tail.moved())
+	return writer, entries, stored, nil
 }
 
 // resumeDecodeStats records the decode work one resume scan did, so a caller
@@ -1157,18 +1166,12 @@ type resumeDecodeStats struct {
 	EntryBytesDecoded int64
 }
 
-// scanForResume validates the transcript, truncates any crash tail, positions
-// f at the end, and returns the header, the entries, the next sequence
-// number, and the recorded length: the file's length once any crash tail is
-// cut off.
-func scanForResume(f afero.File, expectedSessionID string) (Header, []Entry, int, int64, error) {
-	header, entries, nextSeq, recordedLength, _, err := scanForResumeCounting(f, expectedSessionID)
-	return header, entries, nextSeq, recordedLength, err
-}
-
-// scanForResumeCounting is scanForResume, also reporting the decode work it
-// did. See resumeDecodeStats.
-func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []Entry, int, int64, resumeDecodeStats, error) {
+// scanForResumeCounting validates the transcript, truncates any crash tail,
+// positions f at the end, and returns the header, the entries, the next
+// sequence number, the recorded length, and the decode work it did. See
+// resumeDecodeStats. When wantRanges is set it also returns each entry's byte
+// range in entry order; otherwise that slice is nil.
+func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bool) (Header, []Entry, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
 	// Validate complete v2 records while finding the next sequence and the byte
 	// boundary before any crash tail. The shared framer drains an arbitrarily
 	// large unterminated tail without retaining the file in memory.
@@ -1186,7 +1189,9 @@ func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []En
 	headerRead := false
 	var header Header
 	var stats resumeDecodeStats
+	var stored []schema.TurnStored
 	for {
+		lineOffset := validLen
 		// ReadLine, not LineBuffer: a submitted line is retained by the decode
 		// pool past the moment the scan reads the next one, so the framer must
 		// hand over bytes it will not overwrite. The reuse saves an allocation
@@ -1199,9 +1204,9 @@ func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []En
 			// runs on both arms: no worker outlives the scan.
 			_, entryErr := decode.finish()
 			if entryErr != nil {
-				return Header{}, nil, 0, 0, stats, fmt.Errorf("parse transcript entry: %w", entryErr)
+				return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("parse transcript entry: %w", entryErr)
 			}
-			return Header{}, nil, 0, 0, stats, fmt.Errorf("read transcript for resume: %w", readErr)
+			return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("read transcript for resume: %w", readErr)
 		}
 		if !complete {
 			hasPartialTail = bytesRead > 0
@@ -1217,11 +1222,11 @@ func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []En
 			header, err = DecodeHeader(line)
 			if err != nil {
 				_, _ = decode.finish()
-				return Header{}, nil, 0, 0, stats, fmt.Errorf("parse transcript header: %w", err)
+				return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("parse transcript header: %w", err)
 			}
 			if expectedSessionID != "" && header.SessionID != expectedSessionID {
 				_, _ = decode.finish()
-				return Header{}, nil, 0, 0, stats, &SessionIDMismatchError{HeaderSessionID: header.SessionID, RequestedSessionID: expectedSessionID}
+				return Header{}, nil, nil, 0, 0, stats, &SessionIDMismatchError{HeaderSessionID: header.SessionID, RequestedSessionID: expectedSessionID}
 			}
 			headerRead = true
 			continue
@@ -1230,22 +1235,28 @@ func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []En
 		// decoder, and the pool is the thing that decodes it.
 		stats.EntriesDecoded++
 		stats.EntryBytesDecoded += int64(len(line))
+		if wantRanges {
+			stored = append(stored, schema.TurnStored{Offset: lineOffset, Length: bytesRead})
+		}
 		decode.submit(line)
 	}
 	entries, entryErr := decode.finish()
 	if entryErr != nil {
-		return Header{}, nil, 0, 0, stats, fmt.Errorf("parse transcript entry: %w", entryErr)
+		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("parse transcript entry: %w", entryErr)
+	}
+	if wantRanges && len(entries) != len(stored) {
+		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("resume scan decoded %d entries from %d records", len(entries), len(stored))
 	}
 	if !headerRead {
 		if hasPartialTail && validLen == 0 {
-			return Header{}, nil, 0, 0, stats, errors.New("transcript has no complete lines")
+			return Header{}, nil, nil, 0, 0, stats, errors.New("transcript has no complete lines")
 		}
-		return Header{}, nil, 0, 0, stats, fmt.Errorf("%w: missing transcript header", ErrUnsupportedFormat)
+		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("%w: missing transcript header", ErrUnsupportedFormat)
 	}
 
 	if hasPartialTail {
 		if err := f.Truncate(validLen); err != nil {
-			return Header{}, nil, 0, 0, stats, fmt.Errorf("truncate partial line: %w", err)
+			return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("truncate partial line: %w", err)
 		}
 	}
 
@@ -1264,8 +1275,8 @@ func scanForResumeCounting(f afero.File, expectedSessionID string) (Header, []En
 
 	// Seek to end for subsequent appends.
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		return Header{}, nil, 0, 0, stats, fmt.Errorf("seek to end of transcript: %w", err)
+		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("seek to end of transcript: %w", err)
 	}
 
-	return header, entries, nextSeq, validLen, stats, nil
+	return header, entries, stored, nextSeq, validLen, stats, nil
 }

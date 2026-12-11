@@ -1,0 +1,396 @@
+import XCTest
+
+/// Board navigation and session actions on the demo hub.
+final class BoardTests: EvenerUITestCase {
+    /// The Needs-you cards on screen; a card's identifier ends in its
+    /// session's ref.
+    private var cards: XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
+    }
+
+    /// The Board offers notifications once, at the top of Needs you, while
+    /// iOS has not asked; the offer asks, and a dismissal is kept.
+    func testTheNotificationOfferAsksOnceAndCanBeDismissed() {
+        launch("-demo", "-notifications", "undetermined")
+        let offer = waitFor("board.notificationOffer")
+        let needsYou = waitFor("board.section.needsYou")
+        XCTAssertTrue(offer.frame.minY < first("board.card.local:", in: needsYou).frame.minY)
+        shot("board-notification-offer")
+        tap("board.notificationOffer.allow")
+        waitUntilGone(offer)
+
+        launch("-demo", "-notifications", "undetermined")
+        tap("board.notificationOffer.dismiss")
+        waitUntilGone(element("board.notificationOffer"))
+        // Settings still offers to ask, once the person wants to.
+        tap("board.settings")
+        tap("settings.notifications")
+        waitFor("settings.notifications.allow")
+        tap("BackButton")
+        tap("sheet.settings.done")
+        XCTAssertFalse(element("board.notificationOffer").exists)
+
+        launch("-demo", "-notifications", "allowed")
+        waitFor(first("board.card.local:"))
+        XCTAssertFalse(element("board.notificationOffer").exists)
+    }
+
+    func testQuestionCardOpensItsConversation() {
+        launch("-demo", "busy")
+        let card = waitFor(card(holding: "board.card.questionSummary"))
+        XCTAssertFalse(card.links.firstMatch.exists)
+        XCTAssertFalse(card.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
+        waitFor(card.buttons.firstMatch).tap()
+        waitFor("dock.question.option.0")
+    }
+
+    func testARowsMenuArchivesIt() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        shot("board-idle")
+
+        // The long press shows the row's menu, which archives as a swipe does.
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.archive")
+
+        waitUntilGone(element(identifier))
+        shot("board-idle-archived")
+    }
+
+    func testManagingASessionRenamesTheSameBoardRow() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.info")
+        tap("overview.info.model")
+        waitFor("session.model.option")
+        tap("BackButton")
+        tap("overview.info.name")
+        let suffix = String(UUID().uuidString.prefix(6))
+        type(suffix, into: "overview.info.name.editor")
+        tap("overview.info.name.done")
+        waitFor(element("overview.info.name", holding: suffix))
+        tap("sheet.overview.done")
+        waitFor(element(identifier, holding: suffix))
+        XCTAssertFalse(element("transcript").exists)
+    }
+
+    func testBoardRowOpensItsConversationDirectly() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.tap()
+        waitFor("dock.field")
+    }
+
+    /// The app saves every Recent session while the Board is up, so one never
+    /// opened shows its conversation without the loading state.
+    func testANeverOpenedSessionPaintsAtOnce() {
+        launch("-demo", "idle")
+        let recent = waitFor("board.section.recent")
+        let rows = recent.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.row."))
+        waitUntil("several recent sessions are listed") { rows.count >= 2 }
+        rows.element(boundBy: rows.count - 1).tap()
+        XCTAssertTrue(first("transcript.row.").waitForExistence(timeout: 1), "the saved conversation painted")
+        XCTAssertFalse(element("transcript.loading").exists)
+        XCTAssertFalse(element("transcript.uncached").exists)
+    }
+
+    func testCreatingAndRemovingAPinKeepsSessionInfoOpen() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.info")
+        XCTAssertFalse(element("overview.info.section.editor").exists)
+        tap("overview.info.pin")
+        tap("overview.info.pin.new")
+        let name = "Review " + String(UUID().uuidString.prefix(6))
+        type(name, into: "overview.info.section.editor")
+        tap("overview.info.section.submit")
+        waitFor(element("overview.info.pin", holding: name))
+        tap("overview.info.pin")
+        tap("overview.info.pin.unpin")
+        waitUntilGone(element("overview.info.pin", holding: name))
+        waitFor("sheet.overview.done")
+    }
+
+    func testForkingFromBoardSessionInfoOpensTheChild() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.info")
+        let actions = element("overview.info.actions")
+        actions.scrollIntoView(in: app)
+        waitFor(actions).tap()
+        tap("overview.info.action.aside")
+        tap("session.aside.confirm")
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        tap("overview.directory.info")
+        let technical = element("overview.info.technical")
+        technical.scrollIntoView(in: app)
+        waitFor(technical).tap()
+        let child = element("overview.info.sessionID", holding: "sess-fork-")
+        child.scrollIntoView(in: app)
+        waitFor(child)
+    }
+
+
+    func testApprovalCardOpensTheSessionWithItsDecisionStillPending() {
+        launch("-demo")
+        let card = waitFor(card(holding: "board.card.approvalSummary"))
+        let summary = card.descendants(matching: .any).matching(identifier: "board.card.approvalSummary").firstMatch
+        let sessionID = String(card.identifier.split(separator: ":").last ?? "")
+        XCTAssertFalse(sessionID.isEmpty)
+        summary.scrollIntoView(in: app)
+        XCTAssertFalse(element("board.card.allow").exists)
+        XCTAssertFalse(element("board.card.deny").exists)
+        shot("board-approval")
+        summary.tap()
+        waitUntil("the approval decision is in view") { self.element("transcript.approval.allow").isHittable }
+        shot("board-approval-opened")
+        let transcript = waitFor("transcript")
+        transcript.swipeDown()
+        waitFor("transcript.jumpToApproval")
+
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText("board")
+        tap("palette.board")
+        waitFor("board.title")
+        waitFor(summary).scrollIntoView(in: app)
+        summary.tap()
+        waitUntil("the pending decision is immediately reachable") {
+            self.element("transcript.approval.allow").isHittable
+                && !self.element("transcript.jumpToApproval").exists
+        }
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        tap("overview.directory.info")
+        let technical = element("overview.info.technical")
+        technical.scrollIntoView(in: app)
+        waitFor(technical).tap()
+        let session = element("overview.info.sessionID", holding: sessionID)
+        session.scrollIntoView(in: app)
+        waitFor(session)
+    }
+
+    func testRetryOnAFailedCardResolvesIt() {
+        launch("-demo")
+        let card = waitFor(card(holding: "board.card.retry"))
+        let identifier = card.identifier
+        let retry = card.descendants(matching: .any).matching(identifier: "board.card.retry").firstMatch
+        wait(for: retry, toBe: "isEnabled == true")
+        retry.tap()
+        waitUntilGone(element(identifier))
+        shot("board-failed-retried")
+    }
+
+    func testACardsBodyOpensItsConversation() {
+        launch("-demo")
+        let card = waitFor(card(holding: "board.card.retry"))
+        // The card's header, well above its buttons.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        waitFor("transcript")
+        shot("board-card-opened")
+    }
+
+    func testMarkAsReadClearsARowsUnreadReply() {
+        launch("-demo", "idle")
+        let recent = waitFor("board.section.recent")
+        waitFor(first("board.row.", in: recent))
+        // The first row whose menu offers Mark as read has an unread reply.
+        let rows = recent.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.row."))
+        var unread: String?
+        for index in 0..<min(rows.count, 6) {
+            let row = rows.element(boundBy: index)
+            row.press(forDuration: 1.2)
+            if element("board.rowAction.markRead").waitForExistence(timeout: 2) {
+                unread = row.identifier
+                break
+            }
+            // A tap at the leading edge, beside the menu, closes it. The
+            // trailing edge can be the system's own bar, which does not.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.2)).tap()
+            waitUntilGone(element("board.rowAction.archive"))
+        }
+        guard let unread else { return XCTFail("no row in Recent has an unread reply") }
+        tap("board.rowAction.markRead")
+        waitUntilGone(element("board.rowAction.markRead"))
+
+        // Read now, so its menu no longer offers it.
+        element(unread).press(forDuration: 1.2)
+        waitFor("board.rowAction.archive")
+        XCTAssertFalse(element("board.rowAction.markRead").exists, "a row marked read still offers Mark as read")
+    }
+
+    func testASwipeArchivesARow() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        row.swipeLeft()
+        tap("board.rowAction.archive")
+        waitUntilGone(element(identifier))
+    }
+
+    func testAProjectOpensToItsSessions() {
+        launch("-demo", "idle")
+        let project = first("board.project.")
+        for _ in 0..<12 where !project.isHittable { app.swipeUp() }
+        waitFor(project).tap()
+        // Sessions read on demand land under the project.
+        waitFor(first("board.row.", in: element("board.section.projects")))
+        shot("board-project-open")
+    }
+
+    func testProjectLaunchOpensNewSessionWithItsProject() {
+        launch("-demo", "idle")
+        let launch = element("board.projectLaunch.proj-7f3a91c2e0")
+        launch.scrollIntoView(in: app)
+        waitFor(launch).tap()
+        waitFor("newSession.project")
+        shot("board-project-launch")
+    }
+
+    func testArchivedProjectSessionsUnfoldInlineAndOpenTheTranscript() {
+        launch("-demo", "idle")
+        let project = element("board.project.proj-7f3a91c2e0")
+        project.scrollIntoView(in: app)
+        waitFor(project).tap()
+        let row = first("board.row.", in: waitFor("board.section.projects"))
+        row.scrollIntoView(in: app)
+        waitFor(row)
+        let ref = String(row.identifier.dropFirst("board.row.".count))
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.archive")
+        let fold = element("board.project.archive")
+        fold.scrollIntoView(in: app)
+        waitFor(fold).tap()
+        let archived = element("board.archive.row.\(ref)")
+        archived.scrollIntoView(in: app)
+        waitFor(archived)
+        XCTAssertTrue(element("board.archive.bucket").exists)
+        XCTAssertTrue(fold.exists)
+        shot("board-archive-inline")
+        archived.tap()
+        waitFor("transcript")
+    }
+
+    func testWorkingShortcutOpensASessionBeyondTheDeck() {
+        launch("-demo")
+        waitFor("board.section.needsYou")
+        let menu = element("board.jump.menu")
+        if menu.isHittable { menu.tap() }
+        tap("board.jump.working")
+        let working = waitFor("board.section.working")
+        let row = waitFor(first("board.row.", in: working))
+        wait(for: row, toBe: "isHittable == true")
+        row.tap()
+        waitFor("transcript")
+    }
+
+    func testAnEmptyHubInvitesANewSession() {
+        launch("-demo", "empty")
+        waitFor("board.invitation")
+        shot("board-empty")
+        tap("board.invitation.newSession")
+        waitFor("newSession.prompt")
+    }
+
+    func testSearchKeepsEveryCharacterTyped() {
+        launch("-demo")
+        waitFor("board.section.needsYou")
+        let field = openSearch()
+        // Typed a word at a time, with the pauses a person makes, so each
+        // answer lands while the person is still typing.
+        let query = "Stream invoice exports instead of buffering them"
+        for word in query.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
+            field.typeText((word.offset == 0 ? "" : " ") + word.element)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+        }
+        waitFor("board.search.results")
+        shot("board-search-typed")
+        XCTAssertEqual(field.value as? String, query, "the search field lost what was typed")
+        waitFor(first("board.search.row.", in: element("board.search.results")))
+    }
+
+    func testProjectSearchAfterBrowsingArchivedProjects() {
+        launch("-demo", "idle")
+        let options = element("board.projects.options")
+        for _ in 0..<12 where !options.isHittable { app.swipeUp() }
+        waitFor(options).tap()
+        // UIKit exposes the single-host picker as a collection of three
+        // buttons in catalog order. Its menu rows have no app identifiers.
+        let menu = waitFor(app.collectionViews.firstMatch)
+        XCTAssertEqual(menu.cells.count, 3)
+        menu.cells.element(boundBy: 2).buttons.firstMatch.tap()
+        waitFor("board.projects.empty")
+
+        let field = openSearch()
+        field.typeText("/Users/demo/src/harbor")
+        let results = waitFor("board.search.results")
+        waitFor(results.descendants(matching: .any).matching(identifier: "board.project.proj-7f3a91c2e0").firstMatch).tap()
+        let row = waitFor(first("board.row.", in: results))
+        row.tap()
+        waitFor("transcript")
+    }
+
+    func testAnArchivedSessionIsStillFoundBySearch() {
+        launch("-demo", "idle")
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        let ref = String(identifier.dropFirst("board.row.".count))
+        row.swipeLeft()
+        tap("board.rowAction.archive")
+        waitUntilGone(element(identifier))
+
+        // The hub's search matches a session's id, the part of its ref after
+        // the source.
+        let id = String(ref.split(separator: ":").last ?? "")
+        openSearch().typeText(id)
+        waitFor("board.search.row.\(ref)")
+        shot("board-search-archived")
+    }
+
+    /// Opens the Board's search and returns its field.
+    private func openSearch() -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        if !field.exists {
+            // The system's own search button takes no identifier: it is the
+            // one button without one in the bar that holds the Board's
+            // buttons, a navigation bar or, where the system moves them, the
+            // vertical bar.
+            waitFor("board.newSession")
+            let bars = [app.navigationBars, app.toolbars].map {
+                $0.containing(.button, identifier: "board.newSession").firstMatch
+            }
+            let bar = bars.first(where: \.exists) ?? bars[0]
+            bar.buttons.matching(NSPredicate(format: "identifier == ''")).firstMatch.tap()
+        }
+        waitFor(field).tap()
+        return field
+    }
+
+    /// The Needs-you card that holds an element with `identifier`.
+    private func card(holding identifier: String) -> XCUIElement {
+        cards.containing(.any, identifier: identifier).firstMatch
+    }
+
+    private func wait(
+        for object: Any, toBe condition: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: condition), object: object)
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [expectation], timeout: Self.patience), .completed,
+            "never became \(condition): \(object)", file: file, line: line)
+    }
+}
+
+extension XCUIElement {
+    /// Swipes `app` up until this element can be tapped.
+    @MainActor
+    fileprivate func scrollIntoView(in app: XCUIApplication) {
+        for _ in 0..<8 where !isHittable { app.swipeUp(velocity: .slow) }
+    }
+}

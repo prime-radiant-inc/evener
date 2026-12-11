@@ -60,10 +60,10 @@ type promptData struct {
 	Today           string
 	Model           string // from profile, not EnvironmentInfo
 	KnowledgeCutoff string
-	// ResourceCapsJSON is an omitted-when-empty machine payload for the environment
-	// section. It is derived from the trusted structured environment snapshot.
+	// ResourceCapsJSON carries the shared host limits from the trusted environment
+	// snapshot. The launch prompt omits this block when the limits are unknown.
 	ResourceCapsJSON string
-	// Sandbox is the pre-rendered environment-section sandbox line for a sandboxed
+	// Sandbox is the pre-rendered workspace sandbox line for a sandboxed
 	// session ("<mode> (network on|off) — fixed for this session", plus the
 	// scratch directory path when one has been provisioned); empty when the
 	// session is unsandboxed, so the line is omitted (byte-identical to today).
@@ -246,6 +246,21 @@ func unavailableToolNames(profileDefs, actualDefs []llm.ToolDefinition) []string
 	return missing
 }
 
+func unavailableToolNamesWithCallable(profileDefs, actualDefs []llm.ToolDefinition, callable map[string]bool, nameMap map[string]string) []string {
+	actual := toolNameSetFromDefinitions(actualDefs)
+	missing := make([]string, 0)
+	for _, td := range profileDefs {
+		if td.Name == "" || actual[td.Name] {
+			continue
+		}
+		if callable[canonicalToolName(td.Name, nameMap)] {
+			continue
+		}
+		missing = append(missing, td.Name)
+	}
+	return missing
+}
+
 func summarizeTaskPrompt(prompt string) string {
 	return boundedFirstSentence(prompt, "(no description)", 120)
 }
@@ -260,17 +275,6 @@ func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {
 		})
 	}
 	return entries
-}
-
-func formatToolNamesForPrompt(names []string) string {
-	if len(names) == 0 {
-		return "none"
-	}
-	parts := make([]string, 0, len(names))
-	for _, name := range names {
-		parts = append(parts, "`"+name+"`")
-	}
-	return strings.Join(parts, ", ")
 }
 
 // HasTool reports whether the session can actually call the named tool, by its

@@ -3,7 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -37,7 +37,14 @@ type TreeOpts struct {
 // — with Observers — observer edges (from the worker's SessionMeta.ObservedBy).
 // A cancelled ctx stops the walk and returns its error with no partial tree.
 func Tree(ctx context.Context, stateBase, selector string, opts TreeOpts) (TreeNode, error) {
-	paths, err := Locate(stateBase, selector)
+	buckets, stateRoot, err := resolveBuckets(stateBase)
+	if err != nil {
+		return TreeNode{}, err
+	}
+	locate := func(selector string) (Paths, error) {
+		return locateInBuckets(buckets, stateRoot, selector)
+	}
+	paths, err := locate(selector)
 	if err != nil {
 		return TreeNode{}, err
 	}
@@ -47,7 +54,7 @@ func Tree(ctx context.Context, stateBase, selector string, opts TreeOpts) (TreeN
 	}
 	visited := map[string]bool{}
 	root := TreeNode{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef}
-	node, err := expandNode(ctx, stateBase, root, paths, opts, depth, visited, delegateCache{})
+	node, err := expandNode(ctx, locate, root, paths, opts, depth, visited, delegateCache{})
 	if err != nil {
 		// A cancelled walk is the operation stopping, not a partial tree the
 		// caller could read anything from.
@@ -56,7 +63,7 @@ func Tree(ctx context.Context, stateBase, selector string, opts TreeOpts) (TreeN
 	return node, nil
 }
 
-func expandNode(ctx context.Context, stateBase string, node TreeNode, paths Paths, opts TreeOpts, depthRemaining int, visited map[string]bool, delegates delegateCache) (TreeNode, error) {
+func expandNode(ctx context.Context, locate func(string) (Paths, error), node TreeNode, paths Paths, opts TreeOpts, depthRemaining int, visited map[string]bool, delegates delegateCache) (TreeNode, error) {
 	if err := ctx.Err(); err != nil {
 		return node, err
 	}
@@ -89,19 +96,19 @@ func expandNode(ctx context.Context, stateBase string, node TreeNode, paths Path
 		node.Note = strings.Join(diagnostics, "; ")
 	}
 
-	children, err := delegateChildren(ctx, stateBase, paths.SessionID, stable, opts, depthRemaining, visited, delegates)
+	children, err := delegateChildren(ctx, locate, paths.SessionID, stable, opts, depthRemaining, visited, delegates)
 	if err != nil {
 		return node, err
 	}
 	node.Children = append(node.Children, children...)
 	if opts.Observers {
-		node.Children = append(node.Children, observerChildren(stateBase, paths)...)
+		node.Children = append(node.Children, observerChildren(locate, paths)...)
 	}
 	return node, nil
 }
 
-func delegateChildren(ctx context.Context, stateBase, ownerSessionID string, state delegatestore.State, opts TreeOpts, depthRemaining int, visited map[string]bool, delegates delegateCache) ([]TreeNode, error) {
-	rows := projectDoctorDelegates("", ownerSessionID, state)
+func delegateChildren(ctx context.Context, locate func(string) (Paths, error), ownerSessionID string, state delegatestore.State, opts TreeOpts, depthRemaining int, visited map[string]bool, delegates delegateCache) ([]TreeNode, error) {
+	rows := projectDoctorDelegates(nil, ownerSessionID, state)
 	children := make([]TreeNode, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -115,7 +122,7 @@ func delegateChildren(ctx context.Context, stateBase, ownerSessionID string, sta
 		if childSelector == "" {
 			childSelector = row.ChildSessionID
 		}
-		childPaths, err := Locate(stateBase, childSelector)
+		childPaths, err := locate(childSelector)
 		if err != nil {
 			child.Note = withDelegateReason("transcript not found", row.NotResumableReason)
 			children = append(children, child)
@@ -123,7 +130,7 @@ func delegateChildren(ctx context.Context, stateBase, ownerSessionID string, sta
 		}
 		child.TranscriptRef = childPaths.TranscriptRef
 		if depthRemaining > 1 {
-			child, err = expandNode(ctx, stateBase, child, childPaths, opts, depthRemaining-1, visited, delegates)
+			child, err = expandNode(ctx, locate, child, childPaths, opts, depthRemaining-1, visited, delegates)
 			if err != nil {
 				return nil, err
 			}
@@ -157,23 +164,23 @@ func stableDepthLimitNote(ctx context.Context, paths Paths, delegates delegateCa
 		}
 		return "", nil
 	}
-	if len(projectDoctorDelegates("", paths.SessionID, state)) != 0 {
+	if len(projectDoctorDelegates(nil, paths.SessionID, state)) != 0 {
 		return "depth limit (children not expanded)", nil
 	}
 	return "", nil
 }
 
-func observerChildren(stateBase string, paths Paths) []TreeNode {
+func observerChildren(locate func(string) (Paths, error), paths Paths) []TreeNode {
 	meta, err := schema.LoadSessionMeta(paths.BucketDir, paths.SessionID)
 	if err != nil || len(meta.ObservedBy) == 0 {
 		return nil
 	}
 	observers := append([]string(nil), meta.ObservedBy...)
-	sort.Strings(observers)
+	slices.Sort(observers)
 	nodes := make([]TreeNode, 0, len(observers))
 	for _, obs := range observers {
 		node := TreeNode{SessionID: obs, Edge: "observer"}
-		if op, err := Locate(stateBase, obs); err == nil {
+		if op, err := locate(obs); err == nil {
 			node.TranscriptRef = op.TranscriptRef
 		} else {
 			node.Note = "transcript not found"

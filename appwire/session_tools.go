@@ -98,6 +98,7 @@ type SessionOperationRequest struct {
 	Steer     *TurnSteerParams        `json:"steer,omitempty"`
 	Control   *SessionControlRequest  `json:"control,omitempty"`
 	Stop      *SessionStopRequest     `json:"stop,omitempty"`
+	Schedule  *ScheduleRequest        `json:"schedule,omitempty"`
 }
 
 // NormalizeSessionOperationRequest translates the one supported coarse
@@ -121,7 +122,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.HTMLDebug != nil, r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil} {
+	for _, present := range []bool{r.HTMLDebug != nil, r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil} {
 		if present {
 			count++
 		}
@@ -140,6 +141,9 @@ func (r SessionOperationRequest) Validate() error {
 	}
 	if r.Stop != nil {
 		return r.Stop.Validate()
+	}
+	if r.Schedule != nil {
+		return r.Schedule.Validate()
 	}
 	if r.Read != nil {
 		if r.Read.Subscribe || r.Read.IncludeTurns {
@@ -282,6 +286,7 @@ type SessionOperationResponse struct {
 	Steer     *TurnSteerResponse              `json:"steer,omitempty"`
 	Control   *SessionControlResponse         `json:"control,omitempty"`
 	Stop      *SessionStopResponse            `json:"stop,omitempty"`
+	Schedule  *ScheduleResponse               `json:"schedule,omitempty"`
 	FollowUps []SessionStatusFollowUp         `json:"followUps,omitempty"`
 }
 

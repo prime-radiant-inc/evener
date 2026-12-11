@@ -1,0 +1,558 @@
+import AppWire
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// Starting a session, as a sheet: the fastest path from an idea to an agent
+/// working on it.
+///
+/// The prompt is first and largest, and has the keyboard as the sheet opens.
+/// Under it, one row each, the host (only when the hub has more than one),
+/// the project, the model and effort, and the access mode; each opens its
+/// picker inside the sheet. Start needs a prompt and a project.
+///
+/// Everything here is `hub.launch`'s: the form, what the hub offers, the
+/// start gate and the start itself. The store saves the draft as it changes,
+/// so closing the sheet or the app keeps it, and it holds a start's
+/// idempotency key, so pressing Start again can never make a second session.
+struct NewSessionSheet: View {
+    let hub: HubScope
+
+    @Environment(AppModel.self) private var app
+    @State private var promptFocused = false
+    @State private var confirmingCancel = false
+    @State private var focusedOnOpen = false
+    /// A start has been out long enough to say so. Most land before.
+    @State private var slowStart = false
+    @State private var harnessError: String?
+
+    var body: some View {
+        let launch = hub.launch
+        NavigationStack {
+            PaperForm {
+                // The store takes no edits to a draft it could not read, nor
+                // while that draft's start is out; a field that looked
+                // editable then would show text the draft never got.
+                let editable = launch.storageLoaded && !launch.submitting
+                PromptSection(launch: launch, focused: $promptFocused, start: start)
+                    .disabled(!editable)
+                LaunchStatusSection(launch: launch, slowStart: slowStart)
+                // A picker that opens takes the prompt's focus away. Otherwise
+                // the system gives the prompt its keyboard back on the way
+                // back, over the rows the person came back to read.
+                WhereSection(launch: launch, hubName: app.hubName, openingPicker: { promptFocused = false })
+                    .disabled(!editable)
+                AgentSection(launch: launch, openingPicker: { promptFocused = false })
+                    .disabled(!editable)
+            }
+            .listSectionSpacing(.compact)
+            .scrollDismissesKeyboard(.interactively)
+            .task(id: [launch.source, String(launch.isReady)]) {
+                harnessError = nil
+                guard launch.isReady else { return }
+                do { try await launch.loadHarnesses() }
+                catch { if !Task.isCancelled { harnessError = error.localizedDescription } }
+            }
+            .task(id: launch.submitting) {
+                slowStart = false
+                guard launch.submitting else { return }
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { slowStart = true }
+            }
+            .navigationTitle(Text("New session", comment: "Title of the New session sheet."))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) {
+                        if hasTypedDraft { confirmingCancel = true } else { app.router.dismissSheet() }
+                    } label: {
+                        Label {
+                            Text("Cancel", comment: "Button that closes the New session sheet.")
+                        } icon: {
+                            Image(systemName: "xmark")
+                        }
+                    }
+                    .accessibilityIdentifier("sheet.newSession.cancel")
+                    .confirmationDialog(
+                        Text("Keep this draft?", comment: "Title of the choice shown when closing New session with a prompt typed."),
+                        isPresented: $confirmingCancel,
+                        titleVisibility: .hidden
+                    ) {
+                        Button {
+                            app.router.dismissSheet()
+                        } label: {
+                            Text("Keep draft", comment: "Closes New session and keeps what was typed for next time.")
+                        }
+                        .accessibilityIdentifier("newSession.keepDraft")
+                        Button(role: .destructive) {
+                            launch.discard()
+                            app.router.dismissSheet()
+                        } label: {
+                            Text("Delete draft", comment: "Closes New session and deletes what was typed.")
+                        }
+                        .accessibilityIdentifier("newSession.deleteDraft")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        LaunchOptionsView(launch: launch, harnessError: harnessError)
+                            .onAppear { promptFocused = false }
+                    } label: { Label("Launch options", systemImage: "slider.horizontal.3") }
+                    .disabled(!launch.storageLoaded || launch.submitting)
+                    .accessibilityIdentifier("newSession.options")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        start()
+                    } label: {
+                        Label {
+                            Text("Start", comment: "Button that starts a new session.")
+                        } icon: {
+                            Image(systemName: "arrow.up")
+                        }
+                    }
+                    .disabled(launch.startBlockReason != nil)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityHint(startHint ?? Text(verbatim: ""))
+                    .accessibilityIdentifier("newSession.start")
+                }
+            }
+        }
+        .accessibilityIdentifier("sheet.newSession")
+        .onAppear {
+            // The keyboard comes up once, as the sheet opens; coming back
+            // from a picker leaves it where the person left it.
+            guard !focusedOnOpen else { return }
+            focusedOnOpen = true
+            promptFocused = true
+        }
+        .task {
+            // A draft that could not be read is read again each time the
+            // sheet opens, so nobody has to ask for it.
+            if launch.storageProblem == .cannotLoad { await launch.retryStorage() }
+            await launch.open()
+            await launch.run()
+        }
+    }
+
+    /// Something the person typed would be lost by deleting the draft. The
+    /// project and the pickers are not: the next sheet opens on the newest
+    /// start's setup anyway.
+    private var hasTypedDraft: Bool {
+        let launch = hub.launch
+        return !launch.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !launch.stagedAttachments.isEmpty || launch.preparingAttachments > 0 || !launch.selections.isEmpty || launch.hasAdvancedOptions
+    }
+
+    /// What a dimmed Start is waiting for, said to VoiceOver. On screen the
+    /// empty prompt and the unchosen project say it; the other reasons have
+    /// their own words on the form.
+    private var startHint: Text? {
+        switch hub.launch.startBlockReason {
+        case .needsPrompt:
+            Text("Needs a prompt.", comment: "VoiceOver hint of a dimmed Start while the prompt is empty.")
+        case .needsProject:
+            Text("Needs a project.", comment: "VoiceOver hint of a dimmed Start while no project is chosen.")
+        case .harnessConfinement:
+            Text("Clear the access choice to start.",
+                 comment: "VoiceOver hint of a dimmed Start while a remembered confinement holds it on an installed harness.")
+        default: nil
+        }
+    }
+
+    /// Starts the session in a task of its own, so it lands in the store even
+    /// if the sheet closes first. The store refuses a second start while one
+    /// is out and reuses the first one's key for a retry, so this keeps no
+    /// state of its own about starting.
+    private func start() {
+        let launch = hub.launch
+        let router = app.router
+        Task {
+            guard case .created(let thread) = await launch.start() else { return }
+            // Someone who closed the sheet while it started has moved on;
+            // the new session waits on the Board instead of taking over.
+            guard router.sheet == .newSession else { return }
+            router.dismissSheet()
+            router.open(thread.evener.ref)
+        }
+    }
+}
+
+// MARK: Prompt
+
+/// The first message: the largest thing on the sheet, growing with its text.
+private struct PromptSection: View {
+    let launch: LaunchStore
+    @Binding var focused: Bool
+    let start: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selection: TextSelection?
+    @State private var completionProblem: ComposerProblem?
+
+    var body: some View {
+        let mentions = launch.promptMentions
+        let attachmentRanges = launch.promptAttachmentAnchors.compactMap { anchor -> NSRange? in
+            guard let item = launch.stagedAttachments.first(where: { $0.marker == anchor.marker }),
+                  let range = anchor.range(in: launch.prompt, attachment: item) else { return nil }
+            return NSRange(range, in: launch.prompt)
+        }
+        Section {
+            ComposerTextView(
+                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
+                selection: $selection,
+                focused: $focused,
+                mentions: { mentions },
+                attachmentRanges: { attachmentRanges },
+                accessibilityIdentifier: "newSession.prompt",
+                accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
+                minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
+                lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
+                enterToSend: false, send: {}, steer: {}, commandReturn: start
+            )
+            .overlay(alignment: .topLeading) {
+                if launch.prompt.isEmpty {
+                    Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
+                        .textStyle(.message)
+                        .foregroundStyle(.placeholder)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 4)
+            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused,
+                            problem: $completionProblem)
+            LaunchAttachmentRow(launch: launch, selection: $selection) { symbol in
+                insert(symbol)
+                focused = true
+            }
+        }
+    }
+
+    private func insert(_ text: String) {
+        let prompt = launch.prompt
+        let range = launchPromptRange(selection, in: prompt)
+        let offset = prompt.distance(from: prompt.startIndex, to: range.lowerBound) + text.count
+        let next = prompt.replacingCharacters(in: range, with: text)
+        launch.setPrompt(next, replacing: NSRange(range, in: prompt))
+        selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+    }
+}
+
+func launchPromptRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
+    if let selection, case .selection(let range) = selection.indices,
+       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
+       Range(NSRange(range, in: text), in: text) != nil { return range }
+    return text.endIndex..<text.endIndex
+}
+
+// MARK: Status
+
+/// What happened to the last start, or to the draft on this iPhone. Absent
+/// when there is nothing to say.
+private struct LaunchStatusSection: View {
+    let launch: LaunchStore
+    let slowStart: Bool
+
+    var body: some View {
+        if launch.problem != nil || launch.storageProblem != nil || slowStart {
+            Section {
+                if let problem = launch.problem {
+                    StatusLine(text: Self.words(for: problem), detail: Self.hubMessage(problem))
+                        .accessibilityIdentifier("newSession.problem")
+                }
+                if let storage = launch.storageProblem {
+                    StatusLine(text: Self.words(for: storage), detail: nil)
+                        .accessibilityIdentifier("newSession.storageProblem")
+                }
+                if slowStart {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Starting", comment: "Shown while the hub starts a new session.")
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("newSession.starting")
+                }
+            }
+        }
+    }
+
+    private static func words(for problem: LaunchProblem) -> Text {
+        switch problem {
+        case .notStarted:
+            Text("The hub didn't start the session. Everything you typed is still here.",
+                 comment: "Shown when the hub refused a start before any session existed.")
+        case .uncertain(_, retrySafe: true):
+            Text("The hub didn't confirm the start. Starting again can't make a second session.",
+                 comment: "Shown when a start's outcome is unknown and pressing Start again is safe.")
+        case .uncertain(_, retrySafe: false):
+            Text("The hub didn't confirm the start, so it may have run. Check the Board before starting again; any change to this draft makes it a new start.",
+                 comment: "Shown when a start's outcome is unknown and starting it again could make a second session.")
+        case .earlierUnconfirmed:
+            Text("An earlier start of this draft was never confirmed and may have run. Check the Board before starting again; any change to this draft makes it a new start.",
+                 comment: "Shown when the draft reopened with a start that was never confirmed.")
+        case .createdButDraftKept:
+            Text("The session started, but this iPhone couldn't clear the draft. It stays here so it isn't started twice.",
+                 comment: "Shown when a session started but its draft could not be deleted.")
+        }
+    }
+
+    private static func hubMessage(_ problem: LaunchProblem) -> String? {
+        switch problem {
+        case .notStarted(let message): message.isEmpty ? nil : message
+        case .uncertain(let message, _): message.flatMap { $0.isEmpty ? nil : $0 }
+        case .earlierUnconfirmed, .createdButDraftKept: nil
+        }
+    }
+
+    private static func words(for problem: LaunchStorageProblem) -> Text {
+        switch problem {
+        case .cannotLoad:
+            Text("Couldn't read the saved draft on this iPhone. It's read again each time New session opens.",
+                 comment: "Shown when the saved New session draft could not be read.")
+        case .cannotSave:
+            Text("Couldn't save this draft on this iPhone. Start waits until it can.",
+                 comment: "Shown when the New session draft could not be saved.")
+        }
+    }
+}
+
+/// One thing that went wrong: what happened, and the hub's own words when it
+/// sent some. Ink, not red: red means an agent failed, and none has.
+private struct StatusLine: View {
+    let text: Text
+    let detail: String?
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                text
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.ink)
+                if let detail {
+                    Text(verbatim: detail)
+                        .textStyle(.code)
+                        .foregroundStyle(Theme.inkSecondary)
+                }
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundStyle(Theme.ink)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: Where
+
+/// Where the session runs: the host when there is a choice, and the project
+/// with its branch.
+private struct WhereSection: View {
+    let launch: LaunchStore
+    let hubName: String?
+    let openingPicker: () -> Void
+
+    var body: some View {
+        Section {
+            if launch.offersHostChoice {
+                NavigationLink {
+                    HostPicker(launch: launch, hubName: hubName)
+                        .onAppear(perform: openingPicker)
+                } label: {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            HostName(host: launch.source, hubName: hubName)
+                                .foregroundStyle(Theme.ink)
+                            if let reach = HostReachWords.state(launch.hostReach) {
+                                reach.foregroundStyle(Theme.inkSecondary)
+                            }
+                        }
+                    } label: {
+                        Label {
+                            Text("Host", comment: "Label of the New session row for the computer a session runs on.")
+                        } icon: {
+                            Image(systemName: "desktopcomputer")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("newSession.host")
+            }
+            NavigationLink {
+                ProjectPicker(launch: launch)
+                    .onAppear(perform: openingPicker)
+            } label: {
+                LabeledContent {
+                    ProjectValue(launch: launch)
+                } label: {
+                    Label {
+                        Text("Project", comment: "Label of the New session row for the session's working folder.")
+                    } icon: {
+                        Image(systemName: "folder")
+                    }
+                }
+            }
+            .accessibilityIdentifier("newSession.project")
+        } footer: {
+            WhereFooter(launch: launch)
+        }
+    }
+}
+
+/// The project's name, and under it, quietly, the branch it is on.
+private struct ProjectValue: View {
+    let launch: LaunchStore
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let cwd = launch.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        // At the accessibility sizes the row stacks its value under its
+        // label, flush with the leading edge; the value follows suit.
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        if cwd.isEmpty {
+            Text("Choose", comment: "Value of the New session project row before a project is chosen.")
+                .foregroundStyle(Theme.inkSecondary)
+        } else {
+            VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
+                Text(verbatim: FolderPaths.projectName(cwd))
+                    .foregroundStyle(Theme.ink)
+                if let branch = launch.branch {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .imageScale(.small)
+                        Text(verbatim: branch)
+                    }
+                    .textStyle(.code)
+                    .foregroundStyle(Theme.inkTertiary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("on branch \(branch)", comment: "Accessibility text for the branch of the chosen project. The placeholder is the branch name."))
+                }
+            }
+            .multilineTextAlignment(stacked ? .leading : .trailing)
+        }
+    }
+}
+
+/// What the person needs to know about where the session runs: a host that
+/// cannot take it, or a project that moved with the host.
+private struct WhereFooter: View {
+    let launch: LaunchStore
+
+    var body: some View {
+        Group {
+            switch launch.startBlockReason {
+            case .hostOffline:
+                Text("\(launch.source) is offline. Start waits until it's back, or choose another host.",
+                     comment: "Shown when the chosen host is offline. The placeholder is the host's name.")
+            case .hostMissing:
+                Text("\(launch.source) is no longer one of this hub's hosts. Choose another.",
+                     comment: "Shown when the chosen host was removed from the hub. The placeholder is the host's name.")
+            default:
+                switch launch.hostMove {
+                case .projectChanged(let from, let to):
+                    Text("\(from) isn't on this host, so the project is now \(to).",
+                         comment: "Shown after a host change moved the project. The placeholders are the old and new project names.")
+                case .projectMissing(let project):
+                    Text("\(project) isn't on this host. Choose a project there.",
+                         comment: "Shown after a host change left no project. The placeholder is the old project's name.")
+                case nil:
+                    EmptyView()
+                }
+            }
+        }
+        .textStyle(.caption)
+        .foregroundStyle(Theme.inkSecondary)
+    }
+}
+
+// MARK: Agent
+
+/// Which agent runs it: the model and effort, and what it may touch.
+private struct AgentSection: View {
+    let launch: LaunchStore
+    let openingPicker: () -> Void
+
+    var body: some View {
+        Section {
+            // The model is a native launch option; an installed harness
+            // brings its own, and the hub refuses a chosen one there.
+            if !launch.knownForeignHarness {
+                NavigationLink {
+                    ModelPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
+                } label: {
+                    LabeledContent {
+                        ModelValue(launch: launch)
+                    } label: {
+                        Label {
+                            Text("Model", comment: "Label of the New session row for the model and its effort.")
+                        } icon: {
+                            Image(systemName: "cpu")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("newSession.model")
+            }
+            // The Access row stays for an installed harness while a
+            // confinement is held, so the remembered choice stays visible
+            // and can be cleared; nothing else about access applies there.
+            if !launch.knownForeignHarness || launch.heldHarnessConfinement != nil {
+                NavigationLink {
+                    AccessPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
+                } label: {
+                    LabeledContent {
+                        if let mode = launch.knownAccessMode {
+                            LaunchWords.title(mode).foregroundStyle(Theme.ink)
+                        } else {
+                            LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
+                        }
+                    } label: {
+                        Label {
+                            Text("Access", comment: "Label of the New session row for the agent's access mode.")
+                        } icon: {
+                            Image(systemName: "lock.shield")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("newSession.access")
+            }
+        } footer: {
+            switch launch.startBlockReason {
+            case .harnessConfinement:
+                Text("An installed harness runs outside the sandbox, so this access choice can't be applied to it. Clear it in Access to start.",
+                     comment: "Shown under the New session rows while a remembered confinement holds Start on an installed harness.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            case .modelUnconfirmed(let model):
+                Text("Couldn't load this host's models, so \(LaunchWords.model(model)) can't be checked. The hub default still starts.",
+                     comment: "Shown when the chosen model cannot be confirmed. The placeholder is the model's name.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            default:
+                EmptyView()
+            }
+        }
+    }
+}
+
+/// The chosen model and effort, or the hub's default.
+private struct ModelValue: View {
+    let launch: LaunchStore
+
+    var body: some View {
+        if let model = launch.model {
+            if launch.reasoning.isEmpty {
+                LaunchWords.model(model).foregroundStyle(Theme.ink)
+            } else {
+                Text("\(LaunchWords.model(model)) · \(LaunchWords.effort(launch.reasoning))",
+                     comment: "Value of the New session model row: the model, then its effort.")
+                    .foregroundStyle(Theme.ink)
+            }
+        } else {
+            LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
+        }
+    }
+}

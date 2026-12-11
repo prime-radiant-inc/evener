@@ -266,9 +266,12 @@ const RECAP_VERB: Record<MutationTouch, string> = {
 // The folded line: only the most recent update this call made - the last
 // touch in the batch, which for the common completion is the daemon's
 // auto-advance (the completion itself stays in the recap and the window).
-export function taskMutationSummary(item: TaskListStep): string {
+// The web card also names the last statusless note if it is the only news.
+export function taskMutationSummary(item: TaskListStep, notes?: "statusless"): string {
   const last = mutationRows(item)?.at(-1);
-  return last ? `${SUMMARY_MARK[last.touch]} ${last.label}` : "";
+  if (last) return `${SUMMARY_MARK[last.touch]} ${last.label}`;
+  const id = notes && [...freshNotes(item, notes).keys()].at(-1);
+  return id === undefined ? "" : `✎ ${taskLabel(parseTaskListData(item.raw), id)}`;
 }
 
 // The expanded line: a real recap of this call's whole change, one clause
@@ -293,18 +296,22 @@ export function taskMutationRecap(item: TaskListStep): string {
 // shows with the call (a stale note from an earlier call never shows). Update-shaped calls
 // carry them per update; append-shaped calls mint no client-visible ids, so
 // a fresh note on an appended task has no key to ride and stays unrendered.
-export function freshNotes(item: TaskListStep): ReadonlyMap<number, string> {
+export function freshNotes(item: TaskListStep, only?: "statusless"): ReadonlyMap<number, string> {
   const args = parseArgs(item.argumentsJSON);
   const action = str(args, "action") ?? "";
   const map = new Map<number, string>();
+  const statused = only === "statusless" ? new Set<number>() : undefined;
   const collect = (list: unknown) => {
     for (const update of asObjectArray(list)) {
       const id = typeof update.id === "number" ? update.id : undefined;
       const note = str(update, "notes") ?? "";
       if (id !== undefined && note !== "") map.set(id, note);
+      if (statused && id !== undefined && str(update, "status")) statused.add(id);
     }
   };
   if (action === "update") collect(args.updates);
   else if (action === "") collect(args.update);
+  // A status anywhere in this batch owns that ID's note, in either order.
+  for (const id of statused ?? []) map.delete(id);
   return map;
 }

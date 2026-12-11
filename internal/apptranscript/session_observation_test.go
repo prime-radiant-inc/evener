@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -143,5 +144,24 @@ func TestManagerObservationTerminalEvidence(t *testing.T) {
 	}
 	if !found["accepted"] || !found["rejected"] || !found["unknown"] {
 		t.Fatalf("resync missing communicated calls: %+v", found)
+	}
+}
+
+// A send_and_await_answer raise ends its turn without being the reply a
+// Manager was watching for. The persisted entry says so with the await_answer
+// end reason, so a replay reaches the same conclusion the live observation did.
+func TestCommunicateItemStampsAwaitAnswerEndReason(t *testing.T) {
+	item, ok := apptranscript.CommunicateItem("t_1", 0, schema.Turn{
+		Format: schema.TurnFormatIdentity, TurnID: "t_1", Kind: schema.TurnCommunicate,
+		Communicate: &schema.CommunicateInfo{CallID: "call_1", Message: "Which database?", EndTurn: true, AwaitAnswer: true},
+	})
+	if !ok {
+		t.Fatal("communicate entry did not project an item")
+	}
+	if item.Observation == nil || !item.Observation.EndTurn {
+		t.Fatalf("observation = %+v, want a terminal observation for the wait", item.Observation)
+	}
+	if item.Observation.EndReason != "await_answer" {
+		t.Fatalf("EndReason = %q, want await_answer for an entry awaiting a human answer", item.Observation.EndReason)
 	}
 }

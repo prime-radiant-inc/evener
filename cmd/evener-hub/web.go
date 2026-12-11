@@ -48,6 +48,9 @@ type WebServer struct {
 	// server runs outside an RPC (the picker's, the background prefetch):
 	// they record what a provider said about a credential (#3539).
 	auth *hubAuthController
+	// schedules owns the hub's scheduled-jobs directory, state store, dispatch
+	// loop, and shared CRUD service; startBackground runs its single goroutine.
+	schedules *hubSchedules
 
 	// lastGoodThreads retains each remote source's most recent successful
 	// ListThreads result so a transient list failure doesn't blank that
@@ -57,6 +60,9 @@ type WebServer struct {
 	// remoteFetchGeneration invalidates synchronous no-cache tree memoization.
 	// Authority metadata itself stays request-owned in navigationSnapshot.
 	remoteFetchGeneration atomic.Uint64
+	// navigationMetas shares the capture's metas projection across captures
+	// whose past index and remote fetch generations have not moved.
+	navigationMetas navigationMetasCache
 	// liveModels caches raw live /models listings for this server; per-server
 	// so another WebServer (different provider config) never shares entries.
 	liveModels *modelsCache
@@ -186,6 +192,9 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.PluginManager == nil {
 		cfg.PluginManager = plugins.NewManager(cfg.PluginRoot)
 	}
+	if cfg.ProjectMapCache == nil {
+		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
+	}
 	fHash, _ := frontendDistHash(distFS())
 	web := &WebServer{
 		cfg:                       cfg,
@@ -217,15 +226,16 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if web.cfg.LaunchModels == nil {
 		web.cfg.LaunchModels = web.fetchLaunchModels
 	}
-	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg)})
+	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
 	web.navigation.deleteSession = web.sessionDelete
 	if envvars.EVENERHTMLInteractive.Getenv() == "1" && cfg.AuthToken != "" {
 		web.htmlDebug = newHTMLDebugBroker()
 	}
-	server, hostAdmin, hostManage, notices, auth, pairings := newHubAppServerWithNavigationAndTrace(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace, web.htmlDebug)
+	server, hostAdmin, hostManage, notices, auth, pairings, schedules := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace, web.htmlDebug)
 	web.appRPC = server
 	web.pairings = pairings
 	web.voice = &voiceService{web: web}
+	web.schedules = schedules
 	context.AfterFunc(server.Lifetime(), web.voice.close)
 	// A launch model list a picker was served stale has been refreshed with a
 	// different one. evener/auth/updated's no-data form is the broadcast the
@@ -331,6 +341,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/s/", s.handleSession)
 	mux.HandleFunc("/thread/", s.handleThreadDocument)
 	mux.HandleFunc("/new", s.handleIndex)
+	mux.HandleFunc("/schedules", s.handleIndex)
 
 	// Document panes — read-only file/markdown viewer framed by a side pane.
 	mux.HandleFunc("POST /api/html-debug/{session}/{action}", s.handleHTMLDebug)

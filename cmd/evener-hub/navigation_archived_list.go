@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ import (
 )
 
 // navigationArchivedPage is one page of a project's archived rows. It is read
-// from the core the navigation resources are served from, so the rows, their
-// order and their decoration are exactly the project's archived tier.
+// from the core the navigation resources are served from, with the
+// project's archived membership and the requested order.
 type navigationArchivedPage struct {
 	Sessions   hubapi.NavigationArray[hubapi.NavigationSessionSummary]
 	NextCursor string
@@ -26,6 +27,7 @@ type navigationArchivedPage struct {
 	// Catalog is the catalog read; the zero kind when none of the catalogs the
 	// hint allows holds the key.
 	Catalog navigationResourceKind
+	SortKey string
 	// Revision fingerprints the whole list read (archivedListRevision), the
 	// same on every page of it.
 	Revision string
@@ -44,6 +46,7 @@ type navigationArchivedListRequest struct {
 	After         *hubcore.SessionOrderKey
 	Limit         int
 	KnownRevision string
+	SortKey       string
 }
 
 // parseNavigationArchivedListParams validates the wire params the way a
@@ -62,9 +65,15 @@ func parseNavigationArchivedListParams(params appwire.ArchivedListParams) (navig
 	if params.Limit < 0 || params.Limit > maxNavigationSectionRows {
 		return navigationArchivedListRequest{}, fmt.Errorf("limit must be between 0 and %d (0 or absent means %d)", maxNavigationSectionRows, maxNavigationSectionRows)
 	}
-	request := navigationArchivedListRequest{Hint: hint, ProjectKey: params.ProjectKey, Limit: params.Limit, KnownRevision: params.Revision}
+	switch params.SortKey {
+	case "", "createdAt", "lastActivity":
+	default:
+		return navigationArchivedListRequest{}, fmt.Errorf("unknown archive sort key %q", params.SortKey)
+	}
+	sortKey := canonicalNavigationProjectSortKey(params.SortKey)
+	request := navigationArchivedListRequest{Hint: hint, ProjectKey: params.ProjectKey, Limit: params.Limit, KnownRevision: params.Revision, SortKey: sortKey}
 	if params.Cursor != "" {
-		after, err := decodeArchivedCursor(params.Cursor, hint, params.ProjectKey)
+		after, err := decodeArchivedCursor(params.Cursor, hint, params.ProjectKey, sortKey)
 		if err != nil {
 			return navigationArchivedListRequest{}, err
 		}
@@ -74,7 +83,7 @@ func parseNavigationArchivedListParams(params appwire.ArchivedListParams) (navig
 }
 
 // archivedCursor is a hubcore.SessionOrderKey on the wire, bound to the list
-// it continues (the request's catalog hint and project key), so a cursor from
+// it continues (the request's catalog hint, project key and order), so a cursor from
 // another list is rejected instead of misapplied. It holds the hint rather
 // than the catalog read, so the next page still follows a project that moved
 // between Projects and Archived projects. A zero time.Time round-trips through
@@ -86,19 +95,20 @@ var errArchivedCursorForeign = errors.New("cursor belongs to another archived li
 type archivedCursor struct {
 	Hint    navigationResourceKind `json:"k"`
 	Project string                 `json:"p"`
+	SortKey string                 `json:"s,omitempty"`
 	Updated time.Time              `json:"u"`
 	Created time.Time              `json:"c"`
 	Title   string                 `json:"t"`
 	ID      string                 `json:"i"`
 }
 
-func encodeArchivedCursor(hint navigationResourceKind, projectKey string, key hubcore.SessionOrderKey) string {
+func encodeArchivedCursor(hint navigationResourceKind, projectKey, sortKey string, key hubcore.SessionOrderKey) string {
 	// A struct of times and strings always encodes.
-	raw, _ := json.Marshal(archivedCursor{Hint: hint, Project: projectKey, Updated: key.Updated, Created: key.Created, Title: strings.TrimSpace(key.Title), ID: key.ID})
+	raw, _ := json.Marshal(archivedCursor{Hint: hint, Project: projectKey, SortKey: sortKey, Updated: key.Updated, Created: key.Created, Title: strings.TrimSpace(key.Title), ID: key.ID})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodeArchivedCursor(cursor string, hint navigationResourceKind, projectKey string) (hubcore.SessionOrderKey, error) {
+func decodeArchivedCursor(cursor string, hint navigationResourceKind, projectKey, sortKey string) (hubcore.SessionOrderKey, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
 		return hubcore.SessionOrderKey{}, errors.New("invalid cursor")
@@ -107,7 +117,7 @@ func decodeArchivedCursor(cursor string, hint navigationResourceKind, projectKey
 	if err := json.Unmarshal(raw, &c); err != nil || c.ID == "" {
 		return hubcore.SessionOrderKey{}, errors.New("invalid cursor")
 	}
-	if c.Hint != hint || c.Project != projectKey {
+	if c.Hint != hint || c.Project != projectKey || c.SortKey != sortKey {
 		return hubcore.SessionOrderKey{}, errArchivedCursorForeign
 	}
 	return hubcore.SessionOrderKey{Updated: c.Updated, Created: c.Created, Title: c.Title, ID: c.ID}, nil
@@ -144,24 +154,28 @@ func archivedListCandidates(hint navigationResourceKind) []navigationResourceKin
 }
 
 // ArchivedList returns the page of archived rows of request's project that
-// follows request.After in the project's session order, from the catalog
+// follows request.After in the requested session order, from the catalog
 // holding the project now (archivedListCatalog). A project none of the
 // catalogs it may be read from holds answers an empty page: it was deleted,
 // or became or stopped being a test run, since the rail listed it.
 func (p navigationProjection) ArchivedList(ctx context.Context, request navigationArchivedListRequest) (navigationArchivedPage, error) {
 	catalog, project := p.archivedListCatalog(request.Hint, request.ProjectKey)
-	rows, _ := project.TierRows("archived")
-	revision, err := p.archivedListRevision(ctx, catalog, request.ProjectKey, rows)
+	list, err := p.archivedList(ctx, catalog, project, request.ProjectKey, request.SortKey)
 	if err != nil {
 		return navigationArchivedPage{}, err
 	}
+	rows, revision := list.rows, list.revision
 	if request.After == nil && request.KnownRevision == revision {
-		return navigationArchivedPage{Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{}, Total: len(rows), Catalog: catalog, Revision: revision, Unchanged: true}, nil
+		return navigationArchivedPage{Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{}, Total: len(rows), Catalog: catalog, SortKey: request.SortKey, Revision: revision, Unchanged: true}, nil
 	}
 	start := 0
 	if request.After != nil {
+		less := hubcore.ProjectSessionOrderLess
+		if request.SortKey == "lastActivity" {
+			less = hubcore.SessionOrderLess
+		}
 		start = sort.Search(len(rows), func(i int) bool {
-			return hubcore.ProjectSessionOrderLess(*request.After, hubcore.TreeNodeOrderKey(rows[i]))
+			return less(*request.After, hubcore.TreeNodeOrderKey(rows[i]))
 		})
 	}
 	projector := navigationProjector{projection: p}
@@ -180,20 +194,26 @@ func (p navigationProjection) ArchivedList(ctx context.Context, request navigati
 	if len(page.Sessions) == 0 && page.Remaining > 0 {
 		return navigationArchivedPage{}, navigationPageProgressInvariantError{kind: navigationResourceProjectPage}
 	}
-	out := navigationArchivedPage{Sessions: page.Sessions, Total: len(rows), Catalog: catalog, Revision: revision}
+	out := navigationArchivedPage{Sessions: page.Sessions, Total: len(rows), Catalog: catalog, SortKey: request.SortKey, Revision: revision}
 	if page.Remaining > 0 {
-		out.NextCursor = encodeArchivedCursor(request.Hint, request.ProjectKey, hubcore.TreeNodeOrderKey(rows[start+len(page.Sessions)-1]))
+		out.NextCursor = encodeArchivedCursor(request.Hint, request.ProjectKey, request.SortKey, hubcore.TreeNodeOrderKey(rows[start+len(page.Sessions)-1]))
 	}
 	return out, nil
 }
 
-// archivedRevisionKey names one archived list in a projection's revision cache.
-type archivedRevisionKey struct {
+// archivedListKey names one ordered archive in the projection cache.
+type archivedListKey struct {
 	Catalog    navigationResourceKind
 	ProjectKey string
+	SortKey    string
 }
 
-// archivedListRevision fingerprints an archived list: the catalog read, the
+type archivedListSnapshot struct {
+	rows     []hubcore.TreeNode
+	revision string
+}
+
+// archivedList fingerprints an archived list: the catalog read, the order,
 // project key and every row of it as navigation summarizes it, children
 // included, so any change a page could show changes it. Delegate children are
 // included too, though a page shows only fork children: a change there costs
@@ -202,31 +222,38 @@ type archivedRevisionKey struct {
 // equal one. It is computed once per projection and list; a key no catalog
 // holds (catalog "") is not cached, so the cache holds only real projects
 // whatever keys clients send.
-func (p navigationProjection) archivedListRevision(ctx context.Context, catalog navigationResourceKind, projectKey string, rows []hubcore.TreeNode) (string, error) {
-	cacheKey := archivedRevisionKey{Catalog: catalog, ProjectKey: projectKey}
-	cacheable := catalog != "" && p.archivedRevisions != nil
+func (p navigationProjection) archivedList(ctx context.Context, catalog navigationResourceKind, project hubcore.TreeProject, projectKey, sortKey string) (archivedListSnapshot, error) {
+	cacheKey := archivedListKey{Catalog: catalog, ProjectKey: projectKey, SortKey: sortKey}
+	cacheable := catalog != "" && p.archivedLists != nil
 	if cacheable {
-		if revision, ok := p.archivedRevisions.Load(cacheKey); ok {
-			return revision.(string), nil
+		if snapshot, ok := p.archivedLists.Load(cacheKey); ok {
+			return snapshot.(archivedListSnapshot), nil
 		}
+	}
+	rows, _ := project.TierRows("archived")
+	if sortKey == "lastActivity" {
+		rows = slices.Clone(rows)
+		slices.SortFunc(rows, hubcore.TreeNodeCompare)
 	}
 	logical, err := navigationLogicalNodesContext(ctx, p, rows)
 	if err != nil {
-		return "", err
+		return archivedListSnapshot{}, err
 	}
 	fingerprint, err := navigationLogicalFingerprintContext(ctx, struct {
 		Catalog    navigationResourceKind
 		ProjectKey string
+		SortKey    string `json:"sort_key,omitempty"`
 		Rows       hubapi.NavigationArray[hubapi.NavigationSessionSummary]
-	}{catalog, projectKey, logical})
+	}{catalog, projectKey, sortKey, logical})
 	if err != nil {
-		return "", err
+		return archivedListSnapshot{}, err
 	}
-	revision := hex.EncodeToString(fingerprint[:])
+	snapshot := archivedListSnapshot{rows: rows, revision: hex.EncodeToString(fingerprint[:])}
 	if cacheable {
-		p.archivedRevisions.Store(cacheKey, revision)
+		actual, _ := p.archivedLists.LoadOrStore(cacheKey, snapshot)
+		return actual.(archivedListSnapshot), nil
 	}
-	return revision, nil
+	return snapshot, nil
 }
 
 // Archived list rows retain fork originals as inline session children. These
@@ -294,7 +321,7 @@ func (s *NavigationService) ArchivedList(ctx context.Context, request navigation
 	if err != nil {
 		return appwire.ArchivedListResponse{}, err
 	}
-	return appwire.ArchivedListResponse{Sessions: sessions, NextCursor: page.NextCursor, Total: page.Total, Catalog: string(page.Catalog), Revision: page.Revision, Unchanged: page.Unchanged}, nil
+	return appwire.ArchivedListResponse{Sessions: sessions, NextCursor: page.NextCursor, Total: page.Total, Catalog: string(page.Catalog), SortKey: page.SortKey, Revision: page.Revision, Unchanged: page.Unchanged}, nil
 }
 
 // archivedCount is the number of archived sessions in a catalog's project: the

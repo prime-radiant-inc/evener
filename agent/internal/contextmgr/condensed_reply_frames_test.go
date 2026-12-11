@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/llm"
@@ -40,7 +39,7 @@ func condenseReplyWithScript(t *testing.T, reply string, lines []string, budget 
 	t.Helper()
 	client := llm.NewClient()
 	client.Register(alwaysReplying(func(llm.Request) string { return reply }))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	condensed, err := cm.condensePartnerMessages(context.Background(), cm.currentProfile(), lines, budget)
 	if err != nil {
 		t.Fatalf("condensePartnerMessages: %v", err)

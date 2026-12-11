@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1020,7 +1020,7 @@ func TestOnlyReadableKeywordsCertifyATypelessNode(t *testing.T) {
 	for keyword := range modeledKeywords {
 		keywords = append(keywords, keyword)
 	}
-	sort.Strings(keywords)
+	slices.Sort(keywords)
 	for _, keyword := range keywords {
 		// type is the other qualifying path, not a keyword that certifies a
 		// typeless node: naming a type makes the node typed. That path is

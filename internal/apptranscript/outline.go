@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -104,6 +105,8 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	// arguments named no file leaves it empty rather than falling back to the
 	// tool name, which a client would read as a path to open.
 	namesFile := false
+	// A missing command or code phase stays empty; the tool name is neither.
+	targetMayBeEmpty := false
 	switch item.ToolName {
 	case "read_file", "write_file", "edit_file":
 		namesFile = true
@@ -151,7 +154,8 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.SummaryTarget = path
 			meta.SummaryDetail = listDirSummary(item.Output)
 		}
-	case "shell":
+	case "shell", "exec_command", "run_shell_command":
+		targetMayBeEmpty = true
 		meta.SummaryTarget = clipBytes(firstLine(envvars.FirstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
 	case "web_fetch":
 		meta.SummaryTarget = stringArg(args, "url")
@@ -162,6 +166,17 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		if query := envvars.FirstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
 			meta.SummaryTarget = `"` + clipBytes(query, outlineSummaryTargetClip) + `"`
 			meta.SummaryDetail = searchResultCount(item.Output, "results")
+		}
+	case "run_code":
+		targetMayBeEmpty = true
+		var envelope struct {
+			CodeCall *schema.CodeCallEvidence `json:"code_call"`
+		}
+		if err := json.Unmarshal(item.Raw, &envelope); err == nil && envelope.CodeCall != nil {
+			if phases := envelope.CodeCall.Phases; len(phases) > 0 {
+				meta.SummaryTarget = clipBytes(phases[len(phases)-1].Phase, outlineSummaryTargetClip)
+			}
+			meta.SummaryDetail = outlineCodeCallCounts(envelope.CodeCall)
 		}
 	case "ask_user":
 		if ask := outlineAskUser(args); ask != nil {
@@ -193,9 +208,64 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	if len(meta.OutputImagePaths) == 0 && ProducesOutputImages(item.ToolName) {
 		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
-	if meta.SummaryTarget == "" && !namesFile {
+	if meta.SummaryTarget == "" && !namesFile && !targetMayBeEmpty {
 		meta.SummaryTarget = item.ToolName
 	}
+}
+
+// outlineCodeCallCounts formats a code cell's nested work exactly as the
+// TypeScript codeCallCounts does, so a stripped row's detail reads the same as
+// the live one.
+func outlineCodeCallCounts(ev *schema.CodeCallEvidence) string {
+	toolFailures := 0
+	for _, call := range ev.ToolCalls {
+		if !call.OK {
+			toolFailures++
+		}
+	}
+	llmFailures := 0
+	for _, call := range ev.LLMCalls {
+		if outlineCodeCallStatusFailed(call.Status) {
+			llmFailures++
+		}
+	}
+	agentFailures := 0
+	for _, call := range ev.AgentCalls {
+		if outlineCodeCallStatusFailed(call.Status) {
+			agentFailures++
+		}
+	}
+	var parts []string
+	add := func(count, failed int, singular, plural string) {
+		if count == 0 {
+			return
+		}
+		word := plural
+		if count == 1 {
+			word = singular
+		}
+		part := fmt.Sprintf("%d %s", count, word)
+		if failed > 0 {
+			part += fmt.Sprintf(" (%d failed)", failed)
+		}
+		parts = append(parts, part)
+	}
+	add(len(ev.ToolCalls), toolFailures, "tool", "tools")
+	add(len(ev.LLMCalls), llmFailures, "sub-LM call", "sub-LM calls")
+	add(len(ev.AgentCalls), agentFailures, "agent", "agents")
+	if ev.OmittedCalls > 0 {
+		noun := "records"
+		if ev.OmittedCalls == 1 {
+			noun = "record"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s omitted", ev.OmittedCalls, noun))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// An absent status is unknown, not failed.
+func outlineCodeCallStatusFailed(status string) bool {
+	return status != "" && status != "ok" && status != "completed"
 }
 
 // outlineStoreBodyLimit is the body size above which keeping a pre-stripped

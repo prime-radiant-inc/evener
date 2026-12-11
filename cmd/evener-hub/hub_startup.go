@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -25,6 +24,8 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
@@ -162,7 +163,20 @@ type hubRuntime struct {
 	boundAddr         string
 	pluginRoot        string
 
-	roster           *hubcore.Roster
+	roster *hubcore.Roster
+	// liveSessions is the durable live-set behind the opt-in
+	// resume_killed_sessions_on_boot: while the knob is on, the hub records
+	// the sessions it believes live, so a boot can tell a daemon that died
+	// with the previous hub instance from one that crashed long before it.
+	// Nil while the knob is off; every use is nil-tolerant.
+	liveSessions *hubcore.LiveSessionsStore
+	// lifetime ends when the hub begins shutting down (a signal or the
+	// background cleanup). The live-set freezes at that moment: a roster
+	// refresh that observes daemon departures while the hub is going down —
+	// the supervised restart's simultaneous SIGTERM — must not erase the rows
+	// the next boot's resume sweep needs to adjudicate. Nil until
+	// startBackground, which is also when the roster starts publishing.
+	lifetime         context.Context
 	past             *hubcore.PastIndex
 	archive          *hubcore.ArchiveStore
 	favorite         *hubcore.FavoriteStore
@@ -205,6 +219,11 @@ type hubRuntime struct {
 	providersConfigPath string
 	credentialsPath     string
 	noUserLayer         bool
+	launchConfigRoot    string
+	// noLaunchConfigUserLayer marks an explicitly empty
+	// EVENER_LAUNCH_CONFIG_ROOT: spawned sessions get a present-but-empty root
+	// so they apply no user layer.
+	noLaunchConfigUserLayer bool
 
 	// inputs is the shared source-revision counter used by NavigationService and
 	// the remaining memoized tree projection; bumping it makes the next read
@@ -382,6 +401,18 @@ func (r *hubRuntime) openStores() (func(), error) {
 
 	prober := &hubcore.StatusProber{Timeout: r.deps.rosterProbeTimeout}
 	r.roster = hubcore.NewRoster(r.runDir, prober)
+	// The live-set for the opt-in boot resume is tracked only while the knob
+	// is on; a nil store makes the maintenance hook and the boot sweep no-ops.
+	if cfg.ResumeKilledSessionsOnBoot {
+		r.liveSessions = hubcore.NewLiveSessionsStore(r.hubStateRoot)
+	} else {
+		// A knob-off boot discards any set an earlier knob-on period
+		// recorded: nothing maintains it while the knob is off, so a later
+		// knob-on boot must not resume rows from a stale set.
+		if err := hubcore.NewLiveSessionsStore(r.hubStateRoot).Discard(); err != nil {
+			r.logf("discard the boot-resume live-set: %v", err)
+		}
+	}
 
 	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, r.pastIndexDB)
 	if _, err := r.past.Rebuild(); err != nil {
@@ -454,6 +485,10 @@ func (r *hubRuntime) loadProviders() error {
 	r.providersConfigPath, r.noUserLayer = cmdutil.ProvidersConfigPath()
 	r.credentialsPath = cmdutil.CredentialsPath()
 	var err error
+	r.launchConfigRoot, r.noLaunchConfigUserLayer, err = r.hubLaunchConfigRoot()
+	if err != nil {
+		return err
+	}
 	r.credsStore, err = r.deps.loadCredentials(r.credentialsPath)
 	if err != nil {
 		r.logf("credentials store: %v", err)
@@ -472,16 +507,44 @@ func (r *hubRuntime) loadProviders() error {
 		r.logf("resolved evener at %s", resolvedEvenerBinary)
 	}
 	r.spawner = &HubSpawner{
-		Cfg:                 r.cfg,
-		EvenerBinary:        resolvedEvenerBinary,
-		RunDir:              r.runDir,
-		HubToken:            r.hubToken,
-		Registry:            r.hubReg,
-		ProvidersConfigPath: r.providersConfigPath,
-		CredentialsPath:     r.credentialsPath,
-		NoUserLayer:         r.noUserLayer,
+		Cfg:                     r.cfg,
+		EvenerBinary:            resolvedEvenerBinary,
+		RunDir:                  r.runDir,
+		HubToken:                r.hubToken,
+		Registry:                r.hubReg,
+		ProvidersConfigPath:     r.providersConfigPath,
+		CredentialsPath:         r.credentialsPath,
+		NoUserLayer:             r.noUserLayer,
+		LaunchConfigRoot:        r.launchConfigRoot,
+		NoLaunchConfigUserLayer: r.noLaunchConfigUserLayer,
 	}
 	return nil
+}
+
+// hubLaunchConfigRoot resolves EVENER_LAUNCH_CONFIG_ROOT once into the
+// paired values the hub forwards to every session it spawns: the resolved
+// absolute default when unset, no root plus the no-user-layer flag when unset
+// and unresolvable or explicitly empty, and the absolute value itself when one
+// is set. A relative value is refused instead of degraded to the no-user-layer
+// state, which would skip the default launch.toml sandbox policy.
+func (r *hubRuntime) hubLaunchConfigRoot() (string, bool, error) {
+	root, ok := envvars.EVENERLaunchConfigRoot.LookupEnv()
+	if ok {
+		if root == "" {
+			return "", true, nil
+		}
+		if !filepath.IsAbs(root) {
+			return "", false, fmt.Errorf("EVENER_LAUNCH_CONFIG_ROOT must be an absolute path, got %q", root)
+		}
+		return root, false, nil
+	}
+	// userdirs, not cmdutil: this one reports an unresolvable root as
+	// empty instead of substituting a relative path.
+	root = userdirs.DefaultConfigRoot()
+	if root == "" || !filepath.IsAbs(root) {
+		return "", true, nil
+	}
+	return root, false, nil
 }
 
 // openListener binds the selected listener before anything downstream needs the
@@ -704,7 +767,9 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		AuthToken:                 r.authToken,
 		PublicURL:                 cfg.PublicURL,
 		HubStateRoot:              cfg.HubStateRoot,
-		LaunchConfigRoot:          cmdutil.DefaultConfigRoot(),
+		LaunchConfigRoot:          r.launchConfigRoot,
+		UserConfigRoot:            cmdutil.DefaultConfigRoot(),
+		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,
 		MachineRoots:              cfg.Roots,
 		PluginRoot:                r.pluginRoot,
 		TranscriptDisplayStore:    r.transcriptDisplayStore,
@@ -719,6 +784,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		PastIndexPath:             r.pastIndexDB,
 		Roster:                    r.roster,
 		Past:                      r.past,
+		ProjectMapCache:           hubcore.NewProjectMapCache(),
 		Archive:                   r.archive,
 		Favorite:                  r.favorite,
 		PinSections:               r.pinSections,
@@ -730,6 +796,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,
 		PastPerPage:               cfg.PastResultsPerPage,
+		NavigationCacheBytes:      cfg.NavigationCacheBytes,
 		StateDir:                  r.stateDir,
 		CredsStore:                r.credsStore,
 		Registry:                  r.hubReg,
@@ -738,7 +805,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		NoUserLayer:               r.noUserLayer,
 		PokeAttention:             r.pokeAttention,
 		ScratchReconcile:          r.scratchReconcile.Kick,
-		ReapSessionJobs:           agent.ReapSessionBackgroundJobs,
+		ReapSessionJobs:           reapSessionJobs,
 		Inputs:                    r.inputs,
 		RemoteThreadCache:         r.remoteCache,
 		RemoteHosts:               r.hostEntries,
@@ -864,6 +931,7 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 		r.pokeAttentionWatcher()
 		observeSessionCredentials()
 		reconcileSessionTools(web.sources)
+		r.maintainLiveSessions()
 	})
 	r.archive.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
 	r.favorite.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
@@ -891,6 +959,25 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 	r.sessionSeen.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{}) })
 }
 
+// maintainLiveSessions records the hub's current live-set after every roster
+// change, so the next boot can tell a daemon that died with this hub instance
+// from one that crashed long before it. A nil store (knob off) is a no-op, so
+// the roster hook carries no branch. Once shutdown begins the live-set
+// freezes: departures observed while the hub is going down belong to the next
+// boot's sweep, which has the rendezvous and verifier evidence to tell a
+// daemon that died with the hub from one that died before it.
+func (r *hubRuntime) maintainLiveSessions() {
+	if r.liveSessions == nil {
+		return
+	}
+	if r.lifetime != nil && r.lifetime.Err() != nil {
+		return
+	}
+	if err := r.liveSessions.Replace(hubcore.LiveSessionRows(r.roster.List())); err != nil {
+		r.logf("record live sessions for boot resume: %v", err)
+	}
+}
+
 // startBackground starts the hub's lifecycle: signal handling and every
 // background loop. It returns the context that ends on a signal or shutdown,
 // and a cleanup that cancels the loops, waits for them, and then releases the
@@ -903,6 +990,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// refresh) hangs off this context, so shutdown cancels an outstanding
 	// launch check instead of leaving it to outlive the hub.
 	web.lifetime = ctx
+	// The live-set freezes from this same context: a roster refresh still
+	// running when shutdown begins must not erase the rows the next boot's
+	// resume sweep adjudicates.
+	r.lifetime = ctx
 	var background sync.WaitGroup
 	cleanup := func() {
 		cancelBackground()
@@ -926,6 +1017,27 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// an empty roster (the "flash of no sessions" right after a restart). Probes
 	// run concurrently, so this is bounded by ~one probe timeout regardless of
 	// how many daemons are live.
+	//
+	// The boot resume sweep reads the live-set first: this refresh is the
+	// first publication whose roster-change hook rewrites it, and the sweep
+	// must see the set exactly as the previous hub instance left it.
+	var bootResumeRows []hubcore.LiveSessionRow
+	var bootResumeEntries []rendezvous.Entry
+	if r.liveSessions != nil {
+		rows, err := r.liveSessions.Snapshot()
+		if err != nil {
+			r.logf("boot resume skipped; the live-set could not be read: %v", err)
+		}
+		bootResumeRows = rows
+		// The refresh below is the first pass that can reclaim a leftover
+		// file (superseded, or past the crash retention window), so capture
+		// the entries it will judge before it runs.
+		entries, entriesErr := rendezvous.ListStrict(r.runDir)
+		if entriesErr != nil {
+			r.logf("boot resume; the rendezvous run directory could not be read: %v", entriesErr)
+		}
+		bootResumeEntries = entries
+	}
 	roster.Refresh()
 	// With live daemons known, catch up on archived sessions' scratch: ones that
 	// aged into the archive and ones whose daemon exited while the hub was down.
@@ -936,6 +1048,15 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// listing to leave. Sweep the roster's crashed entries once for background
 	// job process groups that outlived their daemon (#4843).
 	goBackground(func() { reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs) })
+	// The opt-in boot resume (#8290): resume the sessions whose daemons died
+	// with the previous hub instance, through the same automatic resume path a
+	// user mutation's retry uses, so that path's fences govern these resumes
+	// too. A nil store (knob off) launches nothing.
+	if r.liveSessions != nil {
+		goBackground(func() {
+			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, bootResumeEntries, bootDaemonGone, r.logf)
+		})
+	}
 	// Start the resettable navigation scheduler only after the initial roster
 	// seed, so its first capture cannot publish a transient empty generation.
 	goBackground(func() { web.navigation.Start(ctx) })
@@ -991,6 +1112,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// web.hostManage loaded its records during buildWeb, so the remnant fence
 	// is bound before selection reads it.
 	startStartupHostReconnect(r, web)
+	// Scheduled-jobs loop: single goroutine started at boot (reconciles on its
+	// first pass) after startup host reconnect begins so configured remote peers
+	// are already reconnecting, and stopped cleanly on shutdown via background.Wait().
+	startScheduleLoop(ctx, web, goBackground)
 	// Live-model prefetch: fetch every instance's /models listing into the
 	// held registry once at startup, so the Providers sheet reads cached
 	// inventory instead of fetching on open. Once only: the hub never polls

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,7 +125,15 @@ func concurrentDispatchMethod(method string) bool {
 		appwire.MethodEvenerThreadActivityRead,
 		appwire.MethodEvenerThreadDelegatesList,
 		appwire.MethodEvenerThreadJobsList,
-		appwire.MethodEvenerThreadWatchesList:
+		appwire.MethodEvenerThreadWatchesList,
+		// Scheduled job RPCs synchronize on Service.writeMu and Loop.passSem;
+		// run_now and delete can wait on a 30s spawn or remote interrupt, so
+		// running them concurrently keeps unrelated tab RPCs responsive.
+		appwire.MethodEvenerHubScheduleList,
+		appwire.MethodEvenerHubScheduleRuns,
+		appwire.MethodEvenerHubScheduleSetEnabled,
+		appwire.MethodEvenerHubScheduleRunNow,
+		appwire.MethodEvenerHubScheduleDelete:
 		return true
 	}
 	return false
@@ -456,7 +464,7 @@ func formatTally(tally map[string]int) string {
 	for name := range tally {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", name, tally[name]))

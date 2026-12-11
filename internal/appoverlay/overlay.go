@@ -8,6 +8,7 @@ package appoverlay
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -256,6 +257,8 @@ func (o *Overlay) Event(ev events.SessionEvent) []Change {
 		return o.appendOutput(data.CallID, data.Delta)
 	case events.ToolCallEndData:
 		return o.endTool(data)
+	case events.CodeCallActivityData:
+		return o.appendCodeCallActivity(data)
 	case events.ToolResultImagesPersistedData:
 		return o.releaseImages(data.CallIDs)
 	default:
@@ -589,15 +592,124 @@ func (o *Overlay) appendOutput(callID, text string) []Change {
 	if !ok {
 		return nil
 	}
+	return o.appendOutputSlot(s, text, false)
+}
+
+// appendOutputSlot appends text to a running call's output. A delta that takes
+// it past the cap trims it and sends the whole item instead, so clients hold
+// the same tail. fullUpsert sends the whole item even when it stays under the
+// cap, for callers that changed another part of the item along with its output.
+func (o *Overlay) appendOutputSlot(s *slot, text string, fullUpsert bool) []Change {
 	if s.item.Item.ToolName == "display_html" {
 		return nil
 	}
 	s.output = append(s.output, text...)
 	if len(s.output) > maxRunningOutputBytes {
 		s.output = keepTail(s.output, trimmedRunningOutputBytes)
+		fullUpsert = true
+	}
+	if fullUpsert {
 		return o.upsert(s)
 	}
 	return []Change{{Method: appwire.NotifyOverlayDelta, Params: appwire.OverlayDeltaParams{Key: s.item.Key, Field: appwire.OverlayDeltaOutput, Delta: text}}}
+}
+
+// appendCodeCallActivity appends one concise live progress line to a running
+// outer run_code tool card when nested tools, phases, or logs report activity.
+func (o *Overlay) appendCodeCallActivity(data events.CodeCallActivityData) []Change {
+	if data.OuterCallID == "" {
+		return nil
+	}
+	c, ok := o.calls.get(data.OuterCallID)
+	if !ok || c.covered {
+		return nil
+	}
+	s, ok := o.slots[c.toolKey]
+	if !ok || s.item.Item.Status != appwire.TurnStatusInProgress {
+		return nil
+	}
+	line := formatCodeCallActivityLine(data)
+	if line == "" {
+		return nil
+	}
+	fullUpsert := false
+	if data.Kind == "phase" {
+		if phase := excerptActivityText(data.Phase); phase != "" {
+			s.item.Item.Raw = latestCodeCallPhaseRaw(phase)
+			fullUpsert = true
+		}
+	}
+	return o.appendOutputSlot(s, line, fullUpsert)
+}
+
+// latestCodeCallPhaseRaw is the live progress a running code cell carries: the
+// phase it entered, in the same code_call shape the settled evidence uses, so
+// both clients read live progress from raw. Only the latest phase is kept; the
+// durable evidence carries the full phase history, and a running slot starts
+// without raw state, so there is nothing else to preserve here.
+func latestCodeCallPhaseRaw(phase string) json.RawMessage {
+	raw, err := json.Marshal(map[string]any{
+		"code_call": map[string]any{
+			"phases": []map[string]string{{"phase": phase}},
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func excerptActivityText(s string) string {
+	return appwire.Excerpt(s, appwire.MaxIntentRunes)
+}
+
+func formatCodeCallActivityLine(data events.CodeCallActivityData) string {
+	switch data.Kind {
+	case "phase":
+		phase := excerptActivityText(data.Phase)
+		intent := excerptActivityText(data.Intent)
+		switch {
+		case phase != "" && intent != "" && intent != phase:
+			return "[" + phase + "] " + intent + "\n"
+		case phase != "":
+			return "[" + phase + "]\n"
+		case intent != "":
+			return "[phase] " + intent + "\n"
+		default:
+			return ""
+		}
+	case "log":
+		if msg := excerptActivityText(data.Intent); msg != "" {
+			return msg + "\n"
+		}
+		return ""
+	default:
+		name := excerptActivityText(data.Name)
+		switch data.Status {
+		case "", "started":
+			intent := excerptActivityText(data.Intent)
+			switch {
+			case name != "" && intent != "" && intent != name:
+				return "• " + name + ": " + intent + "\n"
+			case intent != "":
+				return "• " + intent + "\n"
+			case name != "":
+				return "• " + name + "\n"
+			}
+		case "error":
+			if errText := excerptActivityText(data.Error); errText != "" {
+				if name != "" {
+					return "✗ " + name + ": " + errText + "\n"
+				}
+				return "✗ " + errText + "\n"
+			}
+		case "completed":
+			if handle := excerptActivityText(data.LaunchedHandle); handle != "" {
+				return "  ↳ " + handle + "\n"
+			}
+		}
+		return ""
+	}
 }
 
 func (o *Overlay) endTool(data events.ToolCallEndData) []Change {

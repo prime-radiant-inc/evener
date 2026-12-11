@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -342,6 +344,35 @@ func TestSnapshotGit_InGitRepo(t *testing.T) {
 	}
 	if untracked != 0 {
 		t.Errorf("expected 0 untracked files, got %d", untracked)
+	}
+}
+
+// A lone CR inside a commit subject is content, not a line ending: git emits
+// the raw byte in %s output, and the title reader must not split one commit
+// into two titles. The stream's line structure belongs to the emitter (see
+// lineend.NormalizeCRLF).
+func TestSnapshotGit_LoneCRInCommitSubjectIsOneTitle(t *testing.T) {
+	// The fixture runs under gittest.Env, so an ambient GIT_DIR (a hook or
+	// worktree script exporting one) cannot redirect it into another
+	// repository. snapshotGit spawns git with the process environment, so the
+	// same variable is cleared for the call under test too.
+	if orig, ok := os.LookupEnv("GIT_DIR"); ok {
+		if err := os.Unsetenv("GIT_DIR"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Setenv("GIT_DIR", orig) })
+	}
+	dir := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	defer env.Cleanup()
+	gittest.Run(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "msg.txt"), []byte("fix\rsomething\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, dir, "commit", "--allow-empty", "-F", "msg.txt")
+	_, _, _, _, commits, _, _ := snapshotGit(context.Background(), env, dir)
+	if len(commits) != 1 || !strings.Contains(commits[0], "\r") {
+		t.Fatalf("got %q from one commit, want a single title keeping the raw CR", commits)
 	}
 }
 

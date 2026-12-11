@@ -22,6 +22,7 @@ var declaredKindStatusCases = []struct {
 	{name: "400", status: 400, want: llm.KindInvalidRequest},
 	{name: "422", status: 422, want: llm.KindInvalidRequest},
 	{name: "401", status: 401, want: llm.KindAuthentication},
+	{name: "402", status: http.StatusPaymentRequired, want: llm.KindQuotaExceeded},
 	{name: "403", status: 403, want: llm.KindAccessDenied},
 	{name: "404", status: 404, want: llm.KindNotFound},
 	{name: "408", status: 408, want: llm.KindTimeout},

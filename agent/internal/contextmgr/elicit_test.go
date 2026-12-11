@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -26,12 +25,15 @@ func TestElicitNote_ListsLoadedSkills(t *testing.T) {
 			if !strings.Contains(prompt, "skill-reload-selection") {
 				t.Errorf("elicitation prompt missing the selection-block protocol token")
 			}
+			if !req.DisablePromptCache {
+				t.Errorf("ElicitNote DisablePromptCache = false, want true")
+			}
 			return llm.Response{Message: llm.Assistant("- keep it")}, nil
 		},
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	got, err := cm.ElicitNote(context.Background(),
 		[]schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("work in progress")}},
@@ -60,7 +62,7 @@ func TestElicitNote_NoLoadedSkillsOmitsSelectionProtocol(t *testing.T) {
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
 		t.Fatalf("ElicitNote: %v", err)

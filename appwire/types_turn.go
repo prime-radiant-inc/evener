@@ -121,6 +121,11 @@ const (
 	// transcript renders for a turn that failed terminally. It lets clients
 	// find the failure by type rather than by reading the item's prose.
 	ThreadItemEventKindError ThreadItemEventKind = "error"
+	// ThreadItemEventKindTurnUncertain marks the systemMessage item that
+	// carries the explanation a settled turn recorded for an unconfirmed
+	// outcome: the harness stopped before its reply, so the row is the one
+	// account of why the work may or may not have happened.
+	ThreadItemEventKindTurnUncertain ThreadItemEventKind = "turn_uncertain"
 	// ThreadItemEventKindEnvironment marks the systemMessage item a reloaded
 	// transcript renders for a schema.TurnEnvironment turn: the harness's
 	// diff-rendered cwd/git-branch/pressure block, not a settings-governed
@@ -178,6 +183,7 @@ var AllThreadItemEventKinds = []string{
 	string(ThreadItemEventKindToolRepair),
 	string(ThreadItemEventKindModelSwitch),
 	string(ThreadItemEventKindError),
+	string(ThreadItemEventKindTurnUncertain),
 	string(ThreadItemEventKindEnvironment),
 	string(ThreadItemEventKindNotesContext),
 	string(ThreadItemEventKindWarning),
@@ -1021,6 +1027,9 @@ type ThreadStartParams struct {
 	// reach. It is a start-time property, not a setting: the daemon persists it
 	// with the session, so a resume keeps it and nothing can turn it off.
 	Manager bool `json:"manager,omitempty"`
+	// ConfigOptions carries the harness config option values the client chose
+	// for an ACP harness launch. Empty for native Evener launches.
+	ConfigOptions []HarnessConfigOptionChoice `json:"configOptions,omitempty"`
 	// Optional caller-generated idempotency key (1 to 128 UTF-8 bytes, no
 	// surrounding whitespace or ASCII control bytes). Empty runs keyless.
 	ClientMutationID string `json:"clientMutationId,omitempty"`
@@ -1060,6 +1069,10 @@ func ValidateOptionalClientMutationID(id string) error {
 type ThreadResumeParams struct {
 	Ref     string `json:"ref,omitempty"`
 	Session string `json:"sessionId,omitempty"`
+	// Automatic marks an automation-initiated resume (such as a scheduled
+	// job). The receiving hub enforces the Force-Stop ResumeRequired fence
+	// instead of treating the request as an explicit user resume.
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 type ThreadResumeResponse struct {
@@ -1116,6 +1129,15 @@ type TurnStartParams struct {
 	Input                     []InputItem        `json:"input,omitempty"`
 	ExpectedAskRevision       *uint64            `json:"expectedAskRevision,omitempty"`
 	ExpectedAskBootGeneration string             `json:"expectedAskBootGeneration,omitempty"`
+	// RequireIdle marks an automated start (such as a scheduled or repair run)
+	// that must execute only when the target session is completely idle and
+	// unfenced. When set, the owning hub uses automatic resume for cold or
+	// retiring targets without clearing Force-Stop or ACP fences, and the
+	// target daemon atomically rejects the turn with ErrorTargetBusy if any
+	// active turn, draining interrupt, pending ask, awaiting answer,
+	// escalation, ACP permission, resting queue, or parked steering/whiteboard
+	// mutation exists.
+	RequireIdle bool `json:"requireIdle,omitempty"`
 }
 
 type TurnStartResponse struct {

@@ -24,10 +24,17 @@ import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { selectSessionArchived } from "../../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
+import {
+  resetOutlineTranscriptSyncForTests,
+  setOutlineArchivedReader,
+  setTranscriptCachePortForTests,
+} from "../../../stores/outlineTranscriptSync";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { activityClient, activitySummary } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { escapeRegExp } from "../../../styles/cssBlock";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
@@ -99,10 +106,8 @@ function locationWithSession(ref: string): NavigationSessionLocation {
     },
   };
 }
-function setLocation(ref: string, tasks?: NonNullable<NavigationSessionLocation["session"]>["tasks"]): void {
-  const key = { kind: "location", ref } as const;
-  const data = locationWithSession(ref);
-  if (data.session && tasks) data.session.tasks = tasks;
+function installLocation(data: NavigationSessionLocation): void {
+  const key = { kind: "location", ref: data.ref } as const;
   navigationStore.setState({
     mode: "v3",
     clientGenerationID: "generation_test",
@@ -124,6 +129,30 @@ function setLocation(ref: string, tasks?: NonNullable<NavigationSessionLocation[
       ],
     ]),
   });
+}
+
+function setLocation(ref: string, tasks?: NonNullable<NavigationSessionLocation["session"]>["tasks"]): void {
+  const data = locationWithSession(ref);
+  if (data.session && tasks) data.session.tasks = tasks;
+  installLocation(data);
+}
+
+function setArchivedLocation(ref: string, tier: string, archived: boolean): void {
+  const data = locationWithSession(ref);
+  data.tier = tier;
+  if (data.session) data.session.archived = archived;
+  installLocation(data);
+}
+
+class ArchiveRecordingPort extends MemoryTranscriptCachePort {
+  readonly calls: Array<{ refs: readonly string[]; archived: boolean }> = [];
+  override async setSessionArchived(_hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    this.calls.push({ refs, archived });
+  }
+}
+
+function installSettledArchiveReader(): void {
+  setOutlineArchivedReader((ref) => selectSessionArchived(ref, navigationStore.getState()));
 }
 
 let chromeClient = new FakeClient("ready");
@@ -162,6 +191,7 @@ afterEach(() => {
   resetFindRequestsForTests();
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
+  resetOutlineTranscriptSyncForTests();
   // @ts-expect-error jsdom has no matchMedia by default; individual mobile
   // tests install the narrow viewport explicitly.
   delete window.matchMedia;
@@ -835,6 +865,50 @@ test("session-menu archive addresses the canonical ref so a remote row's decisio
     method: "evener/archive/set",
     params: { kind: "session", id: "host-a:r1", archived: true },
   });
+});
+
+test("unarchiving inside an archived project keeps the cached decision archived", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  const ref = "local:ref_archived_project";
+  fake.on("thread/read", () => readResponse(ref));
+  await threadsStore.getState().ensureThread(ref);
+  setArchivedLocation(ref, "archived", true);
+  const port = new ArchiveRecordingPort();
+  setTranscriptCachePortForTests(port);
+  installSettledArchiveReader();
+  navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+  fake.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "generation_test", targets: [] } }));
+
+  render(<SessionChrome ref={ref} />);
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  await user.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+
+  await waitFor(() => expect(port.calls).toEqual([{ refs: [ref, ref.slice(6)], archived: true }]));
+});
+
+test("an unarchive confirmed by settled navigation clears the cached decision", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  const ref = "local:ref_left_archive";
+  fake.on("thread/read", () => readResponse(ref));
+  await threadsStore.getState().ensureThread(ref);
+  setArchivedLocation(ref, "archived", true);
+  const port = new ArchiveRecordingPort();
+  setTranscriptCachePortForTests(port);
+  installSettledArchiveReader();
+  navigationStore.setState({
+    applyNavigationMutation: vi.fn(async () => {
+      setArchivedLocation(ref, "recent", false);
+    }),
+  });
+  fake.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "generation_test", targets: [] } }));
+
+  render(<SessionChrome ref={ref} />);
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  await user.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+
+  await waitFor(() => expect(port.calls).toEqual([{ refs: [ref, ref.slice(6)], archived: false }]));
 });
 
 test("session-menu pin assignment uses typed AppWire and converges its navigation receipt", async () => {

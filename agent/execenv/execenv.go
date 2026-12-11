@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -86,6 +87,9 @@ type DirEntry struct {
 	Size      int64  `json:"size,omitempty"`
 	// ModTime is the modification time; files only, zero when unknown.
 	ModTime time.Time `json:"-"`
+	// Mode is the entry's full Go file mode (type and permission bits) when the
+	// listing or stat reported it; zero when only the type bits are known.
+	Mode fs.FileMode `json:"-"`
 	// IsRegular is true for a regular file: not a directory, symlink, FIFO,
 	// socket or device.
 	IsRegular bool `json:"-"`
@@ -138,6 +142,53 @@ type ArgvExecutor interface {
 	ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error)
 }
 
+// PipeHandle holds the stdio pipes and lifecycle controls for a subprocess
+// spawned via PipeArgvExecutor. Stdout and Stderr are caller-owned read ends
+// that remain readable after Wait returns and must be closed by the caller.
+// Wait blocks until the child exits and returns its exit code; Kill
+// immediately terminates the child's process group.
+type PipeHandle struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.ReadCloser
+	PID    int
+	Wait   func() (int, error)
+	Kill   func()
+}
+
+// PipeArgvExecutor is an optional capability for spawning a structured-argv
+// subprocess wired over stdin/stdout/stderr pipes with an explicit environment
+// allowlist (never inheriting the host process environment) and process-group
+// isolation.
+type PipeArgvExecutor interface {
+	SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error)
+}
+
+// StructuredGrepRow is one exact grep entry recorded directly where the native
+// walk or ripgrep parser still separates path, line number, match/context kind,
+// and text without reparsing formatted display lines.
+type StructuredGrepRow struct {
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	IsContext bool   `json:"is_context,omitempty"`
+}
+
+// StructuredGrepResult carries both the canonical formatted text output of a
+// grep call and the exact structured rows that survived result caps.
+type StructuredGrepResult struct {
+	Text      string
+	Rows      []StructuredGrepRow
+	Truncated bool
+}
+
+// StructuredGrepExecutor is an optional execution-environment capability for
+// producing structured grep rows directly alongside formatted text output.
+type StructuredGrepExecutor interface {
+	GrepStructured(ctx context.Context, pattern, path, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (StructuredGrepResult, error)
+}
+
 // CommandWorkingDirectoryBoundary is an optional execution-environment capability
 // for checking a resolved command cwd against its active sandbox policy. Off
 // sessions permit any cwd; confined sessions retain their workspace boundary.
@@ -177,6 +228,36 @@ type FileMutator interface {
 	RenamePath(oldPath, newPath string) error
 }
 
+// FileStater is an optional execution-environment capability for the
+// run_code fs module's read-only stat, lstat, and realpath operations. It is
+// separate from ExecutionEnvironment like the other optional capabilities,
+// and it follows the same read admission rules as the file tools.
+type FileStater interface {
+	// StatPath stats path, following symlinks where the environment allows.
+	StatPath(path string) (DirEntry, error)
+	// LstatPath stats path itself without following a final symlink.
+	LstatPath(path string) (DirEntry, error)
+	// RealpathPath resolves path to its canonical absolute form.
+	RealpathPath(path string) (string, error)
+}
+
+// NodeFileReader is an optional execution-environment capability for the
+// run_code fs module's raw read operation, attributed to read_file so sandbox
+// denials name read_file rather than apply_patch.
+type NodeFileReader interface {
+	ReadNodeFileCtx(ctx context.Context, path string) ([]byte, error)
+}
+
+// NodeFileMutator provides Node fs mutation semantics under the active policy.
+type NodeFileMutator interface {
+	WriteNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error
+	AppendNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error
+	MkdirNode(path string, perm fs.FileMode, explicitPerm, recursive bool) error
+	UnlinkNode(path string) error
+	RmNode(path string, recursive, force bool) error
+	RenameNode(oldPath, newPath string) error
+}
+
 // ContextualFileReader is an optional execution-environment capability: the
 // formatted file read and edit entries with the caller's context threaded to
 // the read, so a cancelled tool call ends a read parked on a stream. It is
@@ -199,6 +280,8 @@ type ReadFileMeta struct {
 	ClampedLines int    // count of emitted lines clamped at DefaultReadMaxLineChars
 	PastEOF      bool   // true when positive offset > TotalLines
 	TailMode     bool   // true when negative offset selected tail lines
+	HeaderLines  int    // count of synthetic leading notice lines before the file body (1 for unnumbered tail)
+	ShownLines   int    // count of emitted file lines in the rendered body
 }
 
 // RichFileReader is an optional capability implemented by LocalExecutionEnvironment.

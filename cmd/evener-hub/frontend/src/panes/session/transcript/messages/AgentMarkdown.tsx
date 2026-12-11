@@ -134,7 +134,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
       }
     }
     const restoreFiles = context ? enhanceFileReferences(element, context, analysis) : () => {};
-    const entityResult = enhanceEntityText(element, analysis);
+    const entityResult = enhanceEntityText(element, analysis, sourcePaneId);
     setPortals([...entityLinksResult.portals, ...affordances, ...entityResult.portals]);
     return () => {
       removeClickHold();

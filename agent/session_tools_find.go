@@ -1,13 +1,13 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -390,17 +390,19 @@ func candidateFreshness(c findCandidate, currentID string, currentMeta func() sc
 // is identified by BOTH the current bucket (projectID == "") AND the ID — a
 // duplicate ID in a sibling bucket is not the current session.
 func sortCandidatesNewestFirst(candidates []findCandidate, currentID string) {
-	sort.Slice(candidates, func(i, j int) bool {
-		isCurI := candidates[i].projectID == "" && candidates[i].meta.ID == currentID
-		isCurJ := candidates[j].projectID == "" && candidates[j].meta.ID == currentID
-		if isCurI != isCurJ {
-			return isCurJ // current session sorts after non-current
+	slices.SortFunc(candidates, func(a, b findCandidate) int {
+		aIsCurrent := a.projectID == "" && a.meta.ID == currentID
+		bIsCurrent := b.projectID == "" && b.meta.ID == currentID
+		if aIsCurrent != bIsCurrent {
+			if aIsCurrent {
+				return 1 // current session sorts after non-current
+			}
+			return -1
 		}
-		ti, tj := candidates[i].meta.UpdatedAt, candidates[j].meta.UpdatedAt
-		if !ti.Equal(tj) {
-			return ti.After(tj)
+		if c := b.meta.UpdatedAt.Compare(a.meta.UpdatedAt); c != 0 {
+			return c
 		}
-		return candidates[i].meta.ID < candidates[j].meta.ID
+		return cmp.Compare(a.meta.ID, b.meta.ID)
 	})
 }
 
@@ -750,12 +752,11 @@ func contentSnippets(ctx context.Context, bucketDir, sessionID, query, needle st
 	// reader wants first, then the assistant, then tool output; sequence is the
 	// stable tie-break within a rank.
 	out := collector.out
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := snippetRoleRank(out[i].Role), snippetRoleRank(out[j].Role)
-		if ri != rj {
-			return ri < rj
+	slices.SortStableFunc(out, func(a, b snippet) int {
+		if c := cmp.Compare(snippetRoleRank(a.Role), snippetRoleRank(b.Role)); c != 0 {
+			return c
 		}
-		return out[i].Seq < out[j].Seq
+		return cmp.Compare(a.Seq, b.Seq)
 	})
 	return out, true
 }

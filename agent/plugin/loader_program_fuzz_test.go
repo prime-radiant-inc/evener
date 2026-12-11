@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -649,7 +649,7 @@ func summarizePluginLoaderProgramInstance(inst Instance) pluginLoaderProgramInst
 	for event, hooks := range inst.Hooks {
 		summary.Hooks = append(summary.Hooks, string(event)+"="+strconv.Itoa(len(hooks)))
 	}
-	sort.Strings(summary.Hooks)
+	slices.Sort(summary.Hooks)
 	for _, config := range inst.MCPConfigs {
 		command := strings.ReplaceAll(config.Command, inst.Dir, "$ROOT")
 		args := make([]string, len(config.Args))
@@ -658,7 +658,7 @@ func summarizePluginLoaderProgramInstance(inst Instance) pluginLoaderProgramInst
 		}
 		summary.MCP = append(summary.MCP, config.Name+"|"+config.Type+"|"+command+"|"+strings.Join(args, ","))
 	}
-	sort.Strings(summary.MCP)
+	slices.Sort(summary.MCP)
 	return summary
 }
 
@@ -667,7 +667,7 @@ func sortedPluginLoaderProgramHookEvents(values map[HookEvent]bool) []string {
 	for key := range values {
 		keys = append(keys, string(key))
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -676,6 +676,6 @@ func sortedPluginLoaderProgramKeys[V any](values map[string]V) []string {
 	for key := range values {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

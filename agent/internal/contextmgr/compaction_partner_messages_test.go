@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -50,7 +49,7 @@ func partnerTestManager(reply string) *Manager {
 	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{answer, answer, answer, answer})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = CompactionMeta{SessionID: "SESSION_ID_SENTINEL", AvailableTranscriptTools: []string{"read_transcript"}, TranscriptKept: true}
 	return cm
@@ -182,7 +181,7 @@ func TestForceCompact_CarryReadsTheHistoryTheCheckpointFolded(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{big, empty})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 1_000_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 1_000_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("start")),
@@ -216,7 +215,7 @@ func TestForceCompact_ModelQuotedMarkupIsNotThePartnersMessage(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{quoting, quoting})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := []schema.Turn{
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("working")),
@@ -483,7 +482,7 @@ func TestForceCompact_PartnerMessagesPastTheCeilingAreSummarized(t *testing.T) {
 	reply := "## Permissions and Holds\n\"" + partnerHold + "\" (message 0)\n\n## Progress\nDone"
 	client := llm.NewClient()
 	client.Register(alwaysReplying(func(llm.Request) string { return reply }))
-	cm := NewManager(testProfile("openai", "test", window), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", window), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 
@@ -554,7 +553,7 @@ func TestForceCompact_MessagesLeftOutOfTheCarryReachTheSummarizer(t *testing.T) 
 		prompt += req.Messages[0].Text()
 		return emptySummaryReply
 	}))
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	// 90 messages of 1.5k: the summarizer's view of the checkpoint ends near
@@ -576,7 +575,7 @@ func TestForceCompact_OversizedNewestMessageFitsTheCeiling(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{answer})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
@@ -608,7 +607,7 @@ func TestForceCompact_MessageOverBothCapAndCeilingIsTrimmedOnce(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	const window = 54_000
-	cm := NewManager(testProfile("openai", "test", window), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", window), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 8100) + " LOG_TAIL"
@@ -699,7 +698,7 @@ func TestForceCompact_EveryLeftOutMessageIsSummarized(t *testing.T) {
 	adapter := &stubSummarizeAdapter{name: "openai", respFn: func(req llm.Request) (llm.Response, error) { return respond(req), nil }}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -740,7 +739,7 @@ func TestForceCompact_LongLeftOutMessagesReachTheSummarizerWhole(t *testing.T) {
 		all.WriteString(req.Messages[0].Text())
 		return "## Progress\nsummary"
 	}))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = CompactionMeta{} // no transcript, so nothing is middle-trimmed
 	history := partnerFloodHistory(50, 6000, -1)
@@ -767,7 +766,7 @@ func TestForceCompact_NonShrinkingBatchSummariesKeepTheCheckpoint(t *testing.T) 
 		}
 		return emptySummaryReply
 	}))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -791,7 +790,7 @@ func TestForceCompact_SummariesFittingOnTheLastRoundAreUsed(t *testing.T) {
 		}
 		return emptySummaryReply
 	}))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	// About 1.3M characters left out: three rounds leave over 40k, the fourth fits.
@@ -816,7 +815,7 @@ func TestForceCompact_SummaryRequestStaysInBudgetWithLeftOutMessages(t *testing.
 		main = text
 		return emptySummaryReply
 	}))
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	// About 38k characters left out (just under the 40k unbatched limit) and a
@@ -846,7 +845,7 @@ func TestForceCompact_LeftOutMessagesReachTheSummarizerUntrimmed(t *testing.T) {
 	var all strings.Builder
 	client := llm.NewClient()
 	client.Register(collectRequests(&all))
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(30, 6000, -1)
@@ -863,7 +862,7 @@ func TestForceCompact_OversizedNewestMessageWithoutTranscriptIsSummarized(t *tes
 	var all strings.Builder
 	client := llm.NewClient()
 	client.Register(collectRequests(&all))
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = CompactionMeta{}
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
@@ -888,7 +887,7 @@ func TestForceCompact_HoldAcrossAPartBoundaryReachesTheSummarizer(t *testing.T) 
 	var all strings.Builder
 	client := llm.NewClient()
 	client.Register(collectRequests(&all))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = CompactionMeta{}
 	history := partnerFloodHistory(30, 30_000, -1)
@@ -916,7 +915,7 @@ func TestForceCompact_TruncatedBatchSummaryKeepsTheCheckpoint(t *testing.T) {
 	}}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -943,7 +942,7 @@ func TestForceCompact_OversizedBatchSummariesStayInBatchBounds(t *testing.T) {
 		}
 		return "short summary"
 	}))
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, -1)
@@ -964,7 +963,7 @@ func TestForceCompact_TruncatedFinalSummaryKeepsTheCheckpoint(t *testing.T) {
 	}}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -979,7 +978,7 @@ func TestForceCompact_TruncatedFinalSummaryKeepsTheCheckpoint(t *testing.T) {
 func TestForceCompact_CarryKeepsAFittingLongMessageWhole(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(alwaysReplying(func(llm.Request) string { return emptySummaryReply }))
-	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(30, 6000, -1)
@@ -1000,7 +999,7 @@ func TestForceCompact_TruncatedFinalSummaryIsRejectedOnEveryFold(t *testing.T) {
 	}}
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := partnerHoldHistory()
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
@@ -1031,7 +1030,7 @@ func TestForceCompact_CutOffCheapSummaryFallsBackToTheSessionModel(t *testing.T)
 	var models []string
 	client := llm.NewClient()
 	client.Register(cutOffCheapModel(&models))
-	cm := NewManager(provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini"), client, cheapmodel.New(client))
+	cm := NewManager(provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini"), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := partnerHoldHistory()
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
@@ -1049,7 +1048,7 @@ func TestForceCompact_CutOffCheapBatchFallsBackToTheSessionModel(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(cutOffCheapModel(&models))
 	profile := withContextWindow(provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini"), 100_000)
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -1071,7 +1070,7 @@ func TestForceCompact_SummaryFitsTheMinimumWindow(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
 	}})
-	cm := NewManager(testProfile("openai", "test", window), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", window), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	// Short partner messages (all carried) and long agent replies, enough to
 	// fill the summarizer's full history budget.
@@ -1104,7 +1103,7 @@ func TestForceCompact_ModelSwitchDuringAFoldKeepsItsProfile(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
 	}})
-	cm = NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm = NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	cm.Meta = *persistentMeta
 	history := partnerFloodHistory(200, 1500, 80)
@@ -1130,7 +1129,7 @@ func TestForceCompact_SummaryFitsAnInputCap(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
 	}})
-	cm := NewManager(prof, client, cheapmodel.New(client))
+	cm := NewManager(prof, client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := partnerFloodHistory(80, 1500, -1) // enough to fill the full cap
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
@@ -1158,7 +1157,7 @@ func TestForceCompact_NoSummaryBelowTheMinimumWindow(t *testing.T) {
 			var calls int
 			client := llm.NewClient()
 			client.Register(alwaysReplying(func(llm.Request) string { calls++; return emptySummaryReply }))
-			cm := NewManager(prof, client, cheapmodel.New(client))
+			cm := NewManager(prof, client, newAuxCaller(client))
 			cm.PreserveRecentTurns = 2
 			history := partnerHoldHistory()
 			cm.ForceCompact(context.Background(), &history, "", noopEmit)

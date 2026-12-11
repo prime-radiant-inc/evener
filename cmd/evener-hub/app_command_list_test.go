@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -132,7 +131,7 @@ func TestHubCommandList_ShadowedPluginListsBoth(t *testing.T) {
 		}
 		sources = append(sources, c.Source)
 	}
-	sort.Strings(sources)
+	slices.Sort(sources)
 	if sources[0] != "plugin" || sources[1] != "user" {
 		t.Errorf("sources = %v, want [plugin user]", sources)
 	}

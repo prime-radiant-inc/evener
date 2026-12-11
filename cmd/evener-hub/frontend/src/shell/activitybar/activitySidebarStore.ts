@@ -5,6 +5,7 @@
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
+import { keepRecentEntries, readStorageJSON, removeStorageRaw, writeStorageJSON } from "../../stores/localStoragePort";
 import { isRendered } from "../../widgets/focusscope/tabbable";
 import { focusedActivityScopeRef, useFocusedActivityScopeRef } from "../focusedSession";
 import { refParam } from "../routing";
@@ -69,16 +70,14 @@ function parseView(raw: unknown): ActivitySessionView | undefined {
 
 function readViews(): Map<string, ActivitySessionView> {
   const views = new Map<string, ActivitySessionView>();
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(ACTIVITY_VIEW_STORAGE_KEY) ?? "null");
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const [ref, value] of Object.entries(raw).slice(-ACTIVITY_VIEW_LIMIT)) {
-        const view = parseView(value);
-        if (view) views.set(ref, view);
-      }
+  // Private/full storage or a corrupt blob reads as no views at all, so the
+  // live controls keep working.
+  const raw: unknown = readStorageJSON(ACTIVITY_VIEW_STORAGE_KEY);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [ref, value] of keepRecentEntries(Object.entries(raw), ACTIVITY_VIEW_LIMIT)) {
+      const view = parseView(value);
+      if (view) views.set(ref, view);
     }
-  } catch {
-    // Private/full storage must not stop the live controls from working.
   }
   return views;
 }
@@ -87,21 +86,14 @@ function rememberView(views: ReadonlyMap<string, ActivitySessionView>, ref: stri
   const next = new Map(views);
   next.delete(ref);
   next.set(ref, view);
-  for (const oldest of next.keys()) {
-    if (next.size <= ACTIVITY_VIEW_LIMIT) break;
-    next.delete(oldest);
-  }
-  return next;
+  return new Map(keepRecentEntries([...next], ACTIVITY_VIEW_LIMIT));
 }
 
 function saveViews(views: ReadonlyMap<string, ActivitySessionView>): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
-  try {
-    localStorage.setItem(ACTIVITY_VIEW_STORAGE_KEY, JSON.stringify(Object.fromEntries(views)));
-  } catch {
-    // This is best-effort UI intent, like the workspace layout.
-  }
+  // This is best-effort UI intent, like the workspace layout.
+  writeStorageJSON(ACTIVITY_VIEW_STORAGE_KEY, Object.fromEntries(views));
 }
 
 function flushViews(): void {
@@ -391,11 +383,7 @@ export function resetActivitySidebarStoreForTests({ preserveStorage = false } = 
   activitySidebarOpenerPaneId = null;
   activitySidebarOpenerRef = null;
   if (!preserveStorage) {
-    try {
-      localStorage.removeItem(ACTIVITY_VIEW_STORAGE_KEY);
-    } catch {
-      /* best effort */
-    }
+    removeStorageRaw(ACTIVITY_VIEW_STORAGE_KEY);
   }
   clearTimeout(saveTimer);
   saveTimer = undefined;

@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -376,6 +377,9 @@ type TreeNode struct {
 	Branch     string // git branch at session start; empty when unknown
 	State      string // "errored" | "awaiting" | "active" | "warning" | "idle" | "ended"
 	AskPending bool   // true while the daemon reports an unanswered ask_user question
+	// AwaitingAnswer is true while the daemon reports a send_and_await_answer
+	// raise whose human reply has not resumed the session.
+	AwaitingAnswer bool
 	// ApprovalPending is true while the daemon reports a blocked
 	// sandbox-exemption escalation (LiveEntry.PendingEscalation), the reason
 	// promotedAttentionLevel puts an active session in NeedsYou. The node
@@ -410,6 +414,13 @@ type TreeNode struct {
 	// is also what leaves rollup state, AttentionRank and NeedsYouBand
 	// untouched — none of them gains a case to learn.
 	Dormant bool
+	// WakePending is true while the session's live entry owns anything that
+	// can wake it: wakeSourceArmed, the one predicate the waiting attention
+	// level reads. It is the raw fact beside State — a working session
+	// carries it too — so clients derive their resting presentation from the
+	// flag without re-deriving the sources. Every builder sets it from
+	// fieldsFor, so a session's rows agree.
+	WakePending bool
 	// Archived is true when the rail files the session as archived: the
 	// decision SessionArchived makes for the source that owns the row — its own
 	// archive decision, its project's, or the two-week age rule (S14). It rides
@@ -673,7 +684,7 @@ func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[Archi
 // at the tree ingestion boundary. Failed resolutions are intentionally absent;
 // pathless entries remain in the presentation-only no-project bucket.
 func ResolveProjectMap(metas []schema.SessionMeta, live []LiveEntry) map[string]identifier.Project {
-	projects, _ := resolveProjectMap(metas, live, false)
+	projects, _ := resolveProjectMap(nil, metas, live, false)
 	return projects
 }
 
@@ -682,42 +693,51 @@ func ResolveProjectMap(metas []schema.SessionMeta, live []LiveEntry) map[string]
 // resolved. Destructive callers use this form so they cannot act on a partial
 // view of canonical project membership.
 func ResolveProjectMapStrict(metas []schema.SessionMeta, live []LiveEntry) (map[string]identifier.Project, error) {
-	return resolveProjectMap(metas, live, true)
+	return resolveProjectMap(nil, metas, live, true)
 }
 
-func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
+func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
+	return resolveProjectMapInputs(cache, ProjectMapInputsFor(metas, live), strict)
+}
+
+// resolveProjectMapInputs is the one resolution walk every form shares.
+func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, strict bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
 	// failedPaths records paths whose non-strict resolution failed earlier in
 	// this call, so a missing path repeated across many entries costs one
 	// resolution attempt. Successful paths are already represented by projects.
 	// The set lives here, not in a package-level cache, so a directory recreated
-	// between captures resolves on the next capture.
+	// between captures resolves on the next capture; a nil cache keeps that
+	// freshness for every capture, and a ProjectMapCache preserves it by
+	// re-validating each answer's stat guards on every hit.
 	var failedPaths map[string]struct{}
-	for _, m := range metas {
-		path := EffectiveWorkingDir(m)
-		if path == "" {
-			continue
-		}
+	resolve := func(path string) error {
 		if _, ok := projects[path]; ok {
-			continue
+			return nil
 		}
 		if _, ok := failedPaths[path]; ok {
-			continue
+			return nil
 		}
-		project, err := identifier.ResolveProject(path)
+		project, err := resolveProjectForMap(cache, path)
 		if err != nil {
 			if strict {
-				return nil, fmt.Errorf("resolve project %q: %w", path, err)
+				return fmt.Errorf("resolve project %q: %w", path, err)
 			}
 			if failedPaths == nil {
 				failedPaths = make(map[string]struct{})
 			}
 			failedPaths[path] = struct{}{}
-			continue
+			return nil
 		}
 		projects[path] = project
+		return nil
 	}
-	for _, le := range live {
+	for _, path := range inputs.Dirs {
+		if err := resolve(path); err != nil {
+			return nil, err
+		}
+	}
+	for _, le := range inputs.Live {
 		path := le.WorkingDir
 		if path == "" {
 			continue
@@ -729,23 +749,20 @@ func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool
 			projects[path] = le.Project
 			continue
 		}
-		if _, ok := failedPaths[path]; ok {
-			continue
+		if err := resolve(path); err != nil {
+			return nil, err
 		}
-		project, err := identifier.ResolveProject(path)
-		if err != nil {
-			if strict {
-				return nil, fmt.Errorf("resolve project %q: %w", path, err)
-			}
-			if failedPaths == nil {
-				failedPaths = make(map[string]struct{})
-			}
-			failedPaths[path] = struct{}{}
-			continue
-		}
-		projects[path] = project
 	}
 	return projects, nil
+}
+
+// resolveProjectForMap resolves one working directory, through cache when one
+// is threaded and a guarded answer is stored.
+func resolveProjectForMap(cache *ProjectMapCache, path string) (identifier.Project, error) {
+	if cache == nil {
+		return identifier.ResolveProject(path)
+	}
+	return cache.ResolveProject(path)
 }
 
 // treeMetasWithLive combines indexed metadata with live-only project sessions.
@@ -1151,7 +1168,7 @@ func (b *treeBuilder) buildNode(m schema.SessionMeta, kind string, acc *projectA
 // in the session's own Subagents chip and list.
 func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup string, rollupLive, rollupAttn int) {
 	bestRank := 0
-	activeRank := hubapi.RollupRank("active", false, false)
+	activeRank := hubapi.RollupRank("active", false, false, false)
 	for _, s := range sessions {
 		taskState := s.State
 		// The root's own pending facts decide its attention; a descendant can
@@ -1160,7 +1177,7 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 		var includeDescendants func(TreeNode)
 		includeDescendants = func(node TreeNode) {
 			if (node.State == "active" || len(node.RunningJobs) > 0) &&
-				activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending) {
+				activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer) {
 				taskState = "active"
 			}
 			for _, child := range node.Children {
@@ -1168,14 +1185,14 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 			}
 		}
 		includeDescendants(s)
-		if workingRoots[s.ID] && activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending) {
+		if workingRoots[s.ID] && activeRank > hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer) {
 			taskState = "active"
 		}
-		if rank := hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending); rank > bestRank {
+		if rank := hubapi.RollupRank(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer); rank > bestRank {
 			bestRank = rank
-			rollup = reportedRollupState(taskState, s.AskPending, s.ApprovalPending)
+			rollup = reportedRollupState(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer)
 		}
-		switch level := promotedAttentionLevel(taskState, s.AskPending, s.ApprovalPending); {
+		switch level := promotedAttentionLevel(taskState, s.AskPending, s.ApprovalPending, s.AwaitingAnswer); {
 		case level == "needs_you" || level == "error":
 			rollupAttn++
 		case taskState == "active":
@@ -1188,9 +1205,10 @@ func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup s
 // reportedRollupState is the state word a project reports for one task tree.
 // An approval-promoted active turn reads "awaiting", and a turn that merely
 // finished collapses to "idle" instead of raising the project's dot (#2629).
-func reportedRollupState(state string, askPending, approvalPending bool) string {
+// An awaited answer is not a finished turn: it keeps the awaiting word.
+func reportedRollupState(state string, askPending, approvalPending, awaitingAnswer bool) string {
 	reported := hubapi.AttentionState(state, approvalPending)
-	if reported == "awaiting" && !askPending && !approvalPending {
+	if reported == "awaiting" && !askPending && !approvalPending && !awaitingAnswer {
 		return "idle"
 	}
 	return reported
@@ -1307,10 +1325,11 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 // Archived sessions are filtered out after the sort, below.
 //
 // Only top-level sessions get their own row. A subagent has none. A
-// fork-superseded parent (nested under its active continuation, per
-// nestedSessionIDs) nests under the continuation's row when that is live,
-// and keeps its own row otherwise, the way the project accumulator keeps a
-// fork-superseded parent top-level when no active branch references it.
+// fork original that carries a ForkLabel (nested under its active
+// continuation, per nestedSessionIDs) nests under the continuation's row
+// when that is live, and keeps its own row otherwise. An unlabeled fork
+// is two independent sessions: the original always keeps its own row,
+// even while the continuation runs.
 // This is the same membership rule the NeedsYou tier (tierEligible) and the
 // project accumulator (topLevel) apply; all three read the one
 // nestedSessionIDs/forkChildren result, so they can never disagree about
@@ -1322,8 +1341,12 @@ func (b *treeBuilder) liveTier() []TreeNode {
 			continue
 		}
 		metaValue, hasMeta := b.lv.metaMap[le.SessionID]
-		if continuation, ok := b.roots.forkChildren[le.SessionID]; hasMeta && ok {
-			if _, continuationLive := b.lv.liveMap[continuation]; continuationLive {
+		// nested's fork branch marks exactly the labeled originals and
+		// requires their forkChildren entry, so an unlabeled fork original
+		// keeps its own row here; only a labeled one can yield to a live
+		// continuation.
+		if b.roots.IsNested(le.SessionID) {
+			if _, continuationLive := b.lv.liveMap[b.roots.forkChildren[le.SessionID]]; continuationLive {
 				continue
 			}
 		}
@@ -1401,7 +1424,7 @@ func (b *treeBuilder) needsYouTier() []TreeNode {
 		// call, not a second, independently-maintained copy of this rule. The
 		// node keeps reporting st below — promotion changes membership, not the
 		// node's own state.
-		if lvl := promotedAttentionLevel(st, le.PendingAsk, le.PendingEscalation); lvl != "needs_you" && lvl != "error" {
+		if lvl := promotedAttentionLevel(st, le.PendingAsk, le.PendingEscalation, le.AwaitingAnswer); lvl != "needs_you" && lvl != "error" {
 			continue
 		}
 		meta := b.lv.metaMap[le.SessionID]
@@ -1441,8 +1464,8 @@ func splitProjectsByArchive(treeProjects []TreeProject) (activeProjects, archive
 			activeProjects = append(activeProjects, p)
 		}
 	}
-	sort.SliceStable(activeProjects, func(i, j int) bool { return ProjectNameLess(activeProjects[i], activeProjects[j]) })
-	sort.SliceStable(archivedProjects, func(i, j int) bool { return ProjectNameLess(archivedProjects[i], archivedProjects[j]) })
+	slices.SortStableFunc(activeProjects, ProjectNameCompare)
+	slices.SortStableFunc(archivedProjects, ProjectNameCompare)
 	return activeProjects, archivedProjects
 }
 
@@ -1456,12 +1479,17 @@ func ProjectNameLess(a, b TreeProject) bool {
 	return compareOrderText(a.Key, b.Key) < 0
 }
 
+// ProjectNameCompare is the three-way form of ProjectNameLess for
+// slices.SortFunc.
+func ProjectNameCompare(a, b TreeProject) int { return compareFromLess(a, b, ProjectNameLess) }
+
 // sortLiveNodes orders the Live tier by attention rank, highest first, then by
 // the Hub session ordering contract.
 func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta, liveMap map[string]LiveEntry) {
 	sort.SliceStable(liveNodes, func(i, j int) bool {
 		a, b := &liveNodes[i], &liveNodes[j]
-		ri, rj := hubapi.AttentionRank(a.State, a.AskPending, a.ApprovalPending), hubapi.AttentionRank(b.State, b.AskPending, b.ApprovalPending)
+		ri, rj := hubapi.AttentionRank(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
+			hubapi.AttentionRank(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
 		if ri != rj {
 			return ri > rj
 		}
@@ -1471,13 +1499,13 @@ func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta,
 
 // sortNeedsYou orders the Needs-you tier by band, then oldest first.
 func sortNeedsYou(needsYou []TreeNode) {
-	sort.SliceStable(needsYou, func(i, j int) bool {
-		a, b := &needsYou[i], &needsYou[j]
-		bi, bj := hubapi.NeedsYouBand(a.State, a.AskPending, a.ApprovalPending), hubapi.NeedsYouBand(b.State, b.AskPending, b.ApprovalPending)
-		if bi != bj {
-			return bi > bj
+	slices.SortStableFunc(needsYou, func(a, b TreeNode) int {
+		bi, bj := hubapi.NeedsYouBand(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
+			hubapi.NeedsYouBand(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
+		if c := cmp.Compare(bj, bi); c != 0 {
+			return c
 		}
-		return a.UpdatedAt.Before(b.UpdatedAt)
+		return a.UpdatedAt.Compare(b.UpdatedAt)
 	})
 }
 
@@ -1630,7 +1658,7 @@ func sortedDecisionSources(sources map[string]bool) []string {
 	for source := range sources {
 		out = append(out, source)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

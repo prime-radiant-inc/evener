@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { MutationIntent } from "@evener/appwire-client/state/mutation";
+import { MutationOutbox, type MutationIntent } from "@evener/appwire-client/state/mutation";
+import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { MutationOutboxSQLite, type Row } from "./mutationOutboxStorage";
 import type { SqliteSync } from "./sqliteSync";
 import { openSqliteSyncDouble, type SqliteDoubleDatabase } from "./sqliteSync.testkit";
@@ -988,6 +989,80 @@ test("listTargetRefs reports every ref with a waiting outbox or optimistic recor
 	await expect(storage.listTargetRefs()).resolves.toEqual(["local:a", "local:b"]);
 });
 
+// A Stop leaves the queued row canceled and retained for Retry, so a later
+// pass must still be able to name it. The waiting-work answer excludes it
+// because only an explicit Retry can move it again.
+test("scanTargetRefs keeps a Stop-canceled ref discoverable while reporting no waiting work", async () => {
+	await storage.enqueueIntent(intent("queued before the stop"));
+	const interrupt = await storage.enqueueInterruptAndCancel(interruptIntent());
+	await storage.settleReceipt(interrupt.clientMutationId, "pending");
+	expect((await storage.listOutbox(TARGET)).map((record) => record.state)).toEqual(["canceled"]);
+	await expect(storage.listTargetRefs()).resolves.toEqual([TARGET]);
+	await expect(storage.scanTargetRefs()).resolves.toEqual({ targetRefs: [TARGET], hasWaitingWork: false });
+});
+
+// The interval's recurring cost is the storage scan behind it, so counting
+// listTargetRefs measures exactly what the timer spends while rows are shown
+// but nothing can move on its own.
+function recordingOutbox(target: MutationOutboxSQLite) {
+	const intervals: Array<() => void> = [];
+	const discoveries: Array<{ targets: string[]; reason: string }> = [];
+	const outbox = new MutationOutbox(target, {
+		getClient: () => new FakeClient("ready"),
+		onDiscover: (targets, reason) => {
+			discoveries.push({ targets, reason });
+		},
+		setInterval(callback) {
+			intervals.push(callback);
+			return intervals.length;
+		},
+		clearInterval() {},
+	});
+	return { outbox, intervals, discoveries };
+}
+
+const flushDiscovery = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test("an outbox with waiting work keeps the two-second scan cadence", async () => {
+	await storage.enqueueIntent(intent("waiting work"));
+	const listTargetRefs = vi.spyOn(storage, "listTargetRefs");
+	const { outbox, intervals, discoveries } = recordingOutbox(storage);
+	await outbox.start();
+	await vi.waitFor(() => expect(discoveries.length).toBeGreaterThanOrEqual(1));
+	for (let tick = 0; tick < 30; tick += 1) {
+		intervals[0]?.();
+		await flushDiscovery();
+	}
+	await outbox.stop();
+	expect(listTargetRefs).toHaveBeenCalledTimes(31);
+});
+
+// A Stop-canceled row can only move on an explicit Retry, so counting it as
+// waiting work used to hold native at the two-second cadence for as long as
+// the canceled row was offered.
+test("a Stop-canceled row kept for Retry does not hold the two-second cadence", async () => {
+	const listTargetRefs = vi.spyOn(storage, "listTargetRefs");
+	const { outbox, intervals, discoveries } = recordingOutbox(storage);
+	await outbox.start();
+	await vi.waitFor(() => expect(discoveries.length).toBeGreaterThanOrEqual(1));
+	await outbox.enqueueIntent(intent("queued before the stop"));
+	const interrupt = await outbox.enqueueInterruptAndCancel(interruptIntent());
+	await storage.settleReceipt(interrupt.clientMutationId, "pending");
+	await flushDiscovery();
+	expect((await storage.listOutbox(TARGET)).map((record) => record.state)).toEqual(["canceled"]);
+	await expect(storage.listTargetRefs()).resolves.toEqual([TARGET]);
+	const scansAfterStop = listTargetRefs.mock.calls.length;
+	for (let tick = 0; tick < 30; tick += 1) {
+		intervals[0]?.();
+		await flushDiscovery();
+	}
+	await outbox.stop();
+	// 2s, 4s, 8s, 16s: four scans in an idle minute, not thirty.
+	const scans = listTargetRefs.mock.calls.length - scansAfterStop;
+	expect(scans).toBeGreaterThanOrEqual(1);
+	expect(scans).toBeLessThanOrEqual(5);
+});
+
 test("getOptimistic and getRecovery read back what settleReceipt and transferToRecovery wrote", async () => {
 	const accepted = await storage.enqueueIntent({
 		...intent("accepted"),
@@ -996,6 +1071,9 @@ test("getOptimistic and getRecovery read back what settleReceipt and transferToR
 	await storage.settleReceipt(accepted.clientMutationId, "pending");
 	await expect(storage.getOptimistic(accepted.clientMutationId)).resolves.toMatchObject({ state: "accepted" });
 	await expect(storage.getOptimistic("missing")).resolves.toBeUndefined();
+	// An accepted copy awaiting the authoritative read is still work, even
+	// though the outbox no longer holds a row for the ref.
+	await expect(storage.scanTargetRefs()).resolves.toEqual({ targetRefs: [TARGET], hasWaitingWork: true });
 
 	const recovered = await storage.enqueueIntent(intent("recovered"));
 	await storage.transferToRecovery(recovered.clientMutationId, "rejected", "turn is not active");

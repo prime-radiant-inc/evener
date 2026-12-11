@@ -362,6 +362,11 @@ describe("a search result's mark", () => {
 		expect(mark({ state: "active", askPending: true })).toBe("working");
 	});
 
+	it("marks an awaited answer, after a pending question", () => {
+		expect(mark({ state: "awaiting", awaitingAnswer: true })).toBe("awaitingAnswer");
+		expect(mark({ state: "awaiting", askPending: true, awaitingAnswer: true })).toBe("question");
+	});
+
 	it("marks a pending approval, which leaves the state active", () => {
 		expect(mark({ state: "active", approvalPending: true })).toBe("approval");
 		expect(mark({ state: "idle", approvalPending: true })).toBe("approval");

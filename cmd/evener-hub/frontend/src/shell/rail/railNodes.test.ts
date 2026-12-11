@@ -17,6 +17,7 @@ import {
   archivedProjectNodes,
   archivedSessionGroups,
   displayState,
+  effectiveSessionState,
   hostProjectNodes,
   overrideLookup,
   pinSectionDisclosureID,
@@ -768,4 +769,19 @@ test("compact receiver counts include all watches without loading descendant det
   expect(activeWatchCount(child)).toBe(40);
   expect(watchCountLabel(2, 5)).toBe("5 watches · 2 armed");
   expect(watchCountLabel(40, 40)).toBe("40 watches");
+});
+
+test("effectiveSessionState keeps warning ahead of running work when awaiting_answer is set", () => {
+  const s = session({ state: "warning", awaiting_answer: true, running_job_count: 1 });
+  expect(effectiveSessionState(s)).toBe("warning");
+});
+
+// The row's own jobs and subagents no longer promote a rest to "active" here:
+// the wake facts the dot's call sites pass say waiting instead, so the rail
+// and the shared model keep one rule.
+test("effectiveSessionState leaves a rest a rest, jobs and subagents aside", () => {
+  expect(effectiveSessionState(session({ state: "idle", running_job_count: 2 }))).toBe("idle");
+  expect(effectiveSessionState(session({ state: "idle", subagents: { running: 1, failed: 0, done: 0 } }))).toBe("idle");
+  expect(effectiveSessionState(session({ state: "awaiting", running_job_count: 1 }))).toBe("awaiting");
+  expect(effectiveSessionState(session({ state: "active", running_job_count: 0 }))).toBe("active");
 });

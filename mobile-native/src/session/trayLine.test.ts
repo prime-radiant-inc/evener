@@ -6,7 +6,7 @@ import type {
 	SessionActivity,
 	TurnModel,
 } from "@evener/appwire-client";
-import { statedIntentOf } from "@evener/appwire-client";
+import { statedIntentOf, toolStepProgress } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
 import { whyLine } from "@evener/appwire-client/state/navigation";
 import { runningSubagentCount } from "../subagents/subagentModel";
@@ -276,6 +276,58 @@ describe("the tray's line (spec 8.3)", () => {
 				NOW,
 			)?.text,
 		).toBe(intent);
+	});
+
+	// A running code cell's phase is the work happening now; a completed
+	// tool's intent describes work already done.
+	it("prefers a running code cell's phase over an earlier completed tool's intent", () => {
+		const done = item({
+			toolName: "shell",
+			description: "Checking the latest review findings",
+			status: "completed",
+		});
+		const code = item({
+			id: "item-2",
+			toolName: "run_code",
+			status: "inProgress",
+			startedAt: ago(5_000),
+			raw: { code_call: { phases: [{ phase: "scanning the sources" }] } },
+		});
+		expect(trayLine(session({ turns: [turn([done, code])] }), NOW)?.text).toBe(`${toolStepProgress(code, {})} · 5s`);
+	});
+
+	it("shows a running code cell's own intent over an earlier completed tool's", () => {
+		const done = item({
+			toolName: "shell",
+			description: "Checking the latest review findings",
+			status: "completed",
+		});
+		const code = item({
+			id: "item-2",
+			toolName: "run_code",
+			description: "Inspect the settle path",
+			status: "inProgress",
+			startedAt: ago(5_000),
+			raw: { code_call: { phases: [{ phase: "scanning the sources" }] } },
+		});
+		expect(trayLine(session({ turns: [turn([done, code])] }), NOW)?.text).toBe("Inspect the settle path · 5s");
+	});
+
+	// Without a phase or an intent, a code cell has only the generic progress
+	// form, so the existing completed-intent fallback still wins.
+	it("keeps the completed-intent fallback for a code cell with no phase or intent", () => {
+		const done = item({
+			toolName: "shell",
+			description: "Checking the latest review findings",
+			status: "completed",
+		});
+		const code = item({
+			id: "item-2",
+			toolName: "run_code",
+			status: "inProgress",
+			startedAt: ago(5_000),
+		});
+		expect(trayLine(session({ turns: [turn([done, code])] }), NOW)?.text).toBe("Checking the latest review findings");
 	});
 
 	it("skips blank descriptions and keeps the newest nonblank intent verbatim", () => {

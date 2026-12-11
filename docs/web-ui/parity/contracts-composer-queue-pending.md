@@ -122,11 +122,47 @@ except where a line says so itself.
   every row regardless of owner, and rows recorded before owners existed are
   never restored automatically.
 
-### Atomic skill and command selections
+### Atomic skill, command, and file selections
 
 - Session and launcher composers share the real ProseMirror editor. Explicit
   completion creates distinct indivisible skill or command atoms anywhere in
   the prompt. Plain inline typed/pasted references remain prose.
+- A file picked from the `@` completion menu creates a distinct indivisible
+  file atom whose serialized label is the exact mention text a plain splice
+  would have produced (`@path`, or `@"path with spaces"`), including the same
+  trailing-space rule before non-punctuation suffixes. Directory picks keep
+  the drill-down splice and the menu stays open. Typed or pasted `@path`
+  prose remains prose.
+- Backspace/Delete remove a file atom in one step, undo restores it, and
+  the integrity rule that separates a chip from joined typing covers file atoms:
+  text typed against a pill's label gains a space on the colliding side only,
+  while punctuation that already bounds the mention is left as typed. The
+  integrity rule distinguishes a pick from a keystroke: a fresh pick answers
+  the splice's own suffix rule, so punctuation that already bounds the
+  mention - an enclosing closer, an ellipsis - keeps the pick byte-identical
+  to the plain splice, and a saved draft restores it as a pill. Text the
+  person then types against the label is judged by the token parser's own
+  scan against the text the edit replaced, so an extension like `.bak` or
+  an em dash gains a separator, while a sentence-ending period bounds by
+  the parser's trailing rule and stays adjacent. A surviving pill separates
+  only when its suffix crosses from bounded to extending, so an edit inside
+  an already-extending suffix keeps the spacing the pick earned.
+- File mention identity is editing-layer only. Structured drafts persist it
+  (a reload restores the pill), while wire input, server queue state and
+  dehydrated recovery records never carry it, so a queued message, a recovered
+  composition, or an attachment-batch restore puts the mention back as
+  ordinary text. Submitting sends the mention text with no file mention
+  metadata.
+- A recorded attachment marker ("[image 1]", "[file 2]") is an indivisible
+  attachment atom like the skill, command, and file chips: the caret cannot
+  enter it, Backspace removes it whole, and undo restores it with its
+  provenance. Its serialized label is the exact literal, so wire text and
+  queue entries are byte-identical; the node view hides the brackets and
+  capitalizes the rest, so the chip reads "Image 1". The record, not the
+  spelling, decides: an identical typed literal beside it stays prose, and
+  Send still refuses while an atom names bytes the composer does not hold.
+  A marker change patches the atom surgically - a whole-document rebuild
+  would collapse interior positions and erase undo history.
 - Backspace/Delete remove an atom in one step. Undo/redo restore its kind and
   canonical name. IME composition refuses completion without dismissing the menu.
 - Command atoms submit `{type: "command", name}` with empty arguments, while

@@ -209,10 +209,20 @@ type ContextMetrics struct {
 
 // ServerConfig holds configuration for the HTTP server.
 type ServerConfig struct {
-	AppReplaySize int // default: 1000
-	HubToken      string
-	AllowedHost   string
-	StateDir      string
+	AppReplaySize int    // default: 1000
+	ACPHarness    string // trusted host profile; empty for the native agent
+	// MCPToolsEnabled records that this root opted in to the session-supplied
+	// MCP surface. An opted-in ACP root serves the shared-notes and task verbs
+	// a native session does, so the owner registers them and initialize
+	// advertises the task surface.
+	MCPToolsEnabled bool
+	// MCPDelegationEnabled records that this root was started with a children
+	// allowlist. A delegation-enabled ACP root serves the delegate activity
+	// surface a native session does, independent of its surface tools.
+	MCPDelegationEnabled bool
+	HubToken             string
+	AllowedHost          string
+	StateDir             string
 	// Logf receives server-initiated diagnostics a peer cannot see from its
 	// side, such as connection eviction. Without it the serve daemon has no
 	// server-side log at all.
@@ -235,9 +245,12 @@ type taskPublicationCursor struct {
 
 // Server is the HTTP server that bridges an agent.Session to AppWire clients.
 type Server struct {
-	mux         *http.ServeMux
-	appServer   *appserver.Server
-	appNotifier *appserver.Notifier
+	acpHarness           string
+	mcpToolsEnabled      bool
+	mcpDelegationEnabled bool
+	mux                  *http.ServeMux
+	appServer            *appserver.Server
+	appNotifier          *appserver.Notifier
 
 	mu             sync.RWMutex
 	status         StatusInfo
@@ -274,10 +287,8 @@ type Server struct {
 	// published if the execution is abandoned, and discarded when its
 	// EXECUTION_STARTED arrives.
 	appDeferredTerminalNotifications []pendingAppNotification
-	// appTurnEndStated records that the published turn's interrupted
-	// SESSION_END already stated the resting state while processing stays set
-	// for the turn to unwind, so the end of processing publishes that state
-	// rather than its idle placeholder.
+	// appTurnEndStated preserves a resting state already published by an
+	// interrupted SESSION_END or a harness failure while its turn unwinds.
 	appTurnEndStated bool
 	// appEnvelope is the daemon's one materialized thread envelope: every value
 	// a thread snapshot reports about the live session other than its identity
@@ -335,22 +346,25 @@ type Server struct {
 	// outer clientMutationId travels with it so the session can journal the
 	// outer mutation (success replays after the entry is gone; a reused ID
 	// with a different entry id conflicts without mutating).
-	urlsRemoveFunc           func(outerID, id string) (bool, error)
-	compactFunc              func(context.Context) error
-	clearFunc                func(context.Context, appwire.ThreadClearParams) error
-	clearJournal             threadClearJournalFile
-	modelFunc                func(provider, model string) error
-	visionModelFunc          func(string) error
-	nameFunc                 func(string) error
-	reasoningEffortFunc      func(string) error
-	listModelsFunc           func(context.Context) ([]appwire.ModelDescriptor, error)
-	appSessionActivity       sessionActivityHooks
-	tasksFn                  func() []appwire.Task
-	clientMutationStatusFn   func([]string) []appwire.MutationReceipt
-	jobsFn                   func(context.Context, appwire.JobsListParams) (any, error)
-	jobOutputFn              func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
-	jobGetFn                 func(jobID string) (data appwire.JobActivityJob, found bool, err error)
-	shutdownFunc             func()
+	urlsRemoveFunc         func(outerID, id string) (bool, error)
+	compactFunc            func(context.Context) error
+	clearFunc              func(context.Context, appwire.ThreadClearParams) error
+	clearJournal           threadClearJournalFile
+	modelFunc              func(provider, model string) error
+	visionModelFunc        func(string) error
+	nameFunc               func(string) error
+	reasoningEffortFunc    func(string) error
+	listModelsFunc         func(context.Context) ([]appwire.ModelDescriptor, error)
+	appSessionActivity     sessionActivityHooks
+	tasksFn                func() ([]appwire.Task, error)
+	clientMutationStatusFn func([]string) []appwire.MutationReceipt
+	jobsFn                 func(context.Context, appwire.JobsListParams) (any, error)
+	jobOutputFn            func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
+	jobGetFn               func(jobID string) (data appwire.JobActivityJob, found bool, err error)
+	shutdownFunc           func()
+	// preShutdownFunc runs synchronously, before the shutdown reply is written,
+	// to fence and drain the work the shutdown must not leave running.
+	preShutdownFunc          func()
 	daemonStatusFunc         func() appwire.DaemonLifecycle
 	daemonRetireFunc         func(context.Context, appwire.DaemonRetireParams) (appwire.DaemonRetireResponse, error)
 	daemonIdleTimeoutSetFunc func(context.Context, appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error)
@@ -365,6 +379,8 @@ type Server struct {
 	// pending sandbox-exemption escalation (M7) to the session, unblocking the
 	// waiting tool-exec goroutine. nil when no session is attached.
 	sandboxEscalationResolveFunc func(escalationID string, approve bool) error
+	acpPermissionResolver        func(string, string) error
+	acpPermissions               []appwire.ACPPermission
 	// delegateStopFunc ends one delegate's current run at the user's request
 	// (S6). nil when no session is attached.
 	delegateStopFunc func(delegateID string) (appwire.DelegateStopOutcome, error)
@@ -419,8 +435,12 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	var runtime *Server
+	native := cfg.ACPHarness == ""
 	s := &Server{
-		mux: http.NewServeMux(),
+		acpHarness:           cfg.ACPHarness,
+		mcpToolsEnabled:      cfg.MCPToolsEnabled,
+		mcpDelegationEnabled: cfg.MCPDelegationEnabled,
+		mux:                  http.NewServeMux(),
 		appServer: appserver.NewServer(appserver.ServerConfig{
 			ServerName: "evener-serve",
 			Version:    buildinfo.Version(),
@@ -430,19 +450,19 @@ func NewServer(cfg ServerConfig) *Server {
 				return runtime.resolveSubscriptionAdmission(msg)
 			},
 			Features: appwire.FeatureSet{
-				VoicePresentationContextV1: true,
+				VoicePresentationContextV1: native,
 				ConversationProvenance:     true,
-				FileInput:                  true,
+				FileInput:                  native,
 				MutationStatusV1:           true,
 				ThreadList:                 true,
 				ThreadTurnsList:            true,
 				TurnStart:                  true,
-				TurnSteer:                  true,
-				ThreadClear:                true,
+				TurnSteer:                  native,
+				ThreadClear:                native,
 				ThreadShutdown:             true,
 				ForkFromTurn:               false,
-				Tasks:                      true,
-				ModelList:                  true,
+				Tasks:                      native || cfg.MCPToolsEnabled,
+				ModelList:                  native,
 				DirectoryComplete:          false,
 				HistoryOutlineV1:           true,
 			},
@@ -732,6 +752,15 @@ func (s *Server) SetShutdownFunc(fn func()) {
 	s.mu.Unlock()
 }
 
+// SetPreShutdownFunc sets the hook thread/shutdown runs synchronously before it
+// answers: the work that must be fenced and drained while the transport still
+// serves the shutdown's own callers.
+func (s *Server) SetPreShutdownFunc(fn func()) {
+	s.mu.Lock()
+	s.preShutdownFunc = fn
+	s.mu.Unlock()
+}
+
 // SetCostLookupFunc installs the $/Mtok cost source every priced figure this
 // daemon reports is derived from: the live session's registry resolution of an
 // "instance/model" reference (spec §7.5). Without one the daemon reports usage
@@ -764,8 +793,9 @@ func (s *Server) SetListModelsFunc(fn func(context.Context) ([]appwire.ModelDesc
 }
 
 // SetTasksFunc sets the task-list reader called by evener/tasks/list. A nil
-// slice means no data; a non-nil slice is authoritative, including an empty one.
-func (s *Server) SetTasksFunc(fn func() []appwire.Task) {
+// slice means no data; a non-nil slice is authoritative, including an empty
+// one; a non-nil error propagates so clients keep prior rows and offer retry.
+func (s *Server) SetTasksFunc(fn func() ([]appwire.Task, error)) {
 	s.mu.Lock()
 	s.tasksFn = fn
 	s.mu.Unlock()

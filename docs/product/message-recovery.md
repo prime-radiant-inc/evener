@@ -87,6 +87,14 @@ in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 arrives while a drive is running parks its row and joins the drive instead of
 issuing a second resume.
 
+The Swift iPhone composer persists an explicit-resume send in the hub's
+mutation journal. The runtime reconnects, reads the session, resumes it if
+still required, and reconciles its receipts before sending. A replacement
+ref inherits the message ID and unsent draft, including attachment anchors
+and catalog selections. A Stop at the destination during the resume holds
+the message. Parent-retained and restart-required sessions keep their
+recovery fences.
+
 ```mermaid
 flowchart LR
   Local[Local unsent identity] -->|Edit transaction| Recovery[Durable editing recovery]
@@ -174,23 +182,59 @@ it. Storage failure retains recoverable content and reports the failure.
 
 ## iPhone workspace
 
-The iPhone runs the browser composer in the saved hub’s persistent WebKit
-profile. Its draft, queue, and recovery controls follow the browser contracts
-above. The app does not import or dispatch work from the retired iPhone editor.
-An incoming share stays in the App Group until its destination saves the text
-in a conversation draft or starts the new session with it. A share carrying
-files or images stays longer: the destination conversation acknowledges it only
-once the turn is committed to the durable outbox, and the launcher only once the
-new session starts with those files, because the staged bytes live in the page
-until then. In the launcher, editing a share and choosing another project
-carries the edited text and its staged files along. Replacing the launch prompt
-from the command palette leaves the original share pending.
-Choosing a hub that cannot receive the share leaves the item pending on the
-phone and prompts for an update to that hub.
-An existing conversation saves the proposed draft before displaying the shared
-text. If that write fails, the composer offers Retry and keeps the current
-draft available for editing and sending. Retry appends the share to the draft
-as it stands at that moment. Only a successful save releases it from the phone.
+The Swift client persists the draft for each hub and conversation on the phone.
+Its mutation outbox records the identity of submitted input. On reconnect,
+the app reconciles an uncertain send against the hub before dispatching more
+work. Reopening a conversation restores its draft and reading position.
+If the phone cannot read a saved draft or queue, the app preserves the
+original record and retries when it returns to the foreground or reconnects.
+The composer resumes editing once the draft is readable. The app acknowledges
+a new queued send only after it can save it alongside the existing queue.
+When submitting a draft, the Swift composer saves a submission identifier with
+its contents. The outbox records that identifier in the same write as the
+message. If clearing the draft fails, reopening recognizes the handoff even
+after the row settles. Typing the same message again starts a new submission.
+
+The Swift composer takes a message before the app has read the session on
+the current connection: on first open, and after a reconnect, a resync or a
+return from the background. Send records it at once as a provisional outbox
+row against the identity the phone shows (a held thread, else the saved
+checkpoint, else the bare ref) and the transcript shows it as sending. It
+holds every later message on its session until the mutation runtime's own
+settle read binds it: the read's identity, and the verb the composer's send
+gate chooses from the read's status and capabilities (send, queue behind the
+working agent, or resume). A message written against an instance that has
+since restarted, or that the session cannot take, never leaves the phone; it
+waits with the refused messages, saying why, for the person to edit or
+discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
+The share extension saves text, links, photos and files to the App Group.
+If another sheet is open, the destination chooser waits until the reader
+closes it. Choosing Later keeps the items available from the Board.
+The reader chooses a destination hub and a new or existing draft. The app
+appends the share to that draft and persists the result before clearing the
+inbox item. If the write fails, the share remains available for another attempt.
+An interrupted delivery resumes with its original draft. If that pairing was
+removed, the reader can choose another destination after the saved hub list loads.
+
+The update from the WebKit-based iPhone app starts with fresh Swift stores for
+pairings, drafts, pending input and incoming shares. It leaves the previous
+client’s local records in place. Before updating, reconnect the previous app
+and confirm queued messages in the hub transcript or daemon queue. A
+delivery-uncertain message may have reached the hub. Check there before
+resending. Copy remaining draft text and finish pending shares. The New Session
+prompt and ordinary unsent attachments are held in memory, so copy the prompt
+and keep the original files before closing the previous app. Attachments in a
+persisted outbox record stay with that record. After updating, pair the same
+hub in the Swift app to access its recorded sessions.
+
+After an automatic update, testers who need the previous app’s local queue can
+open Evener in TestFlight and use **Previous Builds** to install the WebKit
+build over the Swift build while it remains available. Keep Evener installed
+through both updates so its app container stays on the phone. If the previous
+build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
+Open the same hub to inspect the messages and attachments, then return to the
+current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
 ## Android development client
 

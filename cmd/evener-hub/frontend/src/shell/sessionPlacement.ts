@@ -195,3 +195,13 @@ export function openNestedSessionWithOwner(ref: string, ownerRef: string): void 
   const opened = workspaceStore.getState().panes.find((pane) => pane.id === openedId);
   if (opened) recordConversationOpenParent(opened, ownerRef);
 }
+
+// Opens or focuses the singleton Schedules pane in the primary slot without
+// discarding open conversation panes and their composer lifetimes/attachments.
+export function openSchedulesPrimary(params: unknown = {}): string {
+  const store = workspaceStore.getState();
+  const paneId = store.openPane("schedules", params);
+  store.promotePane(paneId);
+  store.focusPane(paneId);
+  return paneId;
+}

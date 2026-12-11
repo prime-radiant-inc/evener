@@ -49,13 +49,13 @@ func (e *KeybindingsPostRenameError) Unwrap() []error { return []error{e.Err, Er
 // KeybindingsStore is the hub-authoritative store for user keybinding
 // overrides. One mutex serializes each durable update.
 type KeybindingsStore struct {
-	mu          sync.Mutex
-	fs          afero.Fs
-	root        string
-	state       keybindingsSnapshot
-	loadErr     error
-	faults      keybindingsStoreFaults
-	onCommitted func(appwire.KeybindingsOverrides)
+	mu      sync.Mutex
+	fs      afero.Fs
+	root    string
+	state   keybindingsSnapshot
+	loadErr error
+	faults  keybindingsStoreFaults
+	hook    CommitHook[appwire.KeybindingsOverrides]
 }
 
 // NewKeybindingsStore opens the keybindings state below stateRoot. A malformed
@@ -121,7 +121,7 @@ func (s *KeybindingsStore) OnCommitted(fn func(appwire.KeybindingsOverrides)) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.onCommitted = fn
+	s.hook.OnCommitted(fn)
 }
 
 // Patch validates and durably replaces the overrides using optimistic
@@ -177,11 +177,7 @@ func (s *KeybindingsStore) Patch(params appwire.KeybindingsPatchParams) (appwire
 	}
 	result := keybindingsSnapshotOverrides(s.state)
 	committed := renamed
-	onCommitted := s.onCommitted
-	s.mu.Unlock()
-	if committed && onCommitted != nil {
-		onCommitted(result)
-	}
+	s.hook.FireOutside(committed, s.mu.Unlock, result)
 	if err != nil {
 		if renamed {
 			return appwire.KeybindingsOverrides{}, &KeybindingsPostRenameError{Err: err}
@@ -243,7 +239,7 @@ func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsS
 	if stateRoot == "" {
 		return true, nil
 	}
-	return writeStateFileAtomic(fs, keybindingsStatePath(stateRoot), "keybindings", data, faults.BeforeRename, faults.AfterRename)
+	return writeStateFileAtomic(fs, keybindingsStatePath(stateRoot), stateRoot, "keybindings", data, faults.BeforeRename, faults.AfterRename)
 }
 
 func validateKeybindingsSnapshot(state keybindingsSnapshot) error {

@@ -2,7 +2,7 @@ package typegen
 
 import (
 	"reflect"
-	"sort"
+	"slices"
 
 	"pgregory.net/rapid"
 
@@ -84,6 +84,6 @@ func (r *Registry) Names() []string {
 	for k := range r.entries {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }

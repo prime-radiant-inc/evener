@@ -13,44 +13,17 @@ import (
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/providers/internal/providertest"
 	"primeradiant.com/evener/llm/registry"
 )
 
-// captureSink collects the api-log attempt records a call emits.
 type captureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
+	transporttest.CaptureSink
 }
 
-func (s *captureSink) AppendAttempt(_ context.Context, r apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, r)
-	return nil
-}
-
-func (s *captureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
-}
-
-// records returns a copy of the attempts appended so far. Every read goes
-// through it: the producer appends from its own goroutine, so an unguarded
-// read is only accidentally safe.
 func (s *captureSink) records() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
-}
-
-func (s *captureSink) families() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, 0, len(s.attempts))
-	for _, a := range s.attempts {
-		out = append(out, a.Request.EndpointFamily)
-	}
-	return out
+	return s.Records()
 }
 
 const responseJSON = `{"id":"resp_1","status":"completed","model":"gpt-5.5","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]},{"id":"fc_1","type":"function_call","call_id":"call_1","name":"f","arguments":"{\"a\":1}"}],"usage":{"input_tokens":12,"input_tokens_details":{"cached_tokens":2},"output_tokens":4,"output_tokens_details":{"reasoning_tokens":1},"total_tokens":16}}`
@@ -311,7 +284,7 @@ func TestEndpointFamilies(t *testing.T) {
 				t.Fatal(err)
 			}
 			llm.WaitForPriorAPIAttempts(ctx)
-			if got := sink.families(); len(got) != 1 || got[0] != tc.want {
+			if got := sink.Families(); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("endpoint families = %v, want [%s]", got, tc.want)
 			}
 		})

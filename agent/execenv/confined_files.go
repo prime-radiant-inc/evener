@@ -18,7 +18,9 @@ func (e *LocalExecutionEnvironment) GrepConfinedFiles(ctx context.Context, patte
 		return "", errors.New("scope-relative search requires a confined environment")
 	}
 	defer layer.release()
-	return layer.grepConfinedNative(ctx, pattern, resolveGrepDir(path, e.RootDir), globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, e.ignoreMatcherCacheFor(), e.RootDir)
+	grepCtx, cancel := context.WithTimeout(ctx, e.effectiveGrepTimeout())
+	defer cancel()
+	return layer.grepConfinedNative(grepCtx, pattern, resolveGrepDir(path, e.RootDir), globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, e.ignoreMatcherCacheFor(), e.RootDir)
 }
 
 // RemoveConfinedFile removes only an admitted regular file, without reading it.
@@ -122,7 +124,8 @@ func (r *ConfinedFileRoot) Close() {
 func (r *ConfinedFileRoot) Open(previous *LocalExecutionEnvironment) (*LocalExecutionEnvironment, error) {
 	return r.open(previous, 0755)
 }
-func (r *ConfinedFileRoot) open(previous *LocalExecutionEnvironment, mode uint32) (*LocalExecutionEnvironment, error) {
+
+func (r *ConfinedFileRoot) open(previous *LocalExecutionEnvironment, mode os.FileMode) (*LocalExecutionEnvironment, error) {
 	r.mu.Lock()
 	host := r.host
 	if host == nil {
@@ -133,7 +136,7 @@ func (r *ConfinedFileRoot) open(previous *LocalExecutionEnvironment, mode uint32
 	r.mu.Unlock()
 	defer host.release()
 	root := filepath.Join(r.stateRoot, r.relativeRoot)
-	if err := host.mkdirAllMode("memory", root, mode); err != nil {
+	if err := host.mkdirNode("memory", root, mode, false, true); err != nil {
 		return nil, err
 	}
 	fd, err := openBeneathRoot(host.rootFds[r.stateRoot], filepath.ToSlash(r.relativeRoot), os.O_RDONLY, 0)

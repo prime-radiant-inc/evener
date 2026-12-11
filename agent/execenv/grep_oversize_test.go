@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
@@ -44,6 +45,14 @@ func TestGrepSearchesANamedOverCapFileInBoundedWindows(t *testing.T) {
 	env := NewLocalExecutionEnvironment(root)
 	defer env.Cleanup()
 	env.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+	// The fixture must clear the real read cap, so each scan below walks the
+	// whole ~16 MiB file: about 5s under the race detector on a quiet host,
+	// twice that on a loaded CI shard. The 10s production default leaves no
+	// margin there, so this test runs on a roomier budget through the
+	// grepTimeout seam; grep_timeout_test.go pins the default's deadline
+	// machinery.
+	budget := 60 * time.Second
+	env.grepTimeout = &budget
 
 	tailLine := 2 + len(filler)/len("filler line padding\n")
 	got, err := env.Grep(t.Context(), "needle", big, "", false, 100, "content")
@@ -63,10 +72,11 @@ func TestGrepSearchesANamedOverCapFileInBoundedWindows(t *testing.T) {
 	}
 }
 
-// The streaming scan applies the same matching and formatting rules as the
-// whole-file feed: every output mode, with and without context lines, with a
-// results cap that cuts mid-file, and across window boundaries that split
-// lines — its output must be identical to feeding the whole file at once.
+// The streaming window machinery must not change what the scan answers: a
+// file fed whole and the same file streamed in bounded windows share the
+// line rules (grepStream), so every output mode, with and without context
+// lines, with a results cap that cuts mid-file, and across window
+// boundaries that split lines, must produce identical output.
 func TestGrepStreamMatchesWholeFileFeed(t *testing.T) {
 	// Not parallel: stubGrepStreamWindowBytes swaps the package's window.
 	stubGrepStreamWindowBytes(t, 7)
@@ -359,5 +369,31 @@ func TestGrepStreamSkipsABinaryTailAndOverlongLines(t *testing.T) {
 	}
 	if notes == "" {
 		t.Error("over-cap file with an overlong line omitted the incompleteness note")
+	}
+}
+
+// TestGrepFeedScansWithoutCopyingTheFile pins the native scan's allocation
+// floor: a non-matching file's lines are walked as byte views of the buffer
+// the reader already produced, so feeding one costs no copy of the file and no
+// per-line slice. Results a search emits, and the context lines it holds back,
+// are the only places a line's bytes are ever materialized.
+//
+// Not parallel: testing.AllocsPerRun panics while parallel tests are running.
+func TestGrepFeedScansWithoutCopyingTheFile(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("allocation pins are meaningless under the race detector's instrumentation")
+	}
+	data := bytes.Repeat([]byte("plain line with nothing to find here\n"), 64)
+	a, err := newGrepAccum("needle", false, 100, "content", 0)
+	if err != nil {
+		t.Fatalf("newGrepAccum: %v", err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if a.feed("corpus.txt", data) {
+			t.Fatal("a non-matching file stopped the walk")
+		}
+	})
+	if allocs > 1 {
+		t.Fatalf("feeding a %d-byte non-matching file allocated %.0f times, want at most 1 (byte views, no whole-file copy, no per-line slice)", len(data), allocs)
 	}
 }

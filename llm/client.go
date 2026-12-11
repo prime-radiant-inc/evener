@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -240,7 +240,7 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		}
 		out = append(out, ref.Instance)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -392,7 +392,7 @@ func (c *Client) ProviderNames() []string {
 	for name := range seen {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -923,7 +923,7 @@ func standaloneRows(instance string, rows []registry.Model) []registry.Resolved 
 		}
 		out = append(out, registry.Resolved{Instance: instance, ModelID: m.ID, WireID: m.ID, Model: m, Caps: m.Caps})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ModelID < out[j].ModelID })
+	slices.SortFunc(out, func(a, b registry.Resolved) int { return strings.Compare(a.ModelID, b.ModelID) })
 	return out
 }
 

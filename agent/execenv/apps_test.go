@@ -14,6 +14,27 @@ import (
 	"testing"
 )
 
+func TestCommandEnvironmentSessionApps(t *testing.T) {
+	e := cacheTestEnv(t)
+	key := envvars.EVENERAppsDir.Name
+	e.inheritedEnv = func() []string { return []string{key + "=inherited"} }
+	_ = e.commandEnvironment(nil)
+	if err := e.BindAppsDir(t.TempDir(), "sessions/test/apps"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.CloseAppsDir()
+	extra := map[string]string{key: "override"}
+	for _, vars := range []map[string]string{nil, extra} {
+		got := e.commandEnvironment(vars)
+		if countKey(got, key) != 1 || envToMap(got)[key] != e.AppsDir() {
+			t.Fatalf("app directory = %q", envToMap(got)[key])
+		}
+	}
+	if extra[key] != "override" {
+		t.Fatal("modified caller environment")
+	}
+}
+
 func TestSessionApps(t *testing.T) {
 	state := t.TempDir()
 	root := t.TempDir()
@@ -67,6 +88,10 @@ func TestSessionApps(t *testing.T) {
 		w, err := sandbox.NewWrapper(p, "/usr/bin/bwrap", "")
 		if err != nil {
 			t.Fatal(err)
+		}
+		e.Wrapper = w
+		if got := envToMap(e.commandEnvironment(nil))[envvars.EVENERAppsDir.Name]; got != dir {
+			t.Fatalf("sandboxed directory = %q", got)
 		}
 		args := w.Wrap([]string{"true"}, root)
 		hasBind := func(flag string) bool {

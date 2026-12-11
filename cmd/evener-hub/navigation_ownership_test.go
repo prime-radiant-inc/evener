@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/rendezvous"
@@ -124,6 +125,34 @@ func TestNavigationPreservesKnownFavoritesDuringOwnershipFailure(t *testing.T) {
 		t.Fatal(roster.OwnershipError())
 	}
 	check(true)
+}
+
+func TestNavigationRowsOfferRenameOnlyWhereTheOwnerAcceptsIt(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-0123456789")
+	now := time.Unix(1_700_000_000, 0).UTC()
+	native := schema.SessionMeta{ID: hubtest.SessionID(t), Name: "native", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
+	foreign := schema.SessionMeta{ID: hubtest.SessionID(t), Name: "foreign", ACPHarness: "codex", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
+	for _, meta := range []schema.SessionMeta{native, foreign} {
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
+	snapshot, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Inputs.Renameable[native.ID]; !got {
+		t.Errorf("native saved row rename = %t, want true", got)
+	}
+	if got := snapshot.Inputs.Renameable[foreign.ID]; got {
+		t.Errorf("foreign-harness saved row rename = %t, want false: the archive and the live owner both refuse the mutation", got)
+	}
 }
 
 func assertNavigationOwnershipReadOnly(t *testing.T, web *WebServer) {

@@ -2122,8 +2122,11 @@ func testWindowTurnCandidates(turnID string, items []appwire.ThreadItem) []appit
 
 func testWindowPackOptions(params appwire.ThreadWindowParams) transcriptWindowPackOptions {
 	return transcriptWindowPackOptions{
-		Params:    params,
-		AppliedBy: "saved-index",
+		Params:               params,
+		AppliedBy:            "saved-index",
+		turnSizes:            &transcriptWindowTurnSizeCache{},
+		contentSizes:         &transcriptWindowTurnSizeCache{},
+		strippedContentSizes: &transcriptWindowTurnSizeCache{},
 		MintFetchCursor: func(candidate appitempaging.TranscriptItemCandidate, _ string) (string, error) {
 			return "fetch-" + candidate.Item.ID, nil
 		},

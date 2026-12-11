@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,7 +101,16 @@ type JobOpts struct {
 // durable append order the log defines and carries the runtime's own numbers.
 // A cancelled ctx stops the read and returns its error with no partial report.
 func Jobs(ctx context.Context, stateBase, selector string, opts JobOpts) (JobReport, error) {
-	paths, err := Locate(stateBase, selector)
+	// One bucket enumeration serves the whole report: the session selector
+	// and every delegate child's transcript ref.
+	buckets, stateRoot, err := resolveBuckets(stateBase)
+	if err != nil {
+		return JobReport{}, err
+	}
+	locate := func(selector string) (Paths, error) {
+		return locateInBuckets(buckets, stateRoot, selector)
+	}
+	paths, err := locate(selector)
 	if err != nil {
 		return JobReport{}, err
 	}
@@ -120,7 +129,7 @@ func Jobs(ctx context.Context, stateBase, selector string, opts JobOpts) (JobRep
 		return JobReport{}, err
 	}
 	report.DelegatesPath = delegatesPath
-	report.Delegates = projectDoctorDelegates(stateBase, paths.SessionID, delegates)
+	report.Delegates = projectDoctorDelegates(locate, paths.SessionID, delegates)
 	// Job-journal integrity rides the same list, in the same shape, as the
 	// delegate journal's: a torn trailing append is named here instead of
 	// being silently dropped, and a history whose lifecycles do not hold
@@ -260,27 +269,31 @@ func stableDoctorDelegatesForRoot(ctx context.Context, bucketDir, rootSessionID 
 	return path, state, diagnostics, nil
 }
 
-func projectDoctorDelegates(stateBase, ownerSessionID string, state delegatestore.State) []DelegateView {
+// projectDoctorDelegates projects the delegate state onto views. locate
+// resolves each child's transcript ref from the caller's bucket enumeration;
+// a nil locate leaves the recorded ref in place for callers that only name or
+// count rows.
+func projectDoctorDelegates(locate func(string) (Paths, error), ownerSessionID string, state delegatestore.State) []DelegateView {
 	ids := make([]string, 0, len(state))
 	for id, aggregate := range state {
 		if aggregate != nil && aggregate.Descriptor.OwnerSessionID == ownerSessionID {
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	rows := make([]DelegateView, 0, len(ids))
 	for _, id := range ids {
 		aggregate := state[id]
 		descriptor := aggregate.Descriptor
 		ref := descriptor.TranscriptRef
-		if stateBase != "" {
+		if locate != nil {
 			ref = ""
 			sel := strings.TrimSpace(descriptor.TranscriptRef)
 			if sel == "" {
 				sel = descriptor.ChildSessionID
 			}
 			if sel != "" {
-				if childPaths, err := Locate(stateBase, sel); err == nil {
+				if childPaths, err := locate(sel); err == nil {
 					ref = childPaths.TranscriptRef
 				}
 			}
@@ -300,8 +313,15 @@ func projectDoctorDelegates(stateBase, ownerSessionID string, state delegatestor
 }
 
 func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
+	return legacyDelegateFailuresFromFolds(jobstore.Fold(events), jobstore.FoldWatches(events))
+}
+
+// legacyDelegateFailuresFromFolds reports retired delegate activation records
+// from folds a caller already built, so a report that carries those folds does
+// not re-read the journal for them.
+func legacyDelegateFailuresFromFolds(jobs map[string]*jobstore.JobRecord, watches map[string]*jobstore.WatchRecord) []StateFailure {
 	legacyIDs := make(map[string]bool)
-	for _, record := range jobstore.Fold(events) {
+	for _, record := range jobs {
 		if record != nil && string(record.Type) == "delegate" {
 			legacyIDs[record.JobID] = true
 		}
@@ -312,11 +332,11 @@ func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
 		for id := range legacyIDs {
 			ids = append(ids, id)
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		failures = append(failures, StateFailure{Code: "legacy_delegate_state", Detail: "retired delegate activation jobs: " + strings.Join(ids, ", ")})
 	}
 	var watchIDs []string
-	for id, watch := range jobstore.FoldWatches(events) {
+	for id, watch := range watches {
 		if watch == nil {
 			continue
 		}
@@ -326,7 +346,7 @@ func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
 		}
 	}
 	if len(watchIDs) != 0 {
-		sort.Strings(watchIDs)
+		slices.Sort(watchIDs)
 		failures = append(failures, StateFailure{Code: "legacy_delegate_watch_state", Detail: "retired delegate activation watches: " + strings.Join(watchIDs, ", ")})
 	}
 	return failures

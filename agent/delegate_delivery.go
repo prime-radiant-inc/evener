@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +21,7 @@ type delegateWaiterToken struct{ id uint64 }
 
 type delegateInlineWaiter struct {
 	token       delegateWaiterToken
+	delegateID  string
 	generation  uint64
 	resolution  chan delegateInlineResolution
 	resolveOnce sync.Once
@@ -46,6 +46,7 @@ type delegateToolResultCommit struct {
 	controller *delegateTreeController
 	token      delegateDeliveryToken
 	deliveryID string
+	delegateID string
 }
 
 type delegateDeliveryToken struct {
@@ -123,6 +124,7 @@ type delegateDeliveryPlan struct {
 	deliveryID      string
 	ownerDelegateID string
 	waiter          *delegateInlineWaiter
+	inlineOnly      bool
 	packet          delegatestore.TerminalPacket
 	claim           delegateDeliveryClaimToken
 	receiver        delegateDeliveryReceiver
@@ -134,6 +136,10 @@ type delegateDeliveryPlan struct {
 	// replaces until it is admitted or refused.
 	carried   []delegatestore.PendingDelivery
 	heldClaim *delegateDeliveryClaim
+}
+
+func (p delegateDeliveryPlan) isUnawaitedInline() bool {
+	return p.inlineOnly && p.waiter == nil && !p.callerCommitted
 }
 
 type delegateDeliveryReceiver interface {
@@ -182,6 +188,7 @@ func (c *delegateTreeController) RegisterInlineWaiter(reservation *delegateStart
 	c.nextToken++
 	waiter := &delegateInlineWaiter{
 		token:      delegateWaiterToken{id: c.nextToken},
+		delegateID: record.delegateID,
 		generation: record.generation,
 		resolution: make(chan delegateInlineResolution, 1),
 	}
@@ -202,14 +209,10 @@ func (c *delegateTreeController) waitForDelegateInline(ctx context.Context, wait
 
 	c.mu.Lock()
 	withdrawn := false
-	for _, live := range c.live {
-		if live == nil || live.waiters == nil || live.waiters[waiter.generation] != waiter {
-			continue
-		}
+	if live := c.live[waiter.delegateID]; live != nil && live.waiters != nil && live.waiters[waiter.generation] == waiter {
 		delete(live.waiters, waiter.generation)
 		c.evidenceVersion++
 		withdrawn = true
-		break
 	}
 	c.mu.Unlock()
 	if withdrawn {
@@ -440,6 +443,11 @@ func (c *delegateTreeController) completeDeliveryAckLocked(token delegateDeliver
 			c.restoreHeldClaimLocked(receipt.heldClaim)
 		}
 		untrackStopLocked(c, func(s *delegateStopState) map[delegateDeliveryToken]struct{} { return s.deliveries }, token)
+		if receipt.inline {
+			if n, _ := c.dismissInlineOnlyPendingDeliveriesLocked(receipt.delegateID, 0); n > 0 {
+				c.signalStopProgressLocked()
+			}
+		}
 		c.evidenceVersion++
 		return delegateDeliveryAck{}, nil
 	}
@@ -528,9 +536,12 @@ func (c *delegateTreeController) PostUpdate(actor delegateActor, message string,
 	lease := *actor.lease
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, _, err = c.admitLeaseLocked(lease, delegatestore.PhaseRunning)
+	aggregate, _, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning)
 	if err != nil {
 		return "", delegateMutationPlans{}, err
+	}
+	if aggregate.InlineOnly {
+		return "", delegateMutationPlans{}, errDelegateNotControllable
 	}
 	if c.hasSettlementClaimLocked(lease) {
 		return "", delegateMutationPlans{}, errDelegateTargetBusy
@@ -590,14 +601,18 @@ func (c *delegateTreeController) ReplayDeliveries() []delegateDeliveryPlan {
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateDeliveryPlan, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
 		if aggregate == nil || len(aggregate.PendingDeliveries) == 0 {
 			continue
 		}
-		if plan := c.headDeliveryPlanLocked(id, aggregate.PendingDeliveries[0].DeliveryID); plan != nil {
+		head := aggregate.PendingDeliveries[0]
+		if head.InlineOnly && !c.hasLiveInlineWaiterLocked(id, head.Generation) {
+			continue
+		}
+		if plan := c.headDeliveryPlanLocked(id, head.DeliveryID); plan != nil {
 			plans = append(plans, *plan)
 		}
 	}
@@ -738,13 +753,13 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		packet := cloneDelegateTerminalPacket(plan.packet)
 		resolution := delegateInlineResolution{
 			packet: &packet,
-			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID},
+			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
 		}
 		for _, earlier := range plan.carried {
 			earlierToken := plan.controller.admittedDeliveryToken(earlier.DeliveryID)
 			resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
 				packet: cloneDelegateTerminalPacket(earlier.Packet),
-				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID},
+				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
 			})
 		}
 		resolveDelegateInlineClaim(plan.waiter, resolution)
@@ -752,6 +767,10 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 	}
 	if plan.controller.deliveryReceiptIsInline(token) {
 		return plan.controller.CompleteDelivery(token, true)
+	}
+	if plan.inlineOnly {
+		_, _ = plan.controller.CompleteDelivery(token, false)
+		return delegateMutationPlans{}, nil
 	}
 	if receiver == nil {
 		plans, completionErr := plan.controller.CompleteDelivery(token, false)
@@ -913,6 +932,9 @@ func (c *delegateTreeController) newHeadDeliveryPlanLocked(delegateID, deliveryI
 	if head.Packet.Kind != delegatestore.PacketUpdate {
 		waiter = c.claimDelegateWaiterLocked(delegateID, head.Generation)
 	}
+	if head.InlineOnly && waiter == nil {
+		return nil
+	}
 	settledGeneration, hasSettledGeneration := c.ownerSettledGenerationLocked(head.OwnerDelegateID)
 	claim := &delegateDeliveryClaim{
 		token:                claimToken,
@@ -937,6 +959,7 @@ func (c *delegateTreeController) newHeadDeliveryPlanLocked(delegateID, deliveryI
 		deliveryID:      head.DeliveryID,
 		ownerDelegateID: head.OwnerDelegateID,
 		waiter:          waiter,
+		inlineOnly:      head.InlineOnly,
 		packet:          cloneDelegateTerminalPacket(head.Packet),
 		claim:           claimToken,
 		receiver:        receiver,
@@ -1109,7 +1132,7 @@ func (c *delegateTreeController) replayDeliveriesForOwnerLocked(ownerDelegateID 
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateDeliveryPlan, 0)
 	for _, id := range ids {
 		aggregate := c.durable[id]
@@ -1426,6 +1449,9 @@ func (s *Session) acceptDelegateDeliveryPlan(plan delegateDeliveryPlan) (delegat
 	if s == nil {
 		return delegateMutationPlans{}, false, errDelegateDeliveryReceiverUnavailable
 	}
+	if plan.isUnawaitedInline() {
+		return delegateMutationPlans{}, false, nil
+	}
 	release, err := s.beginRetirementMutation("delegate_delivery")
 	if err != nil {
 		return delegateMutationPlans{}, false, err
@@ -1497,6 +1523,9 @@ func (s *Session) flushPendingDelegateDeliveries() error {
 		plan := s.pendingDelegateDeliveries[0]
 		s.pendingDelegateDeliveries = s.pendingDelegateDeliveries[1:]
 		s.delegateDeliveryMu.Unlock()
+		if plan.isUnawaitedInline() {
+			continue
+		}
 
 		var plans delegateMutationPlans
 		if receiver, ok := plan.receiver.(*Session); ok && receiver == s {
@@ -1536,6 +1565,96 @@ func (c *delegateTreeController) claimDelegateWaiterLocked(delegateID string, ge
 		c.evidenceVersion++
 	}
 	return waiter
+}
+
+func (c *delegateTreeController) hasLiveInlineWaiterLocked(delegateID string, generation uint64) bool {
+	live := c.live[delegateID]
+	return live != nil && live.waiters != nil && live.waiters[generation] != nil
+}
+
+// withdrawInlineWaiter removes waiter from delegateID's live waiter map if it
+// is still registered for generation, returning true if withdrawn before any
+// delivery claimed it.
+func (c *delegateTreeController) withdrawInlineWaiter(delegateID string, generation uint64, waiter *delegateInlineWaiter) bool {
+	if c == nil || waiter == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := c.live[delegateID]
+	if live == nil || live.waiters == nil || live.waiters[generation] != waiter {
+		return false
+	}
+	delete(live.waiters, generation)
+	c.evidenceVersion++
+	return true
+}
+
+// dismissInlineOnlyPendingDeliveries acknowledges any unawaited InlineOnly
+// pending deliveries at the head of delegateID's queue matching expectedGen
+// without emitting any parent L1 wake, keeping PendingDeliveries clean for
+// subsequent delegate_send reactivations and idle runtime reclamation.
+func (c *delegateTreeController) dismissInlineOnlyPendingDeliveries(delegateID string, expectedGen uint64) {
+	if c == nil || delegateID == "" || expectedGen == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, _ = c.dismissInlineOnlyPendingDeliveriesLocked(delegateID, expectedGen)
+}
+
+// dismissInlineOnlyPendingDeliveriesLocked batch-acknowledges all contiguous
+// unclaimed InlineOnly pending deliveries at the head of delegateID's queue.
+// When expectedGen is 0, any generation qualifies.
+func (c *delegateTreeController) dismissInlineOnlyPendingDeliveriesLocked(delegateID string, expectedGen uint64) (int, error) {
+	agg := c.durable[delegateID]
+	if agg == nil || len(agg.PendingDeliveries) == 0 {
+		return 0, nil
+	}
+	var acks []delegatestore.Event
+	for _, head := range agg.PendingDeliveries {
+		if !head.InlineOnly || (expectedGen != 0 && head.Generation != expectedGen) {
+			break
+		}
+		if c.hasLiveInlineWaiterLocked(delegateID, head.Generation) || c.deliveryClaims[head.DeliveryID] != nil || c.hasDeliveryReceiptLocked(head.DeliveryID) {
+			break
+		}
+		acks = append(acks, delegatestore.Event{
+			Kind:       delegatestore.EventDelegateDeliveryAcknowledged,
+			DelegateID: delegateID,
+			DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{
+				DeliveryID: head.DeliveryID,
+			},
+		})
+	}
+	if len(acks) == 0 {
+		return 0, nil
+	}
+	if _, err := c.appendLocked(acks...); err != nil {
+		return 0, err
+	}
+	c.evidenceVersion++
+	return len(acks), nil
+}
+
+// inlineGenerationOwner reports whether lease names an active InlineOnly
+// generation, returning its owning parent runtime, cell ID, and outer call ID.
+func (c *delegateTreeController) inlineGenerationOwner(lease delegateLease) (*Session, string, string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	aggregate, _, err := c.exactLeaseLocked(lease)
+	if err != nil || !aggregate.InlineOnly {
+		return nil, "", "", false
+	}
+	owner := c.rootRuntime
+	if aggregate.Descriptor.ParentDelegateID != "" {
+		if parent := c.live[aggregate.Descriptor.ParentDelegateID]; parent != nil {
+			owner = parent.runtime
+		} else {
+			owner = nil
+		}
+	}
+	return owner, aggregate.OwnerCellID, aggregate.OwnerCallID, true
 }
 
 // dropStoppedDelegateWaiter removes the generation's inline waiter when its
