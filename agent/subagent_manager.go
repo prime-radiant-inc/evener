@@ -3,7 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 )
@@ -343,13 +343,14 @@ func (m *subagentManager) reserveSlot() (evicted []*subagent, err error) {
 			reclaimable = append(reclaimable, st)
 		}
 	}
-	sort.Slice(reclaimable, func(i, j int) bool {
-		ci := reclaimable[i].closed
-		cj := reclaimable[j].closed
-		if ci != cj {
-			return ci // closed records evicted before consumed terminal ones
+	slices.SortFunc(reclaimable, func(a, b retentionState) int {
+		if a.closed != b.closed {
+			if a.closed {
+				return -1 // closed records evicted before consumed terminal ones
+			}
+			return 1
 		}
-		return reclaimable[i].endedAt.Before(reclaimable[j].endedAt)
+		return a.endedAt.Compare(b.endedAt)
 	})
 
 	need := counted - m.maxRetainedTerminal + 1 // free enough to leave room for the new child

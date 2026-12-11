@@ -8,6 +8,7 @@ package appoverlay
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -591,13 +592,20 @@ func (o *Overlay) appendOutput(callID, text string) []Change {
 	if !ok {
 		return nil
 	}
-	return o.appendOutputSlot(s, text)
+	return o.appendOutputSlot(s, text, false)
 }
 
-func (o *Overlay) appendOutputSlot(s *slot, text string) []Change {
+// appendOutputSlot appends text to a running call's output. A delta that takes
+// it past the cap trims it and sends the whole item instead, so clients hold
+// the same tail. fullUpsert sends the whole item even when it stays under the
+// cap, for callers that changed another part of the item along with its output.
+func (o *Overlay) appendOutputSlot(s *slot, text string, fullUpsert bool) []Change {
 	s.output = append(s.output, text...)
 	if len(s.output) > maxRunningOutputBytes {
 		s.output = keepTail(s.output, trimmedRunningOutputBytes)
+		fullUpsert = true
+	}
+	if fullUpsert {
 		return o.upsert(s)
 	}
 	return []Change{{Method: appwire.NotifyOverlayDelta, Params: appwire.OverlayDeltaParams{Key: s.item.Key, Field: appwire.OverlayDeltaOutput, Delta: text}}}
@@ -621,7 +629,31 @@ func (o *Overlay) appendCodeCallActivity(data events.CodeCallActivityData) []Cha
 	if line == "" {
 		return nil
 	}
-	return o.appendOutputSlot(s, line)
+	fullUpsert := false
+	if data.Kind == "phase" {
+		if phase := excerptActivityText(data.Phase); phase != "" {
+			s.item.Item.Raw = latestCodeCallPhaseRaw(phase)
+			fullUpsert = true
+		}
+	}
+	return o.appendOutputSlot(s, line, fullUpsert)
+}
+
+// latestCodeCallPhaseRaw is the live progress a running code cell carries: the
+// phase it entered, in the same code_call shape the settled evidence uses, so
+// both clients read live progress from raw. Only the latest phase is kept; the
+// durable evidence carries the full phase history, and a running slot starts
+// without raw state, so there is nothing else to preserve here.
+func latestCodeCallPhaseRaw(phase string) json.RawMessage {
+	raw, err := json.Marshal(map[string]any{
+		"code_call": map[string]any{
+			"phases": []map[string]string{{"phase": phase}},
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func excerptActivityText(s string) string {

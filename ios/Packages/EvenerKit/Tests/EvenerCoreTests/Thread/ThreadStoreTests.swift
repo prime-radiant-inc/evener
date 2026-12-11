@@ -698,6 +698,8 @@ struct ThreadStoreTests {
         await settled(handle.store, reads: 2)
         #expect(handle.store.model?.history?.failed?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
         #expect(handle.store.readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue)
+        // No read can settle a message now, so none is taken before one.
+        #expect(handle.store.provisionalTarget == nil)
         clock.advance(by: .seconds(120))
         #expect(!handle.store.isReading)
         #expect(reads.count == 2)
@@ -708,6 +710,7 @@ struct ThreadStoreTests {
         await settled(handle.store, reads: 3)
         #expect(handle.store.model?.history?.failed == nil)
         #expect(handle.store.readFailure == nil)
+        #expect(handle.store.provisionalTarget != nil)
         handle.release()
     }
 
@@ -724,6 +727,15 @@ struct ThreadStoreTests {
         clock.advance(by: .milliseconds(1))
         await settled(handle.store, reads: 3)
         #expect(handle.store.readFailure == nil)
+        handle.release()
+    }
+
+    @Test func aFirstReadThatFindsTheHistoryFailedTakesNoMessageBeforeARead() async throws {
+        wire.fail(historyRead, with: try hubError(.transcriptHistoryFailed))
+        let handle = stores.open(K.ref)
+        await eventually { handle.store.readFailure != nil && !handle.store.isReading }
+        #expect(handle.store.model == nil)
+        #expect(handle.store.provisionalTarget == nil)
         handle.release()
     }
 
@@ -798,7 +810,7 @@ struct ThreadStoreTests {
         defer { handle.release() }
         let memory = InMemoryPersistence()
         func reader() -> SessionTranscript {
-            SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: memory, readingKey: "notice-place")
+            SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: memory, readingKey: "notice-place")
         }
         let first = reader()
         first.project()
@@ -848,7 +860,7 @@ struct ThreadStoreTests {
         }
         let handle = await opened()
         defer { handle.release() }
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: preset)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }
@@ -890,7 +902,7 @@ struct ThreadStoreTests {
         serve([K.turn("t", 9, [call])])
         let handle = await opened()
         defer { handle.release() }
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: .activity)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }
@@ -936,7 +948,7 @@ struct ThreadStoreTests {
         #expect(try wire.calls(to: historyRead.name).first?.decoded(ThreadReadParams.self).itemsView == "outline")
         #expect(wire.calls(to: fetch.name).isEmpty)
         let position = try #require(body.position)
-        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         reader.project(verbosity: preset)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }

@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -21,6 +21,12 @@ var NewOpenAIProfile = provider.NewOpenAIProfile
 
 // WithCheapModel re-exports the provider override for the same reason.
 var WithCheapModel = provider.WithCheapModel
+
+// newAuxCaller builds the shared auxiliary caller a Manager routes side calls
+// through, so tests construct the same seam production passes in.
+func newAuxCaller(client *llm.Client) *singlecall.Caller {
+	return singlecall.New(singlecall.Config{Client: client})
+}
 
 // testProfile builds a profile for the given curated instance and model on the
 // embedded registry, with the context window overridden when contextWindow > 0.
@@ -63,7 +69,7 @@ func testOpenAIProfileWithContextWindow(contextWindow int) *provider.Profile {
 // order: checkpoint, summarize. A test names exactly which layers can fire;
 // PreserveRecentTurns is 2.
 func newCompactionManager(client *llm.Client, contextWindow int, checkpoint, summarize float64) *Manager {
-	cm := NewManager(testOpenAIProfileWithContextWindow(contextWindow), client, cheapmodel.New(client))
+	cm := NewManager(testOpenAIProfileWithContextWindow(contextWindow), client, newAuxCaller(client))
 	cm.CheckpointThreshold = checkpoint
 	cm.SummarizeThreshold = summarize
 	cm.PreserveRecentTurns = 2

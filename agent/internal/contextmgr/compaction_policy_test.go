@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -51,7 +50,7 @@ func compactionLayers(layers *[]string) func(events.EventKind, events.EventData)
 }
 
 func newPolicyManager() *Manager {
-	cm := NewManager(testOpenAIProfileWithContextWindow(millionTokenWindow), nil, cheapmodel.New(nil))
+	cm := NewManager(testOpenAIProfileWithContextWindow(millionTokenWindow), nil, newAuxCaller(nil))
 	cm.PreserveRecentTurns = 2
 	return cm
 }

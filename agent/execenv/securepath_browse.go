@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1362,18 +1363,17 @@ func sortPathsByMtimeDesc(ctx context.Context, paths []string) error {
 			entries[i].mod, entries[i].modKnown = info.ModTime(), true
 		}
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
+	compareDated := func(a, b dated) int {
 		// A path whose stat failed has no modification time to order by, so
 		// it falls back to path order — as it did when the comparator stat'ed.
-		if !a.modKnown || !b.modKnown {
-			return a.path < b.path
+		if a.modKnown && b.modKnown {
+			if c := b.mod.Compare(a.mod); c != 0 {
+				return c
+			}
 		}
-		if !a.mod.Equal(b.mod) {
-			return a.mod.After(b.mod)
-		}
-		return a.path < b.path
-	})
+		return cmp.Compare(a.path, b.path)
+	}
+	slices.SortStableFunc(entries, compareDated)
 	for i, e := range entries {
 		paths[i] = e.path
 	}

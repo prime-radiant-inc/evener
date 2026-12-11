@@ -17,6 +17,16 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// watchSendStateLess and watchSendKeyLess are comparator assertions for the
+// state-machine and fuzz harnesses. Production code uses the compare functions.
+func watchSendStateLess(a, b *jobstore.WatchSendState) bool {
+	return compareWatchSendState(a, b) < 0
+}
+
+func watchSendKeyLess(a, b jobstore.WatchSendKey) bool {
+	return compareWatchSendKey(a, b) < 0
+}
+
 // recordWatchSendPending retains the pure runtime-state transition used by the
 // state-machine harnesses. Production persistence uses planWatchSendPending,
 // fsyncs its event, and calls commitWatchSendPendingRecord only afterward.

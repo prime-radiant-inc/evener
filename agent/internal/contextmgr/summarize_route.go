@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/diagnostic"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -186,7 +186,7 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// recordSample records one sample: the route it answered on, its
 	// rejection, and its failure evidence. err is the sample's API error, or
 	// nil when the call succeeded and only local validation rejected the reply.
-	recordSample := func(answered summarizationRoute, answeredRole string, callResp llm.Response, err error, previous []cheapmodel.AttemptFailure) {
+	recordSample := func(answered summarizationRoute, answeredRole string, callResp llm.Response, err error, previous []singlecall.AttemptFailure) {
 		route, role = answered, answeredRole
 		samplesByRoute[answered]++
 		resp, apiErr = callResp, err
@@ -236,8 +236,13 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
 			break
 		}
-		var previous []cheapmodel.AttemptFailure
-		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, req)
+		var previous []singlecall.AttemptFailure
+		var completion singlecall.Completion
+		completion, apiErr = cm.aux.Complete(callCtx, profile, singlecall.CompleteRequest{
+			Request:        req,
+			ConfiguredFast: true,
+		})
+		resp, ranSessionModel, previous = completion.Response, completion.RanSessionModel, completion.Previous
 		codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
 		if ranSessionModel {
 			recordSample(sessionRoute, "session", resp, apiErr, previous)
@@ -256,15 +261,19 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		// More than one route means the second is the session model, distinct
 		// from the configured cheap one; the caller ran only the cheap one.
 		for {
-			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
 			if budgetErr := codemode.CheckRootBudgetTokens(callCtx); budgetErr != nil {
 				apiErr = budgetErr
 				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)
 				break
 			}
-			resp, apiErr = cm.client.Complete(callCtx, req)
+			var completion singlecall.Completion
+			completion, apiErr = cm.aux.Complete(callCtx, profile, singlecall.CompleteRequest{
+				Request: req,
+				Route:   singlecall.RouteSession,
+			})
+			resp = completion.Response
 			codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
-			recordSample(sessionRoute, "session", resp, apiErr, nil)
+			recordSample(sessionRoute, "session", resp, apiErr, completion.Previous)
 			if !resample(route, rejected) {
 				break
 			}

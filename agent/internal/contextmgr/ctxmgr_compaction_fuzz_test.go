@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
@@ -352,7 +351,7 @@ func FuzzCtxmgrSummarizeSteered(f *testing.F) {
 				profile = WithCheapModel(profile, "cheap-model")
 			}
 			client := ctxmgr_scriptedClient(profile.ID(), "## Progress\nhandoff summary body", faultPlan)
-			cm := NewManager(profile, client, cheapmodel.New(client))
+			cm := NewManager(profile, client, newAuxCaller(client))
 
 			result, err := cm.summarizeFold(context.Background(), history, preserve, instructions, nil)
 			return result, history, err
@@ -445,7 +444,7 @@ func FuzzCtxmgrSessionLogManageContext(f *testing.F) {
 
 			profile := testOpenAIProfileWithContextWindow(minSummarizingWindow)
 			client := ctxmgr_scriptedClient(profile.ID(), "## Progress\nsession summary body", faultPlan)
-			cm := NewManager(profile, client, cheapmodel.New(client))
+			cm := NewManager(profile, client, newAuxCaller(client))
 			ctxmgr_manageThresholds(cm, thrSel, preserveSel)
 
 			host := &fakeStrategyHost{stateDir: t.TempDir(), id: "CTXMGR-FUZZ", profile: profile}

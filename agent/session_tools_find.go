@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -391,17 +390,19 @@ func candidateFreshness(c findCandidate, currentID string, currentMeta func() sc
 // is identified by BOTH the current bucket (projectID == "") AND the ID — a
 // duplicate ID in a sibling bucket is not the current session.
 func sortCandidatesNewestFirst(candidates []findCandidate, currentID string) {
-	sort.Slice(candidates, func(i, j int) bool {
-		isCurI := candidates[i].projectID == "" && candidates[i].meta.ID == currentID
-		isCurJ := candidates[j].projectID == "" && candidates[j].meta.ID == currentID
-		if isCurI != isCurJ {
-			return isCurJ // current session sorts after non-current
+	slices.SortFunc(candidates, func(a, b findCandidate) int {
+		aIsCurrent := a.projectID == "" && a.meta.ID == currentID
+		bIsCurrent := b.projectID == "" && b.meta.ID == currentID
+		if aIsCurrent != bIsCurrent {
+			if aIsCurrent {
+				return 1 // current session sorts after non-current
+			}
+			return -1
 		}
-		ti, tj := candidates[i].meta.UpdatedAt, candidates[j].meta.UpdatedAt
-		if !ti.Equal(tj) {
-			return ti.After(tj)
+		if c := b.meta.UpdatedAt.Compare(a.meta.UpdatedAt); c != 0 {
+			return c
 		}
-		return candidates[i].meta.ID < candidates[j].meta.ID
+		return cmp.Compare(a.meta.ID, b.meta.ID)
 	})
 }
 

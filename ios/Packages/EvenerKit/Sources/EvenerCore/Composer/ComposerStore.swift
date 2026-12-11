@@ -460,44 +460,50 @@ public final class ComposerStore {
             hasAttachments: !draft.attachments.isEmpty,
             hasSkills: !draft.selections.isEmpty
         )
-        // Queueing offline needs an already identified destination. A readable
-        // disk window supplies no such authority, even when it has a draft.
         guard let thread else {
-            let reason: SendQueueReason = runtime.isConnected ? .sendUnavailable : .offlineNoQueue
-            actions.sendDecision = SendQueueDecision(.none, reason)
-            actions.send = .unavailable(.gate(reason))
+            // Before this connection's read, Send records the message against
+            // the identity the phone holds, and the runtime's own read decides
+            // it. A session the hub will not serve at all takes nothing.
+            guard source.provisionalTarget != nil else {
+                let reason: SendQueueReason = runtime.isConnected ? .sendUnavailable : .offlineNoQueue
+                actions.sendDecision = SendQueueDecision(.none, reason)
+                actions.send = .unavailable(.gate(reason))
+                return actions
+            }
+            actions.sendDecision = SendQueueDecision(.send, .awaitingRead)
+            let hasContent = hasText || !draft.attachments.isEmpty || !draft.selections.isEmpty
+            if !hasContent {
+                actions.send = .unavailable(.nothingToSend)
+            } else if unchangedEarlierCopy != nil || draft.sessionCommand != nil {
+                // An earlier copy's resend keeps the payload it first went
+                // with, and an Evener command is a prompt to a foreign
+                // harness: only the read can say which applies.
+                actions.send = .unavailable(.gate(.awaitingRead))
+            } else {
+                actions.send = .available
+            }
             return actions
         }
-        if let unsupported = unsupportedInput(for: thread) {
+        if let unsupported = thread.unsupportedInput(attachments: draft.attachments.map(\.kind), selections: draft.selections) {
             actions.send = .unavailable(.unsupported(unsupported))
             actions.steer = .unavailable(.unsupported(unsupported))
         }
         return actions
     }
 
-    private func unsupportedInput(for thread: ThreadModel) -> ComposerActions.UnsupportedInput? {
-        // An installed harness takes text only, whatever its descriptor
-        // offers: the rule keys on the harness identity (the phone's
-        // acceptsAttachments), never a capability flag.
-        if thread.hasForeignHarness, !draft.attachments.isEmpty { return .attachments }
-        if !thread.capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
-        let capabilities = thread.capabilities
-        guard let selection = draft.selections.first(where: { !$0.supported(by: capabilities) }) else { return nil }
-        switch selection {
-        case .skill: return .skill
-        case .command: return .command
-        }
+    /// The restored message the draft still holds exactly, whose resend goes
+    /// verbatim under its own id; nil otherwise.
+    private var unchangedEarlierCopy: EarlierCopy? {
+        guard let copy = draft.earlierCopy, copy.restoredText == draft.text,
+              copy.restoredMarkers == draft.attachments.map(\.marker),
+              Set(copy.record.displayInput?.compactMap(CatalogSelection.from) ?? []) == Set(draft.selections)
+        else { return nil }
+        return copy
     }
 
     /// Messages on their way, uncertain, or accepted and not yet shown.
     public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
-    private var recovery: SendQueueRecovery {
-        guard let thread = source.thread, thread.resumeRequired else { return .none }
-        // A saved foreign harness waits for the person's own Resume; Send
-        // never resumes it (the phone's needsHarnessReconnect fence).
-        if thread.needsHarnessReconnect { return .blocked }
-        return thread.retainedByParent ? .blocked : .sendResumes
-    }
+    private var recovery: SendQueueRecovery { source.thread?.sendRecovery ?? .none }
     /// Messages a Stop held before they left the phone.
     public var heldByStop: [MutationRecord] { runtime.heldByStop(for: ref) }
     /// Messages the hub refused, with its reason.
@@ -523,6 +529,10 @@ public final class ComposerStore {
     /// clears once the message is in the outbox; the outbox keeps the
     /// composer's text until the hub accepts or refuses it.
     ///
+    /// Before this connection has read the session, the message is recorded
+    /// as provisional and the mutation runtime's read chooses among those
+    /// verbs by the same gate.
+    ///
     /// A draft that is still exactly a restored message whose delivery is
     /// uncertain resends that message verbatim under its own id
     /// (`EarlierCopy`).
@@ -531,14 +541,12 @@ public final class ComposerStore {
         let barrier = runtime.stopBarrier(for: ref)
         let actions = actions
         guard actions.send.isAvailable else { throw ComposerSubmitError.unavailable }
-        if let copy = draft.earlierCopy, copy.restoredText == draft.text,
-            copy.restoredMarkers == draft.attachments.map(\.marker),
-            Set(copy.record.displayInput?.compactMap(CatalogSelection.from) ?? []) == Set(draft.selections)
-        {
+        if let copy = unchangedEarlierCopy {
             return try submitCurrentDraft { id in
                 try runtime.resend(copy.record, barrier: barrier, resumeForSend: recovery == .sendResumes, submittedDraft: id)
             }
         }
+        guard source.thread != nil else { return try submitDraft(verb: .send, barrier: barrier) }
         return try submitDraft(verb: try verb(for: actions.sendDecision), barrier: barrier)
     }
 
@@ -587,34 +595,25 @@ public final class ComposerStore {
             guard controls.send else { throw ComposerSubmitError.unavailable }
             verb = .send
         } else {
-            verb = try self.verb(for: sendQueueGate(
-                statusType: thread.status.type,
-                capabilities: thread.capabilities,
-                hasPendingSend: runtime.hasPendingSend(to: ref),
-                connected: runtime.isConnected,
-                recovery: recovery,
-                policy: .native
-            ))
+            verb = try self.verb(for: thread.sendDecision(
+                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
         }
         let input = ComposerInput.build(text: text)
         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
     }
 
     private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
-        switch decision.action {
-        case .send:
-            return decision.reason == .recoverySend ? .resumeAndSend : .send
-        case .queue:
-            return .queue
-        case .resume:
-            return .send
-        case .none:
-            throw ComposerSubmitError.unavailable
-        }
+        guard let verb = ComposerVerb(decision) else { throw ComposerSubmitError.unavailable }
+        return verb
     }
 
+    /// Submits the draft with `verb` to the thread as read; with no thread
+    /// read on this connection, records it as provisional against the
+    /// identity the phone holds.
     private func submitDraft(verb: ComposerVerb, barrier: MutationStopBarrier) throws -> MutationRecord {
-        guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
+        guard let target = source.thread.map(MutationTarget.init) ?? source.provisionalTarget else {
+            throw ComposerSubmitError.threadUnknown
+        }
         let current = draft
         if let rejection = AttachmentLimits.capsRejection(current.attachments.map { ($0.kind, $0.data.count) }) {
             throw ComposerSubmitError.attachments(rejection)
@@ -624,7 +623,7 @@ public final class ComposerStore {
         return try submitCurrentDraft { id in
             try runtime.submit(
                 verb,
-                to: MutationTarget(thread),
+                to: target,
                 input: input,
                 attachments: current.attachments.map {
                     MutationAttachmentRef(marker: $0.marker, kind: $0.kind, name: $0.name ?? "", mediaType: $0.mediaType, size: $0.data.count)
@@ -633,7 +632,8 @@ public final class ComposerStore {
                 composerMentions: current.mentions,
                 composerAttachmentAnchors: current.stagedAnchors,
                 submittedDraft: id,
-                barrier: barrier
+                barrier: barrier,
+                provisional: source.thread == nil
             )
         }
     }

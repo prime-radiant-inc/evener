@@ -1,10 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"iter"
 	"maps"
 	"slices"
-	"strings"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -172,12 +172,7 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 	// Map iteration is randomized, so order by start time then ID: a page that
 	// renders these must render the same order twice, and a continuation's
 	// index is only meaningful over a stable sequence.
-	slices.SortFunc(kept, func(a, b *jobstore.JobRecord) int {
-		if byStart := a.StartedAt.Compare(b.StartedAt); byStart != 0 {
-			return byStart
-		}
-		return strings.Compare(a.JobID, b.JobID)
-	})
+	slices.SortFunc(kept, compareJobRecordsOldestFirst)
 	// Append through the builder: it fills the last chunk when it is partial,
 	// so "every chunk but the last is full" holds and len() stays exact and
 	// constant-time.
@@ -187,6 +182,13 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 	}
 	next.chunks = b.chunks
 	return next
+}
+
+func compareJobRecordsOldestFirst(a, b *jobstore.JobRecord) int {
+	if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.JobID, b.JobID)
 }
 
 // activityJobDurableRow is what the fold itself says about one live job ID: no

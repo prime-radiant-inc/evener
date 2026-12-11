@@ -1,4 +1,5 @@
 import type { ItemModel } from "@evener/appwire-client";
+import { toolStepWords } from "@evener/appwire-client";
 import { subagentWireStep } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { type ToolWireCall, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it } from "vitest";
@@ -826,5 +827,88 @@ describe("notes_agent_set step evidence", () => {
 		expect(
 			stepEvidence({ label: "notes_agent_set", detail: activityDetail(toolWireStep("call_notes_agent_set")) }),
 		).toEqual([]);
+	});
+});
+
+describe("run_code step evidence", () => {
+	const codeCall = {
+		code_call: {
+			outer_call_id: "call_code_1",
+			result_ordinal: 0,
+			status: "completed",
+			duration_ms: 1400,
+			phases: [{ phase: "verify", timestamp_ms: 1700000000500 }],
+			tool_calls: [
+				{ tool: "read_file", intent: "Reading config", ok: true, duration_ms: 12 },
+				{ tool: "grep", ok: true, duration_ms: 9 },
+				{ tool: "shell", ok: false, duration_ms: 8 },
+			],
+			llm_calls: [
+				{ actual_route: "openai/gpt-mini", status: "ok", total_tokens: 195 },
+				{ intent: "Checking the patch", status: "error" },
+			],
+			agent_calls: [{ delegate_id: "dlg_1", agent_type: "reviewer", status: "completed" }],
+		},
+	};
+
+	const runCode = (over: Partial<ItemModel> = {}) => {
+		const item: ItemModel = {
+			id: "code",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "run_code",
+			...over,
+		};
+		return stepEvidence({ label: "run_code", detail: { ...activityDetail(item), words: toolStepWords(item) } });
+	};
+
+	it("shows the cell's source, what its nested work did, and its output", () => {
+		const source = "const rows = await tools.grep('settle');\nreturn rows.length;";
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: source }), output: "42", raw: codeCall })).toEqual([
+			{ kind: "code", title: "Source", text: source, lines: 2 },
+			{ kind: "note", text: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent" },
+			{ kind: "code", title: "Output", text: "42", lines: 1 },
+		]);
+	});
+
+	it("shows the source and output of an item from before code-call evidence existed", () => {
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: "return 1;" }), output: "1" })).toEqual([
+			{ kind: "code", title: "Source", text: "return 1;", lines: 1 },
+			{ kind: "code", title: "Output", text: "1", lines: 1 },
+		]);
+	});
+
+	it("says nothing extra for a run_code item that carries no source, evidence or output", () => {
+		expect(runCode()).toEqual([]);
+	});
+
+	it("keeps a projected-truncated cell source as raw arguments before counts and output", () => {
+		// The native projection bounds arguments to 64 KiB, so a 2 MiB code
+		// string arrives as unparseable JSON. Its retained prefix still shows.
+		const longSource = `const rows = [\n${"  'x',\n".repeat(12000)}];\n`;
+		const args = JSON.stringify({ code: longSource });
+		expect(args.length).toBeGreaterThan(65536);
+		const truncated = args.slice(0, 65536);
+		const evidence = runCode({ argumentsJSON: truncated, output: "42", raw: codeCall });
+		expect(evidence[0]).toEqual({ kind: "output", text: truncated, lines: expect.any(Number) });
+		expect(evidence.slice(1)).toEqual([
+			{ kind: "note", text: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent" },
+			{ kind: "code", title: "Output", text: "42", lines: 1 },
+		]);
+
+		const intact = `const s = "${"x".repeat(20000)}";`;
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: intact }) })).toEqual([
+			{ kind: "code", title: "Source", text: intact, lines: 1 },
+		]);
+	});
+
+	it("keeps the full retained source and output, and their true line counts", () => {
+		const retained = Array.from({ length: 100 }, (_, i) => `line ${i} ${"x".repeat(90)}`).join("\n");
+		expect(retained.length).toBeGreaterThan(8000);
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: retained }), output: retained })).toEqual([
+			{ kind: "code", title: "Source", text: retained, lines: 100 },
+			{ kind: "code", title: "Output", text: retained, lines: 100 },
+		]);
 	});
 });

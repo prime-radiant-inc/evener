@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -217,7 +216,7 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 			return llm.Response{Message: llm.Assistant("## Progress\ncompacted")}
 		},
 	})
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}

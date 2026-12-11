@@ -2,7 +2,7 @@ package agent
 
 import (
 	"errors"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
@@ -89,8 +89,8 @@ func (jm *jobManager) stableWatchSettlementRetryBatchLocked() []pendingWatchSend
 	for _, retry := range jm.stableWatchSettlementRetries {
 		retries = append(retries, retry)
 	}
-	sort.Slice(retries, func(i, j int) bool {
-		return watchSendStateLess(&retries[i].state, &retries[j].state)
+	slices.SortFunc(retries, func(a, b pendingWatchSendDelivery) int {
+		return compareWatchSendState(&a.state, &b.state)
 	})
 	return retries
 }

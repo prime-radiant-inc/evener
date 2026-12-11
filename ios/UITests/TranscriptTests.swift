@@ -297,8 +297,9 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
-        let group = waitFor("transcript.actionGroup")
         let action = waitFor("transcript.step")
+        // A lone call at Intent is its own line, under no action count.
+        XCTAssertFalse(element("transcript.actionGroup").exists)
         XCTAssertFalse(element("transcript.step.input").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
@@ -307,7 +308,6 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         let evidence = waitFor("transcript.step.evidence")
-        XCTAssertTrue(group.exists)
         XCTAssertFalse(element("evidence").exists)
         shot("intent-action-open")
         evidence.tap()
@@ -316,6 +316,78 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(action).tap()
         waitUntilGone(evidence)
         XCTAssertFalse(element("transcript.step.input").exists)
+    }
+
+    /// Opens the idle working session at `preset` with its first turn's
+    /// action group, which holds thoughts among its calls, at the top of
+    /// the reading area, and returns the group's header.
+    private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        readOnFromTheFirstMessage(until: "transcript.actionGroup")
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        // Scrolling toward later messages brings the conversation's heading
+        // back over the top of the transcript, so the group stops below it.
+        let area = readableArea()
+        let heading = element("conversation.heading")
+        let top = max(area.minY + area.height * 0.3, heading.exists ? heading.frame.maxY + 12 : area.minY)
+        let start = header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top - header.frame.minY)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        waitUntilStill(header, "the group came to rest")
+        return header
+    }
+
+    /// Scrolls back to the first message of the idle working session, then
+    /// reads on a little at a time until an element with `identifier` shows:
+    /// on a small screen the message fills it.
+    private func readOnFromTheFirstMessage(until identifier: String) {
+        scrollBack(to: "transcript.row.user")
+        for _ in 0..<10 where onScreen(identifier) == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -150)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+    }
+
+    /// The thought lines and calls on screen below `header`, top first.
+    private func machinery(below header: XCUIElement) -> [XCUIElement] {
+        onScreen(NSPredicate(format: "identifier == 'transcript.row.thought' OR identifier BEGINSWITH 'transcript.call.'"))
+            .filter { $0.frame.minY >= header.frame.maxY - 1 }
+    }
+
+    func testAnActionGroupListsTheThoughtsAmongItsCalls() throws {
+        let chat = try openThoughtfulActionGroup("chat")
+        shot("thoughts-chat-folded")
+        // Chat shows no thoughts, folded or open.
+        XCTAssertNil(onScreen("transcript.row.thought"))
+        chat.tap()
+        waitFor(first("transcript.call.grep."))
+        shot("thoughts-chat-open")
+        XCTAssertNil(onScreen("transcript.row.thought"))
+
+        let group = try openThoughtfulActionGroup("intent")
+        let opened = try XCTUnwrap(group.value as? String)
+        shot("thoughts-intent-open")
+        let lines = machinery(below: group).map(\.identifier)
+
+        group.tap()
+        waitUntil("the group folds") { group.value as? String != opened }
+        shot("thoughts-intent-folded")
+        // Folded, the group hides its thoughts with its calls.
+        XCTAssertFalse(first("transcript.call.grep.").exists)
+        XCTAssertFalse(machinery(below: group).contains { $0.identifier == "transcript.row.thought" })
+
+        // Open, a thought is the group's first line and another stands
+        // between its calls.
+        XCTAssertEqual(lines.first, "transcript.row.thought")
+        let calls = lines.indices.filter { lines[$0].hasPrefix("transcript.call.") }
+        let between = try XCTUnwrap(calls.first).advanced(by: 1)..<(try XCTUnwrap(calls.last))
+        XCTAssertTrue(between.contains { lines[$0] == "transcript.row.thought" })
+
+        group.tap()
+        waitFor(first("transcript.call.grep."))
+        XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
     }
 
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
@@ -412,17 +484,32 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened-at-end")
     }
 
-    func testAThoughtOpensInPlaceAndFoldsAgain() {
+    func testAThoughtOpensInPlaceAndFoldsAgain() throws {
+        // The working session's first thought is Markdown: a lead paragraph
+        // and a list of three items. Full opens thoughts.
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity("full")
-        let thought = scrollBack(to: "transcript.row.thought")
-        waitFor(first("transcript.opened", in: thought))
+        readOnFromTheFirstMessage(until: "transcript.row.thought")
+        let thought = try XCTUnwrap(onScreen("transcript.row.thought"))
+        let opened = waitFor(first("transcript.opened", in: thought))
         shot("transcript-thought-open")
 
-        thought.buttons.firstMatch.tap()
-        waitUntilGone(first("transcript.opened", in: thought))
-        thought.buttons.firstMatch.tap()
-        waitFor(first("transcript.opened", in: thought))
+        // It is set as Markdown: each paragraph and list item is a row of
+        // its own, from the line's own margin.
+        waitUntil("the opened thought holds the Markdown view's rows") { opened.staticTexts.count >= 4 }
+        let line = thought.buttons.firstMatch.frame
+        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX, line.minX, accuracy: 2)
+
+        // Every thought line shares one identifier and Full opens them all,
+        // so this one is found again by where it stands: its line stays put
+        // and its text opens just under it.
+        let openedTop = opened.frame.minY
+        let openUnderLine = { self.onScreen("transcript.opened").map { abs($0.frame.minY - openedTop) < 2 } ?? false }
+        let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: line.midX, dy: line.midY))
+        fold.tap()
+        waitUntil("the thought folds") { !openUnderLine() }
+        fold.tap()
+        waitUntil("the thought opens again") { openUnderLine() }
     }
 
     func testAMessageOffersCopyAndShare() throws {
@@ -1092,7 +1179,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     private func setTranscriptVerbosity(_ preset: String) {
         tap("settings.verbosity")
-        let option = waitFor("settings.verbosity.\(preset)")
+        let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
         tap("BackButton")
@@ -1345,5 +1432,40 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.done")
         waitUntilGone(element("find.field"))
         waitUntilGone(jumpToLatest)
+    }
+
+    // MARK: A saved copy
+
+    /// Opens the first conversation under Recent and returns its Board row's
+    /// identifier, so the same one can be opened again.
+    private func openFirstRecentConversation() -> String {
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let identifier = row.identifier
+        row.tap()
+        waitFor("transcript")
+        return identifier
+    }
+
+    func testAReopenedConversationWithTheHubConnectedHasNoSavedCopyNotice() {
+        launch("-demo")
+        let row = openFirstRecentConversation()
+        backToTheBoard()
+        tap(row)
+        waitFor("transcript")
+        shot("saved-copy-hub-connected")
+        XCTAssertFalse(element("transcript.saved").exists)
+    }
+
+    func testAReopenedConversationWithTheHubGoneSaysItIsSaved() {
+        launch("-reach", "lost")
+        let row = openFirstRecentConversation()
+        // The hub drops the connection as the conversation is left, and
+        // nothing answers after that.
+        backToTheBoard()
+        waitFor("connection.line")
+        tap(row)
+        waitFor("transcript")
+        waitFor("transcript.saved")
+        shot("saved-copy-hub-gone")
     }
 }

@@ -893,6 +893,11 @@ export {
 } from "./toolCallText";
 export {
   backgroundJobIdOf,
+  type CodeCallEvidence,
+  codeCallCounts,
+  codeCallEvidence,
+  codeCallSucceeded,
+  liveCodeCallRaw,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,

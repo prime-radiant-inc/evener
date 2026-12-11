@@ -1,5 +1,6 @@
 import EvenerCore
 import EvenerDesign
+import EvenerMarkdown
 import SwiftUI
 
 /// The title opens this call in place. Only its destinations navigate away.
@@ -225,6 +226,8 @@ struct ThoughtLine: View, Equatable {
     let duration: TimeInterval?
     let isOpen: Bool
     let toggle: () -> Void
+    /// Parsed while the line is still folded, so it opens already set.
+    @State private var content = MarkdownContent()
 
     nonisolated static func == (lhs: ThoughtLine, rhs: ThoughtLine) -> Bool {
         lhs.text == rhs.text && lhs.duration == rhs.duration && lhs.isOpen == rhs.isOpen
@@ -250,11 +253,12 @@ struct ThoughtLine: View, Equatable {
             .accessibilityLabel(words)
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
-                OpenedText(text: text)
+                OpenedThought(content: content)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transcript.row.thought")
+        .task(id: text) { await content.update(text, isStreaming: false).value }
     }
 
     private var words: Text {
@@ -262,18 +266,20 @@ struct ThoughtLine: View, Equatable {
     }
 }
 
-/// A thought reads from the same margin as the surrounding conversation.
-struct OpenedText: View {
-    let text: String
+/// A thought reads from the same margin as the surrounding conversation,
+/// quieter than a reply.
+private struct OpenedThought: View {
+    let content: MarkdownContent
 
     var body: some View {
-        Text(verbatim: text)
-            .font(.system(.subheadline, design: .serif, weight: .regular))
-            .lineHeight(.multiple(factor: 1.4))
-            .foregroundStyle(Theme.inkSecondary)
-            .textSelection(.enabled)
+        MarkdownView(content, quiet: true)
+            // Before its first parse lands, a thought that opens with the
+            // transcript holds its source's height and shows none of it, so
+            // its raw Markdown never flashes.
+            .opacity(content.rows.isEmpty ? 0 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 10)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transcript.opened")
     }
 }

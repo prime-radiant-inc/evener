@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -20,7 +19,7 @@ func summarizeReplying(t *testing.T, reply, instructions string) ([]schema.Turn,
 	t.Helper()
 	client := llm.NewClient()
 	client.Register(alwaysReplying(func(llm.Request) string { return reply }))
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	history := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")},
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("I'll fix it")},
@@ -139,7 +138,7 @@ func TestSummarizeWithLLM_RejectedCheapReplyFallsBackToSessionModel(t *testing.T
 			client := llm.NewClient()
 			client.Register(adapter)
 			profile := provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini")
-			cm := NewManager(profile, client, cheapmodel.New(client))
+			cm := NewManager(profile, client, newAuxCaller(client))
 			history := []schema.Turn{
 				{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")},
 				{Kind: schema.TurnAssistant, Message: llm.Assistant("I'll fix it")},
@@ -195,7 +194,7 @@ func TestSummarizeWithLLM_LabelsPartnerSteeringAsUser(t *testing.T) {
 	})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	userSteer := schema.NewTurn(schema.TurnSteering, llm.User("PARTNER_STEER_SENTINEL"))
 	userSteer.SteeringSource = events.SteeringSourceUser
 	history := []schema.Turn{
@@ -226,7 +225,7 @@ func TestForceCompact_PartnerSteeringReachesTheSummarizer(t *testing.T) {
 	})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	userSteer := schema.NewTurn(schema.TurnSteering, llm.User("PARTNER_STEER_SENTINEL"))
 	userSteer.SteeringSource = events.SteeringSourceUser

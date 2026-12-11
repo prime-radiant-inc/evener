@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -310,7 +310,7 @@ func listDirWalk(ctx context.Context, absDir, prefix string, depth int, out *[]D
 		// sort), so the walk owns the order here — in place, exactly as the
 		// legacy closure sorted the seam's own slice; the budgeted reader sorts
 		// its own chunks (readDirChunked), so only this branch pays for it.
-		sort.SliceStable(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+		slices.SortStableFunc(ents, compareDirEntriesByName)
 	} else {
 		if berr := budget.glob.listing(true); berr != nil {
 			return berr
