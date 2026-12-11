@@ -5,12 +5,11 @@ import (
 	"sync"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/llm"
 )
 
 func TestContextManager_AddUsage_Accumulates(t *testing.T) {
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, cheapmodel.New(nil))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
 	cm.AddUsage(llm.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150})
 	cm.AddUsage(llm.Usage{InputTokens: 200, OutputTokens: 100, TotalTokens: 300})
 
@@ -27,7 +26,7 @@ func TestContextManager_AddUsage_Accumulates(t *testing.T) {
 }
 
 func TestContextManager_CumulativeUsage_ThreadSafe(t *testing.T) {
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, cheapmodel.New(nil))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
 
 	var wg sync.WaitGroup
 	for range 100 {

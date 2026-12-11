@@ -1,6 +1,7 @@
 import AppWire
 import AppWireTypes
 import EvenerCore
+import EvenerMarkdown
 import Foundation
 import Synchronization
 import Testing
@@ -213,6 +214,20 @@ struct DemoHubTests {
             #expect(bytes != (output as NSString).length)
             #expect(text != nil && text != output)
         }
+    }
+
+    @Test(arguments: [DemoScenario.standard, .idle])
+    func theWorkingSessionHasAThoughtWrittenInMarkdown(_ scenario: DemoScenario) async throws {
+        let h = try await DemoHarness(scenario)
+        let read = try await h.client.history(DemoHub.ref(of: .working), itemLimit: 200, subscribe: false)
+        let thoughts = read.thread.turns.flatMap(\.items).filter { $0.type == "reasoning" }
+        #expect(thoughts.contains { thought in
+            let blocks = MarkdownDocument.parse(thought.text).blocks
+            let intents = markdownInlineIntents(of: blocks)
+            return blocks.contains { if case .list = $0.content { true } else { false } }
+                && intents.contains(.code)
+                && (intents.contains(.emphasized) || intents.contains(.stronglyEmphasized))
+        })
     }
 
     @Test func aWorkingSessionStreamsATurnInOrderAsTheClockMoves() async throws {
@@ -688,4 +703,26 @@ struct DemoHubTests {
         #expect(working(try await busy.client.rows("live")) > working(try await standard.client.rows("live")))
         #expect(try await busy.client.rows("needs_you").count > standard.client.rows("needs_you").count)
     }
+}
+
+/// Every inline presentation intent in `blocks`' text, however deeply it is nested.
+private func markdownInlineIntents(of blocks: [MarkdownBlock]) -> Set<InlinePresentationIntent> {
+    var intents = Set<InlinePresentationIntent>()
+    func collect(_ text: AttributedString) {
+        for run in text.runs {
+            guard let intent = run.inlinePresentationIntent else { continue }
+            for single in [InlinePresentationIntent.code, .emphasized, .stronglyEmphasized] where intent.contains(single) {
+                intents.insert(single)
+            }
+        }
+    }
+    for block in blocks {
+        switch block.content {
+        case .paragraph(let text), .heading(_, let text): collect(text)
+        case .blockQuote(let nested): intents.formUnion(markdownInlineIntents(of: nested))
+        case .list(let list): for item in list.items { intents.formUnion(markdownInlineIntents(of: item.blocks)) }
+        case .codeBlock, .table, .thematicBreak: break
+        }
+    }
+    return intents
 }

@@ -9,7 +9,11 @@ import Testing
         let router = harness.app.router
         router.open(DemoHub.ref(of: .working))
         let scope = try #require(hub.conversation)
-        await eventually { scope.thread.model != nil && !scope.thread.isReading }
+        // The rows are projected a task after the model lands.
+        await eventually {
+            scope.thread.model != nil && !scope.thread.isReading && scope.transcript.loaded
+                && !scope.transcript.showingSavedHistory
+        }
         let reports = scope.transcript.rows.compactMap { row -> SteeringNotification? in
             guard case .notice(let notice) = row.content else { return nil }
             return notice.notifications?.compactMap { fragment in

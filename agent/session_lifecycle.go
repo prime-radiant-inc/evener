@@ -1679,6 +1679,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			attempt              ModelAttemptMetadata
 			tPhaseStart          time.Time
 			err, prepareErr      error
+			imageCapRetries      int
 		)
 		// A call that waited out a usage limit (waitOutUsageLimit) makes the
 		// round's request again: prepared afresh, so it runs on a model
@@ -1725,6 +1726,15 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 					s.settleInterruptedRound()
 					return "", progressed, imgCancelErr
 				} else if imgRetry {
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
+				// Evict the oldest tool-result image bytes (the transcript
+				// keeps them) and retry within the same tool round, so the
+				// provider's per-request image cap neither ends the session nor
+				// spends MaxToolRoundsPerInput (#8569).
+				if imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
+					imageCapRetries++
 					s.resetCommunicatePreviews(communicatePreviewCalls)
 					continue
 				}

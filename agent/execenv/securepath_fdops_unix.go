@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"syscall"
 	"time"
 
@@ -1234,7 +1233,7 @@ func (s *sandboxFS) walkDirFdBudgeted(ctx context.Context, dirFd int, relPrefix,
 			budget.onListing()
 		}
 	}
-	sort.SliceStable(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	slices.SortStableFunc(ents, compareDirEntriesByName)
 	for _, ent := range ents {
 		if budget != nil {
 			if cerr := ctx.Err(); cerr != nil {

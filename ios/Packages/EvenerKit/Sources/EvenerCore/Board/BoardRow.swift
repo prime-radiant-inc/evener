@@ -70,6 +70,8 @@ public enum BoardReason: Hashable, Sendable {
     case jobIntent(String)
     /// The command a running job runs, when it stated no intent.
     case jobCommand(String)
+    /// The armed watches that will wake a resting session, by count.
+    case armedWatches(Int)
     /// Working, with nothing more to say.
     case working
 }
@@ -133,11 +135,7 @@ struct BoardClassifier {
     func row(_ source: NavigationSessionSummary) -> BoardRow {
         var summary = source
         let sectionApproval = applySectionApproval(to: &summary)
-        var state = Attention.boardState(summary, approval: sectionApproval)
-        if summary.runningJobCount > 0, state == .idle || state == .warning,
-            !summary.askPending, !summary.approvalPending, !summary.awaitingAnswer, !sectionApproval {
-            state = .working
-        }
+        let state = Attention.boardState(summary, approval: sectionApproval)
         let read = activity(summary.ref)
         return BoardRow(
             summary: summary,
@@ -168,9 +166,25 @@ struct BoardClassifier {
             }
         case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded:
             return .attention(state)
+        case .waiting:
+            return waitingReason(row)
         case .idle, .shutDown:
             return nil
         }
+    }
+
+    /// What will wake a resting row, from the evidence the row itself
+    /// carries: the same sources the wake facts read. Running subagents lead
+    /// (a person can watch them finish), then the running job's intent or
+    /// command, then the armed watches; a wake fact the row cannot name says
+    /// only that it waits.
+    private func waitingReason(_ row: NavigationSessionSummary) -> BoardReason? {
+        let running = row.subagents?.running ?? 0
+        if running > 0 { return .runningSubagents(running) }
+        if !row.runningJobIntent.isEmpty { return .jobIntent(row.runningJobIntent) }
+        if !row.runningJobCommand.isEmpty { return .jobCommand(row.runningJobCommand) }
+        if row.armedWatchCount > 0 { return .armedWatches(row.armedWatchCount) }
+        return nil
     }
 
     /// With no activity read, the row's own subagent tally stands in.
@@ -222,7 +236,11 @@ struct BoardClassifier {
             if timeA != timeB { return timeA < timeB }
             return a.ref < b.ref
         }
+        // Idle holds two kinds of rest: one that will wake and one that is
+        // done. The waking rest sorts above the dead one, and each keeps the
+        // band's own newest-ended-first order.
         bands.idle.sort { a, b in
+            if (a.state == .waiting) != (b.state == .waiting) { return a.state == .waiting }
             let timeA = Attention.ended(a.summary)
             let timeB = Attention.ended(b.summary)
             if timeA != timeB { return timeA > timeB }

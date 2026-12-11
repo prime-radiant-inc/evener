@@ -15,7 +15,9 @@ Files are named <shot>-<appearance>-<size>.png, where size is "default" or
 "largest" (the largest accessibility text size).
 
 Options:
-  --simulator NAME|UDID  Simulator to capture (required).
+  --simulator NAME|UDID  Simulator to capture (required). Resolved as in
+                         capture-screen.sh: the whole name, and the booted
+                         one when several share it.
   --out DIR              Where to write the PNGs
                          (default: ios/build/screenshots/pairing).
   --prefix TEXT          Put TEXT before each file name, for example "duo-".

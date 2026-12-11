@@ -167,6 +167,9 @@ struct WaitingEntry: Identifiable, Hashable {
         /// It never left the phone: a Stop came first.
         case heldByStop(canSend: Bool)
         case refused(reason: String?, sessionGone: Bool)
+        /// It never left the phone: the read that would have sent it found
+        /// the session could not take it.
+        case notSent(SettleRefusal)
     }
 
     enum Action: Hashable {
@@ -215,7 +218,8 @@ struct WaitingEntry: Identifiable, Hashable {
     init(refused record: MutationRecord) {
         id = "refused:\(record.clientMutationId)"
         source = .refused(clientMutationId: record.clientMutationId)
-        state = .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
+        state = record.settleRefusal.map(State.notSent)
+            ?? .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
         text = Self.text(of: record)
         attachmentCount = record.attachments.count
         actions = record.canRestoreDraft ? [.edit, .remove] : [.remove]
@@ -246,7 +250,7 @@ struct WaitingEntry: Identifiable, Hashable {
     var sendsNow: Bool {
         switch state {
         case .parked, .heldByStop: true
-        case .queued, .uncertain, .refused: false
+        case .queued, .uncertain, .refused, .notSent: false
         }
     }
 }
@@ -340,6 +344,14 @@ private struct WaitingRow: View {
             } else {
                 Text("Couldn't send", comment: "Under a message the hub refused without a reason.")
             }
+        case .notSent(.instanceChanged):
+            Text(
+                "Not sent · the session restarted since this iPhone last read it",
+                comment: "Under a message written against a session that has since restarted; it never left the phone.")
+        case .notSent(.notAccepted(let reason)):
+            Text(ComposerWords.blocked(reason))
+        case .notSent(.unsupported(let input)):
+            Text(ComposerWords.unsupported(input))
         }
     }
 

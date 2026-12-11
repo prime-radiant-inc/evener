@@ -1,10 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -612,13 +612,20 @@ func (c *delegateTreeController) memberIDsLeafFirstLocked(members map[string]str
 		ids = append(ids, id)
 		depths[id] = c.delegateDepthLocked(id)
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		if depths[ids[i]] != depths[ids[j]] {
-			return depths[ids[i]] > depths[ids[j]]
-		}
-		return ids[i] < ids[j]
+	slices.SortFunc(ids, func(a, b string) int {
+		return compareDelegateLeafFirst(depths[a], a, depths[b], b)
 	})
 	return ids
+}
+
+// compareDelegateLeafFirst orders delegates deepest-first, then by ID. The
+// teardown claim, bootstrap admission, and reclamation waves all share it so
+// a change to leaf-first semantics cannot diverge between them.
+func compareDelegateLeafFirst(depthA int, idA string, depthB int, idB string) int {
+	if c := cmp.Compare(depthB, depthA); c != 0 {
+		return c
+	}
+	return cmp.Compare(idA, idB)
 }
 
 func (c *delegateTreeController) delegateDepthLocked(delegateID string) int {

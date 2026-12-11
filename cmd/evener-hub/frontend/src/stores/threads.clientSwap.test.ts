@@ -1,6 +1,6 @@
-import { type TestThreadOverrides, testThread } from "../threadTestUtils";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import "fake-indexeddb/auto";
-import type { InitializeResponse, ThreadReadResponse } from "@evener/appwire-client";
+import type { InitializeResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -28,16 +28,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const connectFakeClient = () => connectReadyFakeClient((fake) => fake.on("thread/unsubscribe", () => ({})));
-
-function readResponse(ref: string, overrides: TestThreadOverrides = {}, requestGeneration = 1): ThreadReadResponse {
-  return {
-    thread: testThread(ref, overrides),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
-  };
-}
 
 async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
   for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();

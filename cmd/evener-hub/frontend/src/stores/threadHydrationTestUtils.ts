@@ -16,6 +16,28 @@ export function readResponse(ref: string, overrides: TestThreadOverrides = {}): 
   return { thread: testThread(ref, overrides) };
 }
 
+/** A ThreadReadResponse carrying the versioned-history baseline —
+ * bootGeneration "1", epoch 1, and the inc-1 snapshot — that every
+ * history/updated push in a suite's fixtures assumes. A read that omits
+ * `snapshot` hydrates a pre-v6, unversioned model instead, and the first live
+ * push then reads as an incarnation change (classifySignal calls that
+ * "invalidate", not "apply"), so the pushed item never merges. requestGeneration
+ * defaults to 1, the first generation.
+ */
+export function versionedReadResponse(
+  ref: string,
+  overrides: TestThreadOverrides = {},
+  requestGeneration = 1,
+): ThreadReadResponse {
+  return {
+    ...readResponse(ref, overrides),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 0 },
+    requestGeneration,
+  };
+}
+
 /** Every membership establishMembership acquired; the importing file's
  * teardown releases them. */
 export const establishedMemberships: ThreadSubscriptionLease[] = [];

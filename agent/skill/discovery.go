@@ -1,14 +1,21 @@
 package skill
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/internal/bundled"
 )
+
+// BundledSourcePrefix marks a skill source inside the embedded bundle, which
+// has no filesystem location to resolve.
+const BundledSourcePrefix = "bundled://"
 
 // PluginSource identifies a manifest-selected plugin root, without loading its components.
 type PluginSource struct{ Name, Dir string }
@@ -147,7 +154,25 @@ func Discover(env execenv.ExecutionEnvironment, opts DiscoverOptions) Catalog {
 		}
 		c.Entries[d.CatalogName] = d
 	}
-	scan := func(dir, pluginName string, optional, bundled bool) {
+	record := func(data []byte, skillFile, dir, pluginName string, bundled bool) {
+		d, diagnostics, _ := parseWithPaths(data, skillFile, dir)
+		d.Bundled = bundled
+		if pluginName != "" && d.CatalogName != "" {
+			d.CatalogName = pluginName + ":" + d.CatalogName
+			for i := range diagnostics {
+				if diagnostics[i].Name != "" {
+					diagnostics[i].Name = d.CatalogName
+				}
+			}
+			if !IsSlashAddressableName(d.CatalogName) {
+				diagnostics = append(diagnostics, Diagnostic{Category: "invalid_metadata", Name: d.CatalogName, Source: skillFile, Field: "name", Message: "qualified name is not slash-addressable"})
+				d.Unavailable = true
+			}
+		}
+		c.Diagnostics = append(c.Diagnostics, diagnostics...)
+		insert(d)
+	}
+	scan := func(dir, pluginName string, optional bool) {
 		if strings.TrimSpace(dir) == "" {
 			return
 		}
@@ -181,42 +206,45 @@ func Discover(env execenv.ExecutionEnvironment, opts DiscoverOptions) Catalog {
 				}
 				continue
 			}
-			d, diagnostics, _ := Parse(data, source)
-			d.Bundled = bundled
-			if pluginName != "" && d.CatalogName != "" {
-				d.CatalogName = pluginName + ":" + d.CatalogName
-				for i := range diagnostics {
-					if diagnostics[i].Name != "" {
-						diagnostics[i].Name = d.CatalogName
-					}
-				}
-				if !IsSlashAddressableName(d.CatalogName) {
-					diagnostics = append(diagnostics, Diagnostic{Category: "invalid_metadata", Name: d.CatalogName, Source: source, Field: "name", Message: "qualified name is not slash-addressable"})
-					d.Unavailable = true
-				}
-			}
-			c.Diagnostics = append(c.Diagnostics, diagnostics...)
-			insert(d)
+			record(data, source, filepath.Join(absolute, entry.Name()), pluginName, false)
 		}
 	}
-	if dir, err := EmbeddedSkillsDir(); err != nil {
-		c.Diagnostics = append(c.Diagnostics, Diagnostic{Category: "unreadable_source", Source: "embedded", Message: err.Error()})
-	} else {
-		scan(dir, "", false, true)
+	scanEmbedded := func(skillsFS fs.FS) {
+		entries, err := fs.ReadDir(skillsFS, ".")
+		if err != nil {
+			c.Diagnostics = append(c.Diagnostics, Diagnostic{Category: "unreadable_source", Source: "embedded", Message: err.Error()})
+			return
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			dir := BundledSourcePrefix + entry.Name()
+			source := dir + "/SKILL.md"
+			data, err := fs.ReadFile(skillsFS, entry.Name()+"/SKILL.md")
+			if err != nil {
+				// A bundled directory without a skill file is not a candidate.
+				if !errors.Is(err, fs.ErrNotExist) {
+					c.Diagnostics = append(c.Diagnostics, Diagnostic{Category: "unreadable_source", Source: source, Message: err.Error()})
+				}
+				continue
+			}
+			record(data, source, dir, "", true)
+		}
 	}
-	c.Diagnostics = append(c.Diagnostics, EmbeddedSkillsDiagnostics()...)
+	scanEmbedded(bundled.Skills())
 	if opts.HomeDir != "" {
-		scan(HomeSkillsDir(opts.HomeDir), "", true, false)
+		scan(HomeSkillsDir(opts.HomeDir), "", true)
 	}
-	scan(opts.UserSkillsDir, "", true, false)
+	scan(opts.UserSkillsDir, "", true)
 	for _, dir := range projectSkillDirs(env) {
-		scan(dir, "", true, false)
+		scan(dir, "", true)
 	}
 	for _, dir := range opts.ExtraDirs {
-		scan(dir, "", false, false)
+		scan(dir, "", false)
 	}
 	for _, p := range opts.Plugins {
-		scan(filepath.Join(p.Dir, "skills"), p.Name, true, false)
+		scan(filepath.Join(p.Dir, "skills"), p.Name, true)
 	}
 	return c
 }

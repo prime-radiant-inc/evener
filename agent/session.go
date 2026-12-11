@@ -19,7 +19,6 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -28,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -217,7 +217,7 @@ type Session struct {
 	codeAgents                codeAgentHost
 	hasMutated                atomic.Bool
 	client                    *llm.Client
-	cheap                     *cheapmodel.Caller
+	auxLLM                    *singlecall.Caller
 	profile                   *provider.Profile
 	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
 	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
@@ -246,6 +246,12 @@ type Session struct {
 	// session (the transcript keeps them); the rejection recovery adds the IDs
 	// and retries once. Guarded by mu.
 	rejectedToolResultDocuments map[string]struct{}
+	// evictedToolResultImages holds tool-call IDs whose image payload Evener
+	// evicted to fit a provider's per-request image cap (#8569). Request
+	// assembly omits those bytes silently (keeping the tool result's text and
+	// transcript bytes intact) without marking them as delivery failures.
+	// Guarded by mu.
+	evictedToolResultImages map[string]struct{}
 	// pendingToolResultDocuments holds tool-call IDs a speculative document
 	// recovery stripped from the retry before the provider named a document.
 	// A successful retry promotes them to rejectedToolResultDocuments; a failed

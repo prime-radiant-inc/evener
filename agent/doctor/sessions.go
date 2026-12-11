@@ -1,12 +1,12 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -57,6 +57,10 @@ type UnreadableSession struct {
 	SessionID     string `json:"session_id"`
 	TranscriptRef string `json:"transcript_ref"`
 	Error         string `json:"error"`
+}
+
+func compareUnreadableSessions(a, b UnreadableSession) int {
+	return cmp.Compare(a.SessionID, b.SessionID)
 }
 
 // SessionsResult is a session enumeration: every session ListSessions could
@@ -167,8 +171,8 @@ func listSessions(ctx context.Context, buckets []bucket, stateRoot string, opts 
 	if err := ctx.Err(); err != nil {
 		return SessionsResult{}, err
 	}
-	sort.Slice(res.Sessions, func(i, j int) bool { return res.Sessions[i].LastActivity.After(res.Sessions[j].LastActivity) })
-	sort.Slice(res.Unreadable, func(i, j int) bool { return res.Unreadable[i].SessionID < res.Unreadable[j].SessionID })
+	slices.SortFunc(res.Sessions, func(a, b SessionRow) int { return b.LastActivity.Compare(a.LastActivity) })
+	slices.SortFunc(res.Unreadable, compareUnreadableSessions)
 	return res, nil
 }
 

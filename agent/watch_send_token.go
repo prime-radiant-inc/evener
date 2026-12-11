@@ -1,7 +1,8 @@
 package agent
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -320,9 +321,7 @@ func (jm *jobManager) restoreWatchSendPendingFrom(load watchSendLoader) error {
 		copied := *state
 		states = append(states, &copied)
 	}
-	sort.SliceStable(states, func(i, j int) bool {
-		return watchSendStateLess(states[i], states[j])
-	})
+	slices.SortStableFunc(states, compareWatchSendState)
 
 	cfgs := make(map[restoredWatchConfigKey]*watchConfig)
 	for _, state := range states {
@@ -378,34 +377,34 @@ func (jm *jobManager) restoreWatchSendPendingFrom(load watchSendLoader) error {
 	return nil
 }
 
-func watchSendStateLess(a, b *jobstore.WatchSendState) bool {
-	if !a.CreatedAt.Equal(b.CreatedAt) {
-		return a.CreatedAt.Before(b.CreatedAt)
+func compareWatchSendState(a, b *jobstore.WatchSendState) int {
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
 	}
-	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return a.UpdatedAt.Before(b.UpdatedAt)
+	if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
+		return c
 	}
-	if a.UpdateSeq != b.UpdateSeq {
-		return a.UpdateSeq < b.UpdateSeq
+	if c := cmp.Compare(a.UpdateSeq, b.UpdateSeq); c != 0 {
+		return c
 	}
-	return watchSendKeyLess(a.Key, b.Key)
+	return compareWatchSendKey(a.Key, b.Key)
 }
 
-func watchSendKeyLess(a, b jobstore.WatchSendKey) bool {
-	if a.VisibleSessionID != b.VisibleSessionID {
-		return a.VisibleSessionID < b.VisibleSessionID
+func compareWatchSendKey(a, b jobstore.WatchSendKey) int {
+	if c := cmp.Compare(a.VisibleSessionID, b.VisibleSessionID); c != 0 {
+		return c
 	}
-	if a.WatchTarget != b.WatchTarget {
-		return a.WatchTarget < b.WatchTarget
+	if c := cmp.Compare(a.WatchTarget, b.WatchTarget); c != 0 {
+		return c
 	}
-	if a.ResolvedWatchedIdentity != b.ResolvedWatchedIdentity {
-		return a.ResolvedWatchedIdentity < b.ResolvedWatchedIdentity
+	if c := cmp.Compare(a.ResolvedWatchedIdentity, b.ResolvedWatchedIdentity); c != 0 {
+		return c
 	}
-	if a.ResolvedSendTo != b.ResolvedSendTo {
-		return a.ResolvedSendTo < b.ResolvedSendTo
+	if c := cmp.Compare(a.ResolvedSendTo, b.ResolvedSendTo); c != 0 {
+		return c
 	}
-	if a.WatchID != b.WatchID {
-		return a.WatchID < b.WatchID
+	if c := cmp.Compare(a.WatchID, b.WatchID); c != 0 {
+		return c
 	}
-	return a.WatchGeneration < b.WatchGeneration
+	return cmp.Compare(a.WatchGeneration, b.WatchGeneration)
 }

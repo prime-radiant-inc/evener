@@ -1,12 +1,5 @@
 import "fake-indexeddb/auto";
-import type {
-  CachedItemBody,
-  InitializeResponse,
-  OutlineCacheWrite,
-  ThreadItem,
-  ThreadReadResponse,
-  Turn,
-} from "@evener/appwire-client";
+import type { CachedItemBody, InitializeResponse, OutlineCacheWrite, ThreadItem, Turn } from "@evener/appwire-client";
 import { itemIsIdentityOnly, pruneBackgroundHistoryBodies, WireError, wireItemToModel } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -14,7 +7,6 @@ import { act, render, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
-import { type TestThreadOverrides, testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
@@ -25,6 +17,7 @@ import {
   settleOutlineWritesForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import { backgroundHolds, foregroundHolds } from "./threadOwners";
 import {
   acquireBackgroundThread,
@@ -39,16 +32,6 @@ import {
   useOutlineHydrator,
 } from "./threads";
 import { useThreadClaim } from "./useThreadModel";
-
-function readResponse(ref: string, overrides: TestThreadOverrides = {}, requestGeneration = 1): ThreadReadResponse {
-  return {
-    thread: testThread(ref, overrides),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
-  };
-}
 
 function ClaimingSession({ ref }: { ref: string }) {
   useThreadClaim(ref);

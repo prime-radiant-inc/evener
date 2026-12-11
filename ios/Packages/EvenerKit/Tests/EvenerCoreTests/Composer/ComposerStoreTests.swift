@@ -567,6 +567,33 @@ struct ComposerStoreTests {
         return record
     }
 
+    @Test func anUncertainRestoredMessageWaitsForTheReadBeforeItsResend() throws {
+        let (composer, runtime) = try makeComposer()
+        let refused = try refusedMessage(composer, runtime, uncertain: true)
+        try composer.restoreRefused(refused.clientMutationId)
+        // The connection changes before the session is read again.
+        let held = source.thread
+        source.thread = nil
+        source.provisionalTarget = testTarget
+        // Its resend goes verbatim, as the read decides; until then it waits.
+        #expect(!composer.actions.send.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        source.thread = held
+        #expect(try composer.send().clientMutationId == refused.clientMutationId)
+    }
+
+    @Test func anEvenerCommandWaitsForTheReadThatSaysWhetherTheSessionRunsThem() throws {
+        source.thread = nil
+        source.provisionalTarget = testTarget
+        let (composer, _) = try makeComposer()
+        // A foreign harness takes this as a prompt and a native session runs
+        // it as a command; only the read can say which this session is.
+        try composer.setText("/goal inspect the project")
+        #expect(!composer.actions.send.isAvailable)
+        try composer.setText("Please /goal inspect the project")
+        #expect(composer.actions.send.isAvailable)
+    }
+
     @Test func anUnchangedRestoredMessageWhoseDeliveryIsUncertainResendsUnderItsOwnId() throws {
         let (composer, runtime) = try makeComposer()
         let refused = try refusedMessage(composer, runtime, uncertain: true)

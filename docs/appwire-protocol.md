@@ -653,6 +653,7 @@ Underlying Go kind: `string` (no struct fields).
 | `needsYou` | int |  |  |
 | `error` | int |  |  |
 | `working` | int |  |  |
+| `waiting` | int | yes |  |
 
 
 ### `AuthApiKeyClearParams`

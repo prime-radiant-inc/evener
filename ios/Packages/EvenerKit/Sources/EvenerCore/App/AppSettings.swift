@@ -15,7 +15,10 @@ public final class AppSettings {
         var openAtUnread = true
         var alertHaptics = true
         var failureAlerts: Bool?
+        /// `needsYouAlerts`, saved under this name.
         var questionAlerts: Bool?
+        var stopAlerts: Bool?
+        var notificationOfferDismissed: Bool?
         var holdAlerts: Bool?
         var enterToSend: Bool?
         var characterKeyShortcuts: Bool?
@@ -51,6 +54,7 @@ public final class AppSettings {
         set { change { $0.alertHaptics = newValue } }
     }
 
+    /// The banner and the notification when a session's turn fails.
     public var failureAlerts: Bool {
         get { stored.failureAlerts ?? true }
         set { change { $0.failureAlerts = newValue } }
@@ -63,9 +67,25 @@ public final class AppSettings {
         get { stored.characterKeyShortcuts ?? true }
         set { change { $0.characterKeyShortcuts = newValue } }
     }
-    public var questionAlerts: Bool {
+    /// The banner and the notification when a session newly needs the
+    /// person: a question, an approval, an awaited reply, a warning or a
+    /// restart.
+    public var needsYouAlerts: Bool {
         get { stored.questionAlerts ?? true }
         set { change { $0.questionAlerts = newValue } }
+    }
+    /// The notification when a working session stops with a reply. Off
+    /// unless the person turns it on: a turn that ends otherwise alerts
+    /// nothing by default.
+    public var stopAlerts: Bool {
+        get { stored.stopAlerts ?? false }
+        set { change { $0.stopAlerts = newValue } }
+    }
+    /// The person has answered or dismissed the Board's one offer to turn
+    /// notifications on.
+    public var notificationOfferDismissed: Bool {
+        get { stored.notificationOfferDismissed ?? false }
+        set { change { $0.notificationOfferDismissed = newValue } }
     }
     public var holdAlerts: Bool {
         get { stored.holdAlerts ?? true }
@@ -75,11 +95,21 @@ public final class AppSettings {
     func wantsAlert(for state: BoardState) -> Bool {
         switch state {
         case .failed: failureAlerts
-        case .question, .approval, .awaitingAnswer: questionAlerts
-        case .warning, .restartNeeded: true
-        case .idle, .working, .shutDown: false
+        case .question, .approval, .awaitingAnswer, .warning, .restartNeeded: needsYouAlerts
+        case .idle, .working, .waiting, .shutDown: false
         }
     }
+
+    public func notifies(_ kind: SessionEventKind) -> Bool {
+        switch kind {
+        case .needsYou: needsYouAlerts
+        case .failed: failureAlerts
+        case .stopped: stopAlerts
+        }
+    }
+
+    /// Whether any kind of notification is on.
+    public var notifiesAny: Bool { SessionEventKind.allCases.contains(where: notifies) }
 
     public var appearance: AppAppearance {
         get { stored.appearance.flatMap(AppAppearance.init(rawValue:)) ?? .system }

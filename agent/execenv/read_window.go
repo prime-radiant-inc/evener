@@ -674,6 +674,13 @@ func collectStringRows(window string, startLine, effLimit int, stopAtMaxBytes, s
 	return rows
 }
 
+// RenderTextReadRich renders text bytes exactly as read_file does: numbered
+// rows, limits, continuation and truncation notices, and the same metadata.
+// displayPath is used in notices and metadata.
+func RenderTextReadRich(displayPath string, data []byte, offsetLine, limitLines *int) (string, ReadFileMeta, error) {
+	return renderTextReadRich(displayPath, data, offsetLine, limitLines)
+}
+
 // renderTextReadRich turns the bytes a read loaded into read_file's result plus
 // structured ReadFileMeta. Both whole-file reads and small/tail windowed reads
 // share this path and finalizeReadOutput, keeping ReadFileCtx and

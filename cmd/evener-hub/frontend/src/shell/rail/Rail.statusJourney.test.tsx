@@ -88,6 +88,16 @@ test("parent status recovers through navigation updates without losing failed-ch
       expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
     });
   };
+  // A rest with live work behind it is waiting: no signal of its own, its why
+  // line naming what will wake it.
+  const waitingRest = async (kind: string) => {
+    await waitFor(() => {
+      const rendered = within(row());
+      expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
+      expect(rendered.getByTestId("rail-row-why-text").dataset.whyKind).toBe(kind);
+      expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
+    });
+  };
   const settled = async () => {
     await waitFor(() => {
       for (const section of ["live", "needs_you"] as const) {
@@ -121,11 +131,11 @@ test("parent status recovers through navigation updates without losing failed-ch
   };
 
   await settled();
-  await status("Working");
+  await waitingRest("subagents");
   await update({ state: "awaiting", ask_pending: true });
   await status("Needs you");
   await update({ state: "idle", ask_pending: false });
-  await status("Working");
+  await waitingRest("subagents");
   await update({ subagents: { running: 0, failed: 1, done: 1 } });
   await status(null);
 

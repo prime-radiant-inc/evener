@@ -44,7 +44,7 @@ struct TranscriptView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if scope.transcript.showingSavedHistory {
+            if scope.transcript.showsSavedHistoryNotice {
                 Label {
                     if scope.transcript.savedHistoryHasEarlierTurns {
                         Text("Saved on this iPhone. Earlier history needs a connection.")
@@ -99,6 +99,16 @@ private struct TranscriptWaiting: View {
                 ProgressView()
                     .accessibilityLabel(Text("Loading the conversation", comment: "VoiceOver label of the progress mark shown while a transcript loads slowly."))
                     .accessibilityIdentifier("transcript.loading")
+            }
+            // A message sent before the conversation was read shows at once,
+            // where the transcript's end will be.
+            let pending = scope.transcript.pending.shown
+            if !pending.isEmpty {
+                VStack(spacing: 12) {
+                    ForEach(pending) { PendingBubble(pending: $0) }
+                }
+                .padding(Metrics.pageMargin)
+                .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
         .task {

@@ -4,7 +4,10 @@ import "slices"
 
 // AttentionEntry is one live session's derived attention level plus the
 // labels notification clients need. Levels: "working" | "needs_you" |
-// "error" | "idle" (spec v5 semantics table). Computed by
+// "error" | "waiting" | "idle" (spec v5 semantics table). "waiting" is the
+// ended-turn rest with a wake source armed — a job the session owns, a
+// live child, or an armed watch will wake it — so it outranks "idle"
+// while asking nothing of a person. Computed by
 // cmd/evener-hub/internal/hubcore.DeriveAttention from hub-internal inputs
 // (archive decisions, live roster entries) that hubcore must not expose to
 // appwire — only this plain-data result crosses the boundary, in the
@@ -78,6 +81,10 @@ type AttentionSummary struct {
 	NeedsYou int `json:"needsYou"`
 	Error    int `json:"error"`
 	Working  int `json:"working"`
+	// Waiting counts the level-"waiting" sessions (AttentionEntry). It is
+	// optional on the wire so a summary with none stays byte-identical to
+	// an older hub's.
+	Waiting int `json:"waiting,omitempty"`
 }
 
 // AttentionChanged is one session's level transition. camelCase: see

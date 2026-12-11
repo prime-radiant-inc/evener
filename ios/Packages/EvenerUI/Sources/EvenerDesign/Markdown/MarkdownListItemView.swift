@@ -23,6 +23,7 @@ struct MarkdownListItemView: View {
 
 private struct ListMarkerView: View {
     let marker: MarkdownListMarker
+    @Environment(\.quietMarkdown) private var quiet
 
     var body: some View {
         switch marker.kind {
@@ -35,7 +36,7 @@ private struct ListMarkerView: View {
                 Text(verbatim: bullet)
                     .accessibilityLabel(Text("Bullet", comment: "VoiceOver: the marker of an unordered list item."))
             }
-            .font(.system(.body, design: .default, weight: .regular))
+            .font(.system(quiet ? .subheadline : .body, design: .default, weight: .regular))
             .foregroundStyle(Theme.inkSecondary)
         case .number(let number):
             // Sized by the list's widest number, so the periods line up
@@ -46,11 +47,11 @@ private struct ListMarkerView: View {
                     .accessibilityHidden(true)
                 Text(verbatim: "\(number).")
             }
-            .font(TextStyle.prose.font.monospacedDigit())
+            .font((quiet ? TextStyle.aside : .prose).font.monospacedDigit())
             .foregroundStyle(Theme.inkSecondary)
         case .task(let checked):
             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                .font(.system(.body, design: .default, weight: .regular))
+                .font(.system(quiet ? .subheadline : .body, design: .default, weight: .regular))
                 .foregroundStyle(checked ? Theme.ink : Theme.inkTertiary)
                 .accessibilityLabel(
                     checked

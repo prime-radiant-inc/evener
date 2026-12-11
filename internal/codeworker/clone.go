@@ -458,7 +458,7 @@ const cloneBootstrapJS = `
         if (v.byteLength > spillThreshold) {
           const blobID = "blob_" + cellGen + "_" + (spills.length + 1);
           recordSpill({ id: blobID, kind: "uint8array", bytes: v.byteLength, value: fullView });
-          return { $t: "blob", id, kind: "uint8array", ab: true, blob_id: blobID, bytes: v.byteLength };
+          return { $t: "blob", id, kind: "uint8array", blob_id: blobID, bytes: v.byteLength };
         }
         return { $t: "ab", id, b64: u8ToBase64(fullView) };
       }
@@ -689,11 +689,6 @@ const cloneBootstrapJS = `
           if (node.id !== undefined) refs.set(node.id, ab);
           return ab;
         }
-        case "u8": {
-          const u = base64ToU8(node.b64 || "");
-          if (node.id !== undefined) refs.set(node.id, u);
-          return u;
-        }
         case "u8v": {
           const base = decode(node.buf);
           const offset = Number(node.o) || 0;
@@ -731,7 +726,9 @@ const cloneBootstrapJS = `
               consumedU8.add(typedKey);
               u8 = raw;
             }
-            const out = node.ab ? u8.buffer : u8;
+            // uint8array blobs only encode a standalone ArrayBuffer; Uint8Array
+            // values are u8v nodes over their encoded backing buffer.
+            const out = u8.buffer;
             if (node.id !== undefined) {
               refs.set(node.id, out);
             }

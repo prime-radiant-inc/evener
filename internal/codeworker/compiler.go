@@ -531,7 +531,7 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 		return nil
 
 	case "lexical_declaration", "variable_declaration":
-		if err := e.rewriteVarDecl(stmt, true); err != nil {
+		if err := e.rewriteVarDecl(stmt, true, false); err != nil {
 			return err
 		}
 		e.collectDynamicImportEdits(stmt, e.addEdit)
@@ -549,12 +549,15 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 	}
 }
 
-func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error {
+func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, forHeader bool) error {
 	if stmt.ChildCount() == 0 {
 		return nil
 	}
 	kwNode := stmt.Child(0)
 	kind := kwNode.Type(e.lang) // "const", "let", "var"
+	if forHeader && kind != "var" {
+		return nil
+	}
 	if kind != "const" && kind != "let" && kind != "var" {
 		return nil
 	}
@@ -603,8 +606,13 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error
 				return err
 			}
 		}
-		repl := "void 0" + strings.Repeat("\n", strings.Count(e.code[kwStart:declEnd], "\n"))
-		if !hasSemi {
+		pad := strings.Repeat("\n", strings.Count(e.code[kwStart:declEnd], "\n"))
+		repl := "void 0" + pad
+		if forHeader {
+			// A for-header initializer is already an expression position, so the
+			// hoisted declaration collapses to blank padding.
+			repl = pad
+		} else if !hasSemi {
 			repl += ";"
 		}
 		e.addEdit(kwStart, declEnd, repl)
@@ -651,7 +659,7 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error
 		}
 	}
 	closeTok := ");"
-	if hasSemi {
+	if forHeader || hasSemi {
 		closeTok = ")"
 	}
 	e.addEdit(declEnd, declEnd, closeTok)
@@ -717,76 +725,6 @@ func (e *cellEditor) rewriteSubtreeDynamicImports(stmt *gotreesitter.Node, baseS
 		})
 	})
 	return applySpanEdits(raw, localEdits)
-}
-
-func (e *cellEditor) rewriteForVarInit(stmt *gotreesitter.Node) error {
-	if stmt.ChildCount() == 0 {
-		return nil
-	}
-	kwNode := stmt.Child(0)
-	if kwNode.Type(e.lang) != "var" {
-		return nil
-	}
-	kwStart, kwEnd := e.span(kwNode)
-	var decls []*gotreesitter.Node
-	var declEnd int
-	anyInit := false
-	for i := range stmt.NamedChildCount() {
-		decl := stmt.NamedChild(i)
-		if decl == nil || decl.IsExtra() || decl.Type(e.lang) != "variable_declarator" {
-			continue
-		}
-		decls = append(decls, decl)
-		_, declEnd = e.span(decl)
-		if decl.ChildByFieldName("value", e.lang) != nil {
-			anyInit = true
-		}
-	}
-	if len(decls) == 0 || declEnd <= kwEnd {
-		return nil
-	}
-	if !anyInit {
-		for _, decl := range decls {
-			nameNode := decl.ChildByFieldName("name", e.lang)
-			if nameNode == nil {
-				continue
-			}
-			if nameNode.Type(e.lang) != "identifier" {
-				return errors.New("SyntaxError: missing initializer in destructuring declaration")
-			}
-			rawName := nameNode.Text(e.wrapped)
-			if err := e.recordHoistedVar(rawName, decodeJSIdent(rawName)); err != nil {
-				return err
-			}
-		}
-		e.addEdit(kwStart, declEnd, strings.Repeat("\n", strings.Count(e.code[kwStart:declEnd], "\n")))
-		return nil
-	}
-	e.addEdit(kwStart, kwEnd, "(")
-	for _, decl := range decls {
-		nameNode := decl.ChildByFieldName("name", e.lang)
-		valNode := decl.ChildByFieldName("value", e.lang)
-		if nameNode == nil {
-			continue
-		}
-		if valNode == nil {
-			if nameNode.Type(e.lang) != "identifier" {
-				return errors.New("SyntaxError: missing initializer in destructuring declaration")
-			}
-			rawName := nameNode.Text(e.wrapped)
-			if err := e.recordHoistedVar(rawName, decodeJSIdent(rawName)); err != nil {
-				return err
-			}
-			idStart, idEnd := e.span(nameNode)
-			e.addEdit(idStart, idEnd, "void 0")
-			continue
-		}
-		if err := e.rewriteBindingPattern(nameNode, true); err != nil {
-			return err
-		}
-	}
-	e.addEdit(declEnd, declEnd, ")")
-	return nil
 }
 
 func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node, recordVar bool) error {
@@ -1012,7 +950,7 @@ func (e *cellEditor) walkCellStmt(stmt *gotreesitter.Node, inBlock bool) error {
 	}
 	switch stmt.Type(e.lang) {
 	case "variable_declaration":
-		return e.rewriteVarDecl(stmt, inBlock)
+		return e.rewriteVarDecl(stmt, inBlock, false)
 
 	case "return_statement":
 		for i := range stmt.NamedChildCount() {
@@ -1057,7 +995,7 @@ func (e *cellEditor) walkCellStmt(stmt *gotreesitter.Node, inBlock bool) error {
 
 	case "for_statement":
 		if init := stmt.ChildByFieldName("initializer", e.lang); init != nil && init.Type(e.lang) == "variable_declaration" {
-			if err := e.rewriteForVarInit(init); err != nil {
+			if err := e.rewriteVarDecl(init, false, true); err != nil {
 				return err
 			}
 		}
