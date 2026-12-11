@@ -37,7 +37,7 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 		t.Fatalf("create output: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	seedRunningJobJournal(t, stateDir, owner, jobID, logPath, "")
+	seedRunningJobJournal(t, stateDir, owner, jobID, logPath)
 	if _, err := store.Append([]byte("live line\n")); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
@@ -59,7 +59,7 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 			output: store,
 		},
 	}}
-	sess := &Session{jobManager: jm}
+	sess := &Session{id: owner, jobManager: jm}
 	return liveJobTranscriptFixture{
 		deps: &toolDeps{
 			stateDir:           stateDir,
@@ -72,7 +72,7 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 	}
 }
 
-func seedRunningJobJournal(t *testing.T, stateDir, ownerSessionID, jobID, outputPath, parentDelegateID string) {
+func seedRunningJobJournal(t *testing.T, stateDir, ownerSessionID, jobID, outputPath string) {
 	t.Helper()
 	store, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, ownerSessionID), "jobs.jsonl"))
 	if err != nil {
@@ -86,7 +86,6 @@ func seedRunningJobJournal(t *testing.T, stateDir, ownerSessionID, jobID, output
 		Type:             jobstore.JobShell,
 		OwnerSessionID:   ownerSessionID,
 		VisibleToSession: ownerSessionID,
-		ParentDelegateID: parentDelegateID,
 		StartedAt:        &started,
 		OutputPath:       outputPath,
 		Command:          "printf live",
@@ -174,272 +173,146 @@ func TestOpenJobRetainedTargetFlushesARunningJobsPendingOutput(t *testing.T) {
 	})
 }
 
-func TestFlushLiveJobOutputFlushesALiveDescendantOwnersJob(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		stateDir := t.TempDir()
-		parentID := identifier.MustNewSessionID()
-		childID := identifier.MustNewSessionID()
-		delegateID := identifier.MustNewDelegateID()
-		jobID := identifier.MustNewJobID(childID)
-
-		childLogPath := filepath.Join(jobsDir(stateDir, childID), "jobs", jobID+".log")
-		if err := os.MkdirAll(filepath.Dir(childLogPath), 0o755); err != nil {
-			t.Fatalf("create child job output dir: %v", err)
-		}
-		store, err := jobstore.CreateOutput(childLogPath, maxJobOutputRetentionBytes)
-		if err != nil {
-			t.Fatalf("create child output: %v", err)
-		}
-		t.Cleanup(func() { _ = store.Close() })
-		seedRunningJobJournal(t, stateDir, childID, jobID, childLogPath, delegateID)
-		if _, err := store.Append([]byte("delegate line\n")); err != nil {
-			t.Fatalf("append child output: %v", err)
-		}
-		published, _, err := jobstore.OutputFileStats(childLogPath)
-		if err != nil {
-			t.Fatalf("read published child output stats: %v", err)
-		}
-		if published == store.Len() {
-			t.Fatalf("fixture: child append published at once (sidecar %d, live %d)", published, store.Len())
-		}
-
-		// The parent's store carries the forwarded running record that names the
-		// child as owner; ownerJobManagerFor resolves the live manager from it.
-		parentJournal := filepath.Join(jobsDir(stateDir, parentID), "jobs.jsonl")
-		if err := os.MkdirAll(filepath.Dir(parentJournal), 0o755); err != nil {
-			t.Fatalf("create parent job dir: %v", err)
-		}
-		parentStore, err := jobstore.OpenNoSync(parentJournal)
-		if err != nil {
-			t.Fatalf("open parent event store: %v", err)
-		}
-		started := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
-		if err := parentStore.Append(jobstore.Event{
-			Kind:             jobstore.EventJobStarted,
-			TS:               started,
-			JobID:            jobID,
-			Type:             jobstore.JobShell,
-			OwnerSessionID:   childID,
-			VisibleToSession: parentID,
-			ParentDelegateID: delegateID,
-			StartedAt:        &started,
-			OutputPath:       childLogPath,
-			Command:          "printf delegate",
-		}); err != nil {
-			_ = parentStore.Close()
-			t.Fatalf("append forwarded job start: %v", err)
-		}
-		t.Cleanup(func() { _ = parentStore.Close() })
-
-		childJournal := openTestJobJournal(t, stateDir, childID)
-
-		childJM := &jobManager{
-			store: childJournal,
-			running: map[string]*runningJob{
-				jobID: {
-					rec: &jobstore.JobRecord{
-						JobID:          jobID,
-						OwnerSessionID: childID,
-						Type:           jobstore.JobShell,
-						Status:         jobstore.StatusRunning,
-					},
-					output: store,
-				},
-			},
-		}
-		parent := &Session{
-			id:         parentID,
-			jobManager: &jobManager{store: parentStore},
-			subagents:  newSubagentManager(0),
-		}
-		parent.subagents.track(&subagent{
-			id:   childID,
-			sess: &Session{id: childID, jobManager: childJM, owningDelegateID: delegateID},
-		})
-
-		if err := parent.flushLiveJobOutput(jobID); err != nil {
-			t.Fatalf("flush descendant job output: %v", err)
-		}
-		got, _, err := jobstore.OutputFileStats(childLogPath)
-		if err != nil {
-			t.Fatalf("read child output stats after flush: %v", err)
-		}
-		if got != store.Len() {
-			t.Fatalf("child sidecar total = %d, want live total %d", got, store.Len())
-		}
-	})
+type liveJob struct {
+	id    string
+	path  string
+	store *jobstore.OutputStore
 }
 
-func TestFlushLiveJobOutputFlushesANestedDescendantOwnersJob(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		stateDir := t.TempDir()
-		rootID := identifier.MustNewSessionID()
-		coordinatorID := identifier.MustNewSessionID()
-		workerID := identifier.MustNewSessionID()
-		workerDelegateID := identifier.MustNewDelegateID()
-		jobID := identifier.MustNewJobID(workerID)
-
-		workerLogPath := filepath.Join(jobsDir(stateDir, workerID), "jobs", jobID+".log")
-		if err := os.MkdirAll(filepath.Dir(workerLogPath), 0o755); err != nil {
-			t.Fatalf("create worker job output dir: %v", err)
-		}
-		store, err := jobstore.CreateOutput(workerLogPath, maxJobOutputRetentionBytes)
-		if err != nil {
-			t.Fatalf("create worker output: %v", err)
-		}
-		t.Cleanup(func() { _ = store.Close() })
-		seedRunningJobJournal(t, stateDir, workerID, jobID, workerLogPath, workerDelegateID)
-		if _, err := store.Append([]byte("worker line\n")); err != nil {
-			t.Fatalf("append worker output: %v", err)
-		}
-		published, _, err := jobstore.OutputFileStats(workerLogPath)
-		if err != nil {
-			t.Fatalf("read published worker output stats: %v", err)
-		}
-		if published == store.Len() {
-			t.Fatalf("fixture: worker append published at once (sidecar %d, live %d)", published, store.Len())
-		}
-
-		// The coordinator's store carries the forwarded running record whose owner
-		// is the worker; root must reach the worker through the live subtree.
-		coordinatorJournal := openTestJobJournal(t, stateDir, coordinatorID)
-		started := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
-		if err := coordinatorJournal.Append(jobstore.Event{
-			Kind:             jobstore.EventJobStarted,
-			TS:               started,
-			JobID:            jobID,
-			Type:             jobstore.JobShell,
-			OwnerSessionID:   workerID,
-			VisibleToSession: coordinatorID,
-			ParentDelegateID: workerDelegateID,
-			StartedAt:        &started,
-			OutputPath:       workerLogPath,
-			Command:          "printf worker",
-		}); err != nil {
-			t.Fatalf("append forwarded worker job start: %v", err)
-		}
-
-		workerJournal := openTestJobJournal(t, stateDir, workerID)
-		workerJM := &jobManager{
-			store: workerJournal,
-			running: map[string]*runningJob{
-				jobID: {
-					rec: &jobstore.JobRecord{
-						JobID:          jobID,
-						OwnerSessionID: workerID,
-						Type:           jobstore.JobShell,
-						Status:         jobstore.StatusRunning,
-					},
-					output: store,
-				},
-			},
-		}
-		worker := &Session{id: workerID, jobManager: workerJM, owningDelegateID: workerDelegateID}
-		coordinator := &Session{
-			id:         coordinatorID,
-			jobManager: &jobManager{store: coordinatorJournal},
-			subagents:  newSubagentManager(0),
-		}
-		coordinator.subagents.track(&subagent{id: workerID, sess: worker})
-		root := &Session{
-			id:         rootID,
-			jobManager: &jobManager{store: openTestJobJournal(t, stateDir, rootID)},
-			subagents:  newSubagentManager(0),
-		}
-		root.subagents.track(&subagent{id: coordinatorID, sess: coordinator})
-
-		if err := root.flushLiveJobOutput(jobID); err != nil {
-			t.Fatalf("flush nested descendant job output: %v", err)
-		}
-		got, _, err := jobstore.OutputFileStats(workerLogPath)
-		if err != nil {
-			t.Fatalf("read worker output stats after flush: %v", err)
-		}
-		if got != store.Len() {
-			t.Fatalf("worker sidecar total = %d, want live total %d", got, store.Len())
-		}
-	})
+type liveJobTreeFixture struct {
+	root, coordinator, worker *Session
+	rootJob, coordinatorJob   liveJob
+	workerJob                 liveJob
 }
 
-func openTestJobJournal(t *testing.T, stateDir, sessionID string) *jobstore.Store {
+// newLiveJobTreeFixture wires a root, a coordinator delegate below it, and a
+// worker delegate below the coordinator, each running one job. Every session
+// shares the live controller, as production sessions do, so the encoded owner
+// is reachable from any reader.
+func newLiveJobTreeFixture(t *testing.T) liveJobTreeFixture {
 	t.Helper()
-	dir := jobsDir(stateDir, sessionID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("create job journal dir: %v", err)
+	stateDir := t.TempDir()
+	rootID := identifier.MustNewSessionID()
+	coordinatorID := identifier.MustNewSessionID()
+	workerID := identifier.MustNewSessionID()
+	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(0)}
+	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(0)}
+	worker := &Session{id: workerID, jobManager: &jobManager{}}
+	controller := &delegateTreeController{
+		rootRuntime: root,
+		live: map[string]*delegateLiveState{
+			coordinatorID: {runtime: coordinator},
+			workerID:      {runtime: worker},
+		},
 	}
-	store, err := jobstore.OpenNoSync(filepath.Join(dir, "jobs.jsonl"))
+	for _, sess := range []*Session{root, coordinator, worker} {
+		sess.delegateController = controller
+	}
+	root.subagents.track(&subagent{id: coordinatorID, sess: coordinator})
+	coordinator.subagents.track(&subagent{id: workerID, sess: worker})
+	return liveJobTreeFixture{
+		root:           root,
+		coordinator:    coordinator,
+		worker:         worker,
+		rootJob:        startLiveJob(t, stateDir, root, "root line\n"),
+		coordinatorJob: startLiveJob(t, stateDir, coordinator, "coordinator line\n"),
+		workerJob:      startLiveJob(t, stateDir, worker, "worker line\n"),
+	}
+}
+
+// startLiveJob opens a running job whose live store holds one appended line the
+// sidecar has not published, and registers the store on its owner's manager.
+func startLiveJob(t *testing.T, stateDir string, owner *Session, line string) liveJob {
+	t.Helper()
+	jobID := identifier.MustNewJobID(owner.id)
+	logPath := filepath.Join(jobsDir(stateDir, owner.id), "jobs", jobID+".log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatalf("create job output dir: %v", err)
+	}
+	store, err := jobstore.CreateOutput(logPath, maxJobOutputRetentionBytes)
 	if err != nil {
-		t.Fatalf("open job journal: %v", err)
+		t.Fatalf("create output: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return store
+	if _, err := store.Append([]byte(line)); err != nil {
+		t.Fatalf("append output: %v", err)
+	}
+	published, _, err := jobstore.OutputFileStats(logPath)
+	if err != nil {
+		t.Fatalf("read published output stats: %v", err)
+	}
+	if published == store.Len() {
+		t.Fatalf("fixture: append published at once (sidecar %d, live %d)", published, store.Len())
+	}
+	owner.jobManager.mu.Lock()
+	owner.jobManager.running = map[string]*runningJob{
+		jobID: {
+			rec: &jobstore.JobRecord{
+				JobID:          jobID,
+				OwnerSessionID: owner.id,
+				Type:           jobstore.JobShell,
+				Status:         jobstore.StatusRunning,
+			},
+			output: store,
+		},
+	}
+	owner.jobManager.mu.Unlock()
+	return liveJob{id: jobID, path: logPath, store: store}
 }
 
-func TestFlushLiveJobOutputFlushesAnAncestorOwnersJob(t *testing.T) {
+// TestFlushLiveJobOutputFlushesEveryLiveOwner covers the owner directions a
+// running job read can take: the reader's own manager, a direct child, a
+// nested descendant, an ancestor, and a sibling delegate.
+func TestFlushLiveJobOutputFlushesEveryLiveOwner(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		stateDir := t.TempDir()
-		rootID := identifier.MustNewSessionID()
-		delegateID := identifier.MustNewSessionID()
-		jobID := identifier.MustNewJobID(rootID)
-
-		rootLogPath := filepath.Join(jobsDir(stateDir, rootID), "jobs", jobID+".log")
-		if err := os.MkdirAll(filepath.Dir(rootLogPath), 0o755); err != nil {
-			t.Fatalf("create root job output dir: %v", err)
-		}
-		store, err := jobstore.CreateOutput(rootLogPath, maxJobOutputRetentionBytes)
-		if err != nil {
-			t.Fatalf("create root output: %v", err)
-		}
-		t.Cleanup(func() { _ = store.Close() })
-		seedRunningJobJournal(t, stateDir, rootID, jobID, rootLogPath, "")
-		if _, err := store.Append([]byte("root line\n")); err != nil {
-			t.Fatalf("append root output: %v", err)
-		}
-		published, _, err := jobstore.OutputFileStats(rootLogPath)
-		if err != nil {
-			t.Fatalf("read published root output stats: %v", err)
-		}
-		if published == store.Len() {
-			t.Fatalf("fixture: root append published at once (sidecar %d, live %d)", published, store.Len())
-		}
-
-		rootJM := &jobManager{
-			store: openTestJobJournal(t, stateDir, rootID),
-			running: map[string]*runningJob{
-				jobID: {
-					rec: &jobstore.JobRecord{
-						JobID:          jobID,
-						OwnerSessionID: rootID,
-						Type:           jobstore.JobShell,
-						Status:         jobstore.StatusRunning,
-					},
-					output: store,
-				},
-			},
-		}
-		root := &Session{id: rootID, jobManager: rootJM, subagents: newSubagentManager(0)}
-		delegate := &Session{
-			id:         delegateID,
-			jobManager: &jobManager{store: openTestJobJournal(t, stateDir, delegateID)},
-			subagents:  newSubagentManager(0),
-		}
-		delegate.delegateController = &delegateTreeController{
-			rootRuntime: root,
-			live:        map[string]*delegateLiveState{delegateID: {runtime: delegate}},
-		}
-
-		if err := delegate.flushLiveJobOutput(jobID); err != nil {
-			t.Fatalf("flush ancestor job output: %v", err)
-		}
-		got, _, err := jobstore.OutputFileStats(rootLogPath)
-		if err != nil {
-			t.Fatalf("read root output stats after flush: %v", err)
-		}
-		if got != store.Len() {
-			t.Fatalf("root sidecar total = %d, want live total %d", got, store.Len())
-		}
-	})
+	cases := []struct {
+		name  string
+		flush func(liveJobTreeFixture) error
+		job   func(liveJobTreeFixture) liveJob
+	}{
+		{
+			name:  "own job",
+			flush: func(f liveJobTreeFixture) error { return f.root.flushLiveJobOutput(f.rootJob.id) },
+			job:   func(f liveJobTreeFixture) liveJob { return f.rootJob },
+		},
+		{
+			name:  "direct child",
+			flush: func(f liveJobTreeFixture) error { return f.root.flushLiveJobOutput(f.coordinatorJob.id) },
+			job:   func(f liveJobTreeFixture) liveJob { return f.coordinatorJob },
+		},
+		{
+			name:  "nested descendant",
+			flush: func(f liveJobTreeFixture) error { return f.root.flushLiveJobOutput(f.workerJob.id) },
+			job:   func(f liveJobTreeFixture) liveJob { return f.workerJob },
+		},
+		{
+			name:  "ancestor from a delegate",
+			flush: func(f liveJobTreeFixture) error { return f.worker.flushLiveJobOutput(f.rootJob.id) },
+			job:   func(f liveJobTreeFixture) liveJob { return f.rootJob },
+		},
+		{
+			name:  "sibling delegate",
+			flush: func(f liveJobTreeFixture) error { return f.worker.flushLiveJobOutput(f.coordinatorJob.id) },
+			job:   func(f liveJobTreeFixture) liveJob { return f.coordinatorJob },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fixture := newLiveJobTreeFixture(t)
+				job := tc.job(fixture)
+				if err := tc.flush(fixture); err != nil {
+					t.Fatalf("flush live job output: %v", err)
+				}
+				got, _, err := jobstore.OutputFileStats(job.path)
+				if err != nil {
+					t.Fatalf("read output stats after flush: %v", err)
+				}
+				if got != job.store.Len() {
+					t.Fatalf("sidecar total = %d, want live total %d", got, job.store.Len())
+				}
+			})
+		})
+	}
 }

@@ -663,33 +663,19 @@ func flushLiveJobOutput(deps *toolDeps, jobID string) error {
 
 // flushLiveJobOutput publishes the output metadata of a job this process is
 // still running. Path readers clamp to the published window, so the publish is
-// what makes bytes appended since the last barrier visible to them. A job this
-// session does not run can still be live under a delegate descendant, so the
-// owner resolves through the direct-child lookup and then the live-subtree
-// lookup job_watch uses for nested jobs; the job ID's encoded owner finds a
-// live ancestor or sibling holder (a delegate reading its root's job). A saved
-// or out-of-process job has no live owner and keeps the sidecar it has.
+// what makes bytes appended since the last barrier visible to them. The job ID
+// encodes its owner, and watchHolderSessions names every live session in this
+// process (the root, delegates, and their descendants), so one lookup covers a
+// reader in this session, a delegate, or an ancestor. A saved or out-of-process
+// job has no live holder and keeps the sidecar it has.
 func (s *Session) flushLiveJobOutput(jobID string) error {
-	owner := s.jobManager
-	run, _, err := owner.recordForRead(jobID)
-	if err != nil {
-		return err
+	holder := s.jobOwnerSession(jobID)
+	if holder == nil || holder.jobManager == nil {
+		return nil
 	}
-	if run == nil {
-		if owner, _ = s.ownerJobManagerFor(jobID); owner == nil {
-			if resolved, _, _, _, ok := s.resolveDescendantJobOwner(jobID); ok {
-				owner = resolved
-			} else if holder := s.jobOwnerSession(jobID); holder != nil {
-				owner = holder.jobManager
-			}
-			if owner == nil {
-				return nil
-			}
-		}
-		if run, _, err = owner.recordForRead(jobID); err != nil {
-			return err
-		}
-	}
+	holder.jobManager.mu.Lock()
+	run := holder.jobManager.running[jobID]
+	holder.jobManager.mu.Unlock()
 	if run == nil || run.output == nil {
 		return nil
 	}
