@@ -313,6 +313,8 @@ public final class AppModel {
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
         guard let session = try? dependencies.connect(saved, dependencies.client) else {
+            // A notification that led here has nowhere to open.
+            if pendingTarget?.hub == saved.id { pendingTarget = nil }
             replaceHub(with: nil)
             return
         }

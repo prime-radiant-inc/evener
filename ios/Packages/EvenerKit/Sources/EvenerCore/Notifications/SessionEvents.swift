@@ -123,8 +123,9 @@ public struct SessionEventChanges: Sendable {
 /// retried, resumed, archived, shut down, or, for a stop, read. A session
 /// that works again starts a new episode, so its next cause is new even if
 /// it looks like the last one; a session that rests without a cause (read,
-/// shut down, offline) keeps its last cause, so marking it unread or its
-/// host returning raises nothing again.
+/// shut down) keeps its last cause, so marking it unread raises nothing
+/// again. A session whose host is offline is left as it was: its event
+/// stands until the host is back and says otherwise.
 struct SessionEventTracker: Equatable {
     struct Cause: Codable, Equatable {
         var kind: SessionEventKind
@@ -182,13 +183,22 @@ struct SessionEventTracker: Equatable {
         }
         var present: Set<String> = []
         for row in rows where present.insert(row.ref).inserted {
+            // An offline host's sessions say nothing about now: what they
+            // last asked for stands until the host is back.
+            if row.summary.offline { continue }
             // A background turn can briefly interrupt an unanswered request:
             // the request stands while its row shows the turn working.
             if row.state == .working, row.summary.awaitingAnswer, holdsAwaitedReply(row.ref) { continue }
             if let cause = Self.cause(of: row) {
-                guard before[row.ref]?.key != cause.key else { continue }
+                if before[row.ref]?.key == cause.key {
+                    if !cause.live { end(row.ref) }
+                    continue
+                }
                 end(row.ref)
-                next[row.ref] = Cause(kind: cause.kind, key: cause.key, active: true)
+                // A stop already read is recorded without raising, so
+                // marking it unread later raises nothing.
+                next[row.ref] = Cause(kind: cause.kind, key: cause.key, active: cause.live)
+                guard cause.live else { continue }
                 changes.raised.append(SessionEvent(
                     identity: SessionEventID(hub: hub, ref: row.ref, cause: cause.key), kind: cause.kind,
                     state: row.state, title: row.title, detail: Self.detail(of: row), row: row))
@@ -208,21 +218,26 @@ struct SessionEventTracker: Equatable {
         return changes
     }
 
-    /// The cause a row stands for, if any.
-    private static func cause(of row: BoardRow) -> (kind: SessionEventKind, key: String)? {
+    /// The cause a row stands for, if any. `live` is false for a stop the
+    /// person has read: its cause is known, and over.
+    private static func cause(of row: BoardRow) -> (kind: SessionEventKind, key: String, live: Bool)? {
         let stamp = row.summary.turnEndedAt ?? ""
         let name = stateName(row.state)
         switch row.state {
         case .failed:
-            return (.failed, "\(name)@\(stamp)")
+            return (.failed, "\(name)@\(stamp)", true)
         case .approval:
             return (.needsYou, "\(name)@\(stamp)@\(row.summary.approvalTool)@\(row.summary.approvalTarget)"
-                .replacingOccurrences(of: "/", with: "|"))
-        case .question, .awaitingAnswer, .warning, .restartNeeded:
-            return (.needsYou, "\(name)@\(stamp)")
+                .replacingOccurrences(of: "/", with: "|"), true)
+        case .awaitingAnswer:
+            // A background turn restamps the turn end while the same reply
+            // is still awaited, so the stamp would make it look new.
+            return (.needsYou, "\(name)@", true)
+        case .question, .warning, .restartNeeded:
+            return (.needsYou, "\(name)@\(stamp)", true)
         case .idle:
-            guard row.unseen, row.summary.turnEndedAt != nil else { return nil }
-            return (.stopped, "\(name)@\(stamp)")
+            guard row.summary.turnEndedAt != nil else { return nil }
+            return (.stopped, "\(name)@\(stamp)", row.unseen)
         case .working, .waiting, .shutDown:
             return nil
         }

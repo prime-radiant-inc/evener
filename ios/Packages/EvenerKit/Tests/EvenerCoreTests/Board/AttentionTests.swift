@@ -273,6 +273,41 @@ import Testing
         #expect(tracker.update(bands([active]), complete: true).raised.isEmpty)
         #expect(!tracker.holdsAwaitedReply(waiting.ref))
         #expect(tracker.update(bands([waiting]), complete: true).raised.map(\.state) == [.awaitingAnswer])
+
+        // A background turn ends with a newer turn end; the reply it awaits
+        // is the same one.
+        var interrupted = waiting
+        interrupted.turnEndedAt = at(1)
+        interrupted.state = "active"
+        #expect(tracker.update(bands([interrupted]), complete: true).raised.isEmpty)
+        interrupted.state = "awaiting"
+        interrupted.turnEndedAt = at(2)
+        let after = tracker.update(bands([interrupted]), complete: true)
+        #expect(after.raised.isEmpty && after.ended.isEmpty)
+    }
+
+    @Test func aHostThatGoesOfflineKeepsItsRequestsNotification() throws {
+        let question = row("session") { $0.state = "awaiting"; $0.askPending = true; $0.turnEndedAt = at(2) }
+        var tracker = tracker()
+        _ = tracker.update(bands([row("session") { $0.state = "active" }]), complete: true)
+        let id = try #require(tracker.update(bands([question]), complete: true).raised.first).id
+        var offline = question
+        offline.offline = true
+        let away = tracker.update(bands([offline]), complete: true)
+        #expect(away.ended.isEmpty)
+        #expect(tracker.active == [id])
+        let back = tracker.update(bands([question]), complete: true)
+        #expect(back.raised.isEmpty && back.ended.isEmpty)
+    }
+
+    @Test func aStopThePersonReadBeforeItWasMarkedUnreadRaisesNothing() {
+        let working = row("session") { $0.state = "active" }
+        let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        // The turn ends while the person watches it.
+        #expect(tracker.update(bands([stopped], seen: { _ in true }), complete: true).raised.isEmpty)
+        #expect(tracker.update(bands([stopped]), complete: true).raised.isEmpty)
     }
 
     @Test func aStopRaisedOnceIsNotRaisedAgainByReadingOrPaging() throws {

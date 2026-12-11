@@ -2,6 +2,7 @@ import AppWire
 import AppWireTypes
 import Foundation
 import HubPairing
+import Synchronization
 import Testing
 @testable import EvenerCore
 
@@ -95,9 +96,11 @@ struct SessionNotificationTests {
         #expect(event.detail != nil)
         #expect(harness.app.alert == nil)
 
-        // More reads of the same request post nothing more.
-        for _ in 0..<5 { harness.clock.advance(by: .seconds(2)) }
-        try await settled("the Board has read the hub again") { hub.board.loaded && !hub.board.reading }
+        // More reads of the same request post nothing more: the Board
+        // moves on with the demo's other sessions while the request stands.
+        let bands = hub.board.bands
+        try await harness.advancing(until: "the Board reads the hub again") { hub.board.bands != bands }
+        #expect(hub.board.bands.needsYou.contains { $0.ref == ref && $0.state == .approval })
         #expect(notes.posted.count == 1)
 
         let handle = hub.open(ref)
@@ -114,7 +117,7 @@ struct SessionNotificationTests {
     @Test(arguments: [nil, SessionEventKind.needsYou, .failed, .stopped])
     func eachSettingGatesItsKind(_ off: SessionEventKind?) async throws {
         let notes = RecordingNotifications()
-        let (harness, _) = try await AppHarness.exploring(.busy, notifications: notes)
+        let (harness, hub) = try await AppHarness.exploring(.busy, notifications: notes)
         let settings = harness.app.settings
         settings.stopAlerts = true
         switch off {
@@ -125,8 +128,10 @@ struct SessionNotificationTests {
         }
         await harness.app.sceneChanged(to: .inactive)
         let wanted = SessionEventKind.allCases.filter { $0 != off }
-        try await harness.advancing(until: "every wanted kind is posted") {
-            wanted.allSatisfy { !notes.posted($0).isEmpty }
+        // Every kind happens, the one turned off too.
+        try await harness.advancing(until: "every kind is raised, and every wanted kind posted") {
+            let raised = Set((hub.events.causes ?? [:]).values.filter(\.active).map(\.kind))
+            return raised == Set(SessionEventKind.allCases) && wanted.allSatisfy { !notes.posted($0).isEmpty }
         }
         if let off { #expect(notes.posted(off).isEmpty) }
         // Each cause is posted once.
@@ -227,6 +232,31 @@ struct SessionNotificationTests {
         notes.opened?(SessionEventTarget(hub: UUID(), ref: question, approval: false))
         #expect(harness.app.hub?.hub.id == second)
         #expect(harness.app.router.selectedSession == approval)
+    }
+
+    @Test func aNotificationWhoseHubCannotConnectIsNotOpenedLater() async throws {
+        let reachable = Mutex(false)
+        let demo = DemoHub(scenario: .standard)
+        struct Unreachable: Error {}
+        let notes = RecordingNotifications()
+        let harness = try AppHarness(saved: [.standard, .standard], notifications: notes) { hub, client in
+            if hub.name == "Hub 2", !reachable.withLock({ $0 }) { throw Unreachable() }
+            return try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http)
+        }
+        await harness.app.start()
+        try await settled("the first hub connects") { harness.app.hub?.hub.id == harness.saved[0].id }
+        notes.opened?(SessionEventTarget(hub: harness.saved[1].id, ref: DemoHub.ref(of: .question), approval: false))
+        try await settled("the second hub is tried and cannot connect") {
+            harness.app.hubs.activeHub?.id == harness.saved[1].id && harness.app.hub == nil
+        }
+
+        // Reached later by the person's own choice, it opens on the Board.
+        reachable.withLock { $0 = true }
+        harness.app.hubs.activate(harness.saved[0].id)
+        try await settled("back on the first hub") { harness.app.hub?.hub.id == harness.saved[0].id }
+        harness.app.hubs.activate(harness.saved[1].id)
+        try await settled("the second hub connects") { harness.app.hub?.hub.id == harness.saved[1].id }
+        #expect(harness.app.router.selectedSession == nil)
     }
 
     @Test func comingToTheScreenWithdrawsNotificationsWhoseCauseEnded() async throws {
