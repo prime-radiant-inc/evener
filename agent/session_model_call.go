@@ -2710,7 +2710,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					usedProfile = fbProfile
 				}
 			}
-			if err != nil && isProviderContextLengthError(err) {
+			if err != nil && (isProviderContextLengthError(err) || (isImageCountLimitRejection(err) && hasToolResultImage(fbReq))) {
 				req = fbReq
 				usedProfile = fbProfile
 				group.SettleResult(callCtx, err)

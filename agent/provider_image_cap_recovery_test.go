@@ -501,3 +501,79 @@ func TestProviderImageCapRecoveryWithModelFallbackRetriesPrimaryFirst(t *testing
 		t.Fatalf("primary retry = %d images %v, want 16 newest (calls 3..18)", total, ids)
 	}
 }
+
+// TestProviderImageCapRecoveryFromVisionFallbackAfterTextPrimaryFailure pins
+// that when an unavailable text-only primary falls back to a vision fallback
+// whose image-cap 400 rejects 18 tool-result images, callModelWithFallback
+// returns the rejected fallback request so same-round recovery evicts the two
+// oldest images and the retry succeeds on the vision fallback.
+func TestProviderImageCapRecoveryFromVisionFallbackAfterTextPrimaryFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(dir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"gw": {
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+				APIKey: "k", DefaultModel: "text-primary", InheritModels: new(false),
+				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				Models: map[string]registry.Model{
+					"text-primary":    {Caps: registry.Caps{InputModalities: []string{"text"}}},
+					"vision-fallback": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+				},
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwAdapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if req.Model == "text-primary" {
+				return llm.ErrorFromHTTPStatus("gw", 404, "model temporarily unavailable", nil, nil)
+			}
+			if total, _, _ := imageCapRequest(req); req.Model == "vision-fallback" && total > 16 {
+				return llm.ErrorFromHTTPStatus("gw", 400, fmt.Sprintf("too many images: max 16 images per request, got %d", total), nil, nil)
+			}
+			return nil
+		},
+		Responder: func(req llm.Request) llm.Response { return agenttest.FinalResponse(req.Model + " answered") },
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	client.Register(gwAdapter)
+	prof, err := provider.Resolve(r, "gw/text-primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRetry := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t, withClient(client), withProfile(prof),
+		withConfig(SessionConfig{
+			StateDir:              dir,
+			MaxToolRoundsPerInput: 1,
+			LLMRetryPolicy:        &noRetry,
+			ModelFallbacks:        []string{"vision-fallback"},
+		}))
+	sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
+
+	if _, err := sess.ProcessInput(t.Context(), "inspect frames", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	var fbReqs []llm.Request
+	for _, req := range gwAdapter.Requests() {
+		if req.Model == "vision-fallback" {
+			fbReqs = append(fbReqs, req)
+		}
+	}
+	if len(fbReqs) != 2 {
+		t.Fatalf("vision-fallback requests = %d, want 2 (18-image rejection + 16-image retry)", len(fbReqs))
+	}
+	if total, _, _ := imageCapRequest(fbReqs[0]); total != 18 {
+		t.Fatalf("first fallback request images = %d, want 18", total)
+	}
+	if total, _, ids := imageCapRequest(fbReqs[1]); total != 16 || strings.Join(ids, ",") != imageCapIDs(3, 18) {
+		t.Fatalf("retry fallback request = %d images %v, want 16 newest (calls 3..18)", total, ids)
+	}
+}
