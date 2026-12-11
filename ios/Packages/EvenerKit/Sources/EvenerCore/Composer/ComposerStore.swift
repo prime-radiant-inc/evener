@@ -472,7 +472,15 @@ public final class ComposerStore {
             }
             actions.sendDecision = SendQueueDecision(.send, .awaitingRead)
             let hasContent = hasText || !draft.attachments.isEmpty || !draft.selections.isEmpty
-            actions.send = hasContent ? .available : .unavailable(.nothingToSend)
+            if !hasContent {
+                actions.send = .unavailable(.nothingToSend)
+            } else if unchangedEarlierCopy != nil {
+                // Its resend keeps the payload it first went with, so only a
+                // read can say whether that still fits (resume included).
+                actions.send = .unavailable(.gate(.awaitingRead))
+            } else {
+                actions.send = .available
+            }
             return actions
         }
         if let unsupported = thread.unsupportedInput(attachments: draft.attachments.map(\.kind), selections: draft.selections) {
@@ -480,6 +488,16 @@ public final class ComposerStore {
             actions.steer = .unavailable(.unsupported(unsupported))
         }
         return actions
+    }
+
+    /// The restored message the draft still holds exactly, whose resend goes
+    /// verbatim under its own id; nil otherwise.
+    private var unchangedEarlierCopy: EarlierCopy? {
+        guard let copy = draft.earlierCopy, copy.restoredText == draft.text,
+              copy.restoredMarkers == draft.attachments.map(\.marker),
+              Set(copy.record.displayInput?.compactMap(CatalogSelection.from) ?? []) == Set(draft.selections)
+        else { return nil }
+        return copy
     }
 
     /// Messages on their way, uncertain, or accepted and not yet shown.
@@ -522,10 +540,7 @@ public final class ComposerStore {
         let barrier = runtime.stopBarrier(for: ref)
         let actions = actions
         guard actions.send.isAvailable else { throw ComposerSubmitError.unavailable }
-        if let copy = draft.earlierCopy, copy.restoredText == draft.text,
-            copy.restoredMarkers == draft.attachments.map(\.marker),
-            Set(copy.record.displayInput?.compactMap(CatalogSelection.from) ?? []) == Set(draft.selections)
-        {
+        if let copy = unchangedEarlierCopy {
             return try submitCurrentDraft { id in
                 try runtime.resend(copy.record, barrier: barrier, resumeForSend: recovery == .sendResumes, submittedDraft: id)
             }

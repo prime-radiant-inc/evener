@@ -594,6 +594,33 @@ struct MutationRuntimeTests {
         #expect(sent.expectedInstanceId == "instance-1")
     }
 
+    @Test func aMessageRecordedForASessionTheHubHasDeletedWaitsWithTheRefusedOnes() async throws {
+        let runtime = try makeRuntime()
+        connection.handlers["evener/thread/history/read"] = { _ in
+            throw mutationError(nil, outcome: .targetDeleted)
+        }
+        let record = try submitBeforeRead(runtime, "hello")
+        #expect(await settled { runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [record.clientMutationId] })
+        #expect(runtime.refused(for: testTarget.ref).first?.recoveryKind == .orphaned)
+        #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+    }
+
+    @Test func aRefusalSavedByAnotherVersionStillReads() throws {
+        let saved = try JSONEncoder().encode(SettleRefusal.notAccepted(.noAction))
+        let renamed = String(decoding: saved, as: UTF8.self).replacingOccurrences(of: "noAction", with: "someLaterReason")
+        let read = try JSONDecoder().decode(SettleRefusal.self, from: Data(renamed.utf8))
+        guard case .notAccepted = read else {
+            Issue.record("read as \(read)")
+            return
+        }
+        let unknown = try JSONDecoder().decode(SettleRefusal.self, from: Data(#"{"someLaterCase":{}}"#.utf8))
+        guard case .notAccepted = unknown else {
+            Issue.record("read as \(unknown)")
+            return
+        }
+    }
+
     private func answerStarts() {
         connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
     }

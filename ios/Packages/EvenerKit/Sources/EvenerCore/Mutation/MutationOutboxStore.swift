@@ -235,6 +235,25 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Moves the target's provisional messages, never sent, to recovery as
+    /// orphaned: their session is gone.
+    func orphanProvisional(_ targetRef: String) throws {
+        try commit { snapshot in
+            let orphaned = snapshot.outbox.filter {
+                $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting
+            }
+            guard !orphaned.isEmpty else { return }
+            let ids = Set(orphaned.map(\.clientMutationId))
+            snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
+            snapshot.recovery += orphaned.map { row in
+                var row = row
+                row.provisional = nil
+                row.recoveryKind = .orphaned
+                return row
+            }
+        }
+    }
+
     /// Writes `intent` as a new outbox row with a fresh id. A barrier whose
     /// epoch a Stop has since passed makes the row commit cancelled.
     @discardableResult

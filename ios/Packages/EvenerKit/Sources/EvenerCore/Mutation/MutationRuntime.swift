@@ -311,7 +311,13 @@ public final class MutationRuntime {
             read = try await authoritativeRead(targetRef)
         } catch {
             // The target stays closed; a later scan reads again.
-            if isCurrent() { settleFailed(targetRef) }
+            guard isCurrent() else { return }
+            settleFailed(targetRef)
+            // No read of a deleted session can bind a provisional message;
+            // it waits with the refused ones instead of sending forever.
+            if (error as? WireCallError)?.mutationOutcome == .targetDeleted {
+                try? store.orphanProvisional(targetRef)
+            }
             return
         }
         guard isCurrent() else { return }

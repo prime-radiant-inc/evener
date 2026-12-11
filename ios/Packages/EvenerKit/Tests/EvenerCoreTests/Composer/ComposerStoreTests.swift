@@ -567,6 +567,21 @@ struct ComposerStoreTests {
         return record
     }
 
+    @Test func anUncertainRestoredMessageWaitsForTheReadBeforeItsResend() throws {
+        let (composer, runtime) = try makeComposer()
+        let refused = try refusedMessage(composer, runtime, uncertain: true)
+        try composer.restoreRefused(refused.clientMutationId)
+        // The connection changes before the session is read again.
+        let held = source.thread
+        source.thread = nil
+        source.provisionalTarget = testTarget
+        // Its resend goes verbatim, as the read decides; until then it waits.
+        #expect(!composer.actions.send.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        source.thread = held
+        #expect(try composer.send().clientMutationId == refused.clientMutationId)
+    }
+
     @Test func anUnchangedRestoredMessageWhoseDeliveryIsUncertainResendsUnderItsOwnId() throws {
         let (composer, runtime) = try makeComposer()
         let refused = try refusedMessage(composer, runtime, uncertain: true)

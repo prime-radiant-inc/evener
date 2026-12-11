@@ -351,6 +351,33 @@ public enum SettleRefusal: Codable, Hashable, Sendable {
     case notAccepted(SendQueueReason)
     /// The session cannot take something the message carries.
     case unsupported(ComposerActions.UnsupportedInput)
+
+    /// The saved form. The gate's vocabulary is free to change, and one row
+    /// that no longer reads must not make the whole saved outbox unreadable,
+    /// so a refusal this build cannot name reads as not accepted.
+    private enum Saved: Codable {
+        case instanceChanged
+        case notAccepted(SendQueueReason)
+        case unsupported(ComposerActions.UnsupportedInput)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        switch try? decoder.singleValueContainer().decode(Saved.self) {
+        case .instanceChanged: self = .instanceChanged
+        case .notAccepted(let reason): self = .notAccepted(reason)
+        case .unsupported(let input): self = .unsupported(input)
+        case nil: self = .notAccepted(.noAction)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .instanceChanged: try container.encode(Saved.instanceChanged)
+        case .notAccepted(let reason): try container.encode(Saved.notAccepted(reason))
+        case .unsupported(let input): try container.encode(Saved.unsupported(input))
+        }
+    }
 }
 
 /// The click-time half of the stop barrier: the target's stop epoch as the
