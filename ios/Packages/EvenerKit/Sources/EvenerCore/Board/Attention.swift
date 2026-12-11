@@ -16,12 +16,12 @@ public enum BoardState: Hashable, Sendable {
     case shutDown
 
     /// The Board band a state sits in; nil for a shut-down session, which
-    /// only Projects lists.
+    /// only Projects lists. A waiting session is still in flight, so it sits
+    /// in Working.
     public var band: BoardBand? {
         switch self {
         case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded: .needsYou
-        case .working: .working
-        case .waiting: .idle
+        case .working, .waiting: .working
         case .idle: .idle
         case .shutDown: nil
         }

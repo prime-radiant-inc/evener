@@ -66,6 +66,42 @@ private func agents(_ active: Int, known: Bool = true) -> SessionActivitySummary
         let step = tool("a", "read_file")
         #expect(liveness([step], status: ThreadStatusValue.idle) == nil)
         #expect(liveness([step], status: ThreadStatusValue.awaiting) == nil)
+        #expect(liveness([step], status: ThreadStatusValue.idle, activity: agents(0), tally: 3) == nil)
+    }
+
+    /// A session whose turn ended, with `configure` applied.
+    private func rested(
+        status: String, activity: SessionActivitySummary? = nil, tally: Int? = nil,
+        configure: (inout ThreadModel) -> Void = { _ in }
+    ) -> LivenessFacts? {
+        let (thread, timeline) = working(
+            [tool("a", "delegate", status: "completed", intent: "Split the review")], turnStatus: "completed",
+            status: status
+        ) {
+            $0.runningTurnId = nil
+            configure(&$0)
+        }
+        return LivenessFacts(thread: thread, timeline: timeline, activity: activity, rowRunningAgents: tally)
+    }
+
+    @Test func aSessionAtRestWaitsOnTheAgentsItStartedForAsLongAsTheyRun() throws {
+        let hourLater = start.addingTimeInterval(3600)
+        let read = try #require(rested(status: ThreadStatusValue.idle, activity: agents(2)))
+        // Not the finished turn's intent, and never quiet or stuck: the
+        // session's own silence is not a stall while its agents work.
+        #expect(read.liveness(at: hourLater) == .waitingOnAgents(2))
+        #expect(read.nextChange(after: hourLater) == nil)
+        // The Board row's tally stands in until the activity read knows.
+        #expect(rested(status: ThreadStatusValue.idle, tally: 1)?.liveness(at: hourLater) == .waitingOnAgents(1))
+        #expect(rested(status: ThreadStatusValue.awaiting, tally: 1)?.liveness(at: hourLater) == .waitingOnAgents(1))
+    }
+
+    @Test func aRestingSessionWithNoAgentRunningOrThatAwaitsAReplyHasNoLine() {
+        #expect(rested(status: ThreadStatusValue.idle) == nil)
+        #expect(rested(status: ThreadStatusValue.idle, activity: agents(0), tally: 2) == nil)
+        #expect(rested(status: ThreadStatusValue.awaiting, tally: 2) { $0.awaitingAnswer = true } == nil)
+        #expect(rested(status: ThreadStatusValue.awaiting, tally: 2) { $0.askPending = true } == nil)
+        #expect(rested(status: ThreadStatusValue.systemError, tally: 2) == nil)
     }
 
     @Test func theRunningTurnsNewestStatedIntentWinsEvenAfterItsToolFinished() {

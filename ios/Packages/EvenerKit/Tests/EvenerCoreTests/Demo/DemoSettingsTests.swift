@@ -328,6 +328,16 @@ struct DemoSettingsTests {
         #expect(needsYou.first?.ref == DemoHub.ref(of: .failed))
     }
 
+    @Test func theWaitingSessionRestsOnRunningDelegatesInWorking() async throws {
+        let h = try await DemoHarness()
+        let live = try await h.client.rows("live")
+        let row = try #require(live.first { $0.ref == DemoHub.ref(of: .waiting) })
+        #expect(row.state == ThreadStatusType.idle)
+        #expect((row.subagents?.running ?? 0) > 0)
+        let board = BoardClassifier().bands(live: live, needsYou: [])
+        #expect(board.working.first { $0.ref == row.ref }?.state == .waiting)
+    }
+
     @Test func aRetriedFailureWorksThenAsksForApproval() async throws {
         let h = try await DemoHarness()
         let ref = DemoHub.ref(of: .failed)

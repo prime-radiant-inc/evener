@@ -111,6 +111,16 @@ private final class RefresherRig {
         })
     }
 
+    /// A session whose turn ended while its subagents run: waiting, filed in
+    /// Working.
+    static func waiting(_ ref: String, updated: Int) -> BoardRow {
+        BoardClassifier().row(NavFixture.session(ref, state: "idle") { row in
+            row.updatedAt = DemoTime.rfc3339(updated)
+            row.subagents = NavigationSubagentTally(running: 1, failed: 0, done: 0)
+            row.live = true
+        })
+    }
+
     func reads(of ref: String? = nil) throws -> [ThreadReadParams] {
         try wire.calls(to: Self.read.name).map { try $0.decoded(ThreadReadParams.self) }
             .filter { ref == nil || $0.ref == ref }
@@ -403,6 +413,58 @@ private final class RefresherRig {
             Set(rig.unsubscribed) == Set(refs).subtracting(newest)
         }
         for ref in newest { #expect(rig.stores.store(for: ref) != nil) }
+    }
+
+    @Test func aSessionWaitingOnItsSubagentsIsHeld() async throws {
+        let rig = try Rig()
+        rig.session("p1")
+        rig.bands.working = [Rig.waiting("p1", updated: 1)]
+        #expect(rig.bands.working[0].state == .waiting)
+
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+
+        #expect(report.subscribed == 1)
+        #expect(report.reads == 0)
+        #expect(rig.stores.store(for: "p1") != nil)
+        try await rig.advance(until: "the held session is saved") { await rig.saved("p1") != nil }
+        #expect(rig.unsubscribed.isEmpty)
+    }
+
+    @Test func sessionsProducingOutputTakeTheCapAheadOfNewerWaitingOnes() async throws {
+        let rig = try Rig()
+        let waiting = (0..<ConversationRefresher.subscriptionLimit).map { "p\($0)" }
+        for ref in waiting + ["w0"] { rig.session(ref) }
+        // Every waiting session is newer than the one producing output.
+        rig.bands.working = [Rig.row("w0", state: "active", updated: 0)]
+            + waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
+
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+
+        #expect(report.subscribed == ConversationRefresher.subscriptionLimit)
+        #expect(rig.stores.store(for: "w0") != nil)
+        // The oldest waiting session is read instead, and the newest keep their holds.
+        try await settled("the oldest waiting session's read is released") { rig.unsubscribed == ["p0"] }
+        for ref in waiting.dropFirst() { #expect(rig.stores.store(for: ref) != nil) }
+        #expect(rig.stores.store(for: "p0") == nil)
+    }
+
+    @Test func aHeldWaitingSessionGivesItsHoldToOneThatStartsProducing() async throws {
+        let rig = try Rig()
+        let waiting = (0..<ConversationRefresher.subscriptionLimit).map { "p\($0)" }
+        for ref in waiting + ["w0"] { rig.session(ref) }
+        rig.bands.working = waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        for ref in waiting { #expect(rig.stores.store(for: ref) != nil) }
+
+        rig.bands.working = [Rig.row("w0", state: "active", updated: 0)] + rig.bands.working
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+
+        #expect(rig.stores.store(for: "w0") != nil)
+        // The least recently active waiting session lets go: saved, released,
+        // read once more.
+        try await settled("the oldest waiting session is released") { rig.unsubscribed.contains("p0") }
+        for ref in waiting.dropFirst() { #expect(rig.stores.store(for: ref) != nil) }
+        #expect(!rig.unsubscribed.contains("w0"))
     }
 
     @Test func aHeldSessionKeepsItsHoldWhileANewerOneWaits() async throws {

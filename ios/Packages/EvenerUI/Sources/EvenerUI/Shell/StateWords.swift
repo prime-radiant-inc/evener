@@ -56,6 +56,14 @@ enum StateWords {
 }
 
 extension BoardRow {
+    /// The signal the row's mark shows: its state's, except that a session
+    /// waiting on its running subagents shows working, since work is in
+    /// flight on its behalf. A rest only a job or a watch will wake shows none.
+    var signal: Signal? {
+        if waitsOnRunningSubagents { return .working }
+        return state.signal
+    }
+
     /// Why the session needs the person, in a sentence: the question it
     /// asked, what it wants approved, or how it failed.
     var needsYouReason: Text {

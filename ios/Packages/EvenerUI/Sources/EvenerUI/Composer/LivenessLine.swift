@@ -3,7 +3,8 @@ import EvenerDesign
 import SwiftUI
 
 /// The one line that says what a working session is doing right now, with
-/// its mark. It shows only while the session works.
+/// its mark. It shows only while the session works, or rests while agents it
+/// started still run.
 ///
 /// The line reads the thread on every frame it streams, so it is its own
 /// small view: nothing else in the dock is re-evaluated for a frame. It

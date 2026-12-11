@@ -5,7 +5,8 @@ import Foundation
 // facts, latestToolIntent, currentStep, stepFor), over the transcript's
 // timeline in place of the reference's raw items: the timeline already holds
 // each running step with its summary parsed. Left out: the thinking token
-// estimate and the pulse counts.
+// estimate and the pulse counts. Added here: a session resting on agents it
+// started reads as waiting on them, where the reference shows no line.
 
 /// What a working session is doing right now, as facts for the line above
 /// the composer. The view chooses the words.
@@ -76,6 +77,8 @@ public struct LivenessFacts: Hashable, Sendable {
     var step: LiveStep?
     var stepStartedAt: Date?
     var stepWaitsOnAgents: Bool
+    /// The session's turn ended while agents it started still run.
+    var restsOnAgents = false
     var lastFrameAt: Date
 
     /// The ModelRetryState.errorClass of a provider's rate limit. Go writes
@@ -86,26 +89,36 @@ public struct LivenessFacts: Hashable, Sendable {
     /// (trayLine.ts WAITING_TOOLS).
     private static let waitingTools: Set<String> = ["delegate", "delegate_send", "job_watch", "job_status", "job_list"]
 
-    /// The facts for `thread`, or nil when it is not working. `timeline` is
-    /// the thread's own (`SessionTranscript.timeline`). The count of running
-    /// agents is the activity read's when it knows one, else the Board
-    /// row's tally, else none.
+    /// The facts for `thread`, or nil when it is neither working nor resting
+    /// on agents it started. `timeline` is the thread's own
+    /// (`SessionTranscript.timeline`). The count of running agents is the
+    /// activity read's when it knows one, else the Board row's tally, else
+    /// none.
     public init?(
         thread: ThreadModel, timeline: [TranscriptRow], activity: SessionActivitySummary?, rowRunningAgents: Int?
     ) {
-        guard thread.status.type == ThreadStatusValue.active else { return nil }
         lastFrameAt = thread.lastFrameAt
-        retry = thread.modelRetry
         if let activity, activity.delegates.known {
             runningAgents = max(0, activity.delegates.active)
         } else {
             runningAgents = max(0, rowRunningAgents ?? 0)
         }
+        stepWaitsOnAgents = false
+        guard thread.status.type == ThreadStatusValue.active else {
+            // A finished turn whose agents still run is in flight on their
+            // behalf, and the line says only that: the turn's own steps are
+            // over. A turn that awaits the person's reply or answer leaves the
+            // line to that request.
+            let rests = thread.status.type == ThreadStatusValue.idle || thread.status.type == ThreadStatusValue.awaiting
+            guard rests, !thread.awaitingAnswer, !thread.askPending, runningAgents > 0 else { return nil }
+            restsOnAgents = true
+            return
+        }
+        retry = thread.modelRetry
         // The running turn lends its intent only while it is still open: a
         // finished turn the status has not caught up with says nothing.
         let running = thread.turns.last { $0.id == thread.runningTurnId && isInProgressStatus($0.status) }
         let current = running ?? thread.turns.last { $0.id == thread.activeTurnId } ?? thread.turns.last
-        stepWaitsOnAgents = false
         guard let current else { return }
         // The current turn's rows end the timeline, newest last.
         var newestStep: (activity: Activity, rowKey: String)?
@@ -167,6 +180,7 @@ public struct LivenessFacts: Hashable, Sendable {
     /// What the line reads at `now`. The first rule that matches wins, and
     /// the order is the contract.
     public func liveness(at now: Date) -> Liveness {
+        if restsOnAgents { return .waitingOnAgents(runningAgents) }
         if let intent { return intent }
         let silence = silence(at: now)
         let stuck = SessionActivityRules.isStuck(silence: silence, runningSubagents: runningAgents)

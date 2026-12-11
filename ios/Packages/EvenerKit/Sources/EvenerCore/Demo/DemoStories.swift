@@ -372,6 +372,36 @@ extension DemoWorld {
         ])
     }
 
+    /// tidewater: a session whose turn ended after it started two delegates
+    /// that still run, so it waits on them.
+    func addColdStartProfiling() {
+        let session = addSession(.waiting, minutesAgo: 16, model: Self.models[0])
+        let launch = addDelegate(
+            to: session, name: "launch-trace", description: "Trace launch on an iPhone 12",
+            task: "Record a launch trace on the iPhone 12 simulator and list the slowest work before first frame.",
+            running: true, minutesAgo: 12, report: "")
+        let tables = addDelegate(
+            to: session, name: "table-load", description: "Time the tide table load",
+            task: "Measure how long loading the bundled tide tables takes at launch, cold and warm.",
+            running: true, minutesAgo: 12, report: "")
+        session.delegates[0].row.latestIntent = "Record a launch trace on the iPhone 12 simulator"
+        session.delegates[1].row.latestIntent = "Time a cold load of the bundled tide tables"
+        addHistory(session, [DemoTurnScript(
+            input: .user("Cold start takes over four seconds on older phones. Find out where the time goes."),
+            rounds: [
+                DemoRound(prose: "I'll profile launch and the tide table load in parallel.", tools: [
+                    DemoTools.delegate("launch-trace", prompt: session.delegates[0].row.task,
+                                       id: session.delegates[0].row.delegateId, child: launch.id,
+                                       "Trace launch on an iPhone 12"),
+                    DemoTools.delegate("table-load", prompt: session.delegates[1].row.task,
+                                       id: session.delegates[1].row.delegateId, child: tables.id,
+                                       "Time the tide table load"),
+                ]),
+                DemoRound(prose: "Both delegates are running. I'll pick this up when their reports arrive."),
+            ])])
+        markSeen(session)
+    }
+
     /// orchard: a busy-hub working session.
     func addRollupBackfillSession() {
         let session = addSession("Backfill daily rollups for March", in: DemoProjects.orchard, minutesAgo: 14,
