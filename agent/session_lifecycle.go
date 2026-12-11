@@ -1735,9 +1735,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				// spends MaxToolRoundsPerInput (#8569).
 				if imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
 					imageCapRetries++
-					s.mu.Lock()
-					s.clearPendingToolPreviewsLocked()
-					s.mu.Unlock()
 					s.resetCommunicatePreviews(communicatePreviewCalls)
 					continue
 				}

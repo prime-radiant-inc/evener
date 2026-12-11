@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // imageCapToolResults returns a tool-results turn carrying one PNG tool result
@@ -387,5 +388,116 @@ func TestRecoverToolResultImageCapDoesNotRetry(t *testing.T) {
 	capErr := llm.ErrorFromHTTPStatus("gw", 400, "too many images: max 16 images per request", nil, nil)
 	if (&Session{}).recoverToolResultImageCap(capErr, userOnly) {
 		t.Fatal("recoverToolResultImageCap retried user-only images; there is nothing evictable")
+	}
+}
+
+// TestProviderImageCapRecoveryPreservesPendingToolPreview pins that an
+// image-cap retry keeps any one-turn uncached tool preview (e.g. a grep result
+// from the same tool batch) instead of discarding it down to its compact digest.
+func TestProviderImageCapRecoveryPreservesPendingToolPreview(t *testing.T) {
+	t.Parallel()
+	const previewSentinel = "FULL_GREP_PREVIEW_MATCH_LINE_8685"
+	sess, adapter, _ := newImageCapSession(t, imageCapFault(16, func(got int) string {
+		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
+	}))
+	batch := imageCapToolResults(t, 1, 18)
+	batch.Content = append(batch.Content, llm.ContentPart{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: "call_grep_1",
+			Name:       "grep",
+			Content:    "compact grep digest",
+		},
+	})
+	sess.appendTurn(schema.TurnToolResults, batch)
+	sess.mu.Lock()
+	sess.pendingToolPreviews = map[string]string{"call_grep_1": previewSentinel}
+	sess.mu.Unlock()
+
+	if _, err := sess.ProcessInput(t.Context(), "go", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (rejection + same-round retry)", len(reqs))
+	}
+	if total, _, _ := imageCapRequest(reqs[1]); total != 16 {
+		t.Fatalf("retry images = %d, want 16", total)
+	}
+	tr := imageCapToolResult(reqs[1], "call_grep_1")
+	if tr == nil {
+		t.Fatal("retry missing call_grep_1 result")
+	}
+	if text, _ := tr.Content.(string); text != previewSentinel {
+		t.Fatalf("retry lost pending tool preview: got %q, want %q", text, previewSentinel)
+	}
+}
+
+// TestProviderImageCapRecoveryWithModelFallbackRetriesPrimaryFirst pins that
+// when model_fallbacks is configured and the primary rejects a request for
+// carrying too many images, recovery evicts the oldest images and retries the
+// primary instead of walking to the fallback model.
+func TestProviderImageCapRecoveryWithModelFallbackRetriesPrimaryFirst(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(dir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"gw": {
+				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+				APIKey: "k", DefaultModel: "primary", InheritModels: new(false),
+				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				Models: map[string]registry.Model{
+					"primary": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+					"backup":  {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+				},
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwAdapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if total, _, _ := imageCapRequest(req); req.Model == "primary" && total > 16 {
+				return llm.ErrorFromHTTPStatus("gw", 400, fmt.Sprintf("too many images: max 16 images per request, got %d", total), nil, nil)
+			}
+			return nil
+		},
+		Responder: func(req llm.Request) llm.Response { return agenttest.FinalResponse(req.Model + " answered") },
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	client.Register(gwAdapter)
+	prof, err := provider.Resolve(r, "gw/primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRetry := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t, withClient(client), withProfile(prof),
+		withConfig(SessionConfig{
+			StateDir:              dir,
+			MaxToolRoundsPerInput: 1,
+			LLMRetryPolicy:        &noRetry,
+			ModelFallbacks:        []string{"backup"},
+		}))
+	sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
+
+	if _, err := sess.ProcessInput(t.Context(), "inspect frames", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := gwAdapter.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (primary rejection + reduced primary retry)", len(reqs))
+	}
+	for i, req := range reqs {
+		if req.Model != "primary" {
+			t.Fatalf("request %d routed to %q, want primary (backup must receive 0 requests)", i, req.Model)
+		}
+	}
+	if total, _, ids := imageCapRequest(reqs[1]); total != 16 || strings.Join(ids, ",") != imageCapIDs(3, 18) {
+		t.Fatalf("primary retry = %d images %v, want 16 newest (calls 3..18)", total, ids)
 	}
 }
