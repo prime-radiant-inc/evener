@@ -266,6 +266,10 @@ the task needs them; they are not eagerly included with the skill body.
 a bundled skill reads it from Evener's embedded bundle without filesystem or
 sandbox access, while a filesystem skill requires `read_file` authorization and
 runs the read through that tool's hooks, sandbox confinement, and escalation.
+A session that advertises skills without `use_skill` gets `read_file` pointers
+instead; that fallback serves files under an advertised bundled skill's
+directory from the embedded bundle and leaves every other `bundled://` path on
+the ordinary workspace read path.
 Activation does not grant directory access.
 Sandbox carve-outs cover the standard Evener plugin store and user skills
 location, including inside masked `~/.config/evener`. Other discovered locations,

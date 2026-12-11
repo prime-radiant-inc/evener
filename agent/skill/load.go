@@ -46,7 +46,7 @@ type SkillDocDocument struct {
 
 // Load reads and validates the exact source recorded by d.
 func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
-	embeddedPath, embedded := strings.CutPrefix(d.Meta.SkillFile, bundledSourcePrefix)
+	embeddedPath, embedded := strings.CutPrefix(d.Meta.SkillFile, BundledSourcePrefix)
 	if !embedded || !fs.ValidPath(embeddedPath) {
 		embeddedPath, embedded = "", false
 	}
@@ -54,7 +54,11 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 	var err error
 	switch {
 	case embedded:
-		data, err = fs.ReadFile(bundled.Skills(), embeddedPath)
+		// A continuation descriptor may carry a Dir rebuilt with filesystem
+		// path helpers, so validate the canonical directory from the source.
+		sourceDescriptor := d
+		sourceDescriptor.Meta.Dir = BundledSourcePrefix + path.Dir(embeddedPath)
+		data, _, err = ReadBundledFile(sourceDescriptor, embeddedPath)
 	case d.Bundled:
 		err = fmt.Errorf("bundled descriptor has no embedded path: %w", fs.ErrInvalid)
 	default:
@@ -77,7 +81,7 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 		// descriptor rebuilds Dir from the recorded source with filesystem path
 		// helpers, which would turn "bundled://x/SKILL.md" into "bundled:/x" and
 		// change the rendered identity.
-		current, diagnostics, err = parseWithPaths(data, d.Meta.SkillFile, bundledSourcePrefix+path.Dir(embeddedPath))
+		current, diagnostics, err = parseWithPaths(data, d.Meta.SkillFile, BundledSourcePrefix+path.Dir(embeddedPath))
 	} else {
 		current, diagnostics, err = Parse(data, d.Meta.SkillFile)
 	}
@@ -134,11 +138,47 @@ func RenderDoc(doc SkillDocDocument) string {
 	return "<skill-doc>\n" + string(encoded) + "\n</skill-doc>"
 }
 
+// ReadBundledFile reads one file from d's embedded bundle directory.
+// embeddedPath is relative to the embedded skills root and must stay inside
+// d.Meta.Dir. Invalid, absolute, traversal, and directory paths fail.
+func ReadBundledFile(d Descriptor, embeddedPath string) ([]byte, string, error) {
+	dirName, err := bundledSkillDir(d)
+	if err != nil {
+		return nil, "", err
+	}
+	if !fs.ValidPath(embeddedPath) || embeddedPath == "." {
+		return nil, "", fmt.Errorf("skill: invalid embedded path %q", embeddedPath)
+	}
+	if !strings.HasPrefix(embeddedPath, dirName+"/") {
+		return nil, "", fmt.Errorf("skill: embedded path %q is outside bundled skill %q", embeddedPath, d.CatalogName)
+	}
+	info, err := fs.Stat(bundled.Skills(), embeddedPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("skill: reading embedded file %q: %w", embeddedPath, err)
+	}
+	if info.IsDir() {
+		return nil, "", fmt.Errorf("skill: embedded path %q is a directory", embeddedPath)
+	}
+	data, err := fs.ReadFile(bundled.Skills(), embeddedPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("skill: reading embedded file %q: %w", embeddedPath, err)
+	}
+	return data, BundledSourcePrefix + embeddedPath, nil
+}
+
+func bundledSkillDir(d Descriptor) (string, error) {
+	dirName, ok := strings.CutPrefix(d.Meta.Dir, BundledSourcePrefix)
+	if !ok || !fs.ValidPath(dirName) || dirName == "." {
+		return "", fmt.Errorf("skill %q has no embedded directory", d.CatalogName)
+	}
+	return dirName, nil
+}
+
 // ReadBundledDoc reads one companion document from a bundled skill's embedded
 // tree. On a miss it lists the skill's other companion files.
 func ReadBundledDoc(d Descriptor, doc string) (content, source string, err error) {
-	dirName := strings.TrimPrefix(d.Meta.Dir, bundledSourcePrefix)
-	if !fs.ValidPath(dirName) {
+	dirName, err := bundledSkillDir(d)
+	if err != nil {
 		return "", "", fmt.Errorf("use_skill: bundled skill %q has no embedded companion directory", d.CatalogName)
 	}
 	if !fs.ValidPath(doc) || doc == "." || strings.EqualFold(doc, "SKILL.md") {
@@ -159,9 +199,9 @@ func ReadBundledDoc(d Descriptor, doc string) (content, source string, err error
 		}
 		return "", "", fmt.Errorf("use_skill: companion doc not found in bundled skill %q; available: %s", d.CatalogName, strings.Join(available, ", "))
 	}
-	data, err := fs.ReadFile(bundled.Skills(), embeddedPath)
+	data, source, err := ReadBundledFile(d, embeddedPath)
 	if err != nil {
 		return "", "", fmt.Errorf("use_skill: reading bundled companion doc %q: %w", doc, err)
 	}
-	return string(data), "bundled://" + embeddedPath, nil
+	return string(data), source, nil
 }

@@ -13,9 +13,9 @@ import (
 	"primeradiant.com/evener/internal/bundled"
 )
 
-// bundledSourcePrefix marks a skill source inside the embedded bundle, which has
-// no filesystem location to resolve.
-const bundledSourcePrefix = "bundled://"
+// BundledSourcePrefix marks a skill source inside the embedded bundle, which
+// has no filesystem location to resolve.
+const BundledSourcePrefix = "bundled://"
 
 // PluginSource identifies a manifest-selected plugin root, without loading its components.
 type PluginSource struct{ Name, Dir string }
@@ -219,7 +219,7 @@ func Discover(env execenv.ExecutionEnvironment, opts DiscoverOptions) Catalog {
 			if !entry.IsDir() {
 				continue
 			}
-			dir := bundledSourcePrefix + entry.Name()
+			dir := BundledSourcePrefix + entry.Name()
 			source := dir + "/SKILL.md"
 			data, err := fs.ReadFile(skillsFS, entry.Name()+"/SKILL.md")
 			if err != nil {

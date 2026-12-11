@@ -1,16 +1,19 @@
 package agent
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/internal/bundled"
 )
 
 // Read_file-only sessions are told to load a bundled skill by reading its
 // advertised bundled:// SKILL.md path. That path has no filesystem location, so
-// read_file must serve the embedded body directly.
+// read_file must serve the embedded file with ordinary read_file semantics.
 func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withDir(t.TempDir()))
@@ -21,21 +24,25 @@ func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	before := bundledSkillCacheTempEntries(t)
 
 	const source = "bundled://building-js-workbenches/SKILL.md"
-	descriptor, ok := s.skills.Entries["building-js-workbenches"]
-	if !ok {
-		t.Fatal("catalog lacks building-js-workbenches")
-	}
-	loaded, _, err := skill.Load(descriptor)
+	wantBytes, err := fs.ReadFile(bundled.Skills(), "building-js-workbenches/SKILL.md")
 	if err != nil {
-		t.Fatalf("loading embedded skill: %v", err)
+		t.Fatalf("reading embedded skill: %v", err)
 	}
-	marker, _, _ := strings.Cut(strings.TrimSpace(loaded.Body), "\n")
 	res := s3cov_exec(t, s, "read_file", `{"file_path":"`+source+`"}`)
 	if res.IsError {
 		t.Fatalf("read_file(%s): %s", source, res.Output)
 	}
-	if !strings.Contains(res.Output, marker) {
-		t.Fatalf("read_file(%s) did not return the embedded body: %q", source, res.Output)
+	if want := execenv.NumberLines(string(wantBytes), nil, nil); res.Output != want {
+		t.Fatalf("read_file(%s) output = %q, want %q", source, res.Output, want)
+	}
+
+	offset, limit := 2, 5
+	window := s3cov_exec(t, s, "read_file", fmt.Sprintf(`{"file_path":%q,"offset":%d,"limit":%d}`, source, offset, limit))
+	if window.IsError {
+		t.Fatalf("read_file(%s, offset=%d, limit=%d): %s", source, offset, limit, window.Output)
+	}
+	if want := execenv.NumberLines(string(wantBytes), &offset, &limit); window.Output != want {
+		t.Fatalf("read_file(%s, offset=%d, limit=%d) output = %q, want %q", source, offset, limit, window.Output, want)
 	}
 	for name := range bundledSkillCacheTempEntries(t) {
 		if !before[name] {
@@ -48,6 +55,40 @@ func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	guide := s3cov_exec(t, s, "read_file", `{"file_path":"bundled://using-code-mode/SKILL.md"}`)
 	if !guide.IsError {
 		t.Fatalf("read_file served an unadvertised bundled guide: %q", guide.Output)
+	}
+}
+
+// A bundled skill's advertised directory also covers its companion docs. A
+// read_file-only session cannot call use_skill, so the same fallback serves
+// those embedded files and still rejects paths outside the skill directory.
+func TestReadFileServesAdvertisedBundledCompanionDoc(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withDir(t.TempDir()))
+	s.reg.Remove("use_skill")
+
+	const source = "bundled://doctoring-evener/references/data-model.md"
+	wantBytes, err := fs.ReadFile(bundled.Skills(), "doctoring-evener/references/data-model.md")
+	if err != nil {
+		t.Fatalf("reading embedded companion doc: %v", err)
+	}
+	res := s3cov_exec(t, s, "read_file", `{"file_path":"`+source+`"}`)
+	if res.IsError {
+		t.Fatalf("read_file(%s): %s", source, res.Output)
+	}
+	if want := execenv.NumberLines(string(wantBytes), nil, nil); res.Output != want {
+		t.Fatalf("read_file(%s) output = %q, want %q", source, res.Output, want)
+	}
+
+	for _, bad := range []string{
+		"bundled://doctoring-evener/../using-code-mode/SKILL.md",
+		"bundled://doctoring-evener/references/../../using-code-mode/SKILL.md",
+		"bundled://doctoring-evener/references",
+		"bundled://doctoring-evener/references/missing.md",
+	} {
+		res := s3cov_exec(t, s, "read_file", fmt.Sprintf(`{"file_path":%q}`, bad))
+		if !res.IsError {
+			t.Fatalf("read_file(%s) served a rejected path: %q", bad, res.Output)
+		}
 	}
 }
 

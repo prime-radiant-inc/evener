@@ -29,13 +29,14 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	if err := register(tool.RegisteredTool{
 		Definition: tool.DefReadFile(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			// The launch prompt may point a delegate at a bundled SKILL.md by
-			// its bundled:// source. That source is not a workspace path, so
-			// resolve exactly the advertised skill through the embedded loader.
-			if deps.advertisedBundledSkill != nil {
-				if body, ok := deps.advertisedBundledSkill(fmt.Sprint(args["file_path"])); ok {
+			// The launch prompt may point a delegate at a bundled file by its
+			// bundled:// source. That source is not a workspace path, so
+			// resolve exactly the advertised skill file from the embedded tree.
+			if deps.advertisedBundledFile != nil {
+				if data, ok := deps.advertisedBundledFile(fmt.Sprint(args["file_path"])); ok {
+					text := string(data)
 					return execFileReadWithMeta(ctx, args, deps.readGuard, false, func(_ string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
-						return execenv.NumberLines(body, offset, limit), execenv.ReadFileMeta{}, nil
+						return execenv.NumberLines(text, offset, limit), execenv.ReadFileMeta{}, nil
 					})
 				}
 			}
@@ -66,25 +67,33 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	return nil
 }
 
-// readAdvertisedBundledSkill returns the instructions of a bundled SKILL.md
-// source the launch prompt advertised to this session. It uses the prompt's
-// own skill filter, so a read_file-only delegate can read what the prompt told
-// it to read and nothing the session was not offered.
-func (s *Session) readAdvertisedBundledSkill(source string) (string, bool) {
+// readAdvertisedBundledFile returns one raw embedded file under a bundled
+// skill directory the launch prompt advertised to this session. It uses the
+// prompt's own skill filter, so a read_file-only delegate can read what the
+// prompt told it to read and nothing the session was not offered.
+func (s *Session) readAdvertisedBundledFile(source string) ([]byte, bool) {
+	embeddedPath, ok := strings.CutPrefix(source, skill.BundledSourcePrefix)
+	if !ok || embeddedPath == "" {
+		return nil, false
+	}
 	for _, descriptor := range s.skills.ModelEntries() {
-		if !descriptor.Bundled || descriptor.Meta.SkillFile != source {
+		if !descriptor.Bundled {
+			continue
+		}
+		dirName, ok := strings.CutPrefix(descriptor.Meta.Dir, skill.BundledSourcePrefix)
+		if !ok || dirName == "" || !strings.HasPrefix(embeddedPath, dirName+"/") {
 			continue
 		}
 		if !s.skillAvailableToSession(descriptor.CatalogName) || skill.IsAutoDisclosedGuideSkill(descriptor) {
-			return "", false
+			return nil, false
 		}
-		loaded, _, err := skill.Load(descriptor)
+		data, _, err := skill.ReadBundledFile(descriptor, embeddedPath)
 		if err != nil {
-			return "", false
+			return nil, false
 		}
-		return loaded.Body, true
+		return data, true
 	}
-	return "", false
+	return nil, false
 }
 
 func execFileRead(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any, guard readGuard) (any, error) {
