@@ -246,6 +246,12 @@ type Session struct {
 	// session (the transcript keeps them); the rejection recovery adds the IDs
 	// and retries once. Guarded by mu.
 	rejectedToolResultDocuments map[string]struct{}
+	// evictedToolResultImages holds tool-call IDs whose image payload Evener
+	// evicted to fit a provider's per-request image cap (#8569). Request
+	// assembly omits those bytes silently (keeping the tool result's text and
+	// transcript bytes intact) without marking them as delivery failures.
+	// Guarded by mu.
+	evictedToolResultImages map[string]struct{}
 	// pendingToolResultDocuments holds tool-call IDs a speculative document
 	// recovery stripped from the retry before the provider named a document.
 	// A successful retry promotes them to rejectedToolResultDocuments; a failed
