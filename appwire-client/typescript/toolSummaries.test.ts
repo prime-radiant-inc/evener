@@ -452,6 +452,26 @@ test.each<[string, Record<string, unknown> | undefined, string]>([
   expect(toolStepProgress({ toolName, argumentsJSON: args ? JSON.stringify(args) : undefined })).toBe(progress);
 });
 
+// A companion doc read is not an activation: the row names the doc it read,
+// in the same "skill/doc" words the evidence body titles it.
+test("reads a use_skill companion doc as reading the doc", () => {
+  const args = JSON.stringify({ skill_name: "using-code-mode", doc: "references/api-reference.md" });
+  expect(toolStepSummary({ toolName: "use_skill", argumentsJSON: args, output: "" })).toBe(
+    "Read skill doc: using-code-mode/references/api-reference.md",
+  );
+  expect(toolStepProgress({ toolName: "use_skill", argumentsJSON: args })).toBe(
+    "Reading skill doc: using-code-mode/references/api-reference.md",
+  );
+  // Without the skill name the doc path stands alone.
+  const docOnly = JSON.stringify({ doc: "references/api-reference.md" });
+  expect(toolStepSummary({ toolName: "use_skill", argumentsJSON: docOnly, output: "" })).toBe(
+    "Read skill doc: references/api-reference.md",
+  );
+  expect(toolStepProgress({ toolName: "use_skill", argumentsJSON: docOnly })).toBe(
+    "Reading skill doc: references/api-reference.md",
+  );
+});
+
 test("strips the session's own directory from a running command", () => {
   expect(
     toolStepProgress(

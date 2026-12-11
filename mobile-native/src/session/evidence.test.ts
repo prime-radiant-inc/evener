@@ -530,6 +530,24 @@ describe("each tool's evidence, as the tools print it", () => {
 		]);
 	});
 
+	// A companion doc read returns a <skill-doc> block of JSON: the phone
+	// titles it skill/doc and shows its content as markdown, never the JSON.
+	it("shows a skill's companion doc, titled skill/doc, not its <skill-doc> JSON", () => {
+		const output = `<skill-doc>\n${JSON.stringify({
+			skill: "using-code-mode",
+			doc: "references/api-reference.md",
+			source: "bundled:using-code-mode/references/api-reference.md",
+			content: "# API reference\n\nCall a script through codemode.\n",
+		})}\n</skill-doc>`;
+		expect(stepEvidence({ label: "use_skill", detail: { output } })).toEqual([
+			{
+				kind: "markdown",
+				title: "using-code-mode/references/api-reference.md",
+				markdown: "# API reference\n\nCall a script through codemode.\n",
+			},
+		]);
+	});
+
 	// A skill's instructions as the phone shows them.
 	const skillMarkdown = (instructions: string) => {
 		const loaded = `<skill-context>\n${JSON.stringify({ name: "diagrams", instructions })}\n</skill-context>`;
