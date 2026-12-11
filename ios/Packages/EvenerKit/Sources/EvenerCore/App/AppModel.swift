@@ -132,6 +132,9 @@ public final class AppModel {
     @ObservationIgnored private var downloadsHeld = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var launching: Task<Void, Never>?
+    /// Scopes of the paired hubs not in use, while a background refresh
+    /// reads them.
+    @ObservationIgnored private var visiting: [UUID: HubScope] = [:]
     /// The latest withdrawal of ended notifications; each waits for the one
     /// before.
     @ObservationIgnored private var reconciling: Task<Void, Never>?
@@ -226,6 +229,7 @@ public final class AppModel {
         self.activity = activity
         switch activity {
         case .active:
+            endVisits()
             if previous == .background { downloadsHeld = false }
             if case .unavailable = hubs.phase { await hubs.load() }
             if let hub, hub.reach == .hubNeedsUpdate, !hub.isDemo {
@@ -271,8 +275,10 @@ public final class AppModel {
         await start()
         guard activity == .background, hubs.phase == .ready, !Task.isCancelled else { return }
         let settleBy = min(deadline, clock.now() + Self.backgroundSettleBound)
-        let visiting = hubs.hubs.filter { $0.id != hub?.hub.id }.compactMap(visitingScope)
-        let scopes = (hub.map { [$0] } ?? []) + visiting
+        for saved in hubs.hubs where saved.id != hub?.hub.id {
+            visiting[saved.id] = visitingScope(for: saved)
+        }
+        let scopes = (hub.map { [$0] } ?? []) + visiting.values
         await withTaskGroup(of: Void.self) { group in
             for scope in scopes {
                 group.addTask {
@@ -281,7 +287,7 @@ public final class AppModel {
                 }
             }
         }
-        for scope in visiting { scope.shutDown() }
+        endVisits()
         reconcileNotifications()
         await reconciling?.value
         await notifications?.flush()
@@ -297,8 +303,19 @@ public final class AppModel {
             settings: settings, conversationCache: conversationCache)
         scope.mutations.store.canWrite = { [hubs, id = saved.id] in hubs.acceptsOutboxWrites(for: id) }
         scope.holdsDownloads = downloadsHeld
-        scope.eventsChanged = { [weak self] changes, _ in self?.notify(changes) }
+        scope.eventsChanged = { [weak self] changes, _ in
+            guard let self, self.activity != .active else { return }
+            self.notify(changes)
+        }
         return scope
+    }
+
+    /// Shuts the visiting scopes down, ending their refresh: in front, and
+    /// before one of their hubs comes into use, a hub has one scope only.
+    private func endVisits() {
+        let ending = visiting.values
+        visiting.removeAll()
+        for scope in ending { scope.shutDown() }
     }
 
     // MARK: The demo
@@ -383,6 +400,7 @@ public final class AppModel {
     private enum HubTransition { case switchHub, reconnect, shareDestination }
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
+        visiting.removeValue(forKey: saved.id)?.shutDown()
         guard let session = try? dependencies.connect(saved, dependencies.client) else {
             // A notification that led here has nowhere to open.
             if pendingTarget?.hub == saved.id { pendingTarget = nil }

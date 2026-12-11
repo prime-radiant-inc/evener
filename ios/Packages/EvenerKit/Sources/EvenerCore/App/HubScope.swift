@@ -409,6 +409,8 @@ public final class HubScope {
         if let run = backgroundRefresh {
             run.cancel()
             await run.value
+            // The app may have left the front again meanwhile.
+            guard !paused, !closed else { return }
         }
         retrySavedWork()
         connectionChanged()

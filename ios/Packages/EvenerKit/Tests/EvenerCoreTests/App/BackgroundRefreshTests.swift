@@ -189,11 +189,13 @@ struct BackgroundRefreshTests {
 
     /// A hub that answers everything but conversation reads, so a background
     /// run's refresh is still reading when its deadline or its expiry comes.
-    private func harnessWithHeldConversationReads(_ clock: ManualClock, _ notes: RecordingNotifications) throws
-        -> (AppHarness, DemoHub)
-    {
+    private func harnessWithHeldConversationReads(
+        _ clock: ManualClock, _ notes: RecordingNotifications, hubs: Int = 1
+    ) throws -> (AppHarness, DemoHub) {
         let demo = DemoHub(scenario: .standard, holdingConversationReads: true)
-        let harness = try AppHarness(saved: [.standard], appClock: clock, notifications: notes) { hub, client in
+        let harness = try AppHarness(
+            saved: Array(repeating: .standard, count: hubs), appClock: clock, notifications: notes
+        ) { hub, client in
             try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: clock)
         }
         return (harness, demo)
@@ -224,13 +226,11 @@ struct BackgroundRefreshTests {
         await harness.app.sceneChanged(to: .background)
         let copies = await hub.savedConversations()
 
-        let started = clock.now()
         let run = try await runUntilTheBoardSettles(harness, hub)
         let ended = RunEnded(run)
         #expect(!ended.value)
         clock.advance(by: AppModel.backgroundRefreshBudget)
         try await settled("the run ends at its deadline") { ended.value }
-        #expect(clock.now() - started == AppModel.backgroundRefreshBudget)
         // Reads the deadline cut off leave the saved copies as they were.
         #expect(await hub.savedConversations() == copies)
         expectConsistentSavedState(harness, hub)
@@ -244,15 +244,29 @@ struct BackgroundRefreshTests {
         await harness.app.sceneChanged(to: .background)
         let copies = await hub.savedConversations()
 
-        let started = clock.now()
         let run = try await runUntilTheBoardSettles(harness, hub)
         let ended = RunEnded(run)
         run.cancel()
-        // It ends without waiting for any of its time to pass.
+        // It ends without the test moving the clock.
         try await settled("the expired run ends") { ended.value }
-        #expect(clock.now() == started)
         #expect(await hub.savedConversations() == copies)
         expectConsistentSavedState(harness, hub)
+    }
+
+    @Test func comingToTheFrontEndsTheRunAndKeepsTheHubInUseConnected() async throws {
+        let clock = ManualClock()
+        let notes = RecordingNotifications()
+        let (harness, _) = try harnessWithHeldConversationReads(clock, notes, hubs: 2)
+        let hub = try await openInFront(harness)
+        await harness.app.sceneChanged(to: .background)
+        let run = try await runUntilTheBoardSettles(harness, hub)
+        let ended = RunEnded(run)
+
+        await harness.app.sceneChanged(to: .active)
+        // The other hub's refresh ends too, without the test moving the clock.
+        try await settled("the run ends") { ended.value }
+        try await settled("the hub in use is connected") { hub.reach == .connected }
+        #expect(harness.app.hub === hub)
     }
 
     @Test func anAppLaunchedInTheBackgroundConnectsOnlyForTheRun() async throws {

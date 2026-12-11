@@ -12,7 +12,7 @@ public final class AppLaunch {
     /// The one background refresh task: the bundle identifier with
     /// `.refresh`. Info.plist permits exactly this identifier.
     public nonisolated static var refreshIdentifier: String {
-        "\(Bundle.main.bundleIdentifier ?? "com.primeradiant.evener").refresh"
+        "\(Bundle.main.bundleIdentifier ?? "").refresh"
     }
 
     /// The soonest the next refresh is asked for. iOS decides when, and
@@ -87,13 +87,21 @@ public final class AppLaunch {
     /// With `-backgroundRefresh <seconds>`, runs the refresh iOS would run,
     /// that long after the scene goes to the background, holding the app
     /// awake for it, since the simulator never runs a background task.
+    /// When iOS ends that time, the run is cancelled as an expired task is.
     private func refreshAfterDebugDelay() async {
         guard let delay = DebugLaunch(arguments: ProcessInfo.processInfo.arguments).backgroundRefreshDelay else { return }
+        let run = Task {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            await refreshInBackground()
+        }
         let application = UIApplication.shared
-        let assertion = application.beginBackgroundTask(withName: "debug background refresh")
-        defer { application.endBackgroundTask(assertion) }
-        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-        await refreshInBackground()
+        let assertion = application.beginBackgroundTask(withName: "debug background refresh") { run.cancel() }
+        await withTaskCancellationHandler {
+            await run.value
+        } onCancel: {
+            run.cancel()
+        }
+        application.endBackgroundTask(assertion)
     }
     #endif
 }

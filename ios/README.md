@@ -66,8 +66,8 @@ for one at most every fifteen minutes, and iOS decides when, and whether, it
 runs, from how often you use the app, the battery and the network. Each
 refresh reads every paired hub, posts what changed and closes the connection
 again. With Background App Refresh off for Evener, or in Low Power Mode, none
-runs, notifications come only while Evener is open, and the settings say so. The same cause notifies once, even across a
-relaunch, and its notification goes away when the cause ends: the request is
+runs, notifications come only while Evener is open, and the settings say so.
+The same cause notifies once, even across a relaunch, and its notification goes away when the cause ends: the request is
 answered or decided, the turn is retried, the session works again or is
 archived, or, for a stop, you read the reply. Tapping a notification opens
 the session on its hub; an approval opens at the decision. The app's icon
@@ -395,7 +395,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-lateReads <seconds>` | Runs fresh, and the demo hub answers each conversation read that arrives in its first `<seconds>` only once they have passed, as a slow hub would. `DockTests/testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce` sends in that time. |
 | `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `lost` answers the first connection and drops it when the first conversation is left (that conversation is saved on the phone, and the hub is gone for good), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
 | `-notifications <permission>` | Runs as if iOS said `undetermined`, `allowed` or `denied` about notifications, without asking iOS and without showing any; asking, when undetermined, is answered allowed. Without it the app uses iOS's own notifications: on `-demo busy`, sessions stop within a minute or two, one turn fails and one ends on a question, which raise notifications while the app is under Control Center or in the switcher. `NotificationTests` receives one and opens it. |
-| `-backgroundRefresh [seconds]` | Each time the app goes to the background, waits `<seconds>` (5 when none is given), holding the app awake, and then runs the background refresh iOS would run: every paired hub, or the demo, is read, what changed is posted, and the connection closes. The simulator never runs a real background refresh task. With `-demo`, retry the failed session before going to the background, and its approval arrives as a notification. |
+| `-backgroundRefresh [seconds]` | Each time the app goes to the background, waits `<seconds>` (5 when none is given), holding the app awake for the roughly 30 seconds iOS allows (keep the wait short: the run itself may take 20), and then runs the background refresh iOS would run: every paired hub, or the demo, is read, what changed is posted, and the connection closes. The simulator never runs a real background refresh task. With `-demo`, retry the failed session before going to the background, and its approval arrives as a notification. |
 | `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
 
 The arguments combine, and `-screen` (below) still stands in for the whole
