@@ -215,6 +215,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		defer stop()
 		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, initial...)
 		if err != nil {
+			if child != nil {
+				// Open kept the handle because its close could not confirm exit.
+				_ = child.Close()
+			}
 			return nil, err
 		}
 		// An unconfigured fresh launch learns the default options this

@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/acpclient"
 )
 
 // delegationRefusalInfo returns a wire refusal's typed evener code, or the
@@ -69,6 +71,27 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 	}
 	waitDelegationChildRecord(t, runningDir, "prompt-seen.json")
 
+	// The idle child's close cannot confirm exit during the shutdown's first
+	// pass. The drain's driver close confirms it, and the journal must record
+	// that closure instead of leaving the child resumable.
+	realClose := closeACPDelegateSession
+	t.Cleanup(func() { closeACPDelegateSession = realClose })
+	var idlePID int
+	if err := json.Unmarshal(waitDelegationChildRecord(t, idleDir, "peer-pid"), &idlePID); err != nil {
+		t.Fatalf("idle child peer pid: %v", err)
+	}
+	var failed atomic.Bool
+	closeACPDelegateSession = func(session *acpclient.Session) error {
+		pgid, _, ok := session.ProcessIdentity()
+		if !ok {
+			return errors.New("probe session has no process identity")
+		}
+		if pgid == idlePID && !failed.Swap(true) {
+			return errors.New("probe harness has not exited yet")
+		}
+		return realClose(session)
+	}
+
 	shutdownDone := make(chan error, 1)
 	go func() {
 		var response appwire.EmptyResponse
@@ -109,10 +132,8 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 		t.Fatal("thread/shutdown did not answer")
 	}
 
-	// The drain closes both children before the process ends.
-	waitDelegationPeerExit(t, runningDir)
-	waitDelegationPeerExit(t, idleDir)
-
+	// The shutdown answer lands after the drain, so the journal must already
+	// record the closure the driver's own close confirmed.
 	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
 	for _, child := range []struct {
 		receipt delegationStartResult
@@ -122,4 +143,8 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 			t.Fatalf("%s child has %d resumability closures after the shutdown, want 1", child.label, got)
 		}
 	}
+
+	// The drain closes both children before the process ends.
+	waitDelegationPeerExit(t, runningDir)
+	waitDelegationPeerExit(t, idleDir)
 }

@@ -457,10 +457,17 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	observer := &acpDelegateObserver{store: store}
 	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer)
 	if err != nil {
-		if errors.Is(context.Cause(startup), context.Canceled) {
-			return fail(errSpawnCancelled)
+		if session != nil {
+			// Open kept the handle because its close could not confirm exit, so
+			// the stop owns that close.
+			d.retainBindAbort(child.ChildID, &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer})
+		} else {
+			_ = store.Close()
 		}
-		return fail(err)
+		if errors.Is(context.Cause(startup), context.Canceled) {
+			return nil, errSpawnCancelled
+		}
+		return nil, err
 	}
 	if pgid, started, ok := session.ProcessIdentity(); ok {
 		if err := acpbridge.SaveVendorGroup(d.stateDir, child.ChildSessionID, pgid, started); err != nil {
