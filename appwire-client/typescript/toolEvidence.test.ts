@@ -216,6 +216,19 @@ test("reads a skill companion doc, not its <skill-doc> JSON", () => {
   // An intervention the registry appended after a blank line is not the doc.
   const nudged = `${doc}\n\nYou have now made this same call and received the identical result 2 times in a row.`;
   expect(skillContext(nudged)?.name).toBe("using-code-mode/references/api-reference.md");
+  // Optional window/truncation notice rides separately from instructions.
+  const windowed = `<skill-doc>\n${JSON.stringify({
+    skill: "using-code-mode",
+    doc: "references/api-reference.md",
+    source: "/repo/.agents/skills/using-code-mode/references/api-reference.md",
+    content: "# API reference\n",
+    notice: "[lines 1-1/40; offset=2]",
+  })}\n</skill-doc>`;
+  expect(skillContext(windowed)).toEqual({
+    name: "using-code-mode/references/api-reference.md",
+    instructions: "# API reference\n",
+    notice: "[lines 1-1/40; offset=2]",
+  });
   // Malformed JSON inside the envelope is not a doc.
   expect(skillContext("<skill-doc>\n{not json}\n</skill-doc>")).toBeUndefined();
 });

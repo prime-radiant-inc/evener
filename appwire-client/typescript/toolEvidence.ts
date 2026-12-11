@@ -227,7 +227,9 @@ const SKILL_DOC_RE = /^\s*<skill-doc>\s*([\s\S]*?)\s*<\/skill-doc>\s*$/;
  * <skill-doc> block a companion doc read returns (its skill/doc name and
  * content as instructions); markdown either way. Undefined for any other
  * output. */
-export function skillContext(output: string): { name: string; description?: string; instructions: string } | undefined {
+export function skillContext(
+  output: string,
+): { name: string; description?: string; instructions: string; notice?: string } | undefined {
   // An intervention the registry appended after a blank line is not the skill.
   for (const search of outputTails(output)) {
     const context = SKILL_CONTEXT_RE.exec(search)?.[1];
@@ -249,7 +251,8 @@ export function skillContext(output: string): { name: string; description?: stri
       const content = str(record, "content");
       if (skill === undefined || docPath === undefined || content === undefined) return undefined;
       const name = skill && docPath ? `${skill}/${docPath}` : skill || docPath;
-      return { name, instructions: content };
+      const notice = str(record, "notice")?.trim();
+      return { name, instructions: content, ...(notice ? { notice } : {}) };
     }
   }
   return undefined;

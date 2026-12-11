@@ -88,4 +88,22 @@ test("names the doc a use_skill read and shows its content, not its <skill-doc> 
   expect(screen.getByText("Call a script through codemode.")).toBeTruthy();
   expect(container.textContent).not.toContain("<skill-doc>");
   expect(container.textContent).not.toContain('"content"');
+  expect(screen.queryByTestId("use-skill-notice")).toBeNull();
+});
+
+test("body displays a companion doc's window notice distinctly from its markdown", () => {
+  const d = toolRendererFor("use_skill");
+  const args = JSON.stringify({ skill_name: "local-guide", doc: "references/long.md" });
+  const output = `<skill-doc>\n${JSON.stringify({
+    skill: "local-guide",
+    doc: "references/long.md",
+    source: "/repo/.agents/skills/local-guide/references/long.md",
+    content: "# Long guide\n\nFirst section.\n",
+    notice: "[lines 1-3/120; offset=4]",
+  })}\n</skill-doc>`;
+  const Body = d.body;
+  if (!Body) throw new Error("expected use_skill body renderer");
+  render(<Body item={item({ toolName: "use_skill", argumentsJSON: args, output })} live={false} />);
+  expect(screen.getByRole("heading", { name: "Long guide" })).toBeTruthy();
+  expect(screen.getByTestId("use-skill-notice").textContent).toBe("[lines 1-3/120; offset=4]");
 });

@@ -548,6 +548,27 @@ describe("each tool's evidence, as the tools print it", () => {
 		]);
 	});
 
+	it("shows a companion doc's window notice as a separate note block", () => {
+		const output = `<skill-doc>\n${JSON.stringify({
+			skill: "local-guide",
+			doc: "references/long.md",
+			source: "/repo/.agents/skills/local-guide/references/long.md",
+			content: "# Long guide\n\nFirst section.\n",
+			notice: "[lines 1-3/120; offset=4]",
+		})}\n</skill-doc>`;
+		expect(stepEvidence({ label: "use_skill", detail: { output } })).toEqual([
+			{
+				kind: "markdown",
+				title: "local-guide/references/long.md",
+				markdown: "# Long guide\n\nFirst section.\n",
+			},
+			{
+				kind: "note",
+				text: "[lines 1-3/120; offset=4]",
+			},
+		]);
+	});
+
 	// A skill's instructions as the phone shows them.
 	const skillMarkdown = (instructions: string) => {
 		const loaded = `<skill-context>\n${JSON.stringify({ name: "diagrams", instructions })}\n</skill-context>`;
