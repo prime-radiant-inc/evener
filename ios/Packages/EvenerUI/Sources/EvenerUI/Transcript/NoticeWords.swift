@@ -202,6 +202,9 @@ struct NotificationWords {
         case .outputMatched(let job):
             subject = notification.intent ?? notification.description ?? watchedJob
                 ?? (job == "self" ? String(localized: "This session") : nil)
+            // A match's row has no line for what it watches, so a watch
+            // with no name of its own is named by its job.
+            if notification.description == nil, notification.intent == nil, let subject { title = subject }
             let matched: String? = if case .outputMatched(let text, _) = notification.watchBody { text } else { nil }
             match = WatchMatch(text: matched, excerpt: output.isEmpty ? nil : notification.excerpt,
                                note: notification.watchNote, message: notification.message)
