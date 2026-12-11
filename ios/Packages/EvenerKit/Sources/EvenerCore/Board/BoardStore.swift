@@ -49,8 +49,9 @@ public final class BoardStore {
     /// again. A request can stand there alone, so the Board is whole only
     /// once both have.
     private(set) var needsYouLoaded = false
-    /// Needs you has loaded to its last page over the current binding, or
-    /// stopped at a page that cannot be read.
+    /// Needs you has loaded to its last page over the current binding. A
+    /// page that cannot be read leaves it false: the rows past it are
+    /// unknown, not gone.
     private(set) var needsYouWalked = false
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
@@ -818,7 +819,8 @@ public final class BoardStore {
                 // stops the walk, and what has landed is the Board.
                 let walked = readers.needsYou.state.remaining == 0 || readers.needsYou.state.failed
                 if walked, !needsYouLoaded { needsYouLoaded = true }
-                if needsYouWalked != walked { needsYouWalked = walked }
+                let read = readers.needsYou.state.remaining == 0
+                if needsYouWalked != read { needsYouWalked = read }
             }
             if readers.pins.state.loaded { kept.pins = nil }
             if readers.manifest.state.loaded { kept.manifest = nil }

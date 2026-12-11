@@ -590,7 +590,8 @@ public final class HubScope {
         refresher.schedulePass()
         // In front a later page joins the Board when it lands. A background
         // run closes the connection once it has caught up, so it waits for
-        // every page this connection reads.
+        // every page this connection reads; a page that cannot be read
+        // leaves the saved record for the next run.
         guard paused ? board.needsYouWalked : board.needsYouLoaded else { return }
         let before = events
         let offline = Set((board.manifest?.sources ?? []).filter { !$0.online }.map(\.id))

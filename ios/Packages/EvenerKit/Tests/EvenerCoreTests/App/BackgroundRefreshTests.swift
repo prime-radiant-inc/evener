@@ -297,15 +297,20 @@ struct BackgroundRefreshTests {
         #expect(isSuspended(relaunched.session))
     }
 
-    @Test func aNeedOnALaterNeedsYouPageIsReadBeforeTheRunCloses() async throws {
-        // Conversation reads fail at once, so refreshing them never holds
-        // the run open.
+    /// An app on a scripted hub, opened in front with `asking` in Needs you,
+    /// then sent to the background, and a background run that has connected
+    /// and been answered every Board read but Needs you. Conversation reads
+    /// fail at once, so refreshing them never holds the run open.
+    private func runOnAScriptedHub(
+        _ notes: RecordingNotifications, asking: [NavigationSessionSummary] = []
+    ) async throws -> (wire: BoardHarness, hub: HubScope, persistence: InMemoryPersistence,
+                       run: Task<Void, Never>) {
         let wire = try BoardHarness(
             results: [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"])
-        let notes = RecordingNotifications()
+        let persistence = InMemoryPersistence()
         var dependencies = AppDependencies(
             credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
-            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: InMemoryPersistence(),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: persistence,
             http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: wire.clock)
         dependencies.connect = { _, _ in wire.session }
         dependencies.notifications = notes
@@ -313,32 +318,69 @@ struct BackgroundRefreshTests {
         await app.start()
         let hub = try #require(app.hub)
         try await wire.connect()
-        await wire.answerBoot()
-        try await settled("the hub's record is seeded") { hub.events.causes != nil }
+        await wire.answerBoot(needsYou: asking)
+        try await settled("the hub's record is seeded") { hub.events.causes?.count == asking.count }
         await app.sceneChanged(to: .background)
 
-        // While the app is away more sessions ask than one page holds.
         let run = Task { await app.refreshInBackground() }
         try await wire.takeConnection()
-        let asking = (0...50).map { index in
-            NavFixture.session("local:asking\(index)", state: "awaiting") { $0.askPending = true }
-        }
-        let live = NavigationResourceKey.section(.live, offset: 0, limit: NavigationResourceKey.sectionLimit)
-        let needsYou = NavigationResourceKey.section(.needsYou, offset: 0, limit: NavigationResourceKey.sectionLimit)
         let pins = NavigationResourceKey.pinCatalog(offset: 0, limit: NavigationResourceKey.catalogLimit)
-        wire.reply(await wire.read(live), NavFixture.response(live, sessions: []))
+        wire.reply(await wire.read(liveKey), NavFixture.response(liveKey, sessions: []))
         wire.reply(await wire.read(pins), NavFixture.response(pins, pinSections: []))
         wire.reply(await wire.read(.manifest), NavFixture.manifestResponse())
+        return (wire, hub, persistence, run)
+    }
+
+    private let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: NavigationResourceKey.sectionLimit)
+    private let needsYouKey = NavigationResourceKey.section(
+        .needsYou, offset: 0, limit: NavigationResourceKey.sectionLimit)
+    private var secondNeedsYouPage: NavigationResourceKey { needsYouKey.at(offset: NavigationResourceKey.sectionLimit) }
+
+    private func asking(_ count: Int) -> [NavigationSessionSummary] {
+        (0..<count).map { index in
+            NavFixture.session("local:asking\(index)", state: "awaiting") { $0.askPending = true }
+        }
+    }
+
+    @Test func aNeedOnALaterNeedsYouPageIsReadBeforeTheRunCloses() async throws {
+        let notes = RecordingNotifications()
+        let (wire, hub, _, run) = try await runOnAScriptedHub(notes)
+        // While the app is away more sessions ask than one page holds.
+        let asking = asking(51)
         wire.reply(
-            await wire.read(needsYou), NavFixture.response(needsYou, sessions: Array(asking.prefix(50)), remaining: 1))
-        let secondPage = needsYou.at(offset: NavigationResourceKey.sectionLimit)
-        let second = await wire.read(secondPage)
+            await wire.read(needsYouKey),
+            NavFixture.response(needsYouKey, sessions: Array(asking.prefix(50)), remaining: 1))
+        let second = await wire.read(secondNeedsYouPage)
         try await settled("the first page is on the Board") { hub.board.bands.needsYou.count == 50 }
-        wire.reply(second, NavFixture.response(secondPage, sessions: [asking[50]]))
+        wire.reply(second, NavFixture.response(secondNeedsYouPage, sessions: [asking[50]]))
         await run.value
 
         #expect(Set(notes.posted.map(\.ref)) == Set(asking.map(\.ref)))
         #expect(notes.badges.last == asking.count)
+        #expect(isSuspended(hub.session))
+    }
+
+    @Test func aNeedsYouWalkThatCannotFinishKeepsTheSavedRecord() async throws {
+        let notes = RecordingNotifications()
+        let earlier = asking(1)
+        let (wire, hub, persistence, run) = try await runOnAScriptedHub(notes, asking: earlier)
+        let recorded = hub.events.causes
+        // The session that asked earlier now sits on a page that cannot be
+        // read.
+        let others = (1...50).map { index in
+            NavFixture.session("local:other\(index)", state: "awaiting") { $0.askPending = true }
+        }
+        wire.reply(await wire.read(needsYouKey), NavFixture.response(needsYouKey, sessions: others, remaining: 1))
+        wire.fail(await wire.read(secondNeedsYouPage))
+        try await settled("the run waits for the Board until its bound") {
+            wire.clock.hasSleeper(until: AppModel.backgroundSettleBound)
+        }
+        wire.clock.advance(by: AppModel.backgroundSettleBound)
+        await run.value
+
+        #expect(SessionEventTracker(hub: hub.hub.id, persistence: persistence).causes == recorded)
+        #expect(notes.posted.isEmpty)
+        #expect(notes.withdrawn.isEmpty)
         #expect(isSuspended(hub.session))
     }
 
