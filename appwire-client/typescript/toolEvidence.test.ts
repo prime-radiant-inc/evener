@@ -331,11 +331,7 @@ const CODE_CALL_RAW = {
 test("reads a run_code item's decoded code-call evidence", () => {
   expect(codeCallEvidence({ raw: CODE_CALL_RAW })).toEqual({
     durationMs: 140,
-    status: "completed",
-    phases: [
-      { phase: "load", timestampMs: 1700000000000 },
-      { phase: "summarize", timestampMs: 1700000000500 },
-    ],
+    phases: [{ phase: "load" }, { phase: "summarize" }],
     toolCalls: [
       { tool: "read_file", intent: "Reading config", ok: true, durationMs: 12 },
       { tool: "shell", ok: false, durationMs: 8 },
@@ -352,7 +348,6 @@ test("reads a run_code item's decoded code-call evidence", () => {
     agentCalls: [
       { delegateId: "dlg_1", agentType: "reviewer", intent: "Review the patch", status: "completed", durationMs: 900 },
     ],
-    workspaceVars: ["rows:array=[1,2,3]", 'note:string="hi"', "fn:function(live-only)"],
   });
 });
 

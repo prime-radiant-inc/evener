@@ -893,14 +893,9 @@ export {
 } from "./toolCallText";
 export {
   backgroundJobIdOf,
-  type CodeCallAgentCall,
   type CodeCallEvidence,
-  type CodeCallLLMCall,
-  type CodeCallPhase,
-  type CodeCallToolCall,
   codeCallCounts,
   codeCallEvidence,
-  codeCallPhase,
   codeCallSucceeded,
   paintedJSONText,
   prettyJSON,
@@ -923,7 +918,6 @@ export {
   listDirSummary,
   mcpToolParts,
   readFileSummary,
-  runCodeSummary,
   shellCommand,
   shellSummary,
   skillName,

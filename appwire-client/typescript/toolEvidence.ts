@@ -264,7 +264,6 @@ export function skillContext(
 /** One named phase a code cell entered. */
 export interface CodeCallPhase {
   phase: string;
-  timestampMs?: number;
 }
 
 /** One host tool a code cell called. */
@@ -297,14 +296,10 @@ export interface CodeCallAgentCall {
  * code_call key internal/apptranscript attaches to item.raw. */
 export interface CodeCallEvidence {
   durationMs?: number;
-  status?: string;
   phases: CodeCallPhase[];
   toolCalls: CodeCallToolCall[];
   llmCalls: CodeCallLLMCall[];
   agentCalls: CodeCallAgentCall[];
-  /** The daemon's compact workspace manifest entries ("name:type=preview"),
-   * best-effort split for display. */
-  workspaceVars?: string[];
 }
 
 function finiteNumber(record: Record<string, unknown>, key: string): number | undefined {
@@ -334,20 +329,6 @@ function optionalFields(record: Record<string, unknown>) {
   return { ...(intent ? { intent } : {}), ...(durationMs === undefined ? {} : { durationMs }) };
 }
 
-// FormatWorkspaceManifest renders "[workspace] name:type=preview, …"; a
-// preview may itself hold ", ", so this split is display-only and never read
-// as structure.
-function workspaceVars(manifest: string | undefined): string[] | undefined {
-  if (manifest === undefined || manifest === "") return undefined;
-  const prefix = "[workspace] ";
-  const body = manifest.startsWith(prefix) ? manifest.slice(prefix.length) : manifest;
-  const vars = body
-    .split(", ")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== "");
-  return vars.length > 0 ? vars : undefined;
-}
-
 /** A run_code item's decoded code-call evidence from item.raw, or undefined
  * for any item that carries none (an older daemon, a non-code tool, a
  * malformed raw). Never throws. */
@@ -356,9 +337,7 @@ export function codeCallEvidence(item: { raw?: unknown } | null | undefined): Co
   if (!isRecord(code)) return undefined;
   const phases = records(code.phases).flatMap((record) => {
     const phase = str(record, "phase");
-    if (!phase) return [];
-    const timestampMs = finiteNumber(record, "timestamp_ms");
-    return [{ phase, ...(timestampMs === undefined ? {} : { timestampMs }) }];
+    return phase ? [{ phase }] : [];
   });
   const toolCalls = records(code.tool_calls).flatMap((record) => {
     const tool = str(record, "tool");
@@ -383,17 +362,13 @@ export function codeCallEvidence(item: { raw?: unknown } | null | undefined): Co
       status: str(record, "status") ?? "",
     };
   });
-  const vars = workspaceVars(str(code, "workspace_manifest"));
   const durationMs = positive(code, "duration_ms");
-  const status = str(code, "status");
   return {
     ...(durationMs === undefined ? {} : { durationMs }),
-    ...(status ? { status } : {}),
     phases,
     toolCalls,
     llmCalls,
     agentCalls,
-    ...(vars === undefined ? {} : { workspaceVars: vars }),
   };
 }
 

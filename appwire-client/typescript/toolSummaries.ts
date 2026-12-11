@@ -583,8 +583,6 @@ function runCodeWords(step: ToolStep): StepWords {
   return withDetail({ verb: intent ? `Ran code: ${intent}` : "Ran code" }, outline.counts);
 }
 
-export const runCodeSummary = summaryOf(runCodeWords);
-
 // A run_code step's display facts: the full code-call evidence when the item
 // still carries it, otherwise the indexed outline summary a stripped row
 // keeps after its raw state is cleared.

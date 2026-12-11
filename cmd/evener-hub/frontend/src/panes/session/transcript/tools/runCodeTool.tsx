@@ -14,11 +14,11 @@ import {
   formatToolDuration,
   type ItemModel,
   parseArgs,
-  runCodeSummary,
   str,
   TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
+  toolStepSummary,
   words,
 } from "@evener/appwire-client";
 import { useState } from "react";
@@ -242,7 +242,7 @@ registerToolRenderer({
   // A code cell can change the workspace; keep its card visible rather than
   // folding it into a run of reads.
   fold: "never",
-  summary: runCodeSummary,
+  summary: toolStepSummary,
   body: RunCodeBody,
   bodyTexts: runCodeBodyTexts,
   hasBody(item) {
