@@ -80,6 +80,22 @@ async function connect(): Promise<FakeClient> {
   return fake;
 }
 
+function connectVersioned(): FakeClient {
+  const fake = new FakeClient("ready");
+  fake.on(
+    "thread/read",
+    (): ThreadReadResponse => ({
+      thread: thread(),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 0 },
+      requestGeneration: 1,
+    }),
+  );
+  connectionStore.getState().connect(fake);
+  return fake;
+}
+
 function countProjectionReads(storage: MutationOutboxIndexedDB): { stop: () => number } {
   let projectionReads = 0;
   const displayed = storage.listRecoveryDisplayedAt.bind(storage);
@@ -223,84 +239,74 @@ test("a press that lands before the process dies leaves exactly one recoverable 
   reopened.close();
 });
 
-test("an empty outbox does no durable projection work for streamed reply text", async () => {
-  const ref = "ref_a";
-  const key = "stream:r1/0:agentMessage";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", () => ({
-    thread: thread(),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: 1,
-  }));
-  connectionStore.getState().connect(fake);
-  await threadsStore.getState().ensureThread(ref);
-  fake.emitNotification({
-    method: "overlay/upserted",
-    params: {
-      ref,
-      threadId: "thread_a",
-      item: {
-        key,
-        kind: "stream",
-        roundId: "r1",
-        streamId: "r1/0",
-        turnId: "turn_1",
-        item: { type: "agentMessage", id: key, turnId: "turn_1", roundId: "r1", text: "", status: "inProgress" },
+test.each([false, true])(
+  "streamed reply text does no durable projection work (pending row: %s)",
+  async (hasPendingRow) => {
+    const ref = "ref_a";
+    const key = "stream:r1/0:agentMessage";
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const pending = hasPendingRow ? await queued(storage, "pending during the reply") : undefined;
+    if (pending) await storage.markUnknown(pending.clientMutationId, "blockedUnknown");
+    const fake = connectVersioned();
+    await threadsStore.getState().ensureThread(ref);
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref,
+        threadId: "thread_a",
+        item: {
+          key,
+          kind: "stream",
+          roundId: "r1",
+          streamId: "r1/0",
+          turnId: "turn_1",
+          item: { type: "agentMessage", id: key, turnId: "turn_1", roundId: "r1", text: "", status: "inProgress" },
+        },
       },
-    },
-  });
-  await flushPendingTurnsProjectionForTests();
-  expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("");
-  expect(await storage.listOutbox(ref)).toHaveLength(0);
-  const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
-  const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
-  const arm = async (streamKey: string, chunks: number) => {
-    reads.mockClear();
-    tx.mockClear();
-    for (let i = 0; i < chunks; i++)
-      fake.emitNotification({
-        method: "overlay/delta",
-        params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
-      });
+    });
     await flushPendingTurnsProjectionForTests();
-    return {
-      reads: reads.mock.calls.length,
-      transactions: tx.mock.calls.length,
-      text: threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text,
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("");
+    const pendingIds = pending ? [pending.clientMutationId] : [];
+    expect((await storage.listOutbox(ref)).map((row) => row.clientMutationId)).toEqual(pendingIds);
+    expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
+    const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
+    const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
+    const arm = async (streamKey: string, chunks: number) => {
+      reads.mockClear();
+      tx.mockClear();
+      for (let i = 0; i < chunks; i++)
+        fake.emitNotification({
+          method: "overlay/delta",
+          params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
+        });
+      await flushPendingTurnsProjectionForTests();
+      return {
+        reads: reads.mock.calls.length,
+        transactions: tx.mock.calls.length,
+        text: threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text,
+      };
     };
-  };
-  const idle = await arm(key, 0);
-  const ignored = await arm("stream:absent", 10);
-  const oneChunk = await arm(key, 1);
-  const tenChunks = await arm(key, 10);
-  expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
-  expect({ idle, ignored, oneChunk, tenChunks }).toEqual({
-    idle: { reads: 0, transactions: 0, text: "" },
-    ignored: { reads: 0, transactions: 0, text: "" },
-    oneChunk: { reads: 0, transactions: 0, text: "x" },
-    tenChunks: { reads: 0, transactions: 0, text: "x".repeat(11) },
-  });
-});
+    const idle = await arm(key, 0);
+    const ignored = await arm("stream:absent", 10);
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.["stream:absent"]).toBeUndefined();
+    const oneChunk = await arm(key, 1);
+    const tenChunks = await arm(key, 10);
+    expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
+    expect({ idle, ignored, oneChunk, tenChunks }).toEqual({
+      idle: { reads: 0, transactions: 0, text: "" },
+      ignored: { reads: 0, transactions: 0, text: "" },
+      oneChunk: { reads: 0, transactions: 0, text: "x" },
+      tenChunks: { reads: 0, transactions: 0, text: "x".repeat(11) },
+    });
+  },
+);
 
-// The positive control for the empty case: acquiring a session with nothing
-// queued still reads the durable projection once, so a fix that simply stops
-// observing the session fails here.
 test("a fresh acquisition reads the durable projection even when the outbox is empty", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", () => ({
-    thread: thread(),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: 1,
-  }));
-  connectionStore.getState().connect(fake);
+  connectVersioned();
 
   const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
   await threadsStore.getState().ensureThread("ref_a");
@@ -311,20 +317,10 @@ test("a fresh acquisition reads the durable projection even when the outbox is e
   expect(threadsStore.getState().pendingProjectionLoadedRefs.has("ref_a")).toBe(true);
 });
 
-// The positive control for the non-empty case: a queue revision change with no
-// composer mounted still publishes the row the durable read found.
 test("a queue revision change refreshes the projection while no composer is mounted", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", () => ({
-    thread: thread(),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: 1,
-  }));
-  connectionStore.getState().connect(fake);
+  const fake = connectVersioned();
   await threadsStore.getState().ensureThread("ref_a");
   await flushPendingTurnsProjectionForTests();
   const record = await queued(storage, "queued work");
@@ -346,7 +342,7 @@ test("a queue revision change refreshes the projection while no composer is moun
         preview: ["other"],
       },
     },
-  } as never);
+  });
   await flushPendingTurnsProjectionForTests();
 
   expect(reads).toHaveBeenCalledTimes(1);

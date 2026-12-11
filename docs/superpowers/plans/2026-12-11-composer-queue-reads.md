@@ -18,11 +18,12 @@ No new polling, cache, wire fields, storage format, or browser settings. Only th
 
 First acquisition without pending rows; reply deltas with a pending send; authoritative queue changes when the composer is unmounted; loss or replacement of session identity/authority; and receipts or broadcasts that change durable rows. Reuse the existing behavior suites for covered cases.
 
-### Task: Narrow the queue refresh trigger
+### Task 1: Narrow the queue refresh trigger
 
-**Files:** `cmd/evener-hub/frontend/src/panes/session/composer/queue/pendingTurnsStore.ts` and `pendingTurnsStore.readCount.test.ts` in the same directory. Update the owning product guide.
+**Files:** `cmd/evener-hub/frontend/src/panes/session/composer/queue/pendingTurnsStore.ts`, `pendingTurnsStore.readCount.test.ts` beside it, and `cmd/evener-hub/frontend/src/stores/threads.resumeFences.test.ts`. Update the owning product guide.
 
-- [ ] Drive real `overlay/delta` notifications through the store and observe the production mutation adapter. After setup, assert `{ idle: 0, oneChunk: 0, tenChunks: 0 }` and that eleven characters arrived. On unmodified main the valid chunks must produce five and fifty transactions.
-- [ ] In the existing singleton `threadsStore.subscribe`, compare only state that justifies refreshing this ref. Keep the explicit persistence feed. Check against the first-acquisition, changed-queue and changed-admission cases above.
-- [ ] Run the read-count, pending-entry, outbox, receipt and reconnect tests. Verify visible or durable outcomes in the positive controls; an implementation that never updates a queue must fail at least one.
-- [ ] Run the frontend typecheck and pinned formatter on changed files. Review, run repository lint once, open a focused PR and merge through the normal queue. Deploy clean merged bytes to the existing hub and verify the served bundle before inviting a Safari measurement.
+- [x] Drive real `overlay/delta` notifications through the store and observe the production mutation adapter. After setup, assert `{ idle: 0, oneChunk: 0, tenChunks: 0 }` and that eleven characters arrived, with and without a pending message. On unmodified main the valid chunks with an empty outbox produced five and fifty transactions.
+- [x] In the existing singleton `threadsStore.subscribe`, compare only state that justifies refreshing this ref. Keep the explicit persistence feed. Check the first-acquisition, changed-queue and changed-admission cases above.
+- [x] Run the read-count, pending-entry, outbox, receipt and reconnect tests. Verify a parked queue entry dispatches exactly once when the hub resumes its session. An implementation that never updates a queue must fail a positive control.
+- [x] Run the frontend typecheck and pinned formatter on changed files.
+- [ ] Review, run repository lint once, open a focused PR and merge through the normal queue. Verify the GitHub snapshot's `version.txt` includes the merge and hand the release link to the person measuring. Leave their running hub untouched.

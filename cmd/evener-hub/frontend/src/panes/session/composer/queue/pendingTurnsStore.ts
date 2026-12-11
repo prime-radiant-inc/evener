@@ -52,6 +52,7 @@ import {
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
+  type ThreadsStoreState,
   threadsStore,
   transientRefusalRetryPending,
   updateRecoveryMutation,
@@ -903,17 +904,8 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
   }));
 }
 
-// Whether this ref's thread update can change what its durable read returns.
-// The projection is keyed by ref; only a first acquisition, a replaced session
-// identity, a queue revision move, or an admissions change justifies reading
-// the local mutation database again. A streamed reply replaces the thread
-// object for every tiny overlay delta and leaves all of those alone, so its
-// text reaches the pane with no durable queue read behind it.
-function pendingInputsChanged(
-  state: ReturnType<typeof threadsStore.getState>,
-  previous: ReturnType<typeof threadsStore.getState>,
-  ref: string,
-): boolean {
+// Reply chunks replace the thread model but leave its queue and admission state alone.
+function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreState, ref: string): boolean {
   const thread = state.threads.get(ref);
   if (thread === undefined) return false;
   const before = previous.threads.get(ref);
@@ -922,13 +914,14 @@ function pendingInputsChanged(
     thread.instanceId !== before.instanceId ||
     thread.threadId !== before.threadId ||
     thread.queue?.revision !== before.queue?.revision ||
+    // A parked mutation can dispatch once its resume-only fence lifts.
+    thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
     state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref) ||
     state.mutationSnapshotRefs.has(ref) !== previous.mutationSnapshotRefs.has(ref)
   );
 }
 
-// Keep the singleton projection warm when an authoritative pendingMutations
-// snapshot changes even if no pending component is currently mounted.
+// The dispatcher needs current queue state even when no composer is mounted.
 threadsStore.subscribe((state, previous) => {
   if (
     state.threads === previous.threads &&
