@@ -3342,6 +3342,72 @@ test("withDisplay never projects identity-only placeholder rows onto displayed t
   );
 });
 
+test("a running code cell's live phase reaches the displayed item without replacing another tool's raw", () => {
+  const model = hydrateThread(historyRead(), "ref_t", 1000);
+  const recordedCode: ItemModel = {
+    id: "code",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "run_code",
+    transcriptKey: "k_code",
+    raw: { code_call: { phases: [{ phase: "done" }] } },
+  };
+  const recordedSettled: ItemModel = {
+    ...recordedCode,
+    id: "settled",
+    transcriptKey: "k_settled",
+    completedAtEntry: 7,
+  };
+  const recordedShell: ItemModel = {
+    id: "shell",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    toolName: "shell",
+    transcriptKey: "k_shell",
+    raw: { tool_state: { exit_code: 0 } },
+  };
+  const turn: TurnModel = {
+    id: "turn_1",
+    status: "inProgress",
+    items: [recordedCode, recordedSettled, recordedShell],
+  };
+  const history = { ...model.history!, turns: [turn] };
+
+  const liveRaw = { code_call: { outer_call_id: "c_code", phases: [{ phase: "scan" }] } };
+  const toolOverlay = (historyKey: string, toolName: string): OverlayItem => ({
+    key: `tool:${historyKey}`,
+    kind: "tool",
+    turnId: "turn_1",
+    historyKey,
+    item: {
+      id: historyKey,
+      turnId: "turn_1",
+      type: "commandExecution",
+      toolName,
+      status: "inProgress",
+      raw: liveRaw,
+    },
+  });
+  const overlay: Record<string, OverlayItem> = {
+    "tool:k_code": toolOverlay("k_code", "run_code"),
+    "tool:k_settled": toolOverlay("k_settled", "run_code"),
+    "tool:k_shell": toolOverlay("k_shell", "shell"),
+  };
+
+  const items = withDisplay(model, history, overlay).turns.find((displayTurn) => displayTurn.id === "turn_1")!.items;
+  const shown = (id: string) => items.find((item) => item.id === id)!;
+  // The live code call takes the overlay's raw: that is where its phase is.
+  expect(shown("code").raw).toEqual(liveRaw);
+  // A recorded call that has a results entry is already settled: its recorded
+  // raw stays.
+  expect(shown("settled").raw).toEqual(recordedCode.raw);
+  // Another tool's row keeps its recorded evidence even when a code overlay
+  // item happens to carry the same history key shape.
+  expect(shown("shell").raw).toEqual(recordedShell.raw);
+});
+
 test("a higher-version stripped row never grafts the held full body", () => {
   const full: ItemModel = {
     id: "read",
