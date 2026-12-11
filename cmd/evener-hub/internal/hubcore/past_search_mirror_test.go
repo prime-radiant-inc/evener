@@ -213,7 +213,7 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 
 // A repair rebuild reads no fresh prompt text, so it must recover the full
 // prompt from the session's meta and keep the mirror complete.
-func TestFTSRepairKeepsTheFullMirroredPrompt(t *testing.T) {
+func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
 	id := hubtest.SessionID(t)
 	root := t.TempDir()
@@ -226,14 +226,19 @@ func TestFTSRepairKeepsTheFullMirroredPrompt(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
+	changed := strings.Repeat("filler words before the interesting part ", 40) + "needle-after-repair"
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: changed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
 	idx.mu.Lock()
 	idx.fts = false
 	idx.mu.Unlock()
-	if !containsEntryID(idx.Search("needle", 10, 0), id) {
-		t.Fatal("repair lost the beyond-title prompt")
+	if !containsEntryID(idx.Search("needle-after-repair", 10, 0), id) {
+		t.Fatal("repair did not read the prompt saved after the last scan")
 	}
-	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
-		t.Fatalf("repair rewrote the mirrored prompt to %q, want the full %d-byte prompt", got, len(prompt))
+	if got := ftsStoredPrompt(t, dbPath, id); got != changed {
+		t.Fatalf("repair rewrote the mirrored prompt to %q, want the newest %d-byte prompt", got, len(changed))
 	}
 }
 
