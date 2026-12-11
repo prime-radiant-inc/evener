@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -31,7 +32,7 @@ func agentsDocPath(configRoot string) string {
 // omit --agents-doc and the settings handlers refuse, which is the rule
 // agent.personalDocPath already applies on the daemon side.
 func hubAgentsDocPath(cfg hubcore.WebConfig) string {
-	root := cfg.LaunchConfigRoot
+	root := cmp.Or(cfg.UserConfigRoot, cfg.LaunchConfigRoot) // literal configs set only the latter
 	if root == "" {
 		// Not hubLaunchConfigRoot: EVENER_LAUNCH_CONFIG_ROOT="" suppresses
 		// only launch.toml, not the personal AGENTS.md.

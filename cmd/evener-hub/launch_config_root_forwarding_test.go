@@ -1,14 +1,19 @@
 package hub
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/credentials"
@@ -273,6 +278,115 @@ func TestHubLaunchConfigRoot(t *testing.T) {
 		root, noUserLayer, err := (&hubRuntime{}).hubLaunchConfigRoot()
 		if err != nil || root != abs || noUserLayer {
 			t.Fatalf("absolute value = (%q, %v, %v), want (%q, false, nil)", root, noUserLayer, err, abs)
+		}
+	})
+}
+
+// TestBuildWebKeepsThePersonalAgentsDocOnTheUserConfigRoot pins that an
+// absolute EVENER_LAUNCH_CONFIG_ROOT overrides only the launch settings:
+// Settings' AGENTS.md editor and every spawn's --agents-doc still live under
+// the host user config root, and an unresolvable user root yields no personal
+// doc rather than the launch override.
+func TestBuildWebKeepsThePersonalAgentsDocOnTheUserConfigRoot(t *testing.T) {
+	build := func(t *testing.T) (*WebServer, func()) {
+		t.Helper()
+		r, _ := envCaptureRuntime(t, singleFixtureHarness(t))
+		r.cfg.HubStateRoot = t.TempDir()
+		return r.buildWeb(nil, "test-host")
+	}
+
+	t.Run("absolute launch override", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		t.Setenv("HOME", t.TempDir())
+		launchRoot := filepath.Join(t.TempDir(), "launch")
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+		spawner := &recordingSpawner{}
+		web, closeWeb := build(t)
+		defer closeWeb()
+
+		want := filepath.Join(xdg, "evener", "AGENTS.md")
+		if got := hubAgentsDocPath(web.cfg); got != want {
+			t.Fatalf("hubAgentsDocPath = %q, want the user config root's %q", got, want)
+		}
+		if got := hubLaunchConfigRoot(web.cfg); got != launchRoot {
+			t.Fatalf("hubLaunchConfigRoot = %q, want the launch override %q", got, launchRoot)
+		}
+
+		srv := httptest.NewUnstartedServer(nil)
+		srv.Config.Handler = web.Handler()
+		srv.Start()
+		defer srv.Close()
+		client := dialHubRPCInitialized(t, srv)
+
+		var got appwire.AgentsDocResponse
+		if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &got); err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if got.Path != want {
+			t.Fatalf("settings get path = %q, want %q", got.Path, want)
+		}
+		const content = "# mine\n"
+		if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocSet, appwire.AgentsDocSetParams{Content: content}, &got); err != nil {
+			t.Fatalf("set: %v", err)
+		}
+		if onDisk, err := os.ReadFile(want); err != nil || string(onDisk) != content {
+			t.Fatalf("read back = (%q, %v), want the saved content", onDisk, err)
+		}
+
+		cfg := web.cfg
+		cfg.Spawner = spawner
+		if _, err := hubThreadStart(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadStartParams{
+			CWD:   t.TempDir(),
+			Model: "openai/gpt-5",
+		}); err != nil {
+			t.Fatalf("ThreadStart: %v", err)
+		}
+		spawns := spawner.Spawns()
+		if len(spawns) != 1 {
+			t.Fatalf("spawn calls = %d, want 1", len(spawns))
+		}
+		if spawns[0].AgentsDocPath != want {
+			t.Fatalf("spawn AgentsDocPath = %q, want %q", spawns[0].AgentsDocPath, want)
+		}
+		if args := buildSpawnArgs(spawns[0]); !slicesContainOrderedFlag(args, "--agents-doc", want) {
+			t.Fatalf("spawn args = %v, want --agents-doc %q", args, want)
+		}
+	})
+
+	t.Run("no resolvable user root", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "")
+		launchRoot := filepath.Join(t.TempDir(), "launch")
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+		spawner := &recordingSpawner{}
+		web, closeWeb := build(t)
+		defer closeWeb()
+
+		if got := hubAgentsDocPath(web.cfg); got != "" {
+			t.Fatalf("hubAgentsDocPath = %q, want no personal doc when no user config root resolves", got)
+		}
+		if got := hubLaunchConfigRoot(web.cfg); got != launchRoot {
+			t.Fatalf("hubLaunchConfigRoot = %q, want the launch override %q", got, launchRoot)
+		}
+
+		cfg := web.cfg
+		cfg.Spawner = spawner
+		if _, err := hubThreadStart(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadStartParams{
+			CWD:   t.TempDir(),
+			Model: "openai/gpt-5",
+		}); err != nil {
+			t.Fatalf("ThreadStart: %v", err)
+		}
+		spawns := spawner.Spawns()
+		if len(spawns) != 1 {
+			t.Fatalf("spawn calls = %d, want 1", len(spawns))
+		}
+		if spawns[0].AgentsDocPath != "" {
+			t.Fatalf("spawn AgentsDocPath = %q, want none when no user config root resolves", spawns[0].AgentsDocPath)
+		}
+		if args := buildSpawnArgs(spawns[0]); slices.Contains(args, "--agents-doc") {
+			t.Fatalf("spawn args = %v, want no --agents-doc", args)
 		}
 	})
 }

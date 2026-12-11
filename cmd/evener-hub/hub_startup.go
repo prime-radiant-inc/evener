@@ -768,6 +768,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		PublicURL:                 cfg.PublicURL,
 		HubStateRoot:              cfg.HubStateRoot,
 		LaunchConfigRoot:          r.launchConfigRoot,
+		UserConfigRoot:            cmdutil.DefaultConfigRoot(),
 		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,
 		MachineRoots:              cfg.Roots,
 		PluginRoot:                r.pluginRoot,
