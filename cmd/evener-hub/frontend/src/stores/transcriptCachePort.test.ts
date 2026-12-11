@@ -22,9 +22,11 @@ import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
   bumpCacheEpochRow,
   CACHE_STATE_STORE,
+  holdIndexedDBEvent,
   holdNextTransaction,
   holdNextWriteTransaction,
   neverSettlingFactory,
+  nextRealTask,
 } from "./testing/stalledIndexedDB";
 import {
   MemoryTranscriptCachePort,
@@ -179,14 +181,16 @@ function body(
   };
 }
 
-function abortBodyWritesWithQuota(): ReturnType<typeof vi.spyOn> {
+function abortBodyWritesWithQuota(
+  shouldAbort: (store: IDBObjectStore) => boolean = (store) => store.name === "itemBodies",
+): ReturnType<typeof vi.spyOn> {
   const put = IDBObjectStore.prototype.put;
   return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
     this: IDBObjectStore,
     ...args: Parameters<IDBObjectStore["put"]>
   ) {
     const request = put.apply(this, args) as IDBRequest;
-    if (this.name === "itemBodies") {
+    if (shouldAbort(this)) {
       // fake-indexeddb queues each put as an operation run by the real
       // transaction. Replacing that operation makes the transaction itself
       // abort with a QuotaExceededError, the storage rejection a browser
@@ -1414,19 +1418,31 @@ describe("IndexedDBTranscriptCachePort", () => {
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
 
       putSpy = abortBodyWritesWithQuota();
-      expect(
-        await cache.putBodies(
-          HUB,
-          transcriptCacheKey(HUB, HOST, SESSION, INCARNATION),
-          [body("active", 1, 100)],
-          await cache.readFence(HUB, [REF]),
-          [REF],
-        ),
-      ).toBe("skipped");
-      putSpy.mockRestore();
-      putSpy = undefined;
+      const hold = holdNextWriteTransaction([
+        "sessionMeta",
+        "itemBodies",
+        "messageText",
+        "sessionRefs",
+        "outlineItems",
+        "turns",
+      ]);
+      try {
+        expect(
+          await cache.putBodies(
+            HUB,
+            transcriptCacheKey(HUB, HOST, SESSION, INCARNATION),
+            [body("active", 1, 100)],
+            await cache.readFence(HUB, [REF]),
+            [REF],
+          ),
+        ).toBe("skipped");
+        putSpy.mockRestore();
+        putSpy = undefined;
 
-      await settleHousekeeping(100);
+        await hold.reached;
+      } finally {
+        hold.release();
+      }
 
       for (const key of emptyKeys) expect((await cache.getSession(HUB, key)).session).toBeDefined();
       for (const [index, key] of detailKeys.entries()) {
@@ -1554,6 +1570,185 @@ describe("IndexedDBTranscriptCachePort", () => {
       }
     },
   );
+
+  it("reclaims cold storage before putOutline returns skipped so immediate repair applies", async () => {
+    let now = NOW;
+    const cache = port({ maxBytes: 1_000, now: () => now });
+    const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
+    const coldRef = "ref-cold";
+    const activeKey = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(
+      await cache.putOutline(
+        otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [
+          outlineItem(1, {
+            item: { id: "item-cold", turnId: "turn-cold", type: "agentMessage", text: "c".repeat(4_000) },
+          }),
+        ]),
+      ),
+    ).toBe("applied");
+    expect(
+      await cache.putBodies(HUB, coldKey, [body("cold-body", 1, 100)], await cache.readFence(HUB, [coldRef]), [
+        coldRef,
+      ]),
+    ).toBe("applied");
+    now += 1_000;
+    expect(
+      await cache.putOutline(
+        outlineWrite({ sourceAuthority: authority({ snapshotLength: 10 }), items: [outlineItem(1)] }),
+      ),
+    ).toBe("applied");
+    expect((await cache.getSessionByRef(HUB, REF, true)).session).toBeDefined();
+    const fence = await cache.readFence(HUB, [REF]);
+
+    let quotaFull = true;
+    let abortBodies = true;
+    let cleanupPasses = 0;
+    let armHold: ((hold: ReturnType<typeof holdIndexedDBEvent>) => void) | undefined;
+    let activeHold: ReturnType<typeof holdIndexedDBEvent> | undefined;
+    let onOutlineAbort: (() => void) | undefined;
+    const transact = IDBDatabase.prototype.transaction;
+    const txSpy = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+      this: IDBDatabase,
+      ...args: Parameters<IDBDatabase["transaction"]>
+    ) {
+      const transaction = transact.apply(this, args);
+      if (transaction.mode === "readwrite" && transaction.objectStoreNames.contains("cacheState"))
+        transaction.addEventListener("abort", () => onOutlineAbort?.(), { once: true });
+      if (
+        transaction.mode === "readwrite" &&
+        transaction.objectStoreNames.contains("itemBodies") &&
+        !transaction.objectStoreNames.contains("cacheState")
+      ) {
+        cleanupPasses += 1;
+        if (armHold !== undefined) {
+          const notify = armHold;
+          armHold = undefined;
+          activeHold = holdIndexedDBEvent(transaction, "complete");
+          notify(activeHold);
+        }
+      }
+      return transaction;
+    });
+    const del = IDBObjectStore.prototype.delete;
+    const deleteSpy = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+      this: IDBObjectStore,
+      ...args: Parameters<IDBObjectStore["delete"]>
+    ) {
+      if (this.name === "sessionMeta" && args[0] === coldKey) {
+        this.transaction.addEventListener(
+          "complete",
+          () => {
+            quotaFull = false;
+          },
+          { once: true },
+        );
+      }
+      return del.apply(this, args);
+    });
+    const putSpy = abortBodyWritesWithQuota(
+      (store) =>
+        (abortBodies && store.name === "itemBodies") ||
+        (quotaFull &&
+          store.transaction.objectStoreNames.contains("cacheState") &&
+          (store.name === "outlineItems" || store.name === "sessionMeta")),
+    );
+    try {
+      // putBodies starts shared pressure cleanup immediately without waiting;
+      // putOutline awaits that same cleanup before returning "skipped".
+      const cleanupHoldReady = new Promise<ReturnType<typeof holdIndexedDBEvent>>((resolve) => {
+        armHold = resolve;
+      });
+      expect(await cache.putBodies(HUB, activeKey, [body("tool-q", 1, 100)], fence, [REF])).toBe("skipped");
+      abortBodies = false;
+      const cleanupHold = await cleanupHoldReady;
+      await cleanupHold.reached;
+      const delta11 = outlineWrite({
+        mode: "delta",
+        fence,
+        sourceAuthority: authority({ snapshotLength: 11 }),
+        baseSnapshotLength: 10,
+        items: [outlineItem(2)],
+      });
+      const aborted = new Promise<void>((resolve) => {
+        onOutlineAbort = resolve;
+      });
+      let outlineSettled = false;
+      const firstOutline = cache.putOutline(delta11).then((outcome) => {
+        outlineSettled = true;
+        return outcome;
+      });
+      await aborted;
+      await nextRealTask();
+      onOutlineAbort = undefined;
+      expect(outlineSettled).toBe(false);
+      cleanupHold.release();
+      expect(await firstOutline).toBe("skipped");
+      expect(quotaFull).toBe(false);
+      expect(await cache.putOutline(delta11)).toBe("applied");
+      expect((await cache.getSession(HUB, coldKey)).session).toBeUndefined();
+      const active = (await cache.getSession(HUB, activeKey)).session;
+      expect(active?.meta.snapshotLength).toBe(11);
+      expect(active === undefined ? [] : entries(active.items)).toEqual([1, 2]);
+
+      // Persistent quota denial stays bounded to one cleanup pass and Clear still fences.
+      quotaFull = true;
+      now += 1_000;
+      const delta12 = outlineWrite({
+        mode: "delta",
+        fence,
+        sourceAuthority: authority({ snapshotLength: 12 }),
+        baseSnapshotLength: 11,
+        items: [outlineItem(3)],
+      });
+      expect(await cache.putOutline(delta12)).toBe("skipped");
+      expect(await cache.putOutline(delta12)).toBe("skipped");
+      expect(cleanupPasses).toBe(1);
+      expect(await cache.clear(HUB)).toEqual({ committed: true, epoch: 1 });
+      expect(await cache.putOutline(delta12)).toBe("stale-fence");
+    } finally {
+      activeHold?.release();
+      putSpy.mockRestore();
+      deleteSpy.mockRestore();
+      txSpy.mockRestore();
+    }
+  });
+
+  it("does not strand putOutline when closed during in-flight quota cleanup", async () => {
+    const cache = port({ maxBytes: 1_000 });
+    const fence = await cache.readFence(HUB, [REF]);
+    expect(await cache.putOutline(outlineWrite({ fence, items: [outlineItem(1)] }))).toBe("applied");
+    const putSpy = abortBodyWritesWithQuota(
+      (store) =>
+        store.transaction.objectStoreNames.contains("cacheState") &&
+        (store.name === "outlineItems" || store.name === "sessionMeta"),
+    );
+    const holdCleanup = holdNextWriteTransaction([
+      "sessionMeta",
+      "itemBodies",
+      "messageText",
+      "sessionRefs",
+      "outlineItems",
+      "turns",
+    ]);
+    try {
+      const pending = cache.putOutline(
+        outlineWrite({
+          mode: "delta",
+          fence,
+          sourceAuthority: authority({ snapshotLength: 11 }),
+          baseSnapshotLength: 10,
+          items: [outlineItem(2)],
+        }),
+      );
+      await holdCleanup.reached;
+      cache.close();
+      holdCleanup.release();
+      expect(await pending).toBe("skipped");
+    } finally {
+      holdCleanup.release();
+      putSpy.mockRestore();
+    }
+  });
 
   it("recognizes only a quota rejection as storage pressure", () => {
     expect(isQuotaExceededError(new DOMException("full", "QuotaExceededError"))).toBe(true);
