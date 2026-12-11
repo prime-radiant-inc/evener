@@ -113,6 +113,10 @@ func stampLocalThreadRoots(ctx context.Context, cfg hubcore.WebConfig, threads [
 
 func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState, fillDetail bool) (appwire.ThreadListResponse, map[string]bool, *hubThreadFacts, error) {
 	threads := make([]appwire.Thread, 0)
+	// Live local rows whose resident title misses the text filter; the index
+	// still answers the query against the full prompt, so they resolve in one
+	// batch after discovery.
+	var liveTextMisses []appwire.Thread
 	liveIDs := map[string]struct{}{}
 	pastPending := map[string]bool{}
 	allSources := sources.All()
@@ -247,6 +251,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if states != nil {
 			states[source.ID()] = appwire.SessionSourceAnswered
 		}
+		_, searchesText := source.(appsource.ThreadSearchSource)
 		for _, thread := range resp.Data {
 			sourceID := threadListSourceID(source.ID(), thread)
 			for _, id := range threadListIDs(sourceID, thread) {
@@ -263,8 +268,18 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			// that survives the filters. The artifact and scratch roots read saved
 			// metadata, so they resolve after paging in stampLocalThreadRoots for
 			// the page the caller actually receives.
-			if appThreadMatches(thread, params) {
+			switch {
+			case appThreadMatches(thread, params):
 				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
+			case !appThreadFiltersMatch(thread, params):
+				// The roster filters reject the row.
+			case searchesText:
+				// The source's own list applied the search term (a remote hub
+				// matches it against the full prompt there), so its row is a
+				// match even when the bounded title does not carry the text.
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
+			case sourceID == appwire.LocalSourceID:
+				liveTextMisses = append(liveTextMisses, thread)
 			}
 		}
 	}
@@ -273,12 +288,11 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if limit <= 0 {
 			limit = 100
 		}
-		// Search returns one ordered match sequence, but appThreadMatches may
-		// reject a row that only matches the looser per-term past search. Take
-		// that whole sequence once, so a rejected candidate cannot shorten the
-		// page and no candidate is searched twice; admission stops at the
-		// caller's limit. Search already materializes the whole sequence before
-		// slicing a page from it, so this costs one search, not one per page.
+		// Search returns one ordered match sequence and is the text authority
+		// for saved rows. Take that whole sequence once, so the roster filters
+		// can stop at the caller's limit without a candidate being searched
+		// twice; Search already materializes the whole sequence before slicing
+		// a page from it, so this costs one search, not one per page.
 		pastAdded := 0
 		for _, entry := range cfg.Past.Search(params.SearchTerm, math.MaxInt, 0) {
 			if pastAdded == limit {
@@ -303,10 +317,28 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 				// reads as a read-only row and keeps its roster place.
 				thread.Evener.Capabilities = readablePastCapabilities()
 			}
-			if appThreadMatches(thread, params) {
+			// The index is the text authority for these candidates: it matched
+			// the query against the full prompt, which the resident skeleton
+			// cannot reproduce beyond the retained title prefix. Only the
+			// roster filters still apply here.
+			if appThreadFiltersMatch(thread, params) {
 				threads = append(threads, thread)
 				pastPending[threadListSourceKey(appwire.LocalSourceID, thread.ID)] = true
 				pastAdded++
+			}
+		}
+	}
+	if len(liveTextMisses) > 0 {
+		ids := make([]string, 0, len(liveTextMisses))
+		for _, thread := range liveTextMisses {
+			if thread.SessionID != "" {
+				ids = append(ids, thread.SessionID)
+			}
+		}
+		matched := cfg.Past.MatchIDs(ids, params.SearchTerm)
+		for _, thread := range liveTextMisses {
+			if matched[thread.SessionID] {
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
 			}
 		}
 	}
@@ -661,7 +693,9 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	return live, nil
 }
 
-func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bool {
+// appThreadFiltersMatch applies the roster filters a list request carries,
+// independent of its search text.
+func appThreadFiltersMatch(thread appwire.Thread, params appwire.ThreadListParams) bool {
 	if len(params.Statuses) > 0 {
 		status := strings.ToLower(thread.Status.Type)
 		found := false
@@ -676,6 +710,13 @@ func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bo
 		}
 	}
 	if len(params.SourceIDs) > 0 && !slices.Contains(params.SourceIDs, thread.Source) {
+		return false
+	}
+	return true
+}
+
+func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bool {
+	if !appThreadFiltersMatch(thread, params) {
 		return false
 	}
 	q := strings.ToLower(strings.TrimSpace(params.SearchTerm))

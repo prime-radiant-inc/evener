@@ -193,15 +193,18 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.UpdateMeta(id, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "второй-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
-	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"второй-щвост" {
-		t.Fatal("UpdateMeta did not apply the rewritten prompt")
+	// The row keeps only the unchanged title projection; the rewrite is
+	// visible through the mirror's full prompt.
+	if got := ftsStoredPrompt(t, dbPath, id); got != header+"второй-щвост" {
+		t.Fatalf("mirror prompt = %q, want the rewritten prompt", got)
 	}
 	results, ok := idx.searchFTS("второй-щвост")
 	if !ok || !containsEntryID(results, id) {
@@ -212,8 +215,8 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	}
 }
 
-// A repair rebuild reads no fresh prompt text, so it must recover the full
-// prompt from the session's meta and keep the mirror complete.
+// A repair rebuild with no mirrored row to reuse must recover the full prompt
+// from the session's meta and keep the mirror complete.
 func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
 	id := hubtest.SessionID(t)
@@ -235,11 +238,65 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	idx.mu.Lock()
 	idx.fts = false
 	idx.mu.Unlock()
+	// Drop the mirrored row: with no stored text to reuse, the repair has to
+	// decode the meta that the post-scan write changed.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open mirror: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
+		_ = db.Close()
+		t.Fatalf("clear mirror row: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close mirror: %v", err)
+	}
 	if !containsEntryID(idx.Search("needle-after-repair", 10, 0), id) {
 		t.Fatal("repair did not read the prompt saved after the last scan")
 	}
 	if got := ftsStoredPrompt(t, dbPath, id); got != changed {
 		t.Fatalf("repair rewrote the mirrored prompt to %q, want the newest %d-byte prompt", got, len(changed))
+	}
+}
+
+// A repair rebuild that still has the mirrored text reuses it: no fresh scan
+// covers the row, so the mirror's stored prompt is the newest text the index
+// knows and a second decode would only repeat it.
+func TestFTSRepairReusesTheMirrorsStoredPrompt(t *testing.T) {
+	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-before-repair"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair-reuse")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: strings.Repeat("filler words before the interesting part ", 40) + "needle-after-repair",
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	previous := loadSessionMetaForRebuild
+	var rereads atomic.Int32
+	loadSessionMetaForRebuild = func(stateDir, sessionID string) (schema.SessionMeta, error) {
+		rereads.Add(1)
+		return previous(stateDir, sessionID)
+	}
+	t.Cleanup(func() { loadSessionMetaForRebuild = previous })
+	idx.mu.Lock()
+	idx.fts = false
+	idx.mu.Unlock()
+	if !containsEntryID(idx.Search("needle-before-repair", 10, 0), id) {
+		t.Fatal("repair did not keep the mirrored prompt")
+	}
+	if got := rereads.Load(); got != 0 {
+		t.Fatalf("repair decoded %d metas, want 0 while the mirror holds the row", got)
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != prompt {
+		t.Fatalf("repair rewrote the mirrored prompt to %q, want the stored text", got)
 	}
 }
 
@@ -264,8 +321,18 @@ func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 		return schema.SessionMeta{ID: sessionID, OriginalPrompt: "prompt-from-a-second-decode"}, nil
 	})
 	t.Cleanup(restore)
+	previousScanLoad := loadSessionMetaForRebuild
+	var scanLoads atomic.Int32
+	loadSessionMetaForRebuild = func(stateDir, sessionID string) (schema.SessionMeta, error) {
+		scanLoads.Add(1)
+		return previousScanLoad(stateDir, sessionID)
+	}
+	t.Cleanup(func() { loadSessionMetaForRebuild = previousScanLoad })
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := scanLoads.Load(); got != 1 {
+		t.Fatalf("startup decoded the session %d times, want 1 (the scan's own read; the feed must not decode again)", got)
 	}
 	if got := rereads.Load(); got != 0 {
 		t.Fatalf("startup rebuild read %d prompts through MetaFor, want 0 (the scan already decoded the prompt)", got)
