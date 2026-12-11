@@ -47,6 +47,7 @@ import { BoardScreen } from "./BoardScreen";
 import { composeButtonRoom } from "./ComposeButton";
 import { requestBoardJump } from "./boardJump";
 import { PulseMeter } from "./PulseMeter";
+import { StateMark } from "./StateMark";
 import { hubSeenMarks } from "./hubSeen";
 import { seenMarkers } from "./nativeBoardMemory";
 import {
@@ -2385,7 +2386,7 @@ it("keeps a later-page parent's waiting rest and quiet failure history through q
 		const row = rowTitled(tree, parent.title);
 		expect(stateOf(tree, parent.title)).toBe("waiting");
 		expect(row.findAllByType(PulseMeter)).toEqual([]);
-		expect(row.props.accessibilityLabel).toContain(", Waiting,");
+		expect(row.findAllByType(StateMark)[0]?.props.state).toBe("waiting");
 		expect(textsIn(row)).toContain("1 running");
 		expect(
 			tree.root.findAllByType(BoardRow).find((node) => node.props.item.row.ref === parent.ref)?.props.item.row
