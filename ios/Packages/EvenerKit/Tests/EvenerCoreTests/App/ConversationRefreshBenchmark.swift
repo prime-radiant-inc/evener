@@ -134,15 +134,14 @@ struct ConversationRefreshBenchmark {
         }
         let handle = stores.open("d0")
         await eventually { handle.store.model != nil && !handle.store.isReading }
-        var record = try #require(handle.store.conversationCheckpoint)
+        let record = try #require(handle.store.conversationCheckpoint)
         let clock = ContinuousClock()
         let firstSave = await clock.measure { _ = await cache.save(record, for: access) }
         var changed = record
-        changed.turns[changed.turns.count - 1].items[0].text += " more"
+        changed.turns[0].items[0].text += " more"
         let incremental = await clock.measure { _ = await cache.save(changed, for: access) }
         let bytes = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
             .reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0) }
-        record.turns = []
         print("DISK \(Self.items) items: \(bytes / 1024) KiB on disk; first save \(firstSave), one changed item \(incremental)")
         handle.release()
     }
