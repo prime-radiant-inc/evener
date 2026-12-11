@@ -635,8 +635,12 @@ func readDirChunked(ctx context.Context, rdf fs.ReadDirFile, dir string, budget 
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, cerr
 	}
-	slices.SortFunc(entries, func(x, y fs.DirEntry) int { return strings.Compare(x.Name(), y.Name()) })
+	slices.SortFunc(entries, compareDirEntriesByName)
 	return entries, nil
+}
+
+func compareDirEntriesByName(a, b fs.DirEntry) int {
+	return strings.Compare(a.Name(), b.Name())
 }
 
 // listedDir is one entry on globWalkFS.chain: the identity of a directory on
