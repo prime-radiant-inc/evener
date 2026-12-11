@@ -883,6 +883,26 @@ describe("run_code step evidence", () => {
 		expect(runCode()).toEqual([]);
 	});
 
+	it("keeps a projected-truncated cell source as raw arguments before counts and output", () => {
+		// The native projection bounds arguments to 64 KiB, so a 2 MiB code
+		// string arrives as unparseable JSON. Its retained prefix still shows.
+		const longSource = `const rows = [\n${"  'x',\n".repeat(12000)}];\n`;
+		const args = JSON.stringify({ code: longSource });
+		expect(args.length).toBeGreaterThan(65536);
+		const truncated = args.slice(0, 65536);
+		const evidence = runCode({ argumentsJSON: truncated, output: "42", raw: codeCall });
+		expect(evidence[0]).toEqual({ kind: "output", text: truncated, lines: expect.any(Number) });
+		expect(evidence.slice(1)).toEqual([
+			{ kind: "note", text: "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent" },
+			{ kind: "code", title: "Output", text: "42", lines: 1 },
+		]);
+
+		const intact = `const s = "${"x".repeat(20000)}";`;
+		expect(runCode({ argumentsJSON: JSON.stringify({ code: intact }) })).toEqual([
+			{ kind: "code", title: "Source", text: intact, lines: 1 },
+		]);
+	});
+
 	it("keeps the full retained source and output, and their true line counts", () => {
 		const retained = Array.from({ length: 100 }, (_, i) => `line ${i} ${"x".repeat(90)}`).join("\n");
 		expect(retained.length).toBeGreaterThan(8000);

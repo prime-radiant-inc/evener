@@ -248,6 +248,10 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 					text: source,
 					lines: lineCount(source),
 				});
+			// The projection bounds arguments, so a big cell's JSON no longer
+			// parses. Show the retained prefix as raw arguments, as the generic
+			// tool body does, rather than dropping the source entirely.
+			else if (detail.arguments?.trim()) evidence.push(...jsonEvidence(detail, ""));
 			const counts = detail.words?.detail;
 			if (counts !== undefined) evidence.push({ kind: "note", text: counts });
 			if (text) evidence.push({ kind: "code", title: "Output", text, lines: lineCount(text) });
