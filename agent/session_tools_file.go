@@ -34,9 +34,8 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 			// resolve exactly the advertised skill file from the embedded tree.
 			if deps.advertisedBundledFile != nil {
 				if data, ok := deps.advertisedBundledFile(fmt.Sprint(args["file_path"])); ok {
-					text := string(data)
-					return execFileReadWithMeta(ctx, args, deps.readGuard, false, func(_ string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
-						return execenv.NumberLines(text, offset, limit), execenv.ReadFileMeta{}, nil
+					return execFileReadWithMeta(ctx, args, deps.readGuard, true, func(displayPath string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+						return execenv.RenderTextReadRich(displayPath, data, offset, limit)
 					})
 				}
 			}

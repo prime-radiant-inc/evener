@@ -32,17 +32,36 @@ func TestReadFileServesAdvertisedBundledSkill(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("read_file(%s): %s", source, res.Output)
 	}
-	if want := execenv.NumberLines(string(wantBytes), nil, nil); res.Output != want {
+	if want, _, err := execenv.RenderTextReadRich(source, wantBytes, nil, nil); err != nil {
+		t.Fatalf("rendering embedded skill: %v", err)
+	} else if res.Output != want {
 		t.Fatalf("read_file(%s) output = %q, want %q", source, res.Output, want)
 	}
 
-	offset, limit := 2, 5
+	offset, limit := 1, 5
 	window := s3cov_exec(t, s, "read_file", fmt.Sprintf(`{"file_path":%q,"offset":%d,"limit":%d}`, source, offset, limit))
 	if window.IsError {
 		t.Fatalf("read_file(%s, offset=%d, limit=%d): %s", source, offset, limit, window.Output)
 	}
-	if want := execenv.NumberLines(string(wantBytes), &offset, &limit); window.Output != want {
-		t.Fatalf("read_file(%s, offset=%d, limit=%d) output = %q, want %q", source, offset, limit, window.Output, want)
+	wantWindow, wantMeta, err := execenv.RenderTextReadRich(source, wantBytes, &offset, &limit)
+	if err != nil {
+		t.Fatalf("rendering embedded skill window: %v", err)
+	}
+	if window.Output != wantWindow {
+		t.Fatalf("read_file(%s, offset=%d, limit=%d) output = %q, want %q", source, offset, limit, window.Output, wantWindow)
+	}
+	if window.ReadStartLine != 1 || window.ReadEndLine != 5 {
+		t.Fatalf("read_file(%s) lines = %d-%d, want 1-5", source, window.ReadStartLine, window.ReadEndLine)
+	}
+	if window.ReadStartLine != wantMeta.StartLine || window.ReadEndLine != wantMeta.EndLine {
+		t.Fatalf("read_file(%s) lines = %d-%d, renderer lines = %d-%d", source, window.ReadStartLine, window.ReadEndLine, wantMeta.StartLine, wantMeta.EndLine)
+	}
+	sv, ok := window.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("read_file(%s) StructuredValue = %T, want map[string]any", source, window.StructuredValue)
+	}
+	if sv["start_line"] != 1 || sv["end_line"] != 5 {
+		t.Fatalf("read_file(%s) structured lines = %v-%v, want 1-5", source, sv["start_line"], sv["end_line"])
 	}
 	for name := range bundledSkillCacheTempEntries(t) {
 		if !before[name] {
@@ -75,7 +94,9 @@ func TestReadFileServesAdvertisedBundledCompanionDoc(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("read_file(%s): %s", source, res.Output)
 	}
-	if want := execenv.NumberLines(string(wantBytes), nil, nil); res.Output != want {
+	if want, _, err := execenv.RenderTextReadRich(source, wantBytes, nil, nil); err != nil {
+		t.Fatalf("rendering embedded companion doc: %v", err)
+	} else if res.Output != want {
 		t.Fatalf("read_file(%s) output = %q, want %q", source, res.Output, want)
 	}
 
