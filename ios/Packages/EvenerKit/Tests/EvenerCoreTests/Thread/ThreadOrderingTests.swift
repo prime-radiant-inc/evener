@@ -110,7 +110,7 @@ struct ThreadOrderingTests {
             let before = applied
             // A newer read is applied, nothing more is on its way, and the
             // rename the hub sent after that very read has been delivered.
-            await eventually("read \(round) and the frames after it", within: .seconds(10)) {
+            await eventually("read \(round) and the frames after it") {
                 guard let newest = store.model?.history?.appliedGeneration else { return false }
                 return newest > before && !store.isReading && witness.renamedAfter == newest
             }
