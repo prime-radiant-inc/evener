@@ -973,8 +973,10 @@ export interface OutlineCommitInput {
   ref: string;
   model: ThreadModel;
   response: ThreadReadResponse;
+  /** The cut sent to the hub; its delta only covers changes after this point. */
+  heldSnapshotLength?: number;
   fence?: CacheFence;
-  /** Cache lookup started with the read; its row supplies the fence and the delta baseline. */
+  /** Cache lookup started with the read; its row supplies the fence and durable paging state. */
   pendingOpen?: Promise<OutlineOpen | undefined>;
   /** Reads a fresh fence when committing a qualifying post-Clear foreground open. */
   readFreshFence?: boolean;
@@ -1117,7 +1119,7 @@ async function commitOutlineReadNow(
     mode: merge ? "delta" : "replace",
     fence: session.fence,
     sourceAuthority: authority,
-    ...(merge ? { baseSnapshotLength: session.cacheSnapshotLength } : {}),
+    ...(merge ? { baseSnapshotLength: deltaOnly ? input.heldSnapshotLength : session.cacheSnapshotLength } : {}),
     meta: metaFor(session, authority, session.outlineComplete, session.oldest),
     items,
     turns: changed?.turns ?? (input.model.history?.turns ?? []).map(turnScalarOf),

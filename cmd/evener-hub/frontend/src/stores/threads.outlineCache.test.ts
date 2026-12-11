@@ -32,7 +32,7 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
@@ -470,6 +470,91 @@ function featureClient(): never {
 }
 
 describe("cached outline open", () => {
+  it.each([300, 150])("reopens the live predecessor offline after a %i ms reconnect", async (delay) => {
+    // Install the store's automatic outline repair requester after the suite's isolated-port reset.
+    resetThreadsStoreForTests();
+    const indexedDB = new IDBFactory();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+    setTranscriptCachePortForTests(disk);
+    const rows = [39, 40, 41].map((entry) => ({
+      ...itemFixture({ id: `row_${entry}`, turnId: "turn_1", version: entry + 1 }),
+      position: { entry, item: 0 },
+    }));
+    const expectedIds = rows.map((row) => row.id);
+    const starts: Array<number | undefined> = [];
+    const repairResponse = deferred<void>();
+    let length = 40;
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", async (params) => {
+        const start = params.heldSnapshot?.length;
+        starts.push(start);
+        if (start === 40) await repairResponse.promise;
+        const snapshot = { incarnation: INCARNATION, length };
+        const items = rows.filter((row) => row.position.entry >= (start ?? 0) && row.position.entry < length);
+        const turn = { ...turnFixture("turn_1", []), version: length, status: "inProgress" };
+        const response = { requestGeneration: params.requestGeneration, overlay: [] };
+        return start === undefined
+          ? responseFixture({ snapshot, response, turns: [{ ...turn, items }] })
+          : responseFixture({
+              snapshot,
+              thread: { turns: undefined },
+              response: { ...response, deltaOnly: true, changes: { turns: [turn], items } },
+            });
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    expect((await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength).toBe(40);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      client.emitNotification({
+        method: "history/updated",
+        params: {
+          ref: REF,
+          threadId: THREAD_ID,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          turns: [{ ...turnFixture("turn_1", []), version: 41, status: "inProgress" }],
+          items: rows.slice(1, 2),
+        },
+      });
+      expect(threadsStore.getState().threads.get(REF)?.history?.length).toBe(41);
+      client.emitStateChange("reconnecting");
+      await vi.advanceTimersByTimeAsync(delay);
+      await settleOutlineWritesForTests();
+      expect((await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength).toBe(delay === 300 ? 41 : 40);
+      length = 42;
+      client.emitReady();
+      for (let i = 0; i < 100 && !starts.includes(40) && outlineSessionForTests(REF)?.cacheSnapshotLength !== 42; i++)
+        await disk.getSessionByRef(HUB, REF);
+      if (starts.includes(40)) {
+        expect(delay).toBe(150);
+        expect(starts).toEqual([undefined, 41, 40]);
+      } else {
+        expect(outlineSessionForTests(REF)?.cacheSnapshotLength).toBe(42);
+        expect(starts).toEqual([undefined, 41]);
+      }
+      const history = threadsStore.getState().threads.get(REF)?.history;
+      expect(history?.length).toBe(42);
+      expect(history?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(expectedIds);
+      repairResponse.resolve();
+      for (let i = 0; i < 100 && outlineSessionForTests(REF)?.cacheSnapshotLength !== 42; i++)
+        await disk.getSessionByRef(HUB, REF);
+      await vi.advanceTimersByTimeAsync(250);
+      await settleOutlineWritesForTests();
+    } finally {
+      repairResponse.resolve();
+      vi.useRealTimers();
+    }
+    resetThreadsStoreForTests();
+    resetConnectionStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+    const offline = await openCachedOutline(undefined, REF);
+    expect(offline?.model?.history?.length).toBe(42);
+    expect(offline?.model?.history?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(expectedIds);
+  });
+
   it("answers a background owner from a complete cached outline without a read when already subscribed", async () => {
     await seedCachedOutline(port);
     const fake = connectOutlineClient((client) => {
@@ -958,6 +1043,7 @@ describe("outline read commits", () => {
       ref: REF,
       model: model as never,
       response,
+      heldSnapshotLength: response.deltaOnly ? outlineSessionForTests(REF)?.held.length : undefined,
       fence,
       cachedKey: outlineCacheKey(HUB, REF, INCARNATION),
     });
@@ -1027,6 +1113,7 @@ describe("outline read commits", () => {
       client: featureClient(),
       ref: REF,
       model: model as never,
+      heldSnapshotLength: 40,
       response: responseFixture({
         response: {
           deltaOnly: true,
@@ -1144,6 +1231,7 @@ describe("outline read commits", () => {
       client: featureClient(),
       ref: REF,
       model: testThread(REF) as never,
+      heldSnapshotLength: 40,
       response: responseFixture({
         response: { deltaOnly: true, changes: { turns: [], items: [] } },
       }),
@@ -1155,7 +1243,7 @@ describe("outline read commits", () => {
     expect(stored.session?.meta.outlineComplete).toBe(false);
   });
 
-  it("merges a non-empty delta from the committed snapshot length", async () => {
+  it("merges a non-empty delta from the requested snapshot length", async () => {
     const item = {
       ...wireItemToModel(itemFixture({ id: "item_new", turnId: "turn_1", position: { entry: 2, item: 0 } })),
       transcriptKey: "key_new",
@@ -1200,6 +1288,7 @@ describe("outline read commits", () => {
       ref: REF,
       model: model as never,
       response,
+      heldSnapshotLength: 40,
       fence,
       cachedKey: outlineCacheKey(HUB, REF, INCARNATION),
     });

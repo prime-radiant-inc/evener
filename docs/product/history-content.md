@@ -408,7 +408,9 @@ one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
-row. Opening the tool can cache its full detail separately.
+row. A folded shell row keeps the first line of its command, up to 120 UTF-8
+bytes, so it still identifies the command offline. Opening the tool can cache
+its full detail separately.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
@@ -436,8 +438,10 @@ two-tier LRU budget that evicts item bodies before whole sessions.
 
 Publication precedes persistence. Confirmed changes are batched by key: a
 delta reads and writes the affected records, and a header change leaves the
-history rows alone. If a tab closes before a batch commits, a hub read can
-refill the missing history.
+history rows alone. If disk is behind the snapshot the browser sent on reconnect,
+the browser shows the hub response immediately and refetches the missing changes
+from the last saved snapshot. A hub read can also refill history lost when a tab
+closes before a batch commits.
 
 Two durable fences bound every write. A Clear for one hub bumps that hub's
 `clearEpoch`, and deleting a session bumps the ref's generation in

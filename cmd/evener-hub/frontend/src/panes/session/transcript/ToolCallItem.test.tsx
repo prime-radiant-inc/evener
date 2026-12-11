@@ -268,7 +268,7 @@ function renderTools(node: ReactElement, source?: SourceFixture) {
   return renderAtLevel(toolsConfig, "test:tools", node, source);
 }
 
-async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}) {
+async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, itemsView: "full" | "outline" = "full") {
   const ref = "local:inline-shell";
   const key = "shell:1";
   const command = "pwd";
@@ -287,7 +287,7 @@ async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}) {
     ...overrides,
   };
   const response = {
-    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView: "full", status: "completed", items: [shell] }] }),
+    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items: [shell] }] }),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-shell", length: 2 },
@@ -354,6 +354,34 @@ async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}) {
 function shellBlocks() {
   return Array.from(screen.getByTestId("tool-call-body").querySelectorAll("pre"), (pre) => pre.textContent);
 }
+
+test.each(["outline", "full"] as const)(
+  "a folded shell from a %s read keeps its command on a cold offline open",
+  async (itemsView) => {
+    const command = "git diff --stat";
+    const { ref, session, online, options, renderShell, readBodies, bodyRequests } = await shellDisclosureFixture(
+      {
+        argumentsJson: JSON.stringify({ command }),
+        outlineMeta: itemsView === "outline" ? { summaryTarget: command } : undefined,
+      },
+      itemsView,
+    );
+    const view = renderShell(online, session.hydrator);
+    const summary = screen.getByTestId("tool-row-summary").textContent;
+    expect(summary).toContain(command);
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    view.unmount();
+    closeOutlineSession(ref);
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
+    const reopened = await openCachedOutline(undefined, ref);
+    if (!reopened?.model || !reopened.session) throw new Error("missing offline outline");
+    expect((await readBodies()).size).toBe(0);
+    expect(reopened.model.turns[0]?.items[0]).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    renderShell(reopened.model, reopened.session.hydrator);
+    expect(bodyRequests()).toHaveLength(0);
+    expect(screen.getByTestId("tool-row-summary").textContent).toBe(summary);
+  },
+);
 
 test.each(["resident", "evicted", "stale"])(
   "opening an inline shell preserves its detail offline when its body is %s",

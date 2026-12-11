@@ -4040,6 +4040,7 @@ function clearThreadRepairingIfUnowned(ref: string): void {
 interface ThreadHydration {
   model: ThreadModel;
   response: ThreadReadResponse;
+  heldSnapshotLength?: number;
   fixtureNotifications: ReceivedTranscriptUpdate[];
   // The source identity this read names for the ref, already filtered through
   // `liveBootGeneration`: a `daemonless` success is saved-history provenance
@@ -4259,14 +4260,11 @@ async function readThreadHydration(
   }
   // A durably deleted ref must not reach the wire: the pane's mount would repopulate it.
   if (threadsStore.getState().deletedRefs.has(ref)) throw new Error("Thread hydration target was deleted");
+  let params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, held);
   try {
     try {
       if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
-      response = await readThreadForgettingConfirmed(
-        ref,
-        lease,
-        threadReadParams(ref, client, includeTurns, pending.requestGeneration, held),
-      );
+      response = await readThreadForgettingConfirmed(ref, lease, params);
       wireAnswered = true;
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -4278,11 +4276,8 @@ async function readThreadHydration(
       // The serving peer cannot answer an outline view. Stay in the legacy
       // full view for this ref, in this and every later read.
       if (outlineUnsupported) noteOutlineUnsupported(ref);
-      response = await readThreadForgettingConfirmed(
-        ref,
-        lease,
-        threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined),
-      );
+      params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
+      response = await readThreadForgettingConfirmed(ref, lease, params);
       wireAnswered = true;
       discardHeldHistory = true;
     }
@@ -4362,11 +4357,8 @@ async function readThreadHydration(
   // reply, not a page. Re-read without a held snapshot so the session is
   // resynchronized instead of staying behind the source.
   if (outlineProtocolEnabled(client) && outlineDeltaDiscarded(pending.baseModel?.history, response)) {
-    response = await readThreadForgettingConfirmed(
-      ref,
-      ownerLease,
-      threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined),
-    );
+    params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
+    response = await readThreadForgettingConfirmed(ref, ownerLease, params);
     discardHeldHistory = true;
   }
   if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
@@ -4412,6 +4404,7 @@ async function readThreadHydration(
   // overlay slots or replaying their already-represented deltas.
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
+  const heldSnapshotLength = params.heldSnapshot?.length;
   if (outlineProtocolEnabled(client) && !isDiscardedReadResult(pending, cutModel)) {
     // Authorize the in-memory session synchronously so the display and live
     // capture never wait for disk; only the durable write waits for the fence
@@ -4422,6 +4415,7 @@ async function readThreadHydration(
       ref,
       model: cutModel,
       response,
+      heldSnapshotLength,
       ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
       ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
       ...(openedOutline?.session === undefined
@@ -4447,6 +4441,7 @@ async function readThreadHydration(
         ? applyReadModel(paintedPreview, cutModel, response.changes)
         : cutModel,
     response,
+    heldSnapshotLength,
     fixtureNotifications,
     sourceBootGeneration,
   };
@@ -6367,6 +6362,7 @@ async function publishAndReconcileThreadHydration(
       ref,
       model: published,
       response: hydration.response,
+      heldSnapshotLength: hydration.heldSnapshotLength,
       readFreshFence: true,
       stillValid: () =>
         canonicalThreadOwnerActive(ref) &&

@@ -513,6 +513,18 @@ describe("normalizeItemToOutline", () => {
     expect(item.argumentsJSON).toBe(args);
   });
 
+  test.each([
+    ["pwd\necho done", "pwd"],
+    [`${"x".repeat(118)}🦉`, "x".repeat(118)],
+  ])("keeps only a bounded first command line when storing shell detail on demand", (cmd, target) => {
+    const item = bodyOf(
+      wireItem(1, "", { type: "commandExecution", toolName: "exec_command", argumentsJson: JSON.stringify({ cmd }) }),
+    );
+    const outline = normalizeItemToOutline(item, "on-demand");
+    expect(outline.outlineMeta?.summaryTarget).toBe(target);
+    expect(outline.argumentsJSON).toBe("");
+  });
+
   test("keeps ask_user arguments up to its wider limit without inventing outline metadata", () => {
     const args = JSON.stringify({ questions: [{ header: "Pick", question: "Which?" }] });
     const item = bodyOf(wireItem(1, "", { type: "commandExecution", toolName: "ask_user", argumentsJson: args }));
