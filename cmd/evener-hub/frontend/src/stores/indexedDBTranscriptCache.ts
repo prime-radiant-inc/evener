@@ -69,7 +69,6 @@ const RECENCY_BUCKET_MS = 60 * 60 * 1000;
 const HOUSEKEEPING_IDLE_DELAY_MS = 30 * 1000;
 const HOUSEKEEPING_INTERVAL_MS = 60 * 60 * 1000;
 const HOUSEKEEPING_MAX_SESSIONS = 16;
-const QUOTA_CLEANUP_DELAY_MS = 100;
 const OPTIONAL_COOLDOWN_MS = 60 * 1000;
 
 export function isQuotaExceededError(error: unknown): boolean {
@@ -147,6 +146,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   readonly #maxBytes: number;
   readonly #listeners = new Set<() => void>();
   #housekeepingTimer: ReturnType<typeof setTimeout> | undefined;
+  #quotaCleanup: Promise<void> | undefined;
   #isForeground: (meta: CachedSessionMeta) => boolean = () => false;
   #nextHousekeeping = 0;
   #skipOptionalUntil = 0;
@@ -295,14 +295,13 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     if (quotaKey === undefined && (this.#housekeepingTimer !== undefined || this.#now() < this.#nextHousekeeping))
       return;
     clearTimeout(this.#housekeepingTimer);
-    this.#housekeepingTimer = setTimeout(
-      () => {
-        this.#housekeepingTimer = undefined;
-        this.#nextHousekeeping = this.#now() + HOUSEKEEPING_INTERVAL_MS;
-        void this.#housekeep(quotaKey);
-      },
-      quotaKey === undefined ? HOUSEKEEPING_IDLE_DELAY_MS : QUOTA_CLEANUP_DELAY_MS,
-    );
+    const run = () => {
+      this.#housekeepingTimer = undefined;
+      this.#nextHousekeeping = this.#now() + HOUSEKEEPING_INTERVAL_MS;
+      this.#quotaCleanup = this.#housekeep(quotaKey);
+    };
+    if (quotaKey !== undefined) run();
+    else this.#housekeepingTimer = setTimeout(run, HOUSEKEEPING_IDLE_DELAY_MS);
   }
 
   async #housekeep(quotaKey?: string): Promise<void> {
@@ -524,9 +523,10 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         if (!same || plan.meta.outlineBytes > same.outlineBytes) this.#scheduleHousekeeping();
         return "applied" as const;
       },
-    ).catch((error: unknown) => {
-      if (this.#quotaFailure(error, write.cacheKey)) return "skipped" as const;
-      throw error;
+    ).catch(async (error: unknown) => {
+      if (!this.#quotaFailure(error, write.cacheKey)) throw error;
+      await this.#quotaCleanup;
+      return "skipped" as const;
     });
     if (outcome === "applied") {
       this.#notify();
