@@ -12,8 +12,10 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/afero"
+	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver for database/sql
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -314,7 +316,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		// superseded attempt's stale view must not move the skip baseline or
 		// emit a diagnostic for a scan that was discarded.
 		i.reportSkips(skipped)
-		return i.publishAndSignal(all, gen), nil
+		return i.publishAndSignal(all, false, gen), nil
 	}
 	// Contended on every attempt: keep the newer in-memory snapshot rather than
 	// overwrite it with a scan already known to be stale.
@@ -391,7 +393,7 @@ var loadSessionMetaForRebuild = schema.LoadSessionMeta
 // scanAll performs Rebuild's unlocked disk scan: it globs stateGlob, lists each
 // project's session metas, decodes the ones whose identity moved, and returns
 // the entries sorted per the Hub ordering contract, the by-id map, the
-// identities behind the decoded entries, the skip reasons for reportSkips, and
+// identities behind the decoded entries, the skip reasons for reportSkips,
 // whether the scan reached every project (see RebuildCoveredTree).
 func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKey]pastMetaIdentity, map[string]string, bool, error) {
 	matches, err := filepath.Glob(i.stateGlob)
@@ -483,10 +485,11 @@ func (i *PastIndex) cachedMetaIdentity(key pastMetaKey, listed os.FileInfo) (Pas
 
 // decodeListedMeta reads one listed meta through the normal decode path and
 // returns the identity to record for it. decoded is false when the read or
-// decode failed. identity is nil when the file moved across the read (the
-// post-read stat no longer matches the listing): the entry still serves this
-// rebuild, but it is not memoized, so the next rebuild re-reads it instead of
-// pinning bytes that did not hold still.
+// decode failed. identity is nil when the
+// file moved across the read (the post-read stat no longer matches the
+// listing): the entry still serves this rebuild, but it is not memoized, so
+// the next rebuild re-reads it instead of pinning bytes that did not hold
+// still.
 func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, decoded bool) {
 	meta, err := loadSessionMetaForRebuild(project, id)
 	if err != nil {
@@ -678,7 +681,7 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(all, gen)
+	return i.publishAndSignal(all, false, gen)
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -712,9 +715,9 @@ func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
 // publisher owns both the FTS mirror and rootFingerprint, so writing this
 // stale snapshot would regress rootFingerprint (a spurious onRootChange on
 // unchanged disk) and could lock stale rows into the mirror.
-func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
+func (i *PastIndex) publishAndSignal(all []PastEntry, repair bool, gen uint64) bool {
 	if i.dbPath != "" {
-		i.publishFTS(all, gen)
+		i.publishFTS(all, repair, gen)
 	}
 	rootFP := rootFingerprint(all)
 	i.mu.Lock()
@@ -890,7 +893,7 @@ func (i *PastIndex) ensureFTSFresh() {
 	i.mu.RUnlock()
 	if ftsStale {
 		all, gen := i.installedSnapshot()
-		i.publishAndSignal(all, gen)
+		i.publishAndSignal(all, true, gen)
 	}
 }
 
@@ -949,8 +952,34 @@ name,
 original_prompt,
 working_dir,
 state_dir UNINDEXED,
-sort_rank UNINDEXED
+sort_rank UNINDEXED,
+tokenize='trigram remove_diacritics 1'
 )`
+
+// dropForeignFTSTokenizer drops a mirror built with any other tokenizer.
+// SQLite keeps a virtual table's tokenizer in the table's schema, so changing
+// createPastSessionsFTS alone would leave an existing install on the old
+// token-prefix contract forever. The match names the whole tokenizer setting,
+// not just trigram, so a mirror built before diacritic folding is replaced
+// too. Dropping is safe whenever the table's DDL is not the one above: the
+// first write after startup is a full rebuild from the scan (the
+// in-memory baseline starts empty), so no delta can reach a table this
+// function dropped.
+func dropForeignFTSTokenizer(db *sql.DB) error {
+	var ddl string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'past_sessions_fts'`).Scan(&ddl) //nolint:noctx
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "trigram remove_diacritics 1") {
+		return nil
+	}
+	_, err = db.Exec(`DROP TABLE past_sessions_fts`) //nolint:noctx
+	return err
+}
 
 const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
 
@@ -990,7 +1019,7 @@ seq INTEGER NOT NULL
 // fold or rename superseded abandons its write outright rather than rewriting
 // the mirror back to stale content; the newer publisher owns the mirror and
 // Search's repair gate. This is the fold-vs-Rebuild stale-publish race (#724).
-func (i *PastIndex) publishFTS(all []PastEntry, gen uint64) {
+func (i *PastIndex) publishFTS(all []PastEntry, repair bool, gen uint64) {
 	if pastBeforePublishFTS != nil {
 		pastBeforePublishFTS()
 	}
@@ -1014,10 +1043,10 @@ func (i *PastIndex) publishFTS(all []PastEntry, gen uint64) {
 		if errors.Is(err, errFTSBaselineStale) {
 			// The mirror no longer holds the snapshot the delta was computed
 			// against (its DB file was deleted or replaced); rebuild it whole.
-			err = i.rebuildFTS(all)
+			err = i.rebuildFTS(all, repair)
 		}
 	} else {
-		err = i.rebuildFTS(all)
+		err = i.rebuildFTS(all, repair)
 	}
 	if err != nil {
 		// The table may now reflect neither snapshot, so drop the baseline and
@@ -1153,7 +1182,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
 			row := in.entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
+			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(in.entry, false), row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
@@ -1189,6 +1218,9 @@ func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
 	// These are local, in-process SQLite file operations (modernc.org/sqlite);
 	// PastIndex.Rebuild is a context-free API, so the non-Context variants are
 	// used deliberately. (noctx)
+	if err := dropForeignFTSTokenizer(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(createPastSessionsFTS); err != nil { //nolint:noctx
 		return err
 	}
@@ -1247,7 +1279,7 @@ func (i *PastIndex) Close() error {
 	return i.readHandle_.close()
 }
 
-func (i *PastIndex) rebuildFTS(entries []PastEntry) error {
+func (i *PastIndex) rebuildFTS(entries []PastEntry, repair bool) error {
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
 			return err
@@ -1259,12 +1291,26 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry) error {
 		defer func() { _ = stmt.Close() }()
 		for rank, entry := range entries {
 			row := entry.row
-			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
+			if _, err := stmt.Exec(row.ID, row.Name, ftsPrompt(entry, repair), row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// ftsPrompt returns the full prompt text the mirror should hold for entry. A
+// scan, meta update, or fold writes the prompt its row carries: that row was
+// decoded or identity-verified just now, so re-reading the file would pay a
+// second decode for the same text. A repair after a failed write has no such
+// fresh text and re-reads the session meta instead, falling back to the row.
+func ftsPrompt(entry PastEntry, repair bool) string {
+	if repair {
+		if meta, err := entry.MetaFor(); err == nil {
+			return meta.OriginalPrompt
+		}
+	}
+	return entry.row.OriginalPrompt
 }
 
 // chmodSQLiteIndexFiles chmods the SQLite index file and its sidecars on the OS
@@ -1285,7 +1331,7 @@ func chmodSQLiteIndexFilesFS(fs afero.Fs, dbPath string) error {
 }
 
 func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
-	query := ftsQuery(q)
+	query := pastFTSQuery(q)
 	if query == "" {
 		return nil, false
 	}
@@ -1346,7 +1392,63 @@ func SearchTokens(q string) []string {
 	})
 }
 
-// ftsQuery is q as an FTS5 match: every word of it as a prefix, all required.
+// pastSearchTokens splits a past-session search into words the way the trigram
+// mirror indexes them: SearchTokens' letter/digit runs, with every Unicode mark
+// — nonspacing and spacing alike — kept attached to the letter it modifies.
+// Splitting at a mark would leave a Thai or Devanagari word as fragments too
+// short to reach the mirror.
+func pastSearchTokens(q string) []string {
+	split := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !IsIndexWordRune(r) && !unicode.IsMark(r)
+	})
+	// A run of marks with no letter or digit to modify is not a word: the
+	// variation selector in "☀️" must not become a search term, or every emoji
+	// query would match every row that carries a selector.
+	words := split[:0]
+	for _, token := range split {
+		for _, r := range token {
+			if IsIndexWordRune(r) {
+				words = append(words, token)
+				break
+			}
+		}
+	}
+	return words
+}
+
+// pastSearchTerms splits folded query text into the terms a search requires.
+// Both the trigram query and the resident scan use it, so the two paths cannot
+// disagree about word boundaries: "auth-service" and "auth service" ask the
+// same question, and the resident scan no longer insists on the literal
+// hyphenated string the mirror already split. A term containing a slash names
+// a path fragment and stays whole, so "work/repo" cannot match
+// "/work/monorepo". Punctuation-only text stays one literal term with its
+// spaces kept: "{ }" describes an empty block, not two brace terms.
+func pastSearchTerms(folded string) []string {
+	if len(pastSearchTokens(folded)) == 0 {
+		return []string{folded}
+	}
+	terms := []string{}
+	for term := range strings.FieldsSeq(folded) {
+		if strings.ContainsRune(term, '/') {
+			terms = append(terms, term)
+			continue
+		}
+		tokens := pastSearchTokens(term)
+		if len(tokens) == 0 {
+			// Standalone punctuation between words separates them; requiring
+			// it literally would make "UI - flicker" miss "UI rendering
+			// flicker". A punctuation-only query is handled above as one
+			// literal term, so this only drops internal separators.
+			continue
+		}
+		terms = append(terms, tokens...)
+	}
+	return terms
+}
+
+// ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages
+// mirror): every word of it as a prefix, all required.
 func ftsQuery(q string) string {
 	tokens := SearchTokens(q)
 	if len(tokens) == 0 {
@@ -1359,20 +1461,101 @@ func ftsQuery(q string) string {
 	return strings.Join(parts, " AND ")
 }
 
-func matches(row PastRow, lowerQ string) bool {
-	if strings.Contains(strings.ToLower(row.Name), lowerQ) {
-		return true
+// pastFTSQuery is q as a match over the trigram-tokenized past mirror: every
+// word of it as a quoted phrase, all required, so each word matches anywhere
+// inside a field. A term containing a slash names a path fragment, so it stays
+// one literal phrase: splitting "work/repo" into words would let it match
+// "/work/monorepo". A word shorter than a trigram produces no token at all, and
+// dropping it would silently turn an AND into a narrower search of the other
+// words, so the whole query is left to the resident-row scan instead ("").
+func pastFTSQuery(q string) string {
+	trimmed := searchFold(strings.TrimSpace(q))
+	parts := []string{}
+	for _, term := range pastSearchTerms(trimmed) {
+		// A term shorter than a trigram produces no token at all, and dropping
+		// it would silently turn an AND into a narrower search of the other
+		// terms, so the whole query is left to the resident-row scan instead.
+		if utf8.RuneCountInString(term) < 3 {
+			return ""
+		}
+		parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 	}
-	if strings.Contains(strings.ToLower(row.OriginalPrompt), lowerQ) {
-		return true
+	if len(parts) == 0 {
+		return ""
 	}
-	if strings.Contains(strings.ToLower(row.ID), lowerQ) {
-		return true
+	return strings.Join(parts, " AND ")
+}
+
+// searchFold lowercases s and strips combining marks that follow a Latin
+// letter, matching the diacritic folding the trigram mirror applies through
+// remove_diacritics. The resident fallback answers short queries the mirror
+// cannot tokenize, so without it a query such as "re" would stop finding a
+// title saved as "Réconciliation". Marks after other scripts' letters stay:
+// in kana they distinguish letters, and stripping them would make "パン"
+// match "ハンバーガー". The result is recomposed to NFC so a decomposed
+// syllable is not a substring prefix of a longer one (의사 inside 의상).
+func searchFold(s string) string {
+	lower := strings.ToLower(s)
+	if isASCII(lower) {
+		return lower
 	}
-	if strings.Contains(strings.ToLower(row.WorkingDir), lowerQ) {
-		return true
+	var b strings.Builder
+	b.Grow(len(lower))
+	latin := false
+	for _, r := range norm.NFD.String(lower) {
+		if unicode.Is(unicode.Mn, r) {
+			if latin {
+				continue
+			}
+		} else {
+			latin = unicode.Is(unicode.Latin, r)
+		}
+		b.WriteRune(r)
 	}
-	return false
+	return norm.NFC.String(b.String())
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// matches applies the same folded, per-term substring test the mirror uses:
+// every term pastSearchTerms yields must appear in some searchable field. The
+// resident scan answers queries with a word too short for the trigram mirror,
+// and the mirror ANDs words, so requiring the whole query as one contiguous
+// string would make "ui flicker" miss "UI rendering flicker". Using the same
+// splitter as the mirror keeps "ui-flicker" finding the same rows. A path-like
+// "/work/a" stays one term, so a stray "a" inside another row's text cannot
+// pull it into the results.
+// Folding matches the mirror too, so "re" still finds "Réconciliation" and a
+// decomposed syllable is not a prefix of a longer one.
+func matches(row PastRow, query string) bool {
+	folded := searchFold(strings.TrimSpace(query))
+	terms := pastSearchTerms(folded)
+	fields := [...]string{
+		searchFold(row.Name),
+		searchFold(row.OriginalPrompt),
+		searchFold(row.ID),
+		searchFold(row.WorkingDir),
+	}
+	for _, term := range terms {
+		found := false
+		for _, field := range fields {
+			if strings.Contains(field, term) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // MatchIDs returns the subset of ids whose indexed entry matches q by the same
@@ -1416,7 +1599,7 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 // FTS — so any error reports ok=false and MatchIDs falls back to the substring
 // scan alone.
 func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
-	query := ftsQuery(q)
+	query := pastFTSQuery(q)
 	if query == "" || len(ids) == 0 {
 		return nil, false
 	}
@@ -1764,7 +1947,7 @@ func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64) b
 	gen := i.gen
 	all := i.all
 	i.mu.Unlock()
-	i.publishAndSignal(all, gen)
+	i.publishAndSignal(all, false, gen)
 	return true
 }
 
@@ -1896,7 +2079,7 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	i.publishAndSignal(all, gen)
+	i.publishAndSignal(all, false, gen)
 	return true
 }
 
