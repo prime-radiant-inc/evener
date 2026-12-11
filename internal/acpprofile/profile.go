@@ -239,5 +239,6 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	}
 	owner := parent
 	owner.env = declared
+	owner.binDir = ""
 	return owner.Environment(hostEnv)
 }
