@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -96,7 +95,7 @@ func gctManagerTails(t *testing.T, token string) {
 		Provider:       profile.ID(),
 		FaultResponder: func(llm.Request) error { return errors.New("scripted failure") },
 	})
-	cm := NewManager(profile, failing, cheapmodel.New(failing))
+	cm := NewManager(profile, failing, newAuxCaller(failing))
 	if _, err := cm.ElicitNote(ctx, []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User(token))}, nil); err == nil {
 		t.Fatal("elicitation failure was swallowed")
 	}
@@ -105,7 +104,7 @@ func gctManagerTails(t *testing.T, token string) {
 	nonFallback.Register(&agenttest.ScriptedAdapter{Provider: profile.ID(), FaultResponder: func(llm.Request) error {
 		return errors.New("non-fallback")
 	}})
-	if _, err := NewManager(profile, nonFallback, cheapmodel.New(nonFallback)).ElicitNote(ctx, nil, nil); err == nil {
+	if _, err := NewManager(profile, nonFallback, newAuxCaller(nonFallback)).ElicitNote(ctx, nil, nil); err == nil {
 		t.Fatal("non-fallback elicitation failure was swallowed")
 	}
 
@@ -144,7 +143,7 @@ func gctStrategyTails(t *testing.T, token string) {
 	}
 
 	goodHost := &fakeStrategyHost{stateDir: t.TempDir(), id: "good", profile: profile}
-	sls, err := NewSessionLogStrategy(NewManager(profile, client, cheapmodel.New(client)), goodHost)
+	sls, err := NewSessionLogStrategy(NewManager(profile, client, newAuxCaller(client)), goodHost)
 	if err != nil {
 		t.Fatalf("new session-log strategy: %v", err)
 	}
@@ -177,10 +176,10 @@ func gctStrategyTails(t *testing.T, token string) {
 		t.Fatalf("create invalid session log path: %v", err)
 	}
 	badHost := &fakeStrategyHost{stateDir: blockedRoot, id: "child", profile: profile}
-	if _, err := NewSessionLogStrategy(NewManager(profile, client, cheapmodel.New(client)), badHost); err == nil {
+	if _, err := NewSessionLogStrategy(NewManager(profile, client, newAuxCaller(client)), badHost); err == nil {
 		t.Fatal("invalid nested session log path unexpectedly succeeded")
 	}
-	if _, err := NewOODAStrategy(NewManager(profile, client, cheapmodel.New(client)), badHost); err == nil {
+	if _, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), badHost); err == nil {
 		t.Fatal("invalid OODA session log path unexpectedly succeeded")
 	}
 
@@ -197,7 +196,7 @@ func gctStrategyTails(t *testing.T, token string) {
 		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"done","outcome":"success"}`)}
 	}})
 	appendHost := &fakeStrategyHost{stateDir: appendRoot, id: "child", profile: profile}
-	appendSLS, err := NewSessionLogStrategy(NewManager(profile, appendClient, cheapmodel.New(appendClient)), appendHost)
+	appendSLS, err := NewSessionLogStrategy(NewManager(profile, appendClient, newAuxCaller(appendClient)), appendHost)
 	if err != nil {
 		t.Fatalf("construct append-failing session log: %v", err)
 	}

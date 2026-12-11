@@ -71,6 +71,10 @@ extension BoardReason {
             Text(
                 "Running \(Text(verbatim: command).font(.system(.subheadline, design: .monospaced)))",
                 comment: "A working session's state line. The placeholder is the shell command a job runs.")
+        case .armedWatches(let count):
+            count == 1
+                ? Text("1 watch armed", comment: "A waiting session's state line: one armed watch stands ready to wake it.")
+                : Text("\(count) watches armed", comment: "A waiting session's state line. The placeholder is how many armed watches stand ready to wake it.")
         case .working, .attention:
             nil
         }
@@ -108,6 +112,8 @@ extension BoardRow {
             return Text(
                 "\(word.fontWeight(.semibold).foregroundStyle(signal.ink))  \(needsYouReason)",
                 comment: "A row's second line for a session that needs the person: its state word, then why. Keep the order the sentence reads in.")
+        case .waiting:
+            return reason?.words(spoken: spoken) ?? state.word
         case .idle, .shutDown:
             return lastMessageText
         }
@@ -141,6 +147,10 @@ extension BoardRow {
         case .failed, .approval, .warning, .restartNeeded:
             if let word = state.word { parts.append(word) }
             parts.append(needsYouReason)
+        case .waiting:
+            if let word = state.word { parts.append(word) }
+            if let line = reason?.words(spoken: true) { parts.append(line) }
+            if let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
         case .idle, .shutDown:
             if unseen { parts.append(Text("Unread", comment: "Spoken mark of a session with a reply the person has not seen.")) }
             if summary.offline { parts.append(Text("Host offline")) }

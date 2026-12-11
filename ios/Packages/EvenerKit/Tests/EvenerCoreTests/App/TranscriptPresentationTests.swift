@@ -114,17 +114,9 @@ struct TranscriptPresentationTests {
         func groupBlock() -> TranscriptBlock? {
             presentation.blocks.first { $0.id == group.id }
         }
+        /// The calls the group lists; its thoughts are listed among them.
         func members() -> [TranscriptBlock] {
-            guard let index = presentation.blocks.firstIndex(where: { $0.id == group.id }),
-                  case .actionGroup(let count, _) = presentation.blocks[index].content
-            else { return [] }
-            var members: [TranscriptBlock] = []
-            for offset in 1...count {
-                let position = index + offset
-                guard position < presentation.blocks.count, stepIsOpen(presentation.blocks[position]) != nil else { break }
-                members.append(presentation.blocks[position])
-            }
-            return members
+            presentation.blocks.filter { $0.memberOf == group.id && stepIsOpen($0) != nil }
         }
         let member = try #require(members().first)
         #expect(stepIsOpen(member) == false)
@@ -755,6 +747,48 @@ struct TranscriptPresentationTests {
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText.isEmpty == true)
         #expect(presentation.readingPassage == nil)
+    }
+
+    @Test func findOpensTheClosedGroupThatHidesAMatchingThoughtAndFoldsItAgain() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the transcript uses Intent") { presentation.arrangedVerbosity == .intent }
+
+        func block(_ id: String) -> TranscriptBlock? { presentation.blocks.first { $0.id == id } }
+        func isOpen(_ id: String) -> Bool? {
+            switch block(id)?.content {
+            case .actionGroup(_, let open), .row(_, let open): open
+            default: nil
+            }
+        }
+        // A thought the demo's working session lists inside an action group.
+        let member = try #require(presentation.blocks.first { block in
+            guard block.memberOf != nil, case .row(let row, _) = block.content, case .activity(let activity) = row.content
+            else { return false }
+            return activity.family == .reasoning && activity.thought?.isEmpty == false
+        })
+        let group = try #require(member.memberOf)
+        let needle = try #require({ () -> String? in
+            guard case .row(let row, _) = member.content, case .activity(let activity) = row.content else { return nil }
+            return activity.thought
+        }())
+        presentation.toggle(group)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
+
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: group)
+
+        #expect(isOpen(group) == true)
+        #expect(isOpen(member.id) == true)
+        #expect(presentation.find?.currentBlockID == member.id)
+        presentation.endFind(keepingPassage: false)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
     }
 
     @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {

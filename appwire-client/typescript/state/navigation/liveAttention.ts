@@ -8,7 +8,7 @@
 import { DELEGATE_QUIET_AFTER_MS, type DelegateTiming } from "../../delegateDetails";
 import { compactDuration, parseTimestampMs } from "../../displayFormat";
 import { quietState } from "../../sessionActivity";
-import { type AttentionClass, approvalWaiting, attentionState } from "../../sessionAttention";
+import { type AttentionClass, type AttentionFacts, approvalWaiting, attentionState } from "../../sessionAttention";
 import { taskSettledCount } from "../../taskListData";
 import type { NavigationSessionSummary, SessionActivity } from "../../types.gen";
 import { passedQuotaResetText, quotaWaitState, subagentTallyToShow, waitingForQuotaText } from "./selectors";
@@ -42,6 +42,7 @@ const WORDS: Record<BoardState, string> = {
   warning: "Warning",
   restartNeeded: "Restart needed",
   working: "Working",
+  waiting: "Waiting",
   idle: "Idle",
   shutDown: "Shut down",
 };
@@ -71,9 +72,22 @@ export function boardState(row: NavigationSessionSummary, approval: boolean): Bo
     askPending: row.ask_pending,
     approvalPending: approval || row.approval_pending === true,
     awaitingAnswer: row.awaiting_answer === true,
-    runningChildren: row.kind === "session" && (subagentTallyToShow(row)?.running ?? 0) > 0,
+    ...wakeFacts(row),
     offline: row.offline,
   });
+}
+
+/** The wake facts a row's own fields carry: the hub's wake_pending flag, and
+ * the job, watch and child counts an older hub already sends, so a new client
+ * reads a resting row as waiting against either. Pure derivation of the row
+ * into attentionState's facts; the precedence lives there. */
+export function wakeFacts(row: NavigationSessionSummary): AttentionFacts {
+  return {
+    wakePending: row.wake_pending === true,
+    runningJobs: (row.running_job_count ?? 0) > 0,
+    armedWatches: (row.armed_watch_count ?? 0) > 0,
+    runningChildren: row.kind === "session" && (subagentTallyToShow(row)?.running ?? 0) > 0,
+  };
 }
 
 /** Classifies any of the Board's rows, Live's or a category's: the needs_you
@@ -116,6 +130,7 @@ const BANDS: Record<BoardState, Band | null> = {
   warning: "needsYou",
   restartNeeded: "needsYou",
   working: "working",
+  waiting: "idle",
   idle: "idle",
   shutDown: null,
 };
@@ -148,6 +163,12 @@ function endedTime(row: NavigationSessionSummary): number {
 }
 function newestEndedFirst(a: ClassifiedRow, b: ClassifiedRow): number {
   return endedTime(b.row) - endedTime(a.row) || byRef(a, b);
+}
+// Idle holds two kinds of rest: one that will wake and one that is done. The
+// waking rest sorts above the dead one - it is the band's liveliest thing -
+// and each keeps the band's own newest-ended-first order.
+function idleOrder(a: ClassifiedRow, b: ClassifiedRow): number {
+  return Number(b.state === "waiting") - Number(a.state === "waiting") || newestEndedFirst(a, b);
 }
 // Spec 7.1's order: failed leads, then a question, an approval or an awaited
 // answer, then a warning or restart-needed, regardless of age; age breaks
@@ -209,7 +230,7 @@ export function liveBands<Row extends NavigationSessionSummary = NavigationSessi
     if (band) bands[band].push(item);
   }
   bands.needsYou.sort(needsYouOrder);
-  bands.idle.sort(newestEndedFirst);
+  bands.idle.sort(idleOrder);
   bands.working.sort(workingOrder(isStuck));
   return bands;
 }
@@ -255,8 +276,9 @@ export type Hue = "danger" | "attention";
 /** What a why line says, apart from its words: the state's reason, a wait
  * for a provider's usage limit to reset, the running subagents, a silence
  * (quiet, or long enough to be stuck), the session's latest intent, the job
- * it runs, or only the state's own word. */
-export type WhyKind = "reason" | "quota" | "subagents" | "stuck" | "quiet" | "intent" | "job" | "state";
+ * it runs, the armed watches that will wake a rest, or only the state's own
+ * word. */
+export type WhyKind = "reason" | "quota" | "subagents" | "stuck" | "quiet" | "intent" | "job" | "watches" | "state";
 
 export interface WhyLine {
   /** Absent on a line that stands in for a why line (a held change's). */
@@ -286,6 +308,12 @@ const REASONS: Partial<Record<BoardState, { hue: Hue; text: string }>> = {
  * 13.1). */
 export function waitingOnSubagents(count: number): string {
   return `Waiting on ${plural(count, "subagent")}`;
+}
+
+/** The why line of a resting row that its own armed watches will wake (spec
+ * 13.1's waiting rest): the count says what stands ready to wake it. */
+export function waitingOnWatches(count: number): string {
+  return `${plural(count, "watch")} armed`;
 }
 
 /** No update for this long reads "Quiet" in a session's tray, on a
@@ -350,8 +378,24 @@ export function whyLine(
   }
   if (item.state === "working")
     return activity ? workingWhyLine(item.row, activity, msSinceReadMs) : workingActivity(item.row);
+  if (item.state === "waiting") return waitingWhyLine(item.row);
   const reason = REASONS[item.state];
   return reason ? { kind: "reason", word: WORDS[item.state], ...reason } : null;
+}
+
+/** The why line of a waiting rest: what will wake it, from the evidence the
+ * row itself carries - the same sources the wake facts read. Running
+ * subagents lead (a person can watch them finish), then the running job's
+ * intent or command, then the armed watches; a wake fact the row cannot name
+ * (the ordinary-subagent case the hub's flag covers but no row field counts)
+ * says only that the row waits. */
+function waitingWhyLine(row: NavigationSessionSummary): WhyLine {
+  const running = row.subagents?.running ?? 0;
+  if (running > 0) return { kind: "subagents", text: waitingOnSubagents(running) };
+  if (row.running_job_intent || row.running_job_command) return workingJobLine(row);
+  const armed = row.armed_watch_count ?? 0;
+  if (armed > 0) return { kind: "watches", text: waitingOnWatches(armed) };
+  return { kind: "state", text: stateWord("waiting") };
 }
 
 /** What the job a row is running says it is for (the row's running_job_intent),

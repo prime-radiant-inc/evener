@@ -414,6 +414,13 @@ type TreeNode struct {
 	// is also what leaves rollup state, AttentionRank and NeedsYouBand
 	// untouched — none of them gains a case to learn.
 	Dormant bool
+	// WakePending is true while the session's live entry owns anything that
+	// can wake it: wakeSourceArmed, the one predicate the waiting attention
+	// level reads. It is the raw fact beside State — a working session
+	// carries it too — so clients derive their resting presentation from the
+	// flag without re-deriving the sources. Every builder sets it from
+	// fieldsFor, so a session's rows agree.
+	WakePending bool
 	// Archived is true when the rail files the session as archived: the
 	// decision SessionArchived makes for the source that owns the row — its own
 	// archive decision, its project's, or the two-week age rule (S14). It rides

@@ -338,6 +338,7 @@ struct AppModelTests {
                     PendingInput(id: "not-recorded", text: "waiting", attachmentCount: 0, delivery: .sending),
                 ]
             },
+            hubReach: { .connected },
             persistence: InMemoryPersistence(), readingKey: "reading.test")
         transcript.project()
 
@@ -988,6 +989,7 @@ struct AppModelTests {
         #expect(settings.wantsAlert(for: .warning))
         #expect(settings.wantsAlert(for: .restartNeeded))
         #expect(!settings.wantsAlert(for: .idle))
+        #expect(!settings.wantsAlert(for: .waiting))
     }
 
     @Test func settingsStartAtTheDesignsDefaultsAndPersist() async throws {

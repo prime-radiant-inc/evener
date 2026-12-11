@@ -22,6 +22,11 @@ private func tool(
     }
 }
 
+/// A settled thought, keyed by a round of its own as a recorded thought is.
+private func thought(_ id: String, _ text: String = "Weighing the next step", turnId: String = "turn-1") -> ItemModel {
+    makeItem(id, "reasoning", turnId: turnId, text: text) { $0.roundId = "round-\(id)" }
+}
+
 private func user(_ id: String, turnId: String = "turn-1") -> ItemModel {
     makeItem(id, "userMessage", turnId: turnId, text: id)
 }
@@ -99,8 +104,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             switch row.content {
             case .user: "user"
             case .time: "time"
-            case .activity: "activity"
-            case .failure: "failure"
+            case .activity(let activity): activity.family == .reasoning ? "thought:\(row.id)" : "activity"
+            case .failure(let failure):
+                if case .thought = failure.kind { "thought:\(row.id)" } else { "failure" }
             default: "row"
             }
         case .actionGroup(let count, let isOpen): "actions:\(count):\(isOpen ? "open" : "closed")"
@@ -360,13 +366,19 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks[2].searchText.contains("func Allow()"))
     }
 
-    @Test func chatAndIntentAlwaysGroupOrdinaryCalls() async throws {
+    @Test func chatAndIntentGroupOrdinaryCalls() async throws {
         for level in [TranscriptVerbosity.chat, .intent] {
             for count in [1, 2, 5] {
                 let calls = (0..<count).map { tool("call-\($0)") }
                 let blocks = await arrange([makeTurn(calls)], verbosity: level)
                 let groups = groupedActions(blocks)
 
+                // A lone call at Intent is its own line: an open header
+                // would say nothing the line does not.
+                if level == .intent && count == 1 {
+                    #expect(shape(blocks) == ["step:call-0:closed"])
+                    continue
+                }
                 #expect(groups.count == 1)
                 #expect(groups.first?.count == count)
                 #expect(groups.first?.isOpen == (level == .intent))
@@ -438,9 +450,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let withDecision = makeTurn([tool("e"), decision, tool("f")])
         let intent = await arrange([withDecision], verbosity: .intent)
 
-        #expect(shape(intent) == [
-            "actions:1:open", "step:e:closed", "row", "actions:1:open", "step:f:closed",
-        ])
+        #expect(shape(intent) == ["step:e:closed", "row", "step:f:closed"])
     }
 
     @Test func failedCallsStandOutsideGroupsAndNonzeroExitStaysInside() async throws {
@@ -464,14 +474,14 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                 #expect(groups.isEmpty)
                 #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
                 #expect(stepBlocks(blocks).allSatisfy { $0.isOpen == opens })
-            } else {
+            } else if level == .chat {
                 #expect(groups.map { $0.count } == [1, 1])
-                #expect(groups.allSatisfy { !$0.isOpen } == (level == .chat))
-                if level == .chat {
-                    #expect(stepBlocks(blocks).isEmpty)
-                } else {
-                    #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
-                }
+                #expect(groups.allSatisfy { !$0.isOpen })
+                #expect(stepBlocks(blocks).isEmpty)
+            } else {
+                // Each call the failure parts from the other is alone.
+                #expect(groups.isEmpty)
+                #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
             }
         }
 
@@ -507,7 +517,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         let blocks = await arrange([makeTurn(calls)], verbosity: .intent)
 
-        #expect(groupedActions(blocks).map(\.count) == [2, 1])
+        #expect(groupedActions(blocks).map(\.count) == [2])
         #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "b", "future", "c"])
     }
 
@@ -537,6 +547,177 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(actionGroup(two)?.block.id == actionGroup(five)?.block.id)
         #expect(actionGroup(two)?.count == 2)
         #expect(actionGroup(five)?.count == 5)
+    }
+
+    @Test func aStretchOfThoughtsAndCallsIsOneActionGroup() async throws {
+        let turn = makeTurn([user("u"), thought("t1"), tool("a"), tool("b"), thought("t2"), tool("c"), reply("r", "Done.")])
+
+        let open = await arrange([turn], verbosity: .intent)
+
+        // The count is the calls; the thoughts are listed among them in order.
+        #expect(shape(open) == [
+            "user", "actions:3:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2", "step:c:closed",
+            "prose0",
+        ])
+        #expect(open.map(\.lead) == [
+            .first, .follows, .continues, .continues, .continues, .continues, .continues, .followsMachinery,
+        ])
+        let group = try #require(actionGroup(open))
+        // The header stands for its first call, whether or not a thought is shown before it.
+        #expect(group.block.rowKey == stepBlocks(open).first?.row.key)
+        let thoughts = open.filter { shape([$0]).first?.hasPrefix("thought") == true }
+        #expect(thoughts.allSatisfy { if case .row(_, false) = $0.content { true } else { false } })
+
+        let second = try #require(thoughts.last)
+        let opened = await arrange([turn], opened: [second.id], verbosity: .intent)
+        #expect(opened.compactMap { block -> Bool? in
+            guard case .row(let row, let isOpen) = block.content, case .activity = row.content else { return nil }
+            return isOpen
+        } == [false, true])
+
+        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+        #expect(shape(closed) == ["user", "actions:3:closed", "prose0"])
+
+        // Chat shows no thoughts at all, so its group is the calls alone.
+        let chat = await arrange([turn], verbosity: .chat)
+        #expect(shape(chat) == ["user", "actions:3:closed", "prose0"])
+        let chatOpen = await arrange([turn], opened: [try #require(actionGroup(chat)).block.id], verbosity: .chat)
+        #expect(shape(chatOpen) == ["user", "actions:3:open", "step:a:closed", "step:b:closed", "step:c:closed", "prose0"])
+
+        // Levels that arrange no groups list thoughts and calls as before.
+        let tools = await arrange([turn], verbosity: .tools)
+        #expect(shape(tools) == [
+            "user", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2", "step:c:closed", "prose0",
+        ])
+    }
+
+    @Test func aStretchEndsAtAnythingButAThoughtOrAnOrdinaryCall() async throws {
+        let first = makeTurn([
+            thought("t1"), tool("a"), reply("r", "Between."),
+            thought("t2"), tool("b"), tool("f", failed: true),
+            thought("t3"), tool("c"), tool("d", "delegate"),
+            thought("t4"), tool("e"), makeItem("future", "futureItem"),
+            thought("t5"), tool("g"), thought("t6"),
+        ], id: "turn-1")
+        let second = makeTurn([thought("t7", turnId: "turn-2"), tool("h", turnId: "turn-2")], id: "turn-2")
+        let third = makeTurn([thought("t8", turnId: "turn-3"), reply("r3", "Thought it over.", turnId: "turn-3")], id: "turn-3")
+
+        let blocks = await arrange([first, second, third], verbosity: .intent)
+
+        #expect(shape(blocks) == [
+            "actions:1:open", "thought:t1", "step:a:closed", "prose0",
+            "actions:1:open", "thought:t2", "step:b:closed", "activity",
+            "actions:1:open", "thought:t3", "step:c:closed", "activity",
+            "actions:1:open", "thought:t4", "step:e:closed", "step:future:closed",
+            "actions:1:open", "thought:t5", "step:g:closed", "thought:t6",
+            "actions:1:open", "thought:t7", "step:h:closed",
+            // Thoughts with no call between them make no group.
+            "thought:t8", "prose0",
+        ])
+        #expect(Set(blocks.map(\.id)).count == blocks.count)
+    }
+
+    @Test func aRedactedThoughtOfAFailedTurnJoinsItsGroup() async throws {
+        let turn = makeTurn(
+            [thought("t1"), tool("a"), thought("t2"), tool("b")], status: "failed", error: TurnError(message: "model call failed"))
+        let blocks = await arrange([turn], verbosity: .intent)
+        let thoughts = blocks.filter { block in
+            guard case .row(let row, _) = block.content, case .failure(let failure) = row.content,
+                  case .thought = failure.kind else { return false }
+            return true
+        }
+
+        #expect(thoughts.count == 2)
+        #expect(Array(shape(blocks).prefix(5)) == [
+            "actions:2:open", "thought:t1", "step:a:closed", "thought:t2", "step:b:closed",
+        ])
+    }
+
+    @Test func aStretchKeepsItsIdsAndWhatThePersonOpenedAsItArrives() async throws {
+        func running(_ item: ItemModel) -> ItemModel {
+            var item = item
+            item.status = "inProgress"
+            return item
+        }
+        let u = user("u"), t1 = thought("t1"), a = tool("a"), b = tool("b"), t2 = thought("t2"), c = tool("c")
+        let arrivals: [(items: [ItemModel], shape: [String])] = [
+            ([u, running(t1)], ["user"]),
+            ([u, t1], ["user", "thought:t1"]),
+            ([u, t1, running(a)], ["user", "thought:t1"]),
+            ([u, t1, a], ["user", "actions:1:open", "thought:t1", "step:a:closed"]),
+            ([u, t1, a, b], ["user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed"]),
+            ([u, t1, a, b, running(t2)], ["user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed"]),
+            ([u, t1, a, b, t2], [
+                "user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2",
+            ]),
+            ([u, t1, a, b, t2, running(c)], [
+                "user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2",
+            ]),
+            ([u, t1, a, b, t2, c], [
+                "user", "actions:3:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2", "step:c:closed",
+            ]),
+        ]
+        // The person opened the first thought as soon as it showed.
+        let openedThought = try #require(sessionRows([makeTurn([t1])], verbosity: .intent).first?.key)
+        // Each block's id, by what it shows, from the arrival it first showed.
+        var ids: [String: String] = [:]
+        var groupID: String?
+        for arrival in arrivals {
+            let turn = makeTurn(arrival.items, status: "inProgress")
+            let blocks = await arrange([turn], opened: [openedThought], verbosity: .intent)
+            #expect(shape(blocks) == arrival.shape)
+            for (block, what) in zip(blocks, shape(blocks)) {
+                let kind = what.hasPrefix("actions") ? "actions" : what
+                #expect(ids[kind, default: block.id] == block.id, "\(kind) changed its id")
+                ids[kind] = block.id
+                if what == "thought:t1", case .row(_, let isOpen) = block.content { #expect(isOpen) }
+            }
+            if let group = actionGroup(blocks) {
+                groupID = group.block.id
+                // A group the person closed stays closed as more arrives.
+                let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+                #expect(actionGroup(closed)?.isOpen == false)
+                #expect(shape(closed).count == 2)
+            }
+        }
+        #expect(groupID != nil)
+    }
+
+    @Test func aWarningAfterAThoughtFollowsItOrTheGroupThatHidesIt() async throws {
+        var b = tool("b")
+        b.position = ThreadItemPosition(entry: 5)
+        let turn = makeTurn([user("u"), thought("t1"), tool("a"), thought("t2"), b, reply("r", "Done.")])
+        let warning = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "t2")
+
+        let open = await arrange([turn], verbosity: .intent, warnings: [warning])
+        #expect(shape(open) == [
+            "user", "actions:2:open", "thought:t1", "step:a:closed", "thought:t2", "warning", "step:b:closed", "prose0",
+        ])
+        // The call under the warning keeps where it came from.
+        #expect(open.first { shape([$0]) == ["step:b:closed"] }?.position == b.position)
+
+        let group = try #require(actionGroup(open))
+        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent, warnings: [warning])
+        #expect(shape(closed) == ["user", "actions:2:closed", "warning", "prose0"])
+    }
+
+    @Test func closingAGroupFoldsEveryThoughtAndCallItLists() async throws {
+        let turn = makeTurn([
+            thought("t1"), tool("a"), thought("t2"), tool("b"), thought("t3"), makeItem("future", "futureItem"), tool("c"),
+            tool("d"),
+        ])
+        let blocks = await arrange([turn], verbosity: .intent)
+        #expect(shape(blocks) == [
+            "actions:2:open", "thought:t1", "step:a:closed", "thought:t2", "step:b:closed", "thought:t3",
+            "step:future:closed", "actions:2:open", "step:c:closed", "step:d:closed",
+        ])
+        let everything = Set(blocks.map(\.id))
+
+        let cleared = TranscriptPresentation.openedAfterClearingMembers(of: blocks[0].id, in: blocks, opened: everything)
+
+        // The first group's thoughts and calls, trailing thought included,
+        // fold; the lone call after it and the next group keep theirs.
+        #expect(cleared == everything.subtracting(blocks[1...5].map(\.id)))
     }
 
     @Test func findOpensTheGroupThatHidesItsMatch() async throws {

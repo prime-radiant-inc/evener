@@ -59,6 +59,7 @@ import {
   quotaWaitState,
   stateWord,
   waitingForQuotaText,
+  wakeFacts,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
 import {
@@ -700,10 +701,13 @@ function SessionContextCard({
   const jobs = session.running_job_count ?? 0;
   const watches = session.watch_count ?? 0;
   const armedWatches = activeWatchCount(session);
+  // The wake facts let a rest read waiting and a nonblocking warning keep its
+  // yield to live work, the way the row's band and why line already do.
   const state = cadenceStateFor(effectiveState, {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
     awaitingAnswer: session.awaiting_answer === true,
+    ...wakeFacts(session),
   });
   // Only a working row asks the hub what the session is doing: every other
   // state word is already settled by the row's own fields.
@@ -972,10 +976,13 @@ function RailRowShell({
 function SessionRow({ node, info, actions }: { node: SessionRailNode; info: TreeRowInfo; actions: RailRowActions }) {
   const { session } = node;
   const effectiveState = effectiveSessionState(session);
+  // The wake facts the dot reads: the same ones the row's band and why line
+  // derive, so all three agree about one row.
   const attentionFacts = {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
     awaitingAnswer: session.awaiting_answer === true,
+    ...wakeFacts(session),
   };
   const signalState = cadenceStateFor(effectiveState, attentionFacts);
   const hasSignal = SIGNAL_STATES.has(signalState);

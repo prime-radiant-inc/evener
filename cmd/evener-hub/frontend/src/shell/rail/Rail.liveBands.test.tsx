@@ -331,6 +331,27 @@ test("a working row's second line names the intent the hub's activity read repor
   expect(whyText("local:working")).toBe(intent);
 });
 
+test("a rest that will wake sits in Idle, saying what will wake it", async () => {
+  await mountRail({
+    live: [
+      session("turn", { state: "active" }),
+      session("building", { state: "idle", running_job_count: 1, running_job_command: "make test" }),
+      session("watched", { state: "idle", armed_watch_count: 2, watch_count: 2 }),
+      session("flagged", { state: "idle", wake_pending: true }),
+      session("dead", { state: "idle" }),
+    ],
+  });
+  // The mid-turn row works; the waking rests stay in Idle, above the dead one,
+  // each with the line that says what stands ready to wake it.
+  expect(rowsOf("working")).toEqual(["local:turn"]);
+  expect(rowsOf("idle")).toEqual(["local:building", "local:flagged", "local:watched", "local:dead"]);
+  expect(whyFor("local:building").dataset.whyKind).toBe("job");
+  expect(whyFor("local:watched").dataset.whyKind).toBe("watches");
+  expect(whyFor("local:flagged").dataset.whyKind).toBe("state");
+  expect(whyFor("local:dead").dataset.whyKind).toBe("state");
+  expect(whyFor("local:dead").textContent).not.toBe(whyFor("local:flagged").textContent);
+});
+
 // The same Live rows at either width: a question with usable words, one whose
 // wire text is blank, and a pending row that carries no question at all.
 const ASKED = "Cut the release from main or the stable branch?";

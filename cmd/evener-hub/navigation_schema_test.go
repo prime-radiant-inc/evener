@@ -1024,6 +1024,37 @@ func TestValidateNavigationManifestRawRejectsCorruptedShapes(t *testing.T) {
 	}
 }
 
+// TestNavigationManifestAcceptsWaitingAttentionCount: the attention summary's
+// waiting count is an optional wire field — an older hub omits it — so a
+// manifest carries it only when a session rests waiting, and both shapes
+// validate. The count is bounded like the other summary counts.
+func TestNavigationManifestAcceptsWaitingAttentionCount(t *testing.T) {
+	t.Parallel()
+	manifest := hubapi.NavigationManifest{
+		GenerationID: navigationSchemaGeneration, Revision: navigationSchemaRevision,
+		Sources:  hubapi.NavigationArray[hubapi.Source]{{ID: "source", Label: "Source", Kind: "local", Online: true}},
+		Sections: hubapi.NavigationSections{Live: hubapi.NavigationResourceDescriptor{Count: 1}},
+		Catalogs: hubapi.NavigationCatalogs{Projects: hubapi.NavigationResourceDescriptor{Count: 1}},
+	}
+	waiting := manifest
+	waiting.AttentionSummary.Waiting = 1
+	raw := mustJSON(waiting)
+	if !validateNavigationManifestRaw(raw) {
+		t.Error("a manifest carrying a waiting count was refused")
+	}
+	if _, err := validateNavigationMetadata(navigationResourceKey{Kind: navigationResourceManifest}, navigationSchemaGeneration, navigationSchemaRevision, raw); err != nil {
+		t.Fatalf("a manifest carrying a waiting count failed metadata validation: %v", err)
+	}
+	if !validateNavigationManifestRaw(mustJSON(manifest)) {
+		t.Error("a manifest with no waiting count was refused")
+	}
+	negative := waiting
+	negative.AttentionSummary.Waiting = -1
+	if navigationManifestValuesValid(negative) {
+		t.Error("a negative waiting count was accepted")
+	}
+}
+
 // The manifest's typed values and the project summary are bounded the way
 // the wire bounds them: identities are identities, counts are safe
 // non-negative integers, and the source list fits the sources the inputs

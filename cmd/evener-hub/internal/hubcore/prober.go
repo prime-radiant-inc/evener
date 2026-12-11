@@ -541,7 +541,7 @@ func diagnosticsWatches(diagnostics *appwire.EvenerDiagnostics) []appwire.Evener
 func SplitNonAgentJobs(jobs []appwire.EvenerJobInfo) ([]appwire.EvenerJobInfo, []appwire.EvenerJobInfo) {
 	var running, completed []appwire.EvenerJobInfo
 	for _, job := range jobs {
-		if strings.TrimSpace(job.JobType) == "delegate" {
+		if isDelegateJob(job.JobType) {
 			continue
 		}
 		if terminalJobStatus(job.Status) {
@@ -551,6 +551,13 @@ func SplitNonAgentJobs(jobs []appwire.EvenerJobInfo) ([]appwire.EvenerJobInfo, [
 		}
 	}
 	return running, completed
+}
+
+// isDelegateJob reports whether a job's type is a delegate run: an agent's
+// job, whose session has its own row, rather than work the owning session
+// waits on.
+func isDelegateJob(jobType string) bool {
+	return strings.TrimSpace(jobType) == "delegate"
 }
 
 func terminalJobStatus(status string) bool {
