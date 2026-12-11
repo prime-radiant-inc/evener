@@ -216,6 +216,60 @@ func TestShortResidentQueryKeepsNonLatinMarks(t *testing.T) {
 	}
 }
 
+// Folded text is recomposed before comparison: NFD leaves Hangul syllables
+// decomposed, so the two-rune query 의사 would otherwise match a prefix of
+// 의상.
+func TestShortResidentQueryKeepsHangulSyllablesWhole(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "hangul")
+	id := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "의상 디자인", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := idx.Search("의사", 10, 0); len(got) != 0 {
+		t.Fatalf("a partial syllable matched: %q returned %d rows", "의사", len(got))
+	}
+	if !containsEntryID(idx.Search("의상", 10, 0), id) {
+		t.Error("the resident fallback stopped matching the whole syllable")
+	}
+}
+
+// Compaction can rewrite OriginalPrompt while the 200-rune title prefix stays
+// identical, so a scan that decoded the new text must refresh the mirror row
+// even though the row projection did not change.
+func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
+	header := strings.Repeat("header ", 40)
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "refresh")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "first-tail", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("first Rebuild: %v", err)
+	}
+	if !containsEntryID(idx.Search("first-tail", 10, 0), id) {
+		t.Fatal("setup: the first prompt never reached the mirror")
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: header + "second-tail", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("second Rebuild: %v", err)
+	}
+	if !containsEntryID(idx.Search("second-tail", 10, 0), id) {
+		t.Error("the mirror kept the prompt from before the rewrite")
+	}
+	if containsEntryID(idx.Search("first-tail", 10, 0), id) {
+		t.Error("the mirror still answers text that was removed from the prompt")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as an escaped literal so prompt text beyond the title

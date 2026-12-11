@@ -1093,13 +1093,15 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 // production.
 var pastBeforePublishFTS func()
 
-// ftsRowEqual reports whether two entries write identical content to
-// past_sessions_fts. sort_rank is deliberately not compared: a row whose only
-// change is its sorted position keeps its stored rank. The mirror's internal
-// ORDER BY (searchFTS) is not load-bearing — Search resolves the hits against
-// the installed index order (pastEntriesInIndexOrder) — so leaving a shifted
-// row untouched is what keeps a front insert or a delete from rewriting the
-// tail.
+// ftsRowEqual reports whether two entries write identical row content to
+// past_sessions_fts. The prompt column is checked separately: a scan decode can
+// carry text the projection does not show, so rewriteFTSDelta compares that
+// text with the mirror before deciding a row is unchanged. sort_rank is
+// deliberately not compared: a row whose only change is its sorted position
+// keeps its stored rank. The mirror's internal ORDER BY (searchFTS) is not
+// load-bearing — Search resolves the hits against the installed index order
+// (pastEntriesInIndexOrder) — so leaving a shifted row untouched is what keeps
+// a front insert or a delete from rewriting the tail.
 func ftsRowEqual(a, b PastEntry) bool {
 	ar, br := a.row, b.row
 	return ar.ID == br.ID &&
@@ -1181,6 +1183,33 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		if owner != i.ftsOwner || seq != i.lastSeq {
 			return errFTSBaselineStale
+		}
+		// The projection can be equal while the prompt changed: compaction
+		// rewrites OriginalPrompt, and its first 200 runes can stay identical.
+		// Treat a scan decode as the authority for its id. Repair and eviction
+		// publish no fresh text for unchanged rows, so they keep reusing the
+		// stored prompt below.
+		for rank, e := range next {
+			fresh, decoded := prompts[e.row.ID]
+			if !decoded {
+				continue
+			}
+			prevEntry, known := prevIdx[e.row.ID]
+			if !known || !ftsRowEqual(prev[prevEntry], e) {
+				continue // already re-inserted for its row projection
+			}
+			var stored string
+			err := tx.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, e.row.ID).Scan(&stored) //nolint:noctx
+			if errors.Is(err, sql.ErrNoRows) {
+				return errFTSBaselineStale
+			}
+			if err != nil {
+				return err
+			}
+			if stored != fresh {
+				removals = append(removals, e.row.ID)
+				inserts = append(inserts, insert{entry: e, rank: rank})
+			}
 		}
 		if len(removals) == 0 && len(inserts) == 0 {
 			return nil
@@ -1397,11 +1426,14 @@ func ftsPrompts(tx *sql.Tx) (map[string]string, error) {
 }
 
 // resolveFTSPrompt returns the full prompt to mirror for entry. prompts carries
-// one a decode just read; otherwise the mirror's own row already holds it
-// (OriginalPrompt is written once with the session, so text stored for a live
-// id cannot be stale); an id the mirror lacks is decoded, and a decode failure
-// falls back to the title prefix the row retains rather than failing the whole
-// publish.
+// one a decode just read — the authority when the meta was re-read, because
+// compaction can rewrite OriginalPrompt under an unchanged title prefix.
+// Otherwise the mirror's row holds the last text written for the id: a scan
+// refreshes every meta whose identity moved, so a row whose meta did not move
+// has no newer text to find, and a warm repair or eviction reuses the stored
+// text rather than paying another decode. An id the mirror lacks is decoded,
+// and a decode failure falls back to the title prefix the row retains rather
+// than failing the whole publish.
 func resolveFTSPrompt(tx *sql.Tx, entry PastEntry, prompts map[string]string) (string, error) {
 	if prompt, ok := prompts[entry.row.ID]; ok {
 		return prompt, nil
@@ -1596,7 +1628,8 @@ func residentTextContains(row PastRow, foldedText string) bool {
 // cannot tokenize, so without it a query such as "re" would stop finding a
 // title saved as "Réconciliation". Marks after other scripts' letters stay:
 // in kana they distinguish letters, and stripping them would make "パン"
-// match "ハンバーガー".
+// match "ハンバーガー". The result is recomposed to NFC so a decomposed
+// syllable is not a substring prefix of a longer one (의사 inside 의상).
 func searchFold(s string) string {
 	lower := strings.ToLower(s)
 	if isASCII(lower) {
@@ -1615,7 +1648,7 @@ func searchFold(s string) string {
 		}
 		b.WriteRune(r)
 	}
-	return b.String()
+	return norm.NFC.String(b.String())
 }
 
 func isASCII(s string) bool {
