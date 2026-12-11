@@ -86,11 +86,15 @@ public final class HubScope {
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private var notice: Task<Void, Never>?
-    /// The settled attention states to compare across Board reads.
-    @ObservationIgnored private(set) var alertBaseline = BoardAlertBaseline()
-    /// A settled Board supplies new attention rows and lets queued alerts
-    /// recheck sessions that no longer need the person.
-    @ObservationIgnored var attentionChanged: (@MainActor ([BoardRow]) -> Void)?
+    /// The session events of this hub, compared across settled Boards and
+    /// kept between launches.
+    @ObservationIgnored private(set) var events: SessionEventTracker
+    /// The first settled Board since the connection opened has not been
+    /// taken in yet: what it raises happened while the app was not looking.
+    @ObservationIgnored private var catchingUp = true
+    /// Every settled Board: what it raised and ended, and whether it is the
+    /// first since the connection opened. Queued alerts recheck on it too.
+    @ObservationIgnored var eventsChanged: (@MainActor (SessionEventChanges, _ catchingUp: Bool) -> Void)?
 
     private final class Entry {
         let scope: SessionScope
@@ -118,6 +122,7 @@ public final class HubScope {
         cacheAccess = conversationCache.bind(hub)
         self.settings = settings
         if retryingRefusedHandshake { reach = .hubNeedsUpdate }
+        events = SessionEventTracker(hub: hub.id, persistence: persistence)
         board = BoardStore(session: session, persistence: persistence)
         organization = BoardOrganization(session: session)
         updates = HubUpdates(session: session)
@@ -350,7 +355,7 @@ public final class HubScope {
         notice?.cancel()
         notice = nil
         conversation?.leftFront()
-        alertBaseline = BoardAlertBaseline()
+        catchingUp = true
         if started { board.pause() }
         for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
         guard paused, !closed else { return }
@@ -449,13 +454,17 @@ public final class HubScope {
         }
     }
 
-    /// Cards and alert candidates use the same settled Board.
+    /// Cards and session events use the same settled Board.
     private func boardChanged() {
         let bands = board.bands
         deck.sync(with: bands.needsYou)
         // Rows kept from an earlier connection say nothing about now.
         guard board.loaded, !board.retained, !paused else { return }
-        let fresh = alertBaseline.update(bands)
-        attentionChanged?(fresh)
+        let before = events
+        let changes = events.update(bands, complete: board.live.remaining == 0)
+        if events != before { events.save(to: persistence) }
+        let first = catchingUp
+        catchingUp = false
+        eventsChanged?(changes, first)
     }
 }
