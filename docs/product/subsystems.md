@@ -257,7 +257,9 @@ The hub owns shared keyboard bindings. Native Settings operates controller
 updates, inspects and retires resident daemons, and approves a selected
 client’s pairing key.
 A fresh hub read establishes the current identity
-before a resumed send is dispatched.
+before a resumed send is dispatched. The composer sends before that read: the
+message is recorded at once and the read binds its identity and verb
+([iPhone workspace](message-recovery.md#iphone-workspace)).
 The host owns its credentials, plugin registry, agent instructions and
 launch configuration. The paired controller plans and applies selected remote
 resources and owns the operation report. See [Evener for iPhone](../../ios/README.md).
