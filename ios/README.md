@@ -389,7 +389,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | Argument | What it does |
 |---|---|
 | `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
-| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |

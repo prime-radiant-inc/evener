@@ -331,25 +331,34 @@ test("a working row's second line names the intent the hub's activity read repor
   expect(whyText("local:working")).toBe(intent);
 });
 
-test("a rest that will wake sits in Idle, saying what will wake it", async () => {
+test("a rest that will wake sits in Working after the running turn, saying what will wake it", async () => {
   await mountRail({
     live: [
-      session("turn", { state: "active" }),
       session("building", { state: "idle", running_job_count: 1, running_job_command: "make test" }),
+      session("turn", { state: "active" }),
+      session("agents", { state: "idle", subagents: { running: 2, failed: 0, done: 0 } }),
       session("watched", { state: "idle", armed_watch_count: 2, watch_count: 2 }),
       session("flagged", { state: "idle", wake_pending: true }),
       session("dead", { state: "idle" }),
     ],
   });
-  // The mid-turn row works; the waking rests stay in Idle, above the dead one,
-  // each with the line that says what stands ready to wake it.
-  expect(rowsOf("working")).toEqual(["local:turn"]);
-  expect(rowsOf("idle")).toEqual(["local:building", "local:flagged", "local:watched", "local:dead"]);
+  // The mid-turn row leads Working; the waking rests follow it, each with the
+  // line that says what stands ready to wake it. Idle keeps only the dead rest.
+  expect(rowsOf("working")).toEqual(["local:turn", "local:agents", "local:building", "local:flagged", "local:watched"]);
+  expect(rowsOf("idle")).toEqual(["local:dead"]);
+  expect(whyFor("local:agents").dataset.whyKind).toBe("subagents");
   expect(whyFor("local:building").dataset.whyKind).toBe("job");
   expect(whyFor("local:watched").dataset.whyKind).toBe("watches");
   expect(whyFor("local:flagged").dataset.whyKind).toBe("state");
   expect(whyFor("local:dead").dataset.whyKind).toBe("state");
   expect(whyFor("local:dead").textContent).not.toBe(whyFor("local:flagged").textContent);
+  // Running children are work in flight on the row's behalf: it draws the
+  // working signal. A rest only a job or a watch will wake draws none.
+  const signal = (ref: string) =>
+    within(rowFor(ref)).queryByTestId("rail-row-signal")?.querySelector("[data-state]")?.getAttribute("data-state");
+  expect(signal("local:agents")).toBe("working");
+  expect(signal("local:building")).toBeUndefined();
+  expect(signal("local:watched")).toBeUndefined();
 });
 
 // The same Live rows at either width: a question with usable words, one whose

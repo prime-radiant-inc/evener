@@ -66,7 +66,8 @@ struct BoardRowList: View {
 }
 
 /// Working: the sessions whose agents are at it, in the hub's order with any
-/// that may be stuck first.
+/// that may be stuck first, then the waiting sessions, newest finished turn
+/// first.
 struct BoardWorkingSection: View {
     let hub: HubScope
 

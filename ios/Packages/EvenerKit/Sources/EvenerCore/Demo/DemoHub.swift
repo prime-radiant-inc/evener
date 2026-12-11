@@ -225,6 +225,8 @@ public actor DemoHub {
 public enum DemoSessionAlias: String, Sendable, CaseIterable {
     /// Working toward a goal, with tasks, delegates, a job, a watch and notes.
     case working
+    /// Its turn ended while the two delegates it started still run.
+    case waiting
     /// Waiting on a question with three options.
     case question
     /// Waiting on approval of a write outside its project.
@@ -240,6 +242,7 @@ public enum DemoSessionAlias: String, Sendable, CaseIterable {
     var identity: (project: DemoProject, title: String) {
         switch self {
         case .working: (DemoProjects.harbor, "Add a retry budget to the webhook dispatcher")
+        case .waiting: (DemoProjects.tidewater, "Profile cold start on older phones")
         case .question: (DemoProjects.tidewater, "Add offline support for tide tables")
         case .approval: (DemoProjects.ledgerline, "Regenerate the billing API client")
         case .failed: (DemoProjects.orchard, "Move the scheduler onto the new job queue")

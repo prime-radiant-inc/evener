@@ -148,7 +148,8 @@ extension BoardRow {
         case .waiting:
             if let word = state.word { parts.append(word) }
             if let line = reason?.words(spoken: true) { parts.append(line) }
-            if let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
+            // A row that shows the working pulse shows no age.
+            if signal != .working, let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
         case .idle, .shutDown:
             if unseen { parts.append(Text("Unread", comment: "Spoken mark of a session with a reply the person has not seen.")) }
             if summary.offline { parts.append(Text("Host offline")) }

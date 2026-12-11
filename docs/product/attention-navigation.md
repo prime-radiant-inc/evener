@@ -111,12 +111,16 @@ order:
   while the band lists it here, so a failed session shows in the band without
   adding to the chip. The two sections are read separately; while the
   needs-you section lists a session, its copy is the one the rail shows.
-- **Working** keeps the hub's Live order.
-- **Idle** holds a resting row that owns a wake source above the rests done
-  for good, each newest finished turn first.
+- **Working** holds the sessions still in flight: first those whose own turn
+  is active, in the hub's Live order (the phone floats a may-be-stuck one to
+  the top), then the waiting rows, whose turn ended while something they own
+  will wake them, newest finished turn first.
+- **Idle** holds the rests nothing will wake, newest finished turn first.
 
 The rail keeps the shared model's classes without a promotion rule of its
-own, so a resting row that owns a wake source sits in Idle as a waiting rest.
+own, so a resting row that owns a wake source keeps its waiting class while it
+sits in Working. A waiting row whose running subagents will wake it draws the
+working dot; one only a job or an armed watch will wake draws none.
 The shared model bands a row nowhere when its host is offline, it has ended,
 or it has not loaded; the rail and the phone Board both keep such a Live row
 at the end of Idle rather than dropping it

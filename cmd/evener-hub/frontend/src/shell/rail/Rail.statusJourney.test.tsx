@@ -88,12 +88,13 @@ test("parent status recovers through navigation updates without losing failed-ch
       expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
     });
   };
-  // A rest with live work behind it is waiting: no signal of its own, its why
-  // line naming what will wake it.
+  // A rest waiting on running children has work in flight on its behalf: it
+  // draws the working signal, its why line naming what will wake it.
   const waitingRest = async (kind: string) => {
     await waitFor(() => {
       const rendered = within(row());
-      expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
+      const signal = rendered.getByTestId("rail-row-signal").querySelector("[data-state]");
+      expect(signal?.getAttribute("data-state")).toBe("working");
       expect(rendered.getByTestId("rail-row-why-text").dataset.whyKind).toBe(kind);
       expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
     });

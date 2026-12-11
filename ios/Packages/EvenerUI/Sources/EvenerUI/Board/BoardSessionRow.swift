@@ -146,7 +146,7 @@ struct BoardSessionRowLabel: View, Equatable {
     }
 
     var body: some View {
-        if let settledAt = row.settledAt, row.state != .working {
+        if let settledAt = row.settledAt, row.signal != .working {
             // An age is only true for a minute.
             TimelineView(.everyMinute) { timeline in
                 content(settledAt: settledAt, now: timeline.date)
@@ -167,7 +167,7 @@ struct BoardSessionRowLabel: View, Equatable {
                 BoardAdaptiveRow(alignment: .firstTextBaseline, spacing: 8) {
                     title
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if row.state == .working {
+                    if row.signal == .working {
                         PulseTrace(levels: PulseLevels.levels(forCounts: row.pulse ?? [], ticks: BoardPulse.ticks))
                             .opacity(row.pulse == nil ? 0 : 1)
                     } else if let settledAt {
@@ -213,7 +213,7 @@ struct BoardSessionRowLabel: View, Equatable {
     }
 
     @ViewBuilder private var mark: some View {
-        if let signal = row.state.signal {
+        if let signal = row.signal {
             StatusMark(signal)
         } else if row.unseen {
             UnreadDot()
@@ -223,7 +223,7 @@ struct BoardSessionRowLabel: View, Equatable {
     /// A session with something going on, or something new, is set heavier
     /// than one at rest.
     private var isEmphasized: Bool {
-        row.state.signal != nil || row.unseen
+        row.signal != nil || row.unseen
     }
 
     private var lineInk: Color {
