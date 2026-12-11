@@ -44,11 +44,12 @@ private final class RefresherRig {
         access = cache.bind(hub)
         refresher = ConversationRefresher(
             threads: stores, wire: wire, cache: cache, access: access, clock: clock,
-            bands: { [unowned self] in bands },
-            conversationReading: { [unowned self] in conversation?.store.isReading == true },
-            savedByView: { [unowned self] in savingViews.contains($0) })
-        wire.responders[Self.read.name] = { [unowned self] call in
-            guard let params = try? call.decoded(ThreadReadParams.self) else { return .hold }
+            // A background pass may outlive the test that started it.
+            bands: { [weak self] in self?.bands },
+            conversationReading: { [weak self] in self?.conversation?.store.isReading == true },
+            savedByView: { [weak self] in self?.savingViews.contains($0) == true })
+        wire.responders[Self.read.name] = { [weak self] call in
+            guard let self, let params = try? call.decoded(ThreadReadParams.self) else { return .hold }
             if failing.contains(params.ref) { return .failure(failure) }
             if holding.contains(params.ref) { return .hold }
             guard let answer = answer(params) else { return .hold }
@@ -366,7 +367,10 @@ private final class RefresherRig {
         rig.failing = []
         rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2)]
         rig.refresher.schedulePass()
-        try await settled("a moved row is read again") { (try? rig.reads(of: "i1").count) == 2 }
+        try await rig.advance(until: "a moved row is read again and saved") {
+            await rig.saved("i1")?.boardMark == ConversationMark(rig.bands.idle[0].summary)
+        }
+        #expect(try rig.reads(of: "i1").count == 2)
     }
 
     @Test func openingASessionDuringItsRefreshJoinsThatRead() async throws {
