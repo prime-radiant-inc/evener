@@ -28,6 +28,8 @@ private final class RefresherRig {
     var holding: Set<String> = []
     var failing: Set<String> = []
     var failure: any Error = FakeWireError.scripted
+    /// Sessions whose live read fails, so the hub answers from its saved index.
+    var fallingBack: Set<String> = []
     var bands = BoardBands()
     var conversation: ThreadStoreHandle?
     /// Sessions a view has open for reading, which save their own copy.
@@ -62,6 +64,13 @@ private final class RefresherRig {
         answer.thread.id = "thr_\(params.ref)"
         answer.thread.evener.ref = params.ref
         answer.thread.evener.instanceId = state.instance
+        if fallingBack.contains(params.ref) {
+            answer.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+            answer.fallbackReason = "live-read-failed"
+            answer.snapshot = SnapshotIdentity(incarnation: "saved_index", length: 1)
+            answer.thread.turns = Array(answer.thread.turns.suffix(1))
+            return answer
+        }
         if params.itemsView == "outline", let held = params.heldSnapshot, held == answer.snapshot {
             answer.thread.turns = []
             answer.changes = HistoryChanges()
@@ -469,6 +478,26 @@ private final class RefresherRig {
             await rig.saved("i1")?.turns.contains { $0.id == "t_i1_new" } == true
         }
         #expect(try rig.reads(of: "i1").count == 3)
+    }
+
+    @Test func aFallbackAnswerKeepsTheSavedCopyAndIsRetried() async throws {
+        let rig = try Rig()
+        rig.session("i1", turns: 3)
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 1)]
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        let before = try #require(await rig.saved("i1"))
+
+        rig.fallingBack = ["i1"]
+        rig.bands.idle = [Rig.row("i1", state: "idle", updated: 2)]
+        let report = await rig.refresher.refresh(until: nil, holding: true)
+        #expect(report.failed == 1)
+        #expect(await rig.saved("i1") == before)
+
+        rig.fallingBack = []
+        try await rig.advance(until: "the recovered read saves the new mark") {
+            _ = await rig.refresher.refresh(until: nil, holding: true)
+            return await rig.saved("i1")?.boardMark == ConversationMark(rig.bands.idle[0].summary)
+        }
     }
 
     @Test func leavingTheScreenCancelsReadsInFlight() async throws {

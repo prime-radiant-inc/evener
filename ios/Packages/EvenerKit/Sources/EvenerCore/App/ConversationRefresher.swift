@@ -345,7 +345,10 @@ public final class ConversationRefresher {
             unreadable[ref] = mark
             return .failed
         }
-        guard store.readFailure == nil, var record = store.conversationCheckpoint else {
+        // A saved-index answer standing in for a failed live read never
+        // speaks for the live history, so it must not replace the copy.
+        guard store.readFailure == nil, store.model?.servingFacts?.isHistoryFallback != true,
+              var record = store.conversationCheckpoint else {
             readFailed(ref)
             return .failed
         }
