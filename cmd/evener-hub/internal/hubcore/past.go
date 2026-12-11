@@ -1536,9 +1536,34 @@ func pastSearchTerms(folded string) []string {
 			// literal term, so this only drops internal separators.
 			continue
 		}
+		if pastSearchKeepsLiteral(term, tokens) {
+			terms = append(terms, term)
+			continue
+		}
 		terms = append(terms, tokens...)
 	}
 	return terms
+}
+
+// pastSearchKeepsLiteral reports whether term stays one literal: letter runs
+// all shorter than a trigram joined by operator punctuation ("c++", "f#") name
+// a token of their own, and splitting would search the bare letter instead.
+// Word-separating punctuation (the comma in "UI, settings") still splits.
+func pastSearchKeepsLiteral(term string, tokens []string) bool {
+	for _, token := range tokens {
+		if utf8.RuneCountInString(token) >= 3 {
+			return false
+		}
+	}
+	for _, r := range term {
+		if IsIndexWordRune(r) {
+			continue
+		}
+		if unicode.IsSymbol(r) || strings.ContainsRune("#&%@", r) {
+			return true
+		}
+	}
+	return false
 }
 
 // ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages

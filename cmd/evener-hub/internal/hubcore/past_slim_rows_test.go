@@ -124,6 +124,51 @@ func TestShortSearchWordSearchesResidentFieldsOnly(t *testing.T) {
 	}
 }
 
+// A short word joined to operator punctuation stays one literal term. Split
+// into its bare core, "C++" would search every row containing the letter "c";
+// kept whole, it names text the trigram mirror can match in the full prompt the
+// resident row no longer carries.
+func TestSearchFindsMixedTokenLiteralBeyondThePrefix(t *testing.T) {
+	id := "02wndAAHHGMa0wrkoSTlyg"
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "mixed-token")
+	// The first 200 runes carry no "c", so only the mirror holds the query.
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "notes",
+		OriginalPrompt: strings.Repeat("a long walk in the park ", 8) + "then open the editor and write C++",
+		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if results := idx.Search("C++", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("a mixed-token literal did not match the prompt text the mirror holds")
+	}
+}
+
+// The literal never degrades to its bare core: a row that carries only the
+// letter "c" is not an answer to "C++". A short query on its own still takes
+// the resident scan.
+func TestSearchMixedTokenLiteralExcludesBareCoreMatches(t *testing.T) {
+	id := "02wndAAHNKa4MpYkPKdQXv"
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "bare-core")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, Name: "c notes", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if results := idx.Search("C++", 10, 0); containsEntryID(results, id) {
+		t.Fatal("a bare core letter matched a mixed-token literal")
+	}
+	if results := idx.Search("c", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("the resident scan no longer finds the short query it is asked for")
+	}
+}
+
 // Compaction rewrites OriginalPrompt under an unchanged title projection. A
 // scan that decodes the fresh text must refresh the mirrored prompt even when
 // the row projection compares equal; otherwise removed text keeps matching.

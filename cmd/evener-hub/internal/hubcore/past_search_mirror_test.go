@@ -76,6 +76,13 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"", ""},
 		{"!==", `"!=="`},
 		{"!=", ""},
+		{"C++", `"c++"`},
+		{"g++", `"g++"`},
+		{"c++ tutorial", `"c++" AND "tutorial"`},
+		{"f#", ""},
+		{"C#", ""},
+		{"ui-flicker", ""},
+		{"UI, settings", ""},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -487,6 +494,9 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		if results := idx.Search("UI - flicker", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a standalone hyphen between words did not match")
 		}
+		if results := idx.Search("UI, settings", 10, 0); containsEntryID(results, id) {
+			t.Fatal("a comma-separated term matched text that only holds its first word")
+		}
 		// The missing term is Cyrillic, so a generated base62 session ID can
 		// never supply it and this assertion cannot depend on the ID.
 		if results := idx.Search("ui щщщ", 10, 0); containsEntryID(results, id) {
@@ -511,6 +521,23 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		}
 		if results := idx.Search("❤️‍🔥", 10, 0); containsEntryID(results, id) {
 			t.Fatal("a variation selector matched a different emoji")
+		}
+	})
+
+	t.Run("comma-separated words", func(t *testing.T) {
+		id := hubtest.SessionID(t)
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "comma")
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, Name: "UI settings", OriginalPrompt: "adjust the toggles",
+			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		if results := idx.Search("UI, settings", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a comma between words did not stay a word boundary")
 		}
 	})
 }
