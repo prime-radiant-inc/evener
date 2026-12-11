@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -618,10 +619,16 @@ func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
 }
 
 func TestTickSettlesActiveRunWhenDefinitionIsBroken(t *testing.T) {
-	t.Run("records_completion", func(t *testing.T) {
+	t.Run("records_completion_without_pruning_history", func(t *testing.T) {
 		def := testDef("broken-active")
+		def.KeepRuns = 50
+		existingRuns := make([]Run, 25)
+		for i := range existingRuns {
+			existingRuns[i] = Run{RunID: fmt.Sprintf("r%02d", i), Status: StatusSucceeded, EndedAt: baseNow.Add(-time.Duration(i+2) * time.Minute)}
+		}
 		js := &JobState{
 			LastSlot: baseNow,
+			Runs:     existingRuns,
 			ActiveRun: &Run{
 				RunID: "run_1", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
 				SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
@@ -635,8 +642,8 @@ func TestTickSettlesActiveRunWhenDefinitionIsBroken(t *testing.T) {
 
 		mustTick(t, h)
 		got := h.stateFor(t, "broken-active")
-		if got == nil || got.ActiveRun != nil || len(got.Runs) != 1 || got.Runs[0].Status != StatusSucceeded {
-			t.Fatalf("state after tick with broken TOML = %+v, want active run settled as succeeded", got)
+		if got == nil || got.ActiveRun != nil || len(got.Runs) != 26 || got.Runs[0].RunID != "run_1" || got.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("state after tick with broken TOML = len(Runs)=%d ActiveRun=%v, want 26 runs preserved and run_1 succeeded", len(got.Runs), got.ActiveRun)
 		}
 	})
 

@@ -149,7 +149,9 @@ func (l *Loop) Tick(ctx context.Context) error {
 			continue
 		}
 		if js.ActiveRun.Status == StatusRunning {
-			fallback := loadedJob{def: Definition{ID: jobID, MaxRun: DefaultMaxRun, KeepRuns: DefaultKeepRuns}}
+			// Pass KeepRuns=0 so settling an active run while its TOML is
+			// broken does not truncate history below an unreadable keep_runs.
+			fallback := loadedJob{def: Definition{ID: jobID, MaxRun: DefaultMaxRun}}
 			if _, err := l.settleRunning(ctx, fallback, js, now); err != nil {
 				errs = append(errs, err)
 			}

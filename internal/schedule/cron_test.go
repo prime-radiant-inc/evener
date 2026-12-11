@@ -497,6 +497,72 @@ func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	if !got.Equal(wantRecent) {
 		t.Fatalf("recent LatestSlot = %s, want %s", got, wantRecent)
 	}
+
+	// December-only cron woken in February collapses the whole gap to the latest December slot.
+	decOnly, err := ParseCron("*/5 9-17 * 12 MON-FRI")
+	if err != nil {
+		t.Fatalf("ParseCron decOnly: %v", err)
+	}
+	decAfter := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	febUntil := time.Date(2027, 2, 5, 12, 0, 0, 0, time.UTC)
+	wantDecLast := time.Date(2026, 12, 31, 17, 55, 0, 0, time.UTC)
+	if got := decOnly.LatestSlot(decAfter, febUntil, time.UTC); !got.Equal(wantDecLast) {
+		t.Fatalf("December-only February wake LatestSlot = %s, want %s", got, wantDecLast)
+	}
+
+	// Fall-back fold: at 01:15 EST (06:15 UTC), 01:30 EDT (05:30 UTC) already elapsed.
+	foldCron, err := ParseCron("30 1 * * *")
+	if err != nil {
+		t.Fatalf("ParseCron fold: %v", err)
+	}
+	foldAfter := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC)  // 00:00 EDT
+	foldUntil := time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC) // 01:15 EST (second pass)
+	wantFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT (first pass)
+	if got := foldCron.LatestSlot(foldAfter, foldUntil, ny); !got.Equal(wantFold) {
+		t.Fatalf("DST fall-back LatestSlot = %s, want %s", got, wantFold)
+	}
+}
+
+func TestNext_SteppedDayWildcardSemantics(t *testing.T) {
+	t.Parallel()
+	// 2026-06-01 is Monday, 2026-06-02 is Tuesday, 2026-06-08 is Monday, 2026-06-15 is Monday.
+	start := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+
+	// */1 in DOM is a wildcard: matches ONLY Mondays (AND), not Tuesday June 2.
+	step1DOM, err := ParseCron("0 9 */1 * MON")
+	if err != nil {
+		t.Fatalf("ParseCron */1 DOM: %v", err)
+	}
+	if got, want := step1DOM.Next(start, time.UTC), time.Date(2026, 6, 8, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("0 9 */1 * MON Next = %s, want Monday %s", got, want)
+	}
+
+	// */2 in DOM is a stepped wildcard: matches ONLY odd-numbered Mondays (June 15, skipping even Monday June 8).
+	step2DOM, err := ParseCron("0 9 */2 * MON")
+	if err != nil {
+		t.Fatalf("ParseCron */2 DOM: %v", err)
+	}
+	if got, want := step2DOM.Next(start, time.UTC), time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("0 9 */2 * MON Next = %s, want odd Monday %s", got, want)
+	}
+
+	// */1 in DOW is a wildcard: matches ONLY the 15th (AND), not June 2.
+	step1DOW, err := ParseCron("0 9 15 * */1")
+	if err != nil {
+		t.Fatalf("ParseCron */1 DOW: %v", err)
+	}
+	if got, want := step1DOW.Next(start, time.UTC), time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("0 9 15 * */1 Next = %s, want %s", got, want)
+	}
+
+	// Two explicitly restricted day fields continue to match with OR (June 8 Monday before June 15).
+	explicitBoth, err := ParseCron("0 9 15 * MON")
+	if err != nil {
+		t.Fatalf("ParseCron explicit OR: %v", err)
+	}
+	if got, want := explicitBoth.Next(start, time.UTC), time.Date(2026, 6, 8, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("0 9 15 * MON Next = %s, want %s", got, want)
+	}
 }
 
 func TestLatestSlotPastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {

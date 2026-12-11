@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	maxCronYear           = 3000
-	latestSlotSteps       = 64
-	latestSlotLookback    = 32 * 24 * time.Hour
-	latestSlotCatchUpStep = 50_000
+	maxCronYear = 3000
+	// dstBacktrackMargin covers any IANA DST fall-back fold (standard 1h or 30m)
+	// when scanning wall-clock minutes backward from until.
+	dstBacktrackMargin = 2 * time.Hour
 )
 
 type CronSchedule struct {
@@ -96,8 +96,8 @@ func ParseCron(spec string) (CronSchedule, error) {
 		dom:     uint32(masks[2]),
 		month:   uint16(masks[3]),
 		dow:     uint8(masks[4]),
-		domWild: fields[2] == "*",
-		dowWild: fields[4] == "*",
+		domWild: strings.HasPrefix(fields[2], "*"),
+		dowWild: strings.HasPrefix(fields[4], "*"),
 	}, nil
 }
 
@@ -292,32 +292,96 @@ func (s CronSchedule) Next(after time.Time, loc *time.Location) time.Time {
 }
 
 func (s CronSchedule) LatestSlot(after, until time.Time, loc *time.Location) time.Time {
+	if s.minute == 0 || s.hour == 0 || s.dom == 0 || s.month == 0 || s.dow == 0 {
+		return time.Time{}
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
 	if limit := time.Date(maxCronYear, time.January, 2, 0, 0, 0, 0, time.UTC); until.After(limit) {
 		until = limit
 	}
 	if !until.After(after) {
 		return time.Time{}
 	}
-	latest := time.Time{}
-	cur := after
-	for range latestSlotSteps {
-		next := s.Next(cur, loc)
-		if next.IsZero() || next.After(until) {
-			return latest
+	// resolveWallTime maps valid wall minutes monotonically to their earliest UTC
+	// instant, so starting dstBacktrackMargin past until and scanning backward
+	// visits valid instants in strictly decreasing UTC order (catching fall-back
+	// first-pass slots whose wall clock exceeds until's second-pass wall clock).
+	cursor := until.Add(dstBacktrackMargin).In(loc)
+	year, month, day := cursor.Date()
+	hour, minute := cursor.Hour(), cursor.Minute()
+	if year >= maxCronYear {
+		year, month, day, hour, minute = maxCronYear-1, time.December, 31, 23, 59
+	}
+	minYear := after.In(loc).Year() - 1
+	for year >= minYear {
+		prevMonth, ok := prevSetBit(uint64(s.month), int(month))
+		if !ok {
+			year--
+			month = time.December
+			day = 31
+			hour = 23
+			minute = 59
+			continue
 		}
-		latest, cur = next, next
-	}
-	if lookback := until.Add(-latestSlotLookback); cur.Before(lookback) {
-		cur = lookback
-	}
-	for range latestSlotCatchUpStep {
-		next := s.Next(cur, loc)
-		if next.IsZero() || next.After(until) {
-			return latest
+		if prevMonth != int(month) {
+			month = time.Month(prevMonth)
+			day = daysInMonth(year, month)
+			hour = 23
+			minute = 59
+			continue
 		}
-		latest, cur = next, next
+		dim := daysInMonth(year, month)
+		if day > dim {
+			day = dim
+			hour = 23
+			minute = 59
+		}
+		dow := int(time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Weekday())
+		if !s.matchDay(day, dow) {
+			if s.dowWild {
+				prevDOM, ok := prevSetBit(uint64(s.dom), day-1)
+				if !ok {
+					retreatMonth(&year, &month, &day, &hour, &minute)
+				} else {
+					day = prevDOM
+					hour = 23
+					minute = 59
+				}
+			} else {
+				retreatDay(&year, &month, &day, &hour, &minute)
+			}
+			continue
+		}
+		prevHour, ok := prevSetBit(uint64(s.hour), hour)
+		if !ok {
+			retreatDay(&year, &month, &day, &hour, &minute)
+			continue
+		}
+		if prevHour != hour {
+			hour = prevHour
+			minute = 59
+			continue
+		}
+		prevMin, ok := prevSetBit(s.minute, minute)
+		if !ok {
+			retreatHour(&year, &month, &day, &hour, &minute)
+			continue
+		}
+		if prevMin != minute {
+			minute = prevMin
+			continue
+		}
+		if inst, ok := resolveWallTime(year, month, day, hour, minute, loc); ok && !inst.After(until) {
+			if inst.After(after) {
+				return inst
+			}
+			return time.Time{}
+		}
+		retreatMinute(&year, &month, &day, &hour, &minute)
 	}
-	return latest
+	return time.Time{}
 }
 
 func nextOccurrences(s CronSchedule, after time.Time, loc *time.Location, n int) []time.Time {
@@ -384,6 +448,57 @@ func nextSetBit(mask uint64, from int) (int, bool) {
 		return 0, false
 	}
 	return from + bits.TrailingZeros64(shifted), true
+}
+
+func prevSetBit(mask uint64, from int) (int, bool) {
+	if from < 0 {
+		return 0, false
+	}
+	if from < 63 {
+		mask &= (uint64(1) << uint(from+1)) - 1
+	}
+	if mask == 0 {
+		return 0, false
+	}
+	return 63 - bits.LeadingZeros64(mask), true
+}
+
+func retreatMinute(year *int, month *time.Month, day, hour, minute *int) {
+	*minute--
+	if *minute >= 0 {
+		return
+	}
+	retreatHour(year, month, day, hour, minute)
+}
+
+func retreatHour(year *int, month *time.Month, day, hour, minute *int) {
+	*minute = 59
+	*hour--
+	if *hour >= 0 {
+		return
+	}
+	retreatDay(year, month, day, hour, minute)
+}
+
+func retreatDay(year *int, month *time.Month, day, hour, minute *int) {
+	*minute = 59
+	*hour = 23
+	*day--
+	if *day >= 1 {
+		return
+	}
+	retreatMonth(year, month, day, hour, minute)
+}
+
+func retreatMonth(year *int, month *time.Month, day, hour, minute *int) {
+	*minute = 59
+	*hour = 23
+	*month--
+	if *month < time.January {
+		*month = time.December
+		*year--
+	}
+	*day = daysInMonth(*year, *month)
 }
 
 func advanceMinute(year *int, month *time.Month, day, hour, minute *int) {
