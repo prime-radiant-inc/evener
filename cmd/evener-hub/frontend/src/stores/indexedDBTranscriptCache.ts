@@ -108,32 +108,22 @@ export function upgradeTranscriptCache(database: IDBDatabase): void {
   if (!hasStore(database, REF_GENERATION_STORE)) {
     database.createObjectStore(REF_GENERATION_STORE, { keyPath: ["hubScope", "ref"] });
   }
-  if (!hasStore(database, SESSION_META_STORE)) {
-    const meta = database.createObjectStore(SESSION_META_STORE, { keyPath: "cacheKey" });
-    meta.createIndex(IDENTITY_INDEX, ["hubScope", "hostId", "sessionId"], { unique: false });
-    meta.createIndex(HUB_INDEX, "hubScope", { unique: false });
-  }
-  if (!hasStore(database, SESSION_REF_STORE)) {
-    const refs = database.createObjectStore(SESSION_REF_STORE, { keyPath: ["hubScope", "ref"] });
-    refs.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
-  }
-  if (!hasStore(database, OUTLINE_ITEM_STORE)) {
-    const items = database.createObjectStore(OUTLINE_ITEM_STORE, {
-      keyPath: ["cacheKey", "posEntry", "posItem", "posSub"],
-    });
-    items.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
-    items.createIndex("cacheKey_transcriptKey", ["cacheKey", "transcriptKey"], { unique: false });
-  }
-  if (!hasStore(database, TURN_STORE)) {
-    const turns = database.createObjectStore(TURN_STORE, { keyPath: ["cacheKey", "turnId"] });
-    turns.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
-  }
-  if (!hasStore(database, ITEM_BODY_STORE)) {
-    const bodies = database.createObjectStore(ITEM_BODY_STORE, { keyPath: ["cacheKey", "transcriptKey"] });
-    bodies.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
-    bodies.createIndex("accessedAt", "accessedAt", { unique: false });
-  }
-  if (!hasStore(database, MESSAGE_TEXT_STORE)) database.createObjectStore(MESSAGE_TEXT_STORE);
+  const meta = database.createObjectStore(SESSION_META_STORE, { keyPath: "cacheKey" });
+  meta.createIndex(IDENTITY_INDEX, ["hubScope", "hostId", "sessionId"], { unique: false });
+  meta.createIndex(HUB_INDEX, "hubScope", { unique: false });
+  const refs = database.createObjectStore(SESSION_REF_STORE, { keyPath: ["hubScope", "ref"] });
+  refs.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
+  const items = database.createObjectStore(OUTLINE_ITEM_STORE, {
+    keyPath: ["cacheKey", "posEntry", "posItem", "posSub"],
+  });
+  items.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
+  items.createIndex("cacheKey_transcriptKey", ["cacheKey", "transcriptKey"], { unique: false });
+  const turns = database.createObjectStore(TURN_STORE, { keyPath: ["cacheKey", "turnId"] });
+  turns.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
+  const bodies = database.createObjectStore(ITEM_BODY_STORE, { keyPath: ["cacheKey", "transcriptKey"] });
+  bodies.createIndex(OUTLINE_INDEX, "cacheKey", { unique: false });
+  bodies.createIndex("accessedAt", "accessedAt", { unique: false });
+  database.createObjectStore(MESSAGE_TEXT_STORE);
 }
 
 export interface IndexedDBTranscriptCachePortOptions extends TranscriptCachePortOptions {
@@ -480,10 +470,13 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           itemStore,
           write.items.map(({ position: p }) => [cacheKey, p.entry, p.item, p.sub ?? 0]),
         );
-        const storedTurns = await pointRows<TranscriptTurnRow>(
-          turnStore,
-          write.turns.map((t) => [cacheKey, t.turnId]),
-        );
+        const storedTurns =
+          write.mode === "replace"
+            ? []
+            : await pointRows<TranscriptTurnRow>(
+                turnStore,
+                write.turns.map((t) => [cacheKey, t.turnId]),
+              );
         const generations = fence.refGenerations;
         const plan = planOutlineWrite({
           write,
@@ -507,9 +500,9 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           itemStore.delete(range);
           turnStore.delete(range);
         }
-        const held = new Set<TranscriptOutlineRow | TranscriptTurnRow>([...storedItems, ...storedTurns]);
-        for (const row of plan.items) if (replace || !held.has(row)) await this.#putItem(transaction, row);
-        for (const row of plan.turns) if (replace || !held.has(row)) turnStore.put(row);
+        const held = replace ? undefined : new Set([...storedItems, ...storedTurns]);
+        for (const row of plan.items) if (!held?.has(row)) await this.#putItem(transaction, row);
+        for (const row of plan.turns) if (!held?.has(row)) turnStore.put(row);
         if (
           !same ||
           same.requestedRefs.length !== plan.meta.requestedRefs.length ||

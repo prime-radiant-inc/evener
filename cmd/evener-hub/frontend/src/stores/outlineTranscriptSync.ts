@@ -1077,44 +1077,42 @@ async function commitOutlineReadNow(
   // valid older pages below it; a stale or poisoned row, another incarnation,
   // a hub that replaced the held history, and the post-Clear re-seed replace.
   const mergesWindow =
+    !deltaOnly &&
     input.readFreshFence !== true &&
     input.response.replacedHeldHistory !== true &&
     disk !== undefined &&
-    !disk.items.some((row) => itemIsIdentityOnly(row.item)) &&
     disk.meta.bootGeneration === authority.bootGeneration &&
     disk.meta.epoch === authority.epoch &&
     disk.meta.incarnation === authority.incarnation &&
     disk.meta.snapshotLength === authority.snapshotLength &&
     disk.meta.oldestOutlinePosition !== undefined &&
     windowOldest !== undefined &&
-    comparePositions(disk.meta.oldestOutlinePosition, windowOldest) < 0;
+    comparePositions(disk.meta.oldestOutlinePosition, windowOldest) < 0 &&
+    !disk.items.some((row) => itemIsIdentityOnly(row.item));
   const merge = deltaOnly || mergesWindow;
   const reachesBack =
     session.oldest !== undefined && windowOldest !== undefined && comparePositions(session.oldest, windowOldest) < 0;
   // A read states its own paging, except that a merged row which already pages
   // deeper keeps its cursor.
   const keepsCursor =
-    merge && !deltaOnly && session.outlineComplete === false && reachesBack && input.response.olderCursor !== undefined;
+    mergesWindow && session.outlineComplete === false && reachesBack && input.response.olderCursor !== undefined;
   // A delta confirms the held snapshot instead of serving a window, so its
   // missing cursor says nothing about older rows; a replace states its own.
   if (!deltaOnly) {
     session.outlineComplete = input.response.olderCursor === undefined;
     if (!keepsCursor) session.olderCursor = input.response.olderCursor;
-    if (!merge) session.oldest = windowOldest;
   }
-  if (session.oldest === undefined) session.oldest = windowOldest;
-  if (deltaOnly) {
-    if (
-      isEmptyDelta(input.response) &&
-      !session.paused &&
-      session.storedAuthority.bootGeneration === authority.bootGeneration &&
-      session.storedAuthority.epoch === authority.epoch &&
-      session.cacheSnapshotLength >= authority.snapshotLength
-    ) {
-      const archived = archivedReader(session.ref);
-      if (archived !== undefined) await markOutlineCacheArchived(session.requestedRefs, archived);
-      return { session, outcome: "applied" };
-    }
+  if (!merge || session.oldest === undefined) session.oldest = windowOldest;
+  if (
+    isEmptyDelta(input.response) &&
+    !session.paused &&
+    session.storedAuthority.bootGeneration === authority.bootGeneration &&
+    session.storedAuthority.epoch === authority.epoch &&
+    session.cacheSnapshotLength >= authority.snapshotLength
+  ) {
+    const archived = archivedReader(session.ref);
+    if (archived !== undefined) await markOutlineCacheArchived(session.requestedRefs, archived);
+    return { session, outcome: "applied" };
   }
   const write: OutlineCacheWrite = {
     hubScope: session.hubScope,

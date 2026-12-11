@@ -23,6 +23,7 @@ import {
   bumpCacheEpochRow,
   CACHE_STATE_STORE,
   holdNextTransaction,
+  holdNextWriteTransaction,
   neverSettlingFactory,
 } from "./testing/stalledIndexedDB";
 import {
@@ -259,7 +260,7 @@ function entries(items: readonly CachedOutlineItem[]): number[] {
   return items.map((item) => item.position.entry);
 }
 
-describe.each(CACHE_CASES)("%s transcript cache", (kind, create) => {
+describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
   const opened: CacheHarness[] = [];
 
   afterEach(async () => {
@@ -623,7 +624,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (kind, create) => {
   // The memory port keeps the legacy strict budget and TTL policy. The web
   // port makes the same decisions in metadata-only housekeeping, covered by
   // its own checks below.
-  if (kind === "memory") {
+  if (create === memoryHarness) {
     it("evicts expired sessions, then non-active bodies, active bodies, and whole non-active sessions", async () => {
       let now = NOW;
       const expiring = port({ ttlMs: 1_000, now: () => now });
@@ -856,10 +857,14 @@ describe("IndexedDBTranscriptCachePort", () => {
   }
 
   async function settleHousekeeping(delay = 30_000): Promise<void> {
-    const hold = holdNextTransaction(
-      ["sessionMeta", "itemBodies", "messageText", "sessionRefs", "outlineItems", "turns"],
-      "readwrite",
-    );
+    const hold = holdNextWriteTransaction([
+      "sessionMeta",
+      "itemBodies",
+      "messageText",
+      "sessionRefs",
+      "outlineItems",
+      "turns",
+    ]);
     await vi.advanceTimersByTimeAsync(delay);
     await hold.reached;
     hold.release();
@@ -1599,6 +1604,13 @@ describe("incremental browser transcript storage", () => {
       expect(restored?.items).toHaveLength(size);
       expect(restored?.turns).toHaveLength(size);
       expect(restored?.items[0]?.version).toBe(2);
+
+      reads.mockClear();
+      expect(await port.putOutline(outlineWrite({ items, turns }))).toBe("applied");
+      expect(stores(reads.mock.contexts).filter((s) => s === "turns")).toHaveLength(0);
+      const replaced = (await port.getSessionByRef(HUB, REF)).session;
+      expect(replaced?.turns).toHaveLength(size);
+      expect(replaced?.turns.find((row) => row.turnId === "turn-1")?.version).toBe(1);
     } finally {
       vi.restoreAllMocks();
       await dispose();

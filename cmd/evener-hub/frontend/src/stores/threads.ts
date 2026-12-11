@@ -4207,25 +4207,22 @@ async function readThreadHydration(
       if (pending.baseModel === undefined) pending.baseModel = cached;
       if (!hasDisplayableItems(cached)) return;
     }
-    if (current === undefined) {
-      if (tracked) putThreadModel(ref, cached);
-      else putWatchedThreadModel(ref, cached);
-      hydrateOmittedAskUser(ref, cached);
-      return;
+    let restored = cached;
+    if (current !== undefined) {
+      if (!hasPrunedIdentityRows(current)) return;
+      const currentIncarnation = current.history?.incarnation;
+      const cachedIncarnation = cached.history?.incarnation;
+      if (
+        currentIncarnation !== undefined &&
+        cachedIncarnation !== undefined &&
+        currentIncarnation !== cachedIncarnation
+      ) {
+        return;
+      }
+      const heldOverlay = heldBackgroundOverlays.get(ref);
+      heldBackgroundOverlays.delete(ref);
+      restored = mergeCachedOutline(current, cached, heldOverlay);
     }
-    if (!hasPrunedIdentityRows(current)) return;
-    const currentIncarnation = current.history?.incarnation;
-    const cachedIncarnation = cached.history?.incarnation;
-    if (
-      currentIncarnation !== undefined &&
-      cachedIncarnation !== undefined &&
-      currentIncarnation !== cachedIncarnation
-    ) {
-      return;
-    }
-    const heldOverlay = heldBackgroundOverlays.get(ref);
-    heldBackgroundOverlays.delete(ref);
-    const restored = mergeCachedOutline(current, cached, heldOverlay);
     if (tracked) putThreadModel(ref, restored);
     else putWatchedThreadModel(ref, restored);
     hydrateOmittedAskUser(ref, restored);

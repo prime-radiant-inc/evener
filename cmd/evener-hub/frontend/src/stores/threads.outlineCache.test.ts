@@ -30,6 +30,7 @@ import {
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -293,6 +294,14 @@ function connectOutlineClient(configure?: (fake: FakeClient) => void): FakeClien
   });
 }
 
+function connectSingleTurnOutlineClient(): FakeClient {
+  return connectOutlineClient((client) => {
+    client.on("thread/read", () =>
+      responseFixture({ turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])] }),
+    );
+  });
+}
+
 async function flushUntil(check: () => boolean, label: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (check()) return;
@@ -498,7 +507,7 @@ describe("cached outline open", () => {
     await threadsStore.getState().ensureThread(REF);
     gated.openReleased();
     await staleEnsure;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
     expect(fake.calls.filter((call) => call.method === "thread/read").length).toBeGreaterThanOrEqual(1);
   });
@@ -830,7 +839,7 @@ describe("cached outline open", () => {
     await ensuring;
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
     gated.openReleased();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
 
@@ -870,7 +879,7 @@ describe("cached outline open", () => {
     expect(gated.gateReached).toBe(true);
     await ensuring;
     gated.openReleased();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
 
@@ -887,8 +896,8 @@ describe("cached outline open", () => {
     await ensuring;
     expect(gated.gateReached).toBe(true);
     gated.openReleased();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextMacrotask();
+    await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
 
@@ -1395,13 +1404,7 @@ describe("outline live history", () => {
   );
 
   it("keeps streamed overlay deltas out of durable storage and off the fence read", async () => {
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
-        }),
-      );
-    });
+    const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
     const session = outlineSessionForTests(REF);
@@ -1447,13 +1450,7 @@ describe("outline live history", () => {
   });
 
   it("does not replace stored chat text when a same-version preview replays", async () => {
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
-        }),
-      );
-    });
+    const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
     const session = outlineSessionForTests(REF);
@@ -1515,13 +1512,7 @@ describe("outline live history", () => {
   });
 
   it("persists a closed tool's detail on reader demand, including a resident live item, and serves it after reopen", async () => {
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
-        }),
-      );
-    });
+    const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
     const session = outlineSessionForTests(REF);
@@ -1690,7 +1681,7 @@ describe("outline live history", () => {
           await repairGate;
         }
         const currentLength = serverLog.at(-1)?.length ?? 40;
-        const changedItems = serverLog.filter((entry) => entry.length > (heldLen ?? 0)).map((entry) => entry.item);
+        const changedItems = serverLog.filter((entry) => entry.length > heldLen).map((entry) => entry.item);
         return responseFixture({
           turns: [],
           response: {
@@ -1726,7 +1717,7 @@ describe("outline live history", () => {
     const abortedOutcome = await flushLiveWrite(session as never);
     expect(abortedOutcome).toBe("skipped");
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextMacrotask();
       expect(readHeldLengths).toEqual([undefined, 40]);
     } finally {
       abortPort.openReleased();
@@ -1960,7 +1951,7 @@ describe("outline live history", () => {
         readHeldLengths.push(heldLen);
         if (heldLen === undefined) return servedOutline(abortPort);
         const currentLength = serverLog.at(-1)?.length ?? 40;
-        const changedItems = serverLog.filter((entry) => entry.length > (heldLen ?? 0)).map((entry) => entry.item);
+        const changedItems = serverLog.filter((entry) => entry.length > heldLen).map((entry) => entry.item);
         return responseFixture({
           turns: [],
           response: {
