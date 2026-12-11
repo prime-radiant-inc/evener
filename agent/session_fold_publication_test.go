@@ -1316,7 +1316,7 @@ func TestFoldPublication_OlderFoldFlushSuppressedByNewerPublication(t *testing.T
 // Keeping it out of the production surface makes that caller impossible;
 // production publishers use stageCompactionEffects + publishFoldTransaction.
 func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn) (context.Context, func(events.EventKind, events.EventData), func(), func() int) {
-	ctx, emitFn, commit, injected := s.stageCompactionEffects(ctx, history, triggerAuto, "")
+	ctx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, history, triggerAuto, "")
 	commitNow := func() {
 		s.mu.Lock()
 		commit.claimNoteLocked()
@@ -1328,7 +1328,10 @@ func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn
 		s.attentionMu.Unlock()
 		commit.flush()
 	}
-	return ctx, emitFn, commitNow, injected
+	return ctx, emitFn, commitNow, func() int {
+		injected, _ := foldInjected()
+		return injected
+	}
 }
 
 // TestFoldPublication_NamerGateEvaluationRacesPublication overlaps an async
