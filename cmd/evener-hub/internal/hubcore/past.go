@@ -1492,25 +1492,40 @@ func isASCII(s string) bool {
 	return true
 }
 
-// matches applies the same folded substring test to every searchable field.
-// The resident scan answers short queries the trigram mirror cannot tokenize,
-// so it must fold diacritics and recompose the same way the mirror does;
-// otherwise the two paths disagree on the same query.
-func matches(row PastRow, lowerQ string) bool {
-	q := searchFold(lowerQ)
-	if strings.Contains(searchFold(row.Name), q) {
-		return true
+// matches applies the same folded, per-term substring test the mirror uses:
+// every whitespace-separated term must appear in some searchable field. The
+// resident scan answers queries with a word too short for the trigram mirror,
+// and the mirror ANDs words, so requiring the whole query as one contiguous
+// string would make "ui flicker" miss "UI rendering flicker". Splitting on
+// whitespace rather than on punctuation keeps a path-like "/work/a" one term,
+// so a stray "a" inside another row's text cannot pull it into the results.
+// Folding matches the mirror too, so "re" still finds "Réconciliation" and a
+// decomposed syllable is not a prefix of a longer one.
+func matches(row PastRow, query string) bool {
+	folded := searchFold(strings.TrimSpace(query))
+	terms := strings.Fields(folded)
+	if len(terms) == 0 {
+		terms = []string{folded}
 	}
-	if strings.Contains(searchFold(row.OriginalPrompt), q) {
-		return true
+	fields := [...]string{
+		searchFold(row.Name),
+		searchFold(row.OriginalPrompt),
+		searchFold(row.ID),
+		searchFold(row.WorkingDir),
 	}
-	if strings.Contains(searchFold(row.ID), q) {
-		return true
+	for _, term := range terms {
+		found := false
+		for _, field := range fields {
+			if strings.Contains(field, term) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
 	}
-	if strings.Contains(searchFold(row.WorkingDir), q) {
-		return true
-	}
-	return false
+	return true
 }
 
 // MatchIDs returns the subset of ids whose indexed entry matches q by the same

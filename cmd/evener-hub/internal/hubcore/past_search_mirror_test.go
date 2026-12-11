@@ -252,6 +252,26 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			t.Fatal("a decomposed 의사 matched 의상")
 		}
 	})
+
+	t.Run("mixed short and long terms", func(t *testing.T) {
+		id := hubtest.SessionID(t)
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "fold")
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, Name: "UI rendering flicker", OriginalPrompt: "settle the accounts",
+			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		if results := idx.Search("ui flicker", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a short and a long term did not both match")
+		}
+		if results := idx.Search("ui lag", 10, 0); containsEntryID(results, id) {
+			t.Fatal("a missing term still matched")
+		}
+	})
 }
 
 // A Find probe decodes the row it later folds in. The mirror must publish that
