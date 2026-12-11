@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -656,8 +655,7 @@ func serveHub(ctx context.Context, srv hubHTTPServer) error {
 }
 
 func printHubEnvVars(w io.Writer) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, v := range []envvars.Var{
+	envvars.PrintHelpTable(w, append([]envvars.Var{
 		envvars.EVENERProvidersConfig,
 		envvars.EVENERStateDir,
 		envvars.OpenAIAPIKey,
@@ -666,13 +664,7 @@ func printHubEnvVars(w io.Writer) {
 		envvars.GoogleAPIKey,
 		envvars.OpenRouterAPIKey,
 		envvars.EVENERPprofAddr,
-	} {
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", v.Name, v.Summary)
-	}
-	// Every implicit provider the registry knows reads its own key and base
-	// URL; naming them all here would be a second, drifting roster.
-	_, _ = fmt.Fprintf(tw, "  %s\t%s\n", "<ID>_API_KEY / <ID>_BASE_URL", "any implicit provider's key or base URL (evener providers list)")
-	_ = tw.Flush()
+	}, envvars.ImplicitProviderVars))
 }
 
 // currentExecutable returns the path of the running evener-hub binary,
