@@ -7,6 +7,7 @@ import { wireThread } from "./testing/notifications";
 import { toolWireStep } from "./testing/toolWireFixtures";
 import {
   backgroundJobIdOf,
+  codeCallCounts,
   codeCallEvidence,
   MAX_OUTPUT_TAIL_CUTS,
   OUTPUT_TAIL_WINDOW,
@@ -348,7 +349,28 @@ test("reads a run_code item's decoded code-call evidence", () => {
     agentCalls: [
       { delegateId: "dlg_1", agentType: "reviewer", intent: "Review the patch", status: "completed", durationMs: 900 },
     ],
+    omittedCalls: 2,
   });
+});
+
+test("counts omitted records as records, with or without retained counts", () => {
+  const empty = { phases: [], toolCalls: [], llmCalls: [], agentCalls: [] };
+  expect(codeCallCounts({ ...empty, omittedCalls: 1 })).toBe("1 record omitted");
+  expect(codeCallCounts({ ...empty, omittedCalls: 4 })).toBe("4 records omitted");
+  expect(codeCallCounts({ ...empty, toolCalls: [{ tool: "shell", ok: true }], omittedCalls: 2 })).toBe(
+    "1 tool, 2 records omitted",
+  );
+});
+
+test("decodes only a positive omitted-record count", () => {
+  for (const omitted_calls of [0, -1, "2", null]) {
+    expect(codeCallEvidence({ raw: { code_call: { omitted_calls } } })).toEqual({
+      phases: [],
+      toolCalls: [],
+      llmCalls: [],
+      agentCalls: [],
+    });
+  }
 });
 
 test("reads raw state that arrived as its JSON text", () => {

@@ -1165,6 +1165,14 @@ test("falls back to the cell's latest phase when a run_code step states no inten
   expect(toolStepProgress(step)).toBe("Running code: verify");
 });
 
+test("a run_code summary counts omitted records after the retained work", () => {
+  const step = {
+    toolName: "run_code",
+    raw: { code_call: { omitted_calls: 2, tool_calls: [{ tool: "read_file", ok: true }] } },
+  };
+  expect(toolStepWords(step)).toEqual({ verb: "Ran code", detail: "1 tool, 2 records omitted" });
+});
+
 test("says a run_code step with neither intent nor evidence as plain words", () => {
   expect(toolStepSummary({ toolName: "run_code" })).toBe("Ran code");
   expect(toolStepProgress({ toolName: "run_code" })).toBe("Running code");

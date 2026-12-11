@@ -48,7 +48,8 @@ func outlineParityCases() []outlineParityCase {
 		`"phases":[{"phase":"load","timestamp_ms":1},{"phase":"verify","timestamp_ms":2}],` +
 		`"tool_calls":[{"tool":"read_file","ok":true},{"tool":"shell","ok":false},{"tool":"grep","ok":true}],` +
 		`"llm_calls":[{"actual_route":"openai/gpt-mini","status":"ok"},{"intent":"Checking","status":"error"}],` +
-		`"agent_calls":[{"delegate_id":"dlg_1","status":"completed"}]},` +
+		`"agent_calls":[{"delegate_id":"dlg_1","status":"completed"}],` +
+		`"omitted_calls":2},` +
 		`"padding":"` + strings.Repeat("p", 3000) + `"}`
 	var readOutput strings.Builder
 	for line := 1; line <= 40; line++ {

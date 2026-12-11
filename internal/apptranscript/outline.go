@@ -253,6 +253,13 @@ func outlineCodeCallCounts(ev *schema.CodeCallEvidence) string {
 	add(len(ev.ToolCalls), toolFailures, "tool", "tools")
 	add(len(ev.LLMCalls), llmFailures, "sub-LM call", "sub-LM calls")
 	add(len(ev.AgentCalls), agentFailures, "agent", "agents")
+	if ev.OmittedCalls > 0 {
+		noun := "records"
+		if ev.OmittedCalls == 1 {
+			noun = "record"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s omitted", ev.OmittedCalls, noun))
+	}
 	return strings.Join(parts, ", ")
 }
 

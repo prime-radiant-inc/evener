@@ -300,6 +300,9 @@ export interface CodeCallEvidence {
   toolCalls: CodeCallToolCall[];
   llmCalls: CodeCallLLMCall[];
   agentCalls: CodeCallAgentCall[];
+  /** How many nested calls (and phase records) the daemon left out of the
+   * retained evidence. Shown as omitted records, never as calls. */
+  omittedCalls?: number;
 }
 
 function finiteNumber(record: Record<string, unknown>, key: string): number | undefined {
@@ -363,12 +366,14 @@ export function codeCallEvidence(item: { raw?: unknown } | null | undefined): Co
     };
   });
   const durationMs = positive(code, "duration_ms");
+  const omittedCalls = positive(code, "omitted_calls");
   return {
     ...(durationMs === undefined ? {} : { durationMs }),
     phases,
     toolCalls,
     llmCalls,
     agentCalls,
+    ...(omittedCalls === undefined ? {} : { omittedCalls }),
   };
 }
 
@@ -402,6 +407,8 @@ export function codeCallCounts(evidence: CodeCallEvidence | undefined): string |
       evidence.agentCalls.filter((call) => !codeCallSucceeded(call.status)).length,
     ),
   ].filter((part) => part !== undefined);
+  const omitted = evidence.omittedCalls ?? 0;
+  if (omitted > 0) parts.push(`${omitted} ${omitted === 1 ? "record" : "records"} omitted`);
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
