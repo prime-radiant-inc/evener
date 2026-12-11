@@ -165,7 +165,8 @@ private final class RefresherRig {
         }
         // Held live sessions share the conversation's stores; nothing else is held.
         for ref in live { #expect(hub.threads.store(for: ref) != nil) }
-        for ref in recent { #expect(hub.threads.store(for: ref) == nil) }
+        // A refresh read lets go of its store just after its copy is written.
+        try await settled("the refresh reads let go") { recent.allSatisfy { hub.threads.store(for: $0) == nil } }
 
         // Away from the hub, so no read can answer: the copy alone paints it.
         await harness.app.sceneChanged(to: .background)
@@ -595,16 +596,15 @@ private final class RefresherRig {
 
     @Test func theDeadlinePassReturnsInTimeWithWhatItFinishedSaved() async throws {
         let rig = try Rig()
-        rig.session("i0")
-        rig.session("i1")
-        rig.session("w1")
-        rig.holding = ["i1"]
-        rig.bands.working = [Rig.row("w1", state: "active", updated: 3)]
-        rig.bands.idle = [Rig.row("i0", state: "idle", updated: 2), Rig.row("i1", state: "idle", updated: 1)]
+        for ref in ["w1", "i0", "i1", "i2"] { rig.session(ref) }
+        rig.holding = ["i1", "i2"]
+        rig.bands.working = [Rig.row("w1", state: "active", updated: 4)]
+        rig.bands.idle = [Rig.row("i0", state: "idle", updated: 3), Rig.row("i1", state: "idle", updated: 2),
+                          Rig.row("i2", state: "idle", updated: 1)]
         let deadline = rig.clock.now() + .seconds(20)
         let pass = Task { await rig.refresher.refresh(until: deadline, holding: false) }
-        try await settled("the slow read is out") { rig.wire.heldCalls.count == 1 }
-        try await settled("the others are saved") { rig.readCount == 3 }
+        // Both slow reads out means both fast ones landed and freed their slots.
+        try await settled("the slow reads are out") { rig.wire.heldCalls.count == 2 }
         rig.clock.advance(by: .seconds(20))
         let report = await pass.value
 
