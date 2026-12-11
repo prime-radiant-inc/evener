@@ -24,14 +24,20 @@ struct StepLine: View, Equatable {
         if case .activity(let activity) = step.content {
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
             Button(action: toggle) {
+                // The agent's own words, so New York, but an aside's size:
+                // its errands read quieter than its replies. The chevron
+                // rides in the text, so it wraps with the last word.
                 let intent = Text(verbatim: words.intent).italic()
-                let mark = Text(Image(systemName: isOpen ? "chevron.down" : "chevron.forward"))
-                    .font(.caption.weight(.semibold))
+                let mark = Text(FoldMark(isOpen: isOpen).image)
+                    .font(FoldMark.font).foregroundStyle(FoldMark.ink)
                 Text("\(intent)\u{00A0}\(mark)")
-                    .textStyle(.prose)
+                    .textStyle(.aside)
                     .foregroundStyle(Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    // Inset as a fold line's words are, so wrapped intents
+                    // in a run never read as one paragraph.
+                    .padding(.vertical, FoldLine.inset)
                     .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -201,23 +207,49 @@ struct ActionGroupLine: View {
     var body: some View {
         let countLabel = Text("^[\(count) action](inflect: true)")
         Button(action: toggle) {
-            HStack(spacing: 8) {
-                rule
-                countLabel.textStyle(.supporting).fontWeight(.medium).layoutPriority(1)
-                Image(systemName: isOpen ? "chevron.down" : "chevron.forward").font(.caption.weight(.semibold))
-                rule
-            }
-            .foregroundStyle(Theme.inkSecondary)
-            .frame(minHeight: Metrics.minimumTarget)
-            .contentShape(Rectangle())
+            FoldLine(words: countLabel, isOpen: isOpen)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(countLabel)
         .accessibilityValue(foldedValue(isOpen))
         .accessibilityIdentifier("transcript.actionGroup")
     }
+}
 
-    private var rule: some View { Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true) }
+/// The line of something in the transcript's machinery that folds, in the
+/// app's own words: "Thought", "3 actions". SF a size under prose, in
+/// secondary ink, from the leading margin, with the chevron that says
+/// whether it is open.
+private struct FoldLine: View {
+    let words: Text
+    let isOpen: Bool
+    var folds = true
+
+    /// How far a machinery line's words stand in from the top and bottom of
+    /// its tap target, which they fill only at the largest text sizes.
+    static let inset: CGFloat = 6
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            words.textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+            if folds {
+                FoldMark(isOpen: isOpen).image
+                    .font(FoldMark.font).foregroundStyle(FoldMark.ink).accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, Self.inset)
+        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// The chevron every machinery line folds by.
+private struct FoldMark {
+    let isOpen: Bool
+    static let font = Font.caption
+    static let ink = Theme.inkTertiary
+
+    var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
 
 /// A thought, folded to one line that opens to its text.
@@ -236,16 +268,7 @@ struct ThoughtLine: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    words.textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
-                    if !text.isEmpty {
-                        Image(systemName: isOpen ? "chevron.down" : "chevron.forward")
-                            .font(.caption).foregroundStyle(Theme.inkTertiary).accessibilityHidden(true)
-                    }
-                }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                .contentShape(Rectangle())
+                FoldLine(words: words, isOpen: isOpen, folds: !text.isEmpty)
             }
             .buttonStyle(.plain)
             .disabled(text.isEmpty)

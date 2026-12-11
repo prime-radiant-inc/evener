@@ -41,6 +41,9 @@ struct TranscriptBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             content
         }
+        // An open group's members stand in from its header, so the eye
+        // sees where the group ends.
+        .padding(.leading, block.memberOf == nil ? 0 : Metrics.listMemberIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if isFound {
@@ -203,24 +206,28 @@ struct TranscriptBlockView: View, Equatable {
         toggle()
     }
 
-    /// The space above the block at the default text size. A machinery line
-    /// is a tap target tall, so it brings most of its own space.
+    /// The space above the block at the default text size.
+    ///
+    /// Small things in a row sit a small gap apart; a different kind of thing
+    /// stands a full gap from its neighbours. A machinery line is a tap
+    /// target tall and brings the small gap itself, so beside one an aside
+    /// needs no more, and `smallGap` more reads as a full gap.
     private var gap: CGFloat {
         switch block.lead {
-        case .first:
+        case .first, .besideMachinery:
             return 0
         case .continues:
-            if isMachinery { return 0 }
+            if block.content.isMachinery { return 0 }
             switch block.content {
             // A reply's rows bring the gaps their Markdown calls for.
             case .prose: return 0
             case .moreQueued: return 6
             default: return 8
             }
-        case .followsMachinery:
-            return 10
+        case .followsAside, .followsMachinery:
+            return Self.smallGap
         case .follows:
-            if isMachinery { return 10 }
+            if block.content.isMachinery { return Self.smallGap }
             switch block.content {
             case .seenDivider:
                 return 28
@@ -233,22 +240,7 @@ struct TranscriptBlockView: View, Equatable {
         }
     }
 
-    private var isMachinery: Bool {
-        switch block.content {
-        case .actionGroup, .step:
-            return true
-        case .row(let row, _):
-            switch row.content {
-            case .activity: return true
-            case .failure(let failure):
-                if case .thought = failure.kind { return true }
-                return false
-            default: return false
-            }
-        default:
-            return false
-        }
-    }
+    private static let smallGap: CGFloat = 10
 }
 
 /// One row of a reply's Markdown. It reads the row from the reply, so text

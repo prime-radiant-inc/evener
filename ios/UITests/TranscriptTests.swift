@@ -532,6 +532,45 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
     }
 
+    /// The space between `upper` and the block under it on screen, and that
+    /// block's identifier.
+    private func gap(under upper: XCUIElement) -> (identifier: String, points: CGFloat)? {
+        let below = onScreen(NSPredicate(
+            format: "identifier BEGINSWITH 'transcript.row.' OR identifier BEGINSWITH 'transcript.call.' "
+                + "OR identifier == 'transcript.actionGroup'"))
+            .first { $0.frame.minY >= upper.frame.maxY - 1 && $0.frame != upper.frame }
+        return below.map { ($0.identifier, $0.frame.minY - upper.frame.maxY) }
+    }
+
+    /// Scrolls back until a time marker on screen has `identifier` under it,
+    /// and returns the gap between them.
+    private func gapUnderATimeMarker(over identifier: String, file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        let transcript = waitFor("transcript", file: file, line: line)
+        for _ in 0..<30 {
+            for marker in onScreen(NSPredicate(format: "identifier == 'transcript.row.time'")) {
+                if let under = gap(under: marker), under.identifier == identifier { return under.points }
+            }
+            dragBack(transcript)
+        }
+        XCTFail("no time marker over \(identifier) came into view", file: file, line: line)
+        return 0
+    }
+
+    func testSmallThingsInARowSitCloserThanTheConversation() {
+        // The working session has a time marker over the agent's own turn,
+        // which opens with a notice, and one over the person's message.
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            launch("-demo", "-session", "working", "-sheet", "settings",
+                   "-UIPreferredContentSizeCategoryName", size.rawValue)
+            setTranscriptVerbosity("intent")
+            let small = gapUnderATimeMarker(over: "transcript.row.notice")
+            shot("small-things-\(size.rawValue)")
+            let full = gapUnderATimeMarker(over: "transcript.row.user")
+            XCTAssertGreaterThan(small, 0, "small things touch at \(size.rawValue)")
+            XCTAssertLessThan(small, full, "small things stand as far apart as a message at \(size.rawValue)")
+        }
+    }
+
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
         openRoundingConversation("tools")
         waitFor("transcript.step.input")

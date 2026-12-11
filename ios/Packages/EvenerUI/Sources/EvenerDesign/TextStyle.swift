@@ -14,6 +14,8 @@ public struct TextStyle: Sendable {
     let font: Font
     let lineHeight: AttributedString.LineHeight?
     private(set) var usesCodeSize = false
+    /// The size of code inside text in this style.
+    private(set) var inlineCodeSize = InlineCodeSize.underProse
 
     /// The Board's title and other screen titles. New York.
     public static let largeTitle = TextStyle(
@@ -33,17 +35,20 @@ public struct TextStyle: Sendable {
         lineHeight: .multiple(factor: 1.5)
     )
 
-    /// What an agent thought: New York a size under prose, so it reads
-    /// beside the conversation rather than as part of it.
-    static let aside = TextStyle(
+    /// What an agent thought, or said it was about to do: New York a size
+    /// under prose, so it reads beside the conversation rather than as part
+    /// of it.
+    public static let aside = TextStyle(
         font: .system(.subheadline, design: .serif, weight: .regular),
-        lineHeight: .multiple(factor: 1.4)
+        lineHeight: .multiple(factor: 1.4),
+        inlineCodeSize: .underAside
     )
 
     /// A heading in what an agent thought: no larger than the text it heads.
     static let asideHeading = TextStyle(
         font: .system(.subheadline, design: .serif, weight: .semibold),
-        lineHeight: .multiple(factor: 1.4)
+        lineHeight: .multiple(factor: 1.4),
+        inlineCodeSize: .underAside
     )
 
     /// The first-level heading of what an agent wrote. New York.
@@ -68,13 +73,6 @@ public struct TextStyle: Sendable {
     public static let heading4 = TextStyle(
         font: .system(.callout, design: .serif, weight: .semibold),
         lineHeight: .multiple(factor: 1.3)
-    )
-
-    /// Code inside prose. SF Mono, a size under the prose around it, where
-    /// its taller letters sit level with New York's.
-    public static let inlineCode = TextStyle(
-        font: .system(.subheadline, design: .monospaced, weight: .regular),
-        lineHeight: nil
     )
 
     /// A cell of a table. SF, because a table is read across, like a label.
