@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -104,22 +105,28 @@ func imageCapFault(limit int, message func(got int) string) func(llm.Request) er
 	}
 }
 
+func newImageCapSession(t *testing.T, fault func(llm.Request) error) (*Session, *agenttest.ScriptedAdapter, *provider.Profile) {
+	t.Helper()
+	adapter := &agenttest.ScriptedAdapter{
+		Provider:       "anthropic",
+		FaultResponder: fault,
+		Responder:      func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter),
+		withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+	return sess, adapter, profile
+}
+
 // TestProviderImageCapRecoveryEvictsOldestAcrossTurns is the reproduced defect:
 // 18 accumulated read_file images make the provider reject the request, and the
 // oldest two must leave the retry while the newest 16 and every text result
 // stay. A later turn adding a 19th image evicts the next oldest.
 func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 	t.Parallel()
-	adapter := &agenttest.ScriptedAdapter{
-		Provider: "anthropic",
-		FaultResponder: imageCapFault(16, func(got int) string {
-			return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
-		}),
-		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
-	}
-	profile := newAnthropicProfile("claude-opus-4-6")
-	sess := newSession(t, withProfile(profile), withAdapter(adapter),
-		withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+	sess, adapter, profile := newImageCapSession(t, imageCapFault(16, func(got int) string {
+		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
+	}))
 	sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
 
 	ctx := t.Context()
@@ -196,16 +203,9 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 // cap evicts exactly one tool-result image.
 func TestProviderImageCapCountsUserImages(t *testing.T) {
 	t.Parallel()
-	adapter := &agenttest.ScriptedAdapter{
-		Provider: "anthropic",
-		FaultResponder: imageCapFault(16, func(got int) string {
-			return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
-		}),
-		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
-	}
-	profile := newAnthropicProfile("claude-opus-4-6")
-	sess := newSession(t, withProfile(profile), withAdapter(adapter),
-		withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+	sess, adapter, _ := newImageCapSession(t, imageCapFault(16, func(got int) string {
+		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
+	}))
 	png := validPNGFixture(t)
 	sess.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
 		{Kind: llm.ContentText, Text: "two pictures"},
@@ -239,16 +239,9 @@ func TestProviderImageCapCountsUserImages(t *testing.T) {
 // tool-result images.
 func TestProviderImageCapRecoveryWithoutNumberDropsOldestHalf(t *testing.T) {
 	t.Parallel()
-	adapter := &agenttest.ScriptedAdapter{
-		Provider: "anthropic",
-		FaultResponder: imageCapFault(16, func(int) string {
-			return "too many images"
-		}),
-		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
-	}
-	profile := newAnthropicProfile("claude-opus-4-6")
-	sess := newSession(t, withProfile(profile), withAdapter(adapter),
-		withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+	sess, adapter, profile := newImageCapSession(t, imageCapFault(16, func(int) string {
+		return "too many images"
+	}))
 	sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
 
 	ctx := t.Context()
@@ -272,16 +265,9 @@ func TestProviderImageCapRecoveryWithoutNumberDropsOldestHalf(t *testing.T) {
 // user-only images cannot be evicted, so the session fails instead of looping.
 func TestProviderImageCapRecoveryWithoutToolImagesFailsWithoutRetry(t *testing.T) {
 	t.Parallel()
-	adapter := &agenttest.ScriptedAdapter{
-		Provider: "anthropic",
-		FaultResponder: imageCapFault(16, func(got int) string {
-			return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
-		}),
-		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
-	}
-	profile := newAnthropicProfile("claude-opus-4-6")
-	sess := newSession(t, withProfile(profile), withAdapter(adapter),
-		withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+	sess, adapter, profile := newImageCapSession(t, imageCapFault(16, func(got int) string {
+		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
+	}))
 	png := validPNGFixture(t)
 	m := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "album"}}}
 	for range 18 {
@@ -315,16 +301,9 @@ func TestProviderImageCapRecoveryIgnoresUnrelatedRejections(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			adapter := &agenttest.ScriptedAdapter{
-				Provider: "anthropic",
-				FaultResponder: func(llm.Request) error {
-					return llm.ErrorFromHTTPStatus("anthropic", tc.status, tc.message, nil, nil)
-				},
-				Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
-			}
-			profile := newAnthropicProfile("claude-opus-4-6")
-			sess := newSession(t, withProfile(profile), withAdapter(adapter),
-				withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
+			sess, adapter, _ := newImageCapSession(t, func(llm.Request) error {
+				return llm.ErrorFromHTTPStatus("anthropic", tc.status, tc.message, nil, nil)
+			})
 			sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
 
 			ctx := t.Context()
@@ -356,6 +335,10 @@ func TestImageCountLimitDetection(t *testing.T) {
 		{name: "limit of", message: "limit of 10 images", wantMax: 10, want: true},
 		{name: "maximum number of", message: "request exceeds the maximum number of images", want: true},
 		{name: "after noun", message: "maximum number of images: 16", wantMax: 16, want: true},
+		{name: "max_images snake", message: "max_images=16 exceeded", wantMax: 16, want: true},
+		{name: "too_many_images code", message: "code too_many_images", want: true},
+		{name: "invalid image number", message: "invalid image: 400"},
+		{name: "decode image bytes", message: "failed to decode image: 12345 bytes"},
 		{name: "invalid parameter", message: "invalid parameter: temperature"},
 		{name: "image normalization", message: "image normalization failed"},
 		{name: "image too large", message: "image exceeds maximum dimensions"},
