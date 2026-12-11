@@ -338,6 +338,10 @@ type clientMutationSpec struct {
 	// allowDuringInterrupt lets the mutation proceed while a Stop's interrupt
 	// fence is pending; every other mutation is refused until it finalizes.
 	allowDuringInterrupt bool
+	// requireIdle refuses the mutation with ErrorTargetBusy when any live
+	// turn, draining interrupt, pending ask, awaiting answer, escalation,
+	// resting queue, or parked steering/whiteboard mutation exists.
+	requireIdle bool
 }
 
 // acceptClientMutation durably accepts or replays one client-authored input
@@ -449,7 +453,15 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			record.Preconditions.AskCaptures = []clientMutationAskCapture{askCapture}
 		}
 		if snapshot.InterruptFence != nil && !spec.allowDuringInterrupt {
-			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			if spec.requireIdle {
+				rejectClientMutation(record, appwire.TargetBusy("turn interrupt is pending"))
+			} else {
+				rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			}
+			return nil
+		}
+		if spec.requireIdle && s.idleBlocked.Load() {
+			rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
 			return nil
 		}
 		if err := prepare(snapshot, record); err != nil {
@@ -722,6 +734,18 @@ func consumedMutationIDsFromResult(raw json.RawMessage) []string {
 	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
+func hasPendingClientExecution(snapshot *clientMutationSnapshot) bool {
+	for _, pending := range snapshot.PendingExecutions {
+		switch pending.Method {
+		case clientMutationMethodStart, clientMutationMethodQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+			if pending.ExecutionState != "incorporated" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AcceptClientMutationStart durably owns a complete start intent before
 // notifying the lifecycle runner. A lost response or refused wake leaves the
 // accepted pending execution in the journal, and an identical retry returns
@@ -743,10 +767,17 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		payload:       &params,
 		input:         &params.Input,
 		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+		requireIdle:   params.RequireIdle,
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		if len(params.Input) == 0 {
 			rejectClientMutation(record, appwire.InvalidParams("input is required"))
 			return nil
+		}
+		if params.RequireIdle {
+			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasPendingClientExecution(snapshot) {
+				rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
+				return nil
+			}
 		}
 		// A non-empty slot refuses a new start, with one exception: the turn this
 		// session inherited from a dead process, and only once it is actually
@@ -773,14 +804,16 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			}).Error()))
 			return nil
 		}
-		// The user is speaking again, so the wait a Stop started is over. Their
-		// new turn runs first and the drain loop takes the parked messages after
-		// it, which is the ordinary queue behaviour they were promised (wms7).
-		snapshot.QueueHeld = false
-		// A user-initiated run releases the parked steer too: the opening turn
-		// will drain the steering queue at its boundary, so the steer the Stop
-		// parked is delivered into it (issue #174).
-		snapshot.SteeringHeld = false
+		if !params.RequireIdle {
+			// The user is speaking again, so the wait a Stop started is over. Their
+			// new turn runs first and the drain loop takes the parked messages after
+			// it, which is the ordinary queue behaviour they were promised (wms7).
+			snapshot.QueueHeld = false
+			// A user-initiated run releases the parked steer too: the opening turn
+			// will drain the steering queue at its boundary, so the steer the Stop
+			// parked is delivered into it (issue #174).
+			snapshot.SteeringHeld = false
+		}
 		reserveClientMutationTurnID(snapshot, record)
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
@@ -827,7 +860,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 	// Only a FRESH application unparks: a replayed accept re-runs no effect
 	// callback, so it releases no QueueHeld, and a Stop that landed after the
 	// original must keep the rail parked.
-	if lookup.Disposition != clientMutationDispositionReplayed {
+	if lookup.Disposition != clientMutationDispositionReplayed && !params.RequireIdle {
 		s.unparkRootDelegateAttention()
 	}
 	if lookup.Disposition == clientMutationDispositionReplayed {

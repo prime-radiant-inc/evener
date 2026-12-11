@@ -412,6 +412,14 @@ func TestConcurrentDispatchMethodsAreExactlyTheSlowReads(t *testing.T) {
 		// each under its own timeout; it changes nothing installed, and each
 		// answer replaces the last.
 		appwire.MethodEvenerPluginCheckUpdates: true,
+		// Scheduled job RPCs synchronize on Service.writeMu and Loop.passSem;
+		// run_now and delete can wait on a 30s spawn or remote interrupt, so
+		// dispatching them concurrently keeps unrelated tab RPCs responsive.
+		appwire.MethodEvenerHubScheduleList:       true,
+		appwire.MethodEvenerHubScheduleRuns:       true,
+		appwire.MethodEvenerHubScheduleSetEnabled: true,
+		appwire.MethodEvenerHubScheduleRunNow:     true,
+		appwire.MethodEvenerHubScheduleDelete:     true,
 	}
 	for _, spec := range appwire.Methods {
 		if got, want := concurrentDispatchMethod(spec.Name), slowReads[spec.Name]; got != want {

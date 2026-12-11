@@ -145,6 +145,11 @@ const (
 	MethodEvenerUpdateCheck              = "evener/update/check"
 	MethodEvenerUpdateApply              = "evener/update/apply"
 	MethodEvenerHubRestart               = "evener/hub/restart"
+	MethodEvenerHubScheduleList          = "evener/hub/schedule/list"
+	MethodEvenerHubScheduleRuns          = "evener/hub/schedule/runs"
+	MethodEvenerHubScheduleSetEnabled    = "evener/hub/schedule/set_enabled"
+	MethodEvenerHubScheduleRunNow        = "evener/hub/schedule/run_now"
+	MethodEvenerHubScheduleDelete        = "evener/hub/schedule/delete"
 	MethodEvenerAuthStatus               = "evener/auth/status"
 	MethodEvenerAuthTest                 = "evener/auth/test"
 	MethodEvenerAuthLoginStart           = "evener/auth/login/start"
@@ -395,6 +400,9 @@ const (
 	// HostNotificationParams: the emitter is this component's hub-side fan-out,
 	// and the browser-side consumer that unwraps it is component 07b.
 	NotifyEvenerHostNotification = "evener/host/notification"
+	// NotifyEvenerHubScheduleUpdated broadcasts that the hub's scheduled jobs
+	// or their run state changed so open Schedules panes refresh immediately.
+	NotifyEvenerHubScheduleUpdated = "evener/hub/schedule/updated"
 )
 
 const (

@@ -774,3 +774,118 @@ func TestMutationStatusColdReplacementThreadIDReadsReplacementJournal(t *testing
 		t.Fatalf("receipt threadId = %q, want the replacement session %q", resp.Receipts[0].ThreadID, replacementID)
 	}
 }
+
+// When a cold post-thread/clear session is queried by its stable workspace ref
+// alone (empty ThreadID), hubMutationStatus must resolve the alias to the
+// replacement session rather than reading the pre-clear session's journal and
+// returning empty receipts as a false proof of absence.
+func TestMutationStatusColdBareRefResolvesReplacementAlias(t *testing.T) {
+	t.Parallel()
+	const originalID = "02wMz5Txv1C3Hut0M8GCeB"
+	const replacementID = "02wMz5Txv1C3Hut0M8GCeC"
+
+	t.Run("resume_locks_redirect", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "projects", "project-cold-0000000002")
+		writeColdMutationSession(t, stateDir, originalID, "cm_before_clear")
+		writeColdMutationSession(t, stateDir, replacementID, "cm_after_clear")
+		locks := hubcore.NewResumeLocks()
+		recordResumeRedirect(t, locks, originalID, replacementID)
+		cfg := hubcore.WebConfig{
+			Past:        newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+			ResumeLocks: locks,
+		}
+		registry := appsource.NewRegistry()
+		registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+			return nil
+		}, nil))
+
+		resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + originalID,
+			ClientMutationIDs: []string{"cm_after_clear", "cm_before_clear"},
+		})
+		if err != nil {
+			t.Fatalf("hubMutationStatus: %v", err)
+		}
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_after_clear" {
+			t.Fatalf("receipts = %+v, want cm_after_clear from replacement session", resp.Receipts)
+		}
+		if resp.Receipts[0].ThreadID != replacementID {
+			t.Fatalf("receipt threadId = %q, want %q", resp.Receipts[0].ThreadID, replacementID)
+		}
+	})
+
+	t.Run("exited_rendezvous_alias_marker", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "projects", "project-cold-0000000003")
+		runDir := t.TempDir()
+		writeColdMutationSession(t, stateDir, originalID, "cm_before_clear")
+		writeColdMutationSession(t, stateDir, replacementID, "cm_after_clear")
+		writeRendezvous(t, runDir, rendezvous.Entry{
+			PID:          999999,
+			SessionID:    replacementID,
+			ThreadID:     replacementID,
+			WorkspaceRef: "local:" + originalID,
+			StateDir:     stateDir,
+			Protocol:     appwire.ProtocolVersion,
+			Endpoint:     "ws://127.0.0.1:1/rpc",
+		})
+		cfg := hubcore.WebConfig{
+			RunDir:      runDir,
+			Past:        newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+			ResumeLocks: hubcore.NewResumeLocks(),
+		}
+		registry := appsource.NewRegistry()
+		registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+			return nil
+		}, nil))
+
+		resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + originalID,
+			ClientMutationIDs: []string{"cm_after_clear"},
+		})
+		if err != nil {
+			t.Fatalf("hubMutationStatus: %v", err)
+		}
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_after_clear" {
+			t.Fatalf("receipts = %+v, want cm_after_clear from replacement session", resp.Receipts)
+		}
+	})
+
+	t.Run("unreadable_resolved_entry_errors_instead_of_empty_receipts", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "projects", "project-cold-0000000004")
+		writeColdMutationSession(t, stateDir, originalID, "cm_before_clear")
+		// Replacement session has corrupt/unreadable metadata so Past.Find misses
+		// and ConfirmAbsent is false; hubMutationStatus must return an error,
+		// not fall back to originalID's empty receipts.
+		metaDir := filepath.Join(stateDir, "sessions")
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(metaDir, replacementID+".meta.json"), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		locks := hubcore.NewResumeLocks()
+		recordResumeRedirect(t, locks, originalID, replacementID)
+		cfg := hubcore.WebConfig{
+			Past:        newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+			ResumeLocks: locks,
+		}
+		registry := appsource.NewRegistry()
+		registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+			return nil
+		}, nil))
+
+		_, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + originalID,
+			ClientMutationIDs: []string{"cm_after_clear"},
+		})
+		if err == nil {
+			t.Fatal("hubMutationStatus succeeded with empty receipts when resolved replacement session metadata was unreadable, want error")
+		}
+	})
+}

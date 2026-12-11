@@ -44,8 +44,10 @@ func TestManagerToolsComeFromSessionConfigNotHubState(t *testing.T) {
 		})
 		client := &refusingStateClient{}
 		root.SetHubClient(client)
-		if got := root.reg.Get("session_control"); (got != nil) != tc.wantTool {
-			t.Fatalf("Manager=%v: session_control registered = %v, want %v", tc.manager, got != nil, tc.wantTool)
+		for _, name := range []string{"session_control", "schedule"} {
+			if got := root.reg.Get(name); (got != nil) != tc.wantTool {
+				t.Fatalf("Manager=%v: %s registered = %v, want %v", tc.manager, name, got != nil, tc.wantTool)
+			}
 		}
 		if client.invoked {
 			t.Fatal("Manager tool availability read hub state")

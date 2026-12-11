@@ -29,6 +29,7 @@ type sessionOperations struct {
 	resolve    topLevelSessionResolver
 	relays     *hubRelay
 	server     *appserver.Server
+	schedules  *hubSchedules
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -663,6 +664,12 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 			stop.Interrupt.Receipt.Actor = response.Actor
 		}
 		response.Stop = &stop
+	} else if request.Schedule != nil {
+		sched, err := handleScheduleArm(appsource.WithManagerInputCaller(ctx, ""), o.schedules, caller, *request.Schedule)
+		if err != nil {
+			return response, err
+		}
+		response.Schedule = &sched
 	}
 	if request.Discover != nil || request.Read != nil || request.Turns != nil || request.Fetch != nil || request.Activity != nil || request.Tasks != nil || request.Job != nil || request.JobOutput != nil || request.Models != nil {
 		// A per-item stamp bound cannot enforce a per-response cap, and the
@@ -1591,9 +1598,14 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an
 			// archived session, not a live read that failed: serve its saved
-			// index with the request's own view, limits and held snapshot
-			// instead of answering with the live-failure full-body fallback.
-			archived := needsOwnSavedReadShape(params) && rosterEstablishesAbsence(ctx, cfg, params)
+			// index without a live-read-failed fallback marker, and preserve
+			// the request's own view/limits/held snapshot when requested.
+			// Check roster absence only when the caller needs the archived read
+			// shape or asked for ServingFacts; an ordinary saved fallback takes
+			// no roster snapshot.
+			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
+			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {
 				savedParams = params
@@ -1607,6 +1619,9 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			if ok {
 				if archived {
 					return saved, nil
+				}
+				if absenceConfirmed {
+					return withoutHeldHistoryFlags(saved), nil
 				}
 				return fallbackServingFacts(withoutHeldHistoryFlags(saved), "live-read-failed"), nil
 			}

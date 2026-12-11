@@ -178,7 +178,7 @@ func (s *Session) composeHubRegistry() {
 	}
 	if s.hubOrdinary == nil {
 		s.hubOrdinary = map[string]*tool.RegisteredTool{}
-		for _, name := range []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control"} {
+		for _, name := range []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control", "schedule"} {
 			if base := s.reg.Get(name); base != nil {
 				definition := *base
 				s.hubOrdinary[name] = &definition
@@ -230,6 +230,7 @@ func (s *Session) composeHubRegistry() {
 	s.composeHubWatchTool()
 	s.composeHubInputTools()
 	s.composeHubStopTool()
+	s.composeHubScheduleTool()
 	// Recorded once every branch EXCEPT the delegate has registered what it will:
 	// a tool is Manager-only when nothing ordinary supplied it (hubOrdinary's nil
 	// base), core registration never supplied it either, and this composition

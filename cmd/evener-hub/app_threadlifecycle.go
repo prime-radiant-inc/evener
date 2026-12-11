@@ -852,6 +852,9 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 			if err != nil {
 				return appwire.ThreadResumeResponse{}, err
 			}
+			if automatic {
+				params.Automatic = true
+			}
 			return source.ResumeThread(ctx, params)
 		}
 	}

@@ -1069,6 +1069,10 @@ func ValidateOptionalClientMutationID(id string) error {
 type ThreadResumeParams struct {
 	Ref     string `json:"ref,omitempty"`
 	Session string `json:"sessionId,omitempty"`
+	// Automatic marks an automation-initiated resume (such as a scheduled
+	// job). The receiving hub enforces the Force-Stop ResumeRequired fence
+	// instead of treating the request as an explicit user resume.
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 type ThreadResumeResponse struct {
@@ -1125,6 +1129,15 @@ type TurnStartParams struct {
 	Input                     []InputItem        `json:"input,omitempty"`
 	ExpectedAskRevision       *uint64            `json:"expectedAskRevision,omitempty"`
 	ExpectedAskBootGeneration string             `json:"expectedAskBootGeneration,omitempty"`
+	// RequireIdle marks an automated start (such as a scheduled or repair run)
+	// that must execute only when the target session is completely idle and
+	// unfenced. When set, the owning hub uses automatic resume for cold or
+	// retiring targets without clearing Force-Stop or ACP fences, and the
+	// target daemon atomically rejects the turn with ErrorTargetBusy if any
+	// active turn, draining interrupt, pending ask, awaiting answer,
+	// escalation, ACP permission, resting queue, or parked steering/whiteboard
+	// mutation exists.
+	RequireIdle bool `json:"requireIdle,omitempty"`
 }
 
 type TurnStartResponse struct {

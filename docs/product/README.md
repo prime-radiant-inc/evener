@@ -43,6 +43,9 @@ changes; keep implementation history in Git and pull requests.
   voice review, acoustic setup, native enrollment and device-owned draft recovery.
 - [Memory](memory.md): host-owned personal/project files, lower-trust indexes,
   scoped tools, gardening, recovery and per-session opt-out.
+- [Scheduled jobs](scheduled-jobs.md): hub-global cron definitions, versioned
+  run state, atomic `RequireIdle` dispatch, `/schedules` page, Manager tool,
+  and offline `evener doctor schedules` diagnostics.
 - [Friction punchlist](friction.md): open, evidence-backed gaps, with unresolved
   proposals, agreed outcomes and deferred work identified separately. Discuss
   unresolved choices individually; an agreed outcome still needs implementation
