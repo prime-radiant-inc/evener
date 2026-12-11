@@ -38,6 +38,8 @@ var (
 	// acpDelegateCancelGrace is how long a breached or expired child gets to
 	// answer its cancel notification before the owner closes it.
 	acpDelegateCancelGrace = 5 * time.Second
+	// acpDelegateBeforePrompt lets a test land a stop before a run's prompt.
+	acpDelegateBeforePrompt func(d *acpDelegateDriver, childID string)
 )
 
 // acpDelegateDriver is the runtime the delegate controller drives: it spawns
@@ -74,9 +76,14 @@ type acpDelegateChild struct {
 	session   *acpclient.Session
 	store     *acpbridge.Store
 	observer  *acpDelegateObserver
-	runWG     sync.WaitGroup
-	once      sync.Once
-	closeErr  error
+	// promptMu orders a run's start against a stop: a run that has not sent
+	// its prompt yet can only be stopped by the cancel it reads there.
+	promptMu      sync.Mutex
+	runArmed      bool
+	cancelPending bool
+	runWG         sync.WaitGroup
+	once          sync.Once
+	closeErr      error
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
@@ -284,15 +291,24 @@ func (d *acpDelegateDriver) Send(ctx context.Context, child acpdelegate.Child) (
 		err := errors.New("acpdelegate: child has no resident vendor session")
 		return spawnFailed("unavailable", err), err
 	}
+	live.promptMu.Lock()
+	live.runArmed, live.cancelPending = true, false
+	live.promptMu.Unlock()
 	return d.run(ctx, child, live)
 }
 
 // Cancel ends the child's current run. The child stays resident.
 func (d *acpDelegateDriver) Cancel(ctx context.Context, childID string) error {
-	if live, _ := d.stopHandles(childID); live != nil {
-		return live.session.Cancel(ctx)
+	live, _ := d.stopHandles(childID)
+	if live == nil {
+		return nil
 	}
-	return nil
+	live.promptMu.Lock()
+	if live.runArmed {
+		live.cancelPending = true
+	}
+	live.promptMu.Unlock()
+	return live.session.Cancel(ctx)
 }
 
 // Close tears down one child's runtime handles and retires its vendor group.
@@ -445,7 +461,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 			State:      appwire.ThreadStatusIdle,
 		}))
 	}
-	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer}
+	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, runArmed: !resume}
 	d.mu.Lock()
 	if startup.Err() != nil {
 		d.mu.Unlock()
@@ -462,7 +478,15 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 // that outlives its deadline, or crosses one of the observation bounds, is
 // cancelled through a bounded grace before the owner closes it.
 func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, live *acpDelegateChild) (ending acpdelegate.Ending, err error) {
+	if acpDelegateBeforePrompt != nil {
+		acpDelegateBeforePrompt(d, child.ChildID)
+	}
 	escalate := false
+	defer func() {
+		live.promptMu.Lock()
+		live.runArmed, live.cancelPending = false, false
+		live.promptMu.Unlock()
+	}()
 	// Escalation closes the child store via retire(), which waits for runWG.
 	// Registering it outermost guarantees Flush and store.Finish complete and
 	// release runWG before retire closes the store.
@@ -518,7 +542,14 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 	}()
 	breach := make(chan acpBreach, 1)
 	live.observer.begin(capture, updates, breach)
+	live.promptMu.Lock()
+	if live.cancelPending {
+		live.cancelPending = false
+		live.promptMu.Unlock()
+		return acpdelegate.Ending{Status: acpdelegate.OutcomeCancelled, Reason: "parent_interrupt"}, nil
+	}
 	results, err := live.session.StartPrompt(ctx, child.Brief)
+	live.promptMu.Unlock()
 	if err != nil {
 		return acpdelegate.Ending{Status: acpdelegate.OutcomeFailed, Reason: "unavailable", Error: err.Error()}, nil //nolint:nilerr // a failed prompt start is a classified Ending the controller journals, not an operational error
 	}

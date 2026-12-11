@@ -478,15 +478,18 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 			writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
 		}
 	case call.Tool == "delegate_start" || call.Tool == "delegate_send":
+		turnID := s.activeParentTurn()
 		switch {
 		case !s.policy.delegationEver || s.policy.delegationRevoked:
 			writeMCPRefusal(w, acpMCPBindingRefusalCode)
-		case s.promptLive != nil && !s.promptLive():
+		case s.promptLive != nil && s.activeTurn != nil && turnID == "":
+			writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
+		case s.promptLive != nil && s.activeTurn == nil && !s.promptLive():
 			writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
 		case call.Tool == "delegate_start":
-			s.answerDelegateStart(r.Context(), w, call.Arguments)
+			s.answerDelegateStart(r.Context(), w, call.Arguments, turnID)
 		default:
-			s.answerDelegateSend(r.Context(), w, call.Arguments)
+			s.answerDelegateSend(r.Context(), w, call.Arguments, turnID)
 		}
 	case call.Tool == "delegate_read" || call.Tool == "delegate_stop":
 		if !s.policy.delegationEver {
@@ -1231,7 +1234,7 @@ func (s *acpMCPService) activeParentTurn() string {
 
 // answerDelegateStart admits and journals one delegated start. The child
 // spawns after its creation batch is durable; the receipt is the answer.
-func (s *acpMCPService) answerDelegateStart(ctx context.Context, w http.ResponseWriter, raw json.RawMessage) {
+func (s *acpMCPService) answerDelegateStart(ctx context.Context, w http.ResponseWriter, raw json.RawMessage, parentTurnID string) {
 	var args struct {
 		Harness   string `json:"harness"`
 		Name      string `json:"name"`
@@ -1262,7 +1265,7 @@ func (s *acpMCPService) answerDelegateStart(ctx context.Context, w http.Response
 		Name:         args.Name,
 		Brief:        args.Brief,
 		RequestID:    args.RequestID,
-		ParentTurnID: s.activeParentTurn(),
+		ParentTurnID: parentTurnID,
 	})
 	if err != nil {
 		writeMCPAnswer(w, delegateRefusalAnswer(err))
@@ -1273,7 +1276,7 @@ func (s *acpMCPService) answerDelegateStart(ctx context.Context, w http.Response
 
 // answerDelegateSend admits and journals one follow-up to a resident or
 // resumable child. The receipt is the answer; the run settles in the journal.
-func (s *acpMCPService) answerDelegateSend(ctx context.Context, w http.ResponseWriter, raw json.RawMessage) {
+func (s *acpMCPService) answerDelegateSend(ctx context.Context, w http.ResponseWriter, raw json.RawMessage, parentTurnID string) {
 	var args struct {
 		ChildID   string `json:"child_id"`  //nolint:tagliatelle // the tool's wire field is snake_case
 		AfterRun  string `json:"after_run"` //nolint:tagliatelle // the tool's wire field is snake_case
@@ -1303,7 +1306,7 @@ func (s *acpMCPService) answerDelegateSend(ctx context.Context, w http.ResponseW
 		AfterRun:     args.AfterRun,
 		Brief:        args.Brief,
 		RequestID:    args.RequestID,
-		ParentTurnID: s.activeParentTurn(),
+		ParentTurnID: parentTurnID,
 	})
 	if err != nil {
 		writeMCPAnswer(w, delegateRefusalAnswer(err))

@@ -3,14 +3,22 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/reviewmcp"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -291,4 +299,188 @@ func TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool(t *testing.T) {
 	t.Run("overlay still opts in", func(t *testing.T) {
 		assertOptedInPolicyKeepsNormalSurface(t)
 	})
+}
+
+// delegationGateDriver admits every child without a runtime, so a gate test
+// reads only the controller's admission decision.
+type delegationGateDriver struct{}
+
+func (delegationGateDriver) Spawn(context.Context, acpdelegate.Child) (acpdelegate.Ending, error) {
+	return acpdelegate.Ending{Status: acpdelegate.OutcomeCompleted}, nil
+}
+
+func (delegationGateDriver) Send(context.Context, acpdelegate.Child) (acpdelegate.Ending, error) {
+	return acpdelegate.Ending{Status: acpdelegate.OutcomeCompleted}, nil
+}
+
+func (delegationGateDriver) Cancel(context.Context, string) error { return nil }
+func (delegationGateDriver) Close(context.Context, string) error  { return nil }
+
+func (delegationGateDriver) ReconcileChild(context.Context, acpdelegate.Child, bool) (bool, error) {
+	return true, nil
+}
+
+func (delegationGateDriver) CheckAdmission(context.Context, string) (acpdelegate.LaunchState, error) {
+	return acpdelegate.LaunchReady, nil
+}
+
+// newDelegationGateController opens a controller whose driver admits every
+// child, so a gate test can latch a parent turn without a vendor runtime.
+func newDelegationGateController(t *testing.T) *acpdelegate.Controller {
+	t.Helper()
+	controller, err := acpdelegate.New(acpdelegate.Options{
+		StateDir:       t.TempDir(),
+		OwnerSessionID: "s-gate",
+		WorkingDir:     t.TempDir(),
+		Allowlist:      []string{"fixture"},
+		Driver:         delegationGateDriver{},
+	})
+	if err != nil {
+		t.Fatalf("open the delegation controller: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Errorf("close the delegation controller: %v", err)
+		}
+	})
+	return controller
+}
+
+// newDelegationGateService builds a committed delegation binding over the
+// supplied parent-turn reads.
+func newDelegationGateService(turn func() string, live func() bool, controller *acpdelegate.Controller) *acpMCPService {
+	svc := &acpMCPService{
+		grant:      "gate-grant",
+		policy:     acpMCPPolicy{delegationEver: true},
+		promptLive: live,
+		activeTurn: turn,
+	}
+	svc.committed.Store(true)
+	if controller != nil {
+		svc.delegates.Store(controller)
+	}
+	return svc
+}
+
+// callDelegationAdmissionGate relays one tool call through the service's own
+// handler and returns the protocol code and tool result it answered.
+func callDelegationAdmissionGate(t *testing.T, svc *acpMCPService, tool string, arguments map[string]any) (int64, map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"tool": tool, "arguments": arguments})
+	if err != nil {
+		t.Fatalf("encode the %s call: %v", tool, err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/call", strings.NewReader(string(body)))
+	req.Header.Set(reviewmcp.GrantHeader, svc.grant)
+	rec := httptest.NewRecorder()
+	svc.answerCall(rec, req)
+	var answer struct {
+		Code   int64          `json:"code"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the %s answer: %v (body %s)", tool, err, rec.Body.String())
+	}
+	return answer.Code, answer.Result
+}
+
+// delegationGateErrorCode returns the typed envelope code of a tool error
+// result, failing when the answer was a protocol refusal or a receipt.
+func delegationGateErrorCode(t *testing.T, result map[string]any) string {
+	t.Helper()
+	if result == nil {
+		t.Fatal("the delegation call answered a protocol refusal, want a tool error result")
+	}
+	if isError, _ := result["isError"].(bool); !isError {
+		t.Fatalf("the delegation call answered a result, want a tool error: %v", result)
+	}
+	content, _ := result["content"].([]any)
+	if len(content) == 0 {
+		t.Fatalf("the delegation tool error carried no content: %v", result)
+	}
+	first, _ := content[0].(map[string]any)
+	text, _ := first["text"].(string)
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+		t.Fatalf("the delegation tool error text is not an envelope: %v (%q)", err, text)
+	}
+	return envelope.Code
+}
+
+// TestServeACPMCPDelegationGateRefusesSettledParentTurn pins the delegation
+// gate's refusal once the active parent turn has settled: both starting and
+// sending answer the live-prompt refusal (-32012). A fixture that wires only
+// promptLive keeps the same refusal.
+func TestServeACPMCPDelegationGateRefusesSettledParentTurn(t *testing.T) {
+	tools := []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"delegate_start", map[string]any{"harness": "fixture", "name": "gate", "brief": "brief", "request_id": "req-settled-start"}},
+		{"delegate_send", map[string]any{"child_id": "dlg_gate", "after_run": "dlg_gate:1", "brief": "brief", "request_id": "req-settled-send"}},
+	}
+	for _, tool := range tools {
+		t.Run(tool.name, func(t *testing.T) {
+			promptOnly := newDelegationGateService(nil, func() bool { return false }, nil)
+			if code, _ := callDelegationAdmissionGate(t, promptOnly, tool.name, tool.arguments); code != wantLivePromptRefusalCode {
+				t.Fatalf("promptLive-only %s code = %d, want the live-prompt refusal %d", tool.name, code, wantLivePromptRefusalCode)
+			}
+			settled := newDelegationGateService(func() string { return "" }, func() bool { return true }, nil)
+			if code, _ := callDelegationAdmissionGate(t, settled, tool.name, tool.arguments); code != wantLivePromptRefusalCode {
+				t.Fatalf("settled-turn %s code = %d, want the live-prompt refusal %d", tool.name, code, wantLivePromptRefusalCode)
+			}
+		})
+	}
+}
+
+// TestServeACPMCPDelegationGateCapturesParentTurnOnce pins that the gate hands
+// the controller the turn it read at admission. A turn that settles immediately
+// after that read must still be the one the interrupted latch refuses, so the
+// handler never reads the active turn a second time.
+func TestServeACPMCPDelegationGateCapturesParentTurnOnce(t *testing.T) {
+	controller := newDelegationGateController(t)
+	seedCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	seed, err := controller.Start(seedCtx, acpdelegate.StartRequest{
+		Harness: "fixture", Name: "seed", Brief: "seed", RequestID: "req-gate-seed",
+	})
+	if err != nil {
+		t.Fatalf("seed a delegated child: %v", err)
+	}
+	if report, ok := controller.Read(seedCtx, seed.Run); !ok || report.Outcome == "" {
+		t.Fatalf("the seeded run never settled: %+v", report)
+	}
+	controller.InterruptParentTurn("turn-1")
+
+	tools := []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"delegate_start", map[string]any{"harness": "fixture", "name": "after-stop", "brief": "brief", "request_id": "req-captured-start"}},
+		{"delegate_send", map[string]any{"child_id": seed.ChildID, "after_run": seed.Run, "brief": "brief", "request_id": "req-captured-send"}},
+	}
+	for _, tool := range tools {
+		t.Run(tool.name, func(t *testing.T) {
+			// The turn is live when the gate reads it; it settles before any
+			// second read, so a second read would hand the controller "".
+			var settled atomic.Bool
+			svc := newDelegationGateService(
+				func() string {
+					if settled.Load() {
+						return ""
+					}
+					return "turn-1"
+				},
+				func() bool { settled.Store(true); return true },
+				controller,
+			)
+			_, result := callDelegationAdmissionGate(t, svc, tool.name, tool.arguments)
+			if code := delegationGateErrorCode(t, result); code != acpdelegate.RefusalParentInterrupted {
+				t.Fatalf("%s with the turn settled after admission = %q, want the interrupted-parent refusal %q",
+					tool.name, code, acpdelegate.RefusalParentInterrupted)
+			}
+		})
+	}
 }
