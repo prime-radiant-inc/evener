@@ -1349,22 +1349,6 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: A saved copy
 
-    /// Leaves the open conversation `row` for the Board. Where the Board
-    /// stands beside the conversation, leaving is opening another one.
-    private func leaveConversation(_ row: String) {
-        if element("board.title").isHittable {
-            let others = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier BEGINSWITH 'board.row.' AND identifier != %@", row))
-            waitFor(others.firstMatch).tap()
-            waitFor("transcript")
-            return
-        }
-        app.typeKey("k", modifierFlags: .command)
-        waitFor("palette.query").typeText("board")
-        tap("palette.board")
-        waitFor("board.title")
-    }
-
     /// Opens the first conversation under Recent and returns its Board row's
     /// identifier, so the same one can be opened again.
     private func openFirstRecentConversation() -> String {
@@ -1378,7 +1362,7 @@ final class TranscriptTests: EvenerUITestCase {
     func testAReopenedConversationWithTheHubConnectedHasNoSavedCopyNotice() {
         launch("-demo")
         let row = openFirstRecentConversation()
-        leaveConversation(row)
+        backToTheBoard()
         tap(row)
         waitFor("transcript")
         shot("saved-copy-hub-connected")
@@ -1388,11 +1372,10 @@ final class TranscriptTests: EvenerUITestCase {
     func testAReopenedConversationWithTheHubGoneSaysItIsSaved() {
         launch("-reach", "lost")
         let row = openFirstRecentConversation()
-        leaveConversation(row)
-        // The hub answered once. Its socket closes in the background, and
-        // nothing answers when the app returns.
-        XCUIDevice.shared.press(.home)
-        app.activate()
+        // The hub drops the connection as the conversation is left, and
+        // nothing answers after that.
+        backToTheBoard()
+        waitFor("connection.line")
         tap(row)
         waitFor("transcript")
         waitFor("transcript.saved")
