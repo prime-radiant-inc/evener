@@ -196,20 +196,20 @@ func extractFencedOriginalPrompt(text string) (string, bool) {
 // AfterAction forks a summarization of the recent turns and appends the
 // result to the session log. A summarization failure is returned so the
 // caller can surface it as a warning without failing the turn. The fork runs
-// on the manager's shared cheap caller, not on the client the host passes, so
-// that a cheap model the provider refuses is learned once per session.
+// on the manager's shared auxiliary caller, not on the client the host passes,
+// so that a fast model the provider refuses is learned once per session.
 func (s *SessionLogStrategy) AfterAction(ctx context.Context, history []schema.Turn, _ *llm.Client) error {
 	if s.session == nil || s.session.Profile() == nil {
 		return nil
 	}
 	history = attentionTransparentHistory(history)
-	// Pass only the last ~10 turns so the cheap model summarizes
+	// Pass only the last ~10 turns so the fast model summarizes
 	// what just happened rather than processing the entire session.
 	recent := history
 	if len(recent) > 10 {
 		recent = recent[len(recent)-10:]
 	}
-	entry, err := forkSummarize(ctx, s.cm.cheap, s.session.Profile(), recent, len(history))
+	entry, err := forkSummarize(ctx, s.cm.aux, s.session.Profile(), recent, len(history))
 	if err != nil {
 		// Surface it; the caller warns without failing the turn.
 		return fmt.Errorf("session-log strategy: %w", err)

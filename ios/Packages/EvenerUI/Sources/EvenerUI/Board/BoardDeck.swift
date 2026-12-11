@@ -72,7 +72,7 @@ private struct BoardDeckCard: View {
                 .accessibilityIdentifier(card.row.state == .approval ? "board.card.approvalSummary" : "board.card.questionSummary")
             case .failed:
                 FailedCard(card: card, open: open, resolved: resolved)
-            case .warning, .restartNeeded, .working, .idle, .shutDown:
+            case .warning, .restartNeeded, .working, .waiting, .idle, .shutDown:
                 // Nothing to press: the card says why, and opens.
                 CardSurface(row: card.row, open: open) {
                     CardReason(row: card.row)

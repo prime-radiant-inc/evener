@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 
@@ -186,7 +185,7 @@ func newDoubleLayerModel(preserveRecent int, sawLayer2 *atomic.Bool) *doubleLaye
 	// summary section, or the summarizer rejects it and Layer 2 never stores.
 	client := ctxmgr_scriptedClient("openai", "## Progress\nsummary", nil)
 
-	cm := NewManager(testProfile("openai", "test", 1_000_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 1_000_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = preserveRecent
 	return &doubleLayerModel{preserveRecent: preserveRecent, cm: cm, sawLayer2: sawLayer2}
 }

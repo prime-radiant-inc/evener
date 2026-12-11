@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
@@ -24,7 +23,7 @@ func TestSummaryFailureWarningsNeverExposeProviderContent(t *testing.T) {
 		return llm.Response{}, llm.ErrorFromHTTPStatus("private-provider-0e1f", 429, canaries[0], map[string]any{"error": map[string]any{"code": canaries[1], "message": canaries[2]}, "prompt": canaries[3], "summary": canaries[4]}, nil)
 	}})
 	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	_, err := cm.completeSummarization(context.Background(), profile, canaries[3], nil)
 	if err == nil {
 		t.Fatal("summary unexpectedly succeeded")
@@ -92,7 +91,7 @@ func TestSummaryFailureRoutingAndRecovery(t *testing.T) {
 				return llm.Response{}, activeErr
 			})
 			profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), tc.cheap)
-			cm := NewManager(profile, client, cheapmodel.New(client))
+			cm := NewManager(profile, client, newAuxCaller(client))
 			resp, err := cm.completeSummarization(context.Background(), profile, "private-prompt-1f2e", func(resp llm.Response) error { return checkSummaryReply(resp.Text(), "") })
 			if !reflect.DeepEqual(calls(), tc.wantCalls) {
 				t.Fatalf("routes = %v, want %v", calls(), tc.wantCalls)
@@ -192,7 +191,7 @@ func TestSummaryFailureValidationReasons(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := llm.NewClient()
 			client.Register(&stubSummarizeAdapter{name: "openai", respFn: func(llm.Request) (llm.Response, error) { return llm.Response{}, nil }})
-			cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+			cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 			warning := summarizerFailureWarning(tc.run(cm))
 			if warning.SummaryFailure == nil {
 				t.Fatal("missing local diagnostic")
@@ -230,7 +229,7 @@ func TestSummaryFailureValidationPreservesAPISuccess(t *testing.T) {
 		&contextManagerAttemptAdapter{name: "openai"},
 	)
 	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/claude-haiku-4-5-20251001")
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 	_, err := cm.completeSummarization(context.Background(), profile, "prompt", func(resp llm.Response) error { return checkSummaryReply(resp.Text(), "") })
 	if err == nil {
 		t.Fatal("empty replies accepted")
@@ -264,7 +263,7 @@ func TestSummaryFailureUncondensablePartnerMessages(t *testing.T) {
 				return llm.Response{Message: llm.Assistant(strings.Repeat("x", 6001))}, nil
 			})
 			profile := WithCheapModel(testProfile("openai", "active-fixture", 100000), tc.cheap)
-			cm := NewManager(profile, client, cheapmodel.New(client))
+			cm := NewManager(profile, client, newAuxCaller(client))
 			lines := []string{strings.Repeat("x", 6001)}
 			original := append([]string(nil), lines...)
 			_, err := cm.condensePartnerMessages(context.Background(), cm.currentProfile(), lines, 6000)
@@ -305,7 +304,7 @@ func TestSummaryFailureLaterCompactionRecovers(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Assistant("## Progress\nrecovery-marker-9a2c")}, nil
 	}})
-	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	history := canaryHistory()
 	emit, warnings := warningsFrom()

@@ -895,6 +895,41 @@ func TestWorker_Uint8ArrayBlobSpillTagSafetyAndCheckpointLimits(t *testing.T) {
 	}
 }
 
+func TestWorker_BoundsOversizedCheckpointErrorToFitCellDoneFrame(t *testing.T) {
+	t.Parallel()
+
+	h := startWorker(t, "build-checkpoint-error-bound", 1)
+	h.initOK(nil, nil)
+
+	// A workspace getter that throws a message larger than the wire frame limit
+	// must not sink the successful cell: the checkpoint failure is reported in a
+	// bounded CheckpointError while the cell result still arrives.
+	done, _ := h.evalSimple(1, `
+		const hugeGetter = {
+			get explode() { throw new Error("E".repeat(5 * 1024 * 1024)); },
+		};
+		return { saved: 42 };
+	`)
+	if !done.OK {
+		t.Fatalf("cell failed even though only checkpointing failed: %+v", done)
+	}
+	if string(done.Result) != `{"saved":42}` {
+		t.Fatalf("Result = %s, want {\"saved\":42}", string(done.Result))
+	}
+	if done.CheckpointError == "" {
+		t.Fatal("expected a CheckpointError from the throwing workspace getter")
+	}
+	if len(done.CheckpointError) >= codemodewire.MaxFrameBytes/4 {
+		t.Fatalf("CheckpointError is %d bytes, not bounded well below the %d-byte frame limit",
+			len(done.CheckpointError), codemodewire.MaxFrameBytes)
+	}
+
+	h.send(codemodewire.FrameShutdown, 0, "shutdown-checkpoint-error-bound", codemodewire.ShutdownPayload{})
+	if err := h.waitErr(); err != nil {
+		t.Fatalf("worker Run after bounded checkpoint error = %v, want nil", err)
+	}
+}
+
 func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 	t.Parallel()
 
@@ -1039,6 +1074,7 @@ func TestWorker_InitializerlessConstAndDestructuringSyntaxErrors(t *testing.T) {
 		`const { a };`,
 		`let [x];`,
 		`var { a };`,
+		`for (var { a }; a === undefined; a = 1) {}`,
 		`const a = 1, b;`,
 		`let p = 1, [q];`,
 	}
@@ -1738,11 +1774,18 @@ func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLi
 			const buffer = new ArrayBuffer(8);
 			const view = new Uint8Array(buffer, 2, 4);
 			view.set([11, 22, 33, 44]);
+			const bigBuffer = new ArrayBuffer(300 * 1024);
+			const bigView = new Uint8Array(bigBuffer);
+			bigView[0] = 0x11;
+			bigView[bigView.length - 1] = 0x22;
 			const indep = new Uint8Array([11, 22, 33, 44]);
-			return [buffer.byteLength, view.length];
+			return [buffer.byteLength, view.length, bigView.length];
 		`)
 		if !done1.OK {
 			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+		if len(blobs) != 1 {
+			t.Fatalf("expected the 300 KiB ArrayBuffer to spill into one blob, got %d", len(blobs))
 		}
 
 		h2 := startWorker(t, "build-ab", 2)
@@ -1751,29 +1794,40 @@ func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLi
 			const full = new Uint8Array(buffer);
 			view[1] = 88;
 			indep[1] = 55;
+			bigView[1] = 0x33;
 			return {
 				is_ab: buffer instanceof ArrayBuffer,
 				same_buf: view.buffer === buffer,
 				full_at_3: full[3],
 				view_bytes: Array.from(view),
 				indep_at_1: indep[1],
+				is_big_ab: bigBuffer instanceof ArrayBuffer,
+				big_same_buf: bigView.buffer === bigBuffer,
+				big_bytes: [new Uint8Array(bigBuffer)[0], new Uint8Array(bigBuffer)[1], bigView[bigView.length - 1], bigBuffer.byteLength],
 			};
 		`)
 		if !done2.OK {
 			t.Fatalf("cell 2 failed: %+v", done2)
 		}
 		var got struct {
-			IsAB      bool  `json:"is_ab"`
-			SameBuf   bool  `json:"same_buf"`
-			FullAt3   int   `json:"full_at_3"`
-			ViewBytes []int `json:"view_bytes"`
-			IndepAt1  int   `json:"indep_at_1"`
+			IsAB       bool  `json:"is_ab"`
+			SameBuf    bool  `json:"same_buf"`
+			FullAt3    int   `json:"full_at_3"`
+			ViewBytes  []int `json:"view_bytes"`
+			IndepAt1   int   `json:"indep_at_1"`
+			IsBigAB    bool  `json:"is_big_ab"`
+			BigSameBuf bool  `json:"big_same_buf"`
+			BigBytes   []int `json:"big_bytes"`
 		}
 		if err := json.Unmarshal(done2.Result, &got); err != nil {
 			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
 		}
 		if !got.IsAB || !got.SameBuf || got.FullAt3 != 88 || got.IndepAt1 != 55 || len(got.ViewBytes) != 4 || got.ViewBytes[0] != 11 || got.ViewBytes[1] != 88 {
 			t.Fatalf("restored ArrayBuffer+view = %+v", got)
+		}
+		if !got.IsBigAB || !got.BigSameBuf || len(got.BigBytes) != 4 ||
+			got.BigBytes[0] != 0x11 || got.BigBytes[1] != 0x33 || got.BigBytes[2] != 0x22 || got.BigBytes[3] != 300*1024 {
+			t.Fatalf("restored spilled ArrayBuffer = %+v", got)
 		}
 	})
 
@@ -2181,6 +2235,16 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 		for (var idx = 0; idx < 3; idx++) {
 			sum += idx;
 		}
+		for (var lo = 0, hi = 3; lo < hi; lo++, hi--) {
+			sum += hi;
+		}
+		var everRan = false;
+		for (var waiting; waiting === undefined; waiting = 1) {
+			everRan = true;
+		}
+		for (var [dq] = [7]; dq < 8; dq++) {
+			sum += dq;
+		}
 		for (var item of [4, 6]) {
 			sum += item;
 		}
@@ -2194,13 +2258,13 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 			var fnLocal = 123;
 			return fnLocal;
 		}
-		return [count, fromIf, skippedBranch === undefined, elseBranch, idx, item, p, lastKey, sum, inner()];
+		return [count, fromIf, skippedBranch === undefined, elseBranch, idx, item, p, lastKey, everRan, lo, hi, waiting, dq, sum, inner()];
 	`)
 	if !done1.OK {
 		t.Fatalf("cell 1 failed: code=%q err=%q", done1.ErrorCode, done1.Error)
 	}
-	if string(done1.Result) != `[1,10,true,5,3,6,2,"a",15,123]` {
-		t.Fatalf("cell 1 result = %s, want [1,10,true,5,3,6,2,\"a\",15,123]", string(done1.Result))
+	if string(done1.Result) != `[1,10,true,5,3,6,2,"a",true,2,1,1,8,27,123]` {
+		t.Fatalf("cell 1 result = %s, want [1,10,true,5,3,6,2,\"a\",true,2,1,1,8,27,123]", string(done1.Result))
 	}
 
 	// Cell 2: all cell-scoped `var` bindings persist, initializer-free `var count;` preserves
@@ -2217,6 +2281,11 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 			item,
 			p,
 			last_key: lastKey,
+			ever_ran: everRan,
+			lo,
+			hi,
+			waiting,
+			dq,
 			sum,
 			no_local_let: typeof localLet === "undefined",
 			no_local_const: typeof localConst === "undefined",
@@ -2235,6 +2304,11 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 		Item         int    `json:"item"`
 		P            int    `json:"p"`
 		LastKey      string `json:"last_key"`
+		EverRan      bool   `json:"ever_ran"`
+		Lo           int    `json:"lo"`
+		Hi           int    `json:"hi"`
+		Waiting      int    `json:"waiting"`
+		Dq           int    `json:"dq"`
 		Sum          int    `json:"sum"`
 		NoLocalLet   bool   `json:"no_local_let"`
 		NoLocalConst bool   `json:"no_local_const"`
@@ -2244,7 +2318,8 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 		t.Fatalf("unmarshal cell 2: %v (%s)", err, string(done2.Result))
 	}
 	if got.Count != 2 || got.FromIf != 10 || !got.SkippedUndef || got.ElseBranch != 5 ||
-		got.Idx != 3 || got.Item != 6 || got.P != 2 || got.LastKey != "a" || got.Sum != 15 ||
+		got.Idx != 3 || got.Item != 6 || got.P != 2 || got.LastKey != "a" ||
+		!got.EverRan || got.Lo != 2 || got.Hi != 1 || got.Waiting != 1 || got.Dq != 8 || got.Sum != 27 ||
 		!got.NoLocalLet || !got.NoLocalConst || !got.NoFnLocal {
 		t.Fatalf("cell 2 persisted vars = %+v", got)
 	}

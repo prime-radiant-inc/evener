@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -46,7 +45,7 @@ func TestSummarizeWithLLM_UsesTurnSummaryKind(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 
 	history := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")},
@@ -95,7 +94,7 @@ func TestSummarizeWithLLM_RoutesToCheapProvider(t *testing.T) {
 	client.Register(cheapAdapter)
 
 	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/claude-haiku-4-5-20251001")
-	cm := NewManager(profile, client, cheapmodel.New(client))
+	cm := NewManager(profile, client, newAuxCaller(client))
 
 	history := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")},
@@ -112,7 +111,7 @@ func TestSummarizeWithLLM_RoutesToCheapProvider(t *testing.T) {
 func TestMaybeCompact_CallsOnCompactionTurn(t *testing.T) {
 	// Use a tiny context window to force checkpoint (L3).
 	profile := testProfile("openai", "test", 500)
-	cm := NewManager(profile, nil, cheapmodel.New(nil))
+	cm := NewManager(profile, nil, newAuxCaller(nil))
 	cm.PreserveRecentTurns = 2
 
 	// Use assistant text (not tool results).
@@ -192,7 +191,7 @@ func resummarizePrompt(t *testing.T, previous string) string {
 	})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	history := []schema.Turn{
 		{Kind: schema.TurnSummary, Message: llm.User(previous)},
 		{Kind: schema.TurnUserInput, Message: llm.User("FOLDED_USER_SENTINEL")},
@@ -220,7 +219,7 @@ func TestForceCompact_SecondCompactionSeesTheFirstSummary(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(req llm.Request) llm.Response{summarize, summarize})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 100_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 
 	history := []schema.Turn{
@@ -370,7 +369,7 @@ func TestForceCompact_SummarizerSeesTheWholeCheckpoint(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(req llm.Request) llm.Response{summarize, summarize})
 	client := llm.NewClient()
 	client.Register(adapter)
-	cm := NewManager(testProfile("openai", "test", 1_000_000), client, cheapmodel.New(client))
+	cm := NewManager(testProfile("openai", "test", 1_000_000), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 2
 	recent := func(n int) []schema.Turn {
 		return []schema.Turn{

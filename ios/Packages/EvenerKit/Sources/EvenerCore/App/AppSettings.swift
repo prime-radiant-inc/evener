@@ -77,7 +77,7 @@ public final class AppSettings {
         case .failed: failureAlerts
         case .question, .approval, .awaitingAnswer: questionAlerts
         case .warning, .restartNeeded: true
-        case .idle, .working, .shutDown: false
+        case .idle, .working, .waiting, .shutDown: false
         }
     }
 
