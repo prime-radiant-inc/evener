@@ -309,9 +309,11 @@ cannot drift from `boardState`. `attentionNeedsYou` names the needs-you family
 and `approvalWaiting` states the approval half of the rule the hub's
 `hubapi.AttentionState` shares; the cases both run live in
 `testdata/attention`. Clients map the class onto their own presentation and
-keep no precedence table of their own: the web maps `waiting` onto the idle
-notification level and the idle `CadenceState` family, and Live's bands hold it
-at the top of Idle with a why line naming what will wake it.
+keep no precedence table of their own. A waiting session is still in flight:
+Live's bands file it in Working, after the sessions whose own turn runs, with a
+why line naming what will wake it, and the web maps it onto the working
+notification level. Its `CadenceState` is `working` while running children
+wake it and the idle family otherwise.
 
 ## Search grouping
 
