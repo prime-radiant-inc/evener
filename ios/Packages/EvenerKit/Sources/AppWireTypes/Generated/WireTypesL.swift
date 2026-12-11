@@ -116,6 +116,20 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
     public var cpuProfile: String
     public var exportATIFPath: String
     public var exportATIFProviderHandles: String
+    /// Container launch fields (design §9): a layer that names any of them
+    /// launches the session inside an execution-environment container.
+    public var containerRuntime: String
+    public var containerImage: String
+    public var containerRepo: String
+    public var containerRef: String
+    public var containerMount: String
+    public var containerAuthMode: String
+    public var containerAllowedRepos: [String]?
+    public var containerEnv: [String: String]
+    public var containerSSHAgent: Bool?
+    public var containerMemoryMB: Int?
+    public var containerCPUs: Int?
+    public var noHostExtensions: Bool?
 
     public init(
         schema: Int? = nil,
@@ -156,7 +170,19 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         traceFile: String = "",
         cpuProfile: String = "",
         exportATIFPath: String = "",
-        exportATIFProviderHandles: String = ""
+        exportATIFProviderHandles: String = "",
+        containerRuntime: String = "",
+        containerImage: String = "",
+        containerRepo: String = "",
+        containerRef: String = "",
+        containerMount: String = "",
+        containerAuthMode: String = "",
+        containerAllowedRepos: [String]? = nil,
+        containerEnv: [String: String] = [:],
+        containerSSHAgent: Bool? = nil,
+        containerMemoryMB: Int? = nil,
+        containerCPUs: Int? = nil,
+        noHostExtensions: Bool? = nil
     ) {
         self.schema = schema
         self.model = model
@@ -197,6 +223,18 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.cpuProfile = cpuProfile
         self.exportATIFPath = exportATIFPath
         self.exportATIFProviderHandles = exportATIFProviderHandles
+        self.containerRuntime = containerRuntime
+        self.containerImage = containerImage
+        self.containerRepo = containerRepo
+        self.containerRef = containerRef
+        self.containerMount = containerMount
+        self.containerAuthMode = containerAuthMode
+        self.containerAllowedRepos = containerAllowedRepos
+        self.containerEnv = containerEnv
+        self.containerSSHAgent = containerSSHAgent
+        self.containerMemoryMB = containerMemoryMB
+        self.containerCPUs = containerCPUs
+        self.noHostExtensions = noHostExtensions
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -239,6 +277,18 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         case cpuProfile
         case exportATIFPath
         case exportATIFProviderHandles
+        case containerRuntime
+        case containerImage
+        case containerRepo
+        case containerRef
+        case containerMount
+        case containerAuthMode
+        case containerAllowedRepos
+        case containerEnv
+        case containerSSHAgent
+        case containerMemoryMB
+        case containerCPUs
+        case noHostExtensions
     }
 
     public init(from decoder: any Decoder) throws {
@@ -286,6 +336,18 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.cpuProfile = try container.decodeIfPresent(String.self, forKey: .cpuProfile) ?? ""
         self.exportATIFPath = try container.decodeIfPresent(String.self, forKey: .exportATIFPath) ?? ""
         self.exportATIFProviderHandles = try container.decodeIfPresent(String.self, forKey: .exportATIFProviderHandles) ?? ""
+        self.containerRuntime = try container.decodeIfPresent(String.self, forKey: .containerRuntime) ?? ""
+        self.containerImage = try container.decodeIfPresent(String.self, forKey: .containerImage) ?? ""
+        self.containerRepo = try container.decodeIfPresent(String.self, forKey: .containerRepo) ?? ""
+        self.containerRef = try container.decodeIfPresent(String.self, forKey: .containerRef) ?? ""
+        self.containerMount = try container.decodeIfPresent(String.self, forKey: .containerMount) ?? ""
+        self.containerAuthMode = try container.decodeIfPresent(String.self, forKey: .containerAuthMode) ?? ""
+        self.containerAllowedRepos = try container.decodeIfPresent([String].self, forKey: .containerAllowedRepos)
+        self.containerEnv = try container.decodeIfPresent([String: String].self, forKey: .containerEnv) ?? [:]
+        self.containerSSHAgent = try container.decodeIfPresent(Bool.self, forKey: .containerSSHAgent)
+        self.containerMemoryMB = try container.decodeIfPresent(Int.self, forKey: .containerMemoryMB)
+        self.containerCPUs = try container.decodeIfPresent(Int.self, forKey: .containerCPUs)
+        self.noHostExtensions = try container.decodeIfPresent(Bool.self, forKey: .noHostExtensions)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -379,6 +441,32 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         if !self.exportATIFProviderHandles.isEmpty {
             try container.encode(self.exportATIFProviderHandles, forKey: .exportATIFProviderHandles)
         }
+        if !self.containerRuntime.isEmpty {
+            try container.encode(self.containerRuntime, forKey: .containerRuntime)
+        }
+        if !self.containerImage.isEmpty {
+            try container.encode(self.containerImage, forKey: .containerImage)
+        }
+        if !self.containerRepo.isEmpty {
+            try container.encode(self.containerRepo, forKey: .containerRepo)
+        }
+        if !self.containerRef.isEmpty {
+            try container.encode(self.containerRef, forKey: .containerRef)
+        }
+        if !self.containerMount.isEmpty {
+            try container.encode(self.containerMount, forKey: .containerMount)
+        }
+        if !self.containerAuthMode.isEmpty {
+            try container.encode(self.containerAuthMode, forKey: .containerAuthMode)
+        }
+        try container.encodeIfPresent(self.containerAllowedRepos, forKey: .containerAllowedRepos)
+        if !self.containerEnv.isEmpty {
+            try container.encode(self.containerEnv, forKey: .containerEnv)
+        }
+        try container.encodeIfPresent(self.containerSSHAgent, forKey: .containerSSHAgent)
+        try container.encodeIfPresent(self.containerMemoryMB, forKey: .containerMemoryMB)
+        try container.encodeIfPresent(self.containerCPUs, forKey: .containerCPUs)
+        try container.encodeIfPresent(self.noHostExtensions, forKey: .noHostExtensions)
     }
 }
 

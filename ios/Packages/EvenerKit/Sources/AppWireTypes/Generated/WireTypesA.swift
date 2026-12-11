@@ -1056,21 +1056,28 @@ public struct AttentionSummary: Codable, Hashable, Sendable {
     public var needsYou: Int
     public var error: Int
     public var working: Int
+    /// Waiting counts the level-"waiting" sessions (AttentionEntry). It is
+    /// optional on the wire so a summary with none stays byte-identical to
+    /// an older hub's.
+    public var waiting: Int
 
     public init(
         needsYou: Int = 0,
         error: Int = 0,
-        working: Int = 0
+        working: Int = 0,
+        waiting: Int = 0
     ) {
         self.needsYou = needsYou
         self.error = error
         self.working = working
+        self.waiting = waiting
     }
 
     private enum CodingKeys: String, CodingKey {
         case needsYou
         case error
         case working
+        case waiting
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1082,6 +1089,7 @@ public struct AttentionSummary: Codable, Hashable, Sendable {
         self.needsYou = try container.decodeIfPresent(Int.self, forKey: .needsYou) ?? 0
         self.error = try container.decodeIfPresent(Int.self, forKey: .error) ?? 0
         self.working = try container.decodeIfPresent(Int.self, forKey: .working) ?? 0
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1089,6 +1097,9 @@ public struct AttentionSummary: Codable, Hashable, Sendable {
         try container.encode(self.needsYou, forKey: .needsYou)
         try container.encode(self.error, forKey: .error)
         try container.encode(self.working, forKey: .working)
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
     }
 }
 

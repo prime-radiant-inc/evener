@@ -220,6 +220,12 @@ export interface AttentionSummary {
   needsYou: number;
   error: number;
   working: number;
+  /**
+   * Waiting counts the level-"waiting" sessions (AttentionEntry). It is
+   * optional on the wire so a summary with none stays byte-identical to
+   * an older hub's.
+   */
+  waiting?: number;
 }
 
 export interface AuthApiKeyClearParams {
@@ -2812,6 +2818,22 @@ export interface LaunchConfigLayer {
   cpuProfile?: string;
   exportATIFPath?: string;
   exportATIFProviderHandles?: string;
+  /**
+   * Container launch fields (design §9): a layer that names any of them
+   * launches the session inside an execution-environment container.
+   */
+  containerRuntime?: string;
+  containerImage?: string;
+  containerRepo?: string;
+  containerRef?: string;
+  containerMount?: string;
+  containerAuthMode?: string;
+  containerAllowedRepos?: string[];
+  containerEnv?: Record<string, string>;
+  containerSSHAgent?: boolean;
+  containerMemoryMB?: number;
+  containerCPUs?: number;
+  noHostExtensions?: boolean;
 }
 
 export interface LaunchConfigResolveParams {
@@ -3329,6 +3351,16 @@ export interface NavigationSessionSummary {
    */
   approval_tool?: string;
   approval_target?: string;
+  /**
+   * WakePending is true while the session's live entry owns anything that
+   * can wake it: a running non-agent job, a live child, or an armed watch
+   * on the row (the hub's one wake-source predicate). It is the raw fact
+   * beside State — a working session carries it too — so a client derives
+   * its resting presentation from the flag without re-deriving the
+   * sources. Absent when the session owns nothing that can wake it, and
+   * from an older hub.
+   */
+  wake_pending?: boolean;
   /**
    * Question is the first question of the session's pending ask (S1b). It
    * is present only on a row that carries AskPending and whose daemon named
