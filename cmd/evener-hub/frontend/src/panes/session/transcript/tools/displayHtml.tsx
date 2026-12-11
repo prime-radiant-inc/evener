@@ -15,10 +15,7 @@ function SnapshotSource({ url }: { url: string }) {
       try {
         const res = await fetch(url, { credentials: "same-origin", redirect: "error", signal: controller.signal });
         if (!res.ok) throw new Error();
-        if (
-          res.headers.get("X-Evener-HTML-Interactive") === "1" &&
-          typeof Element.prototype.moveBefore === "function"
-        ) {
+        if (res.headers.get("X-Evener-HTML-Interactive") === "1") {
           await res.body?.cancel();
           if (!controller.signal.aborted) setInteractive(true);
           return;
@@ -75,7 +72,7 @@ function Snapshot({ seatKey, url, name }: { seatKey: string; url: string; name: 
           Expand {name}
         </Button>
       )}
-      <div hidden={!open} className={styles.source} ref={slot}>
+      <div hidden={!open && workspace?.expandedKey !== seatKey} className={styles.source} ref={slot}>
         {!workspace && <SnapshotSource url={url} />}
       </div>
     </div>

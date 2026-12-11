@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, test, vi } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
+import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
 import { useIsMobile } from "../../../../shell/useIsMobile";
 import { SnapshotWorkspace } from "./SnapshotWorkspace";
 
@@ -88,9 +89,12 @@ test("expansion preserves the selected source across new revisions, row recyclin
   vi.mocked(useIsMobile).mockReturnValue(false);
 });
 
-test("only an enabled response and a state-preserving browser select the trusted viewer", async () => {
+test.each([true, false])("an enabled response selects the trusted viewer with moveBefore=%s", async (supported) => {
   const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: vi.fn() });
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: supported ? vi.fn() : undefined,
+  });
   try {
     vi.stubGlobal(
       "fetch",
@@ -109,5 +113,44 @@ test("only an enabled response and a state-preserving browser select the trusted
   } finally {
     if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
     else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
+});
+
+test("expanding and returning without atomic moves keeps the same browsing context", async () => {
+  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  const show = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: undefined });
+  const showPopover = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: showPopover });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  try {
+    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+    vi.stubGlobal("fetch", fetch);
+    const Body = toolRendererFor("display_html").body!;
+    const view = render(
+      <SnapshotWorkspace>
+        <Body item={item} sessionRef="local:s" live={false} />
+      </SnapshotWorkspace>,
+    );
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    const original = frame.contentWindow;
+    fireEvent.click(screen.getByRole("button", { expanded: true }));
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
+    expect(showPopover).toHaveBeenCalledOnce();
+    expect(frame.closest("[hidden]")).toBeNull();
+    expect(frame.contentWindow).toBe(original);
+    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button"));
+    expect(frame.closest("[hidden]")).toBeTruthy();
+    expect(frame.contentWindow).toBe(original);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    if (show) Object.defineProperty(HTMLElement.prototype, "showPopover", show);
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   }
 });

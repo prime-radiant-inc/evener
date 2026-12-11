@@ -47,3 +47,21 @@
 .expandedSource .preview {
   block-size: 80vh;
 }
+
+.reserved {
+  block-size: 80vh;
+}
+.floating {
+  position: fixed;
+  inset: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: var(--surface-0);
+  color: inherit;
+  overflow: auto;
+}
+.floating .preview {
+  display: block;
+  block-size: 100%;
+}
