@@ -29,7 +29,7 @@ import {
 } from "./pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./testing/flushPendingTurnsProjection";
 
-function thread(overrides: Partial<Thread> = {}): Thread {
+function thread(mutationStateAuthoritative = false): Thread {
   return {
     id: "thread_a",
     sessionId: "session_a",
@@ -45,6 +45,7 @@ function thread(overrides: Partial<Thread> = {}): Thread {
     evener: {
       ref: "ref_a",
       activeTurnId: "turn_1",
+      mutationStateAuthoritative,
       capabilities: {
         send: true,
         steer: true,
@@ -63,7 +64,6 @@ function thread(overrides: Partial<Thread> = {}): Thread {
       queue: { revision: 1 },
     },
     turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
-    ...overrides,
   };
 }
 
@@ -80,12 +80,12 @@ async function connect(): Promise<FakeClient> {
   return fake;
 }
 
-function connectVersioned(): FakeClient {
+function connectVersioned(authoritative = false): FakeClient {
   const fake = new FakeClient("ready");
   fake.on(
     "thread/read",
     (): ThreadReadResponse => ({
-      thread: thread(),
+      thread: thread(authoritative),
       bootGeneration: "1",
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 0 },
@@ -317,37 +317,45 @@ test("a fresh acquisition reads the durable projection even when the outbox is e
   expect(threadsStore.getState().pendingProjectionLoadedRefs.has("ref_a")).toBe(true);
 });
 
-test("a queue revision change refreshes the projection while no composer is mounted", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectVersioned();
-  await threadsStore.getState().ensureThread("ref_a");
-  await flushPendingTurnsProjectionForTests();
-  const record = await queued(storage, "queued work");
-  await storage.markUnknown(record.clientMutationId, "blockedUnknown");
+test.each([false, true])(
+  "a queue revision refreshes once without a composer (authoritative: %s)",
+  async (authoritative) => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectVersioned(authoritative);
+    await threadsStore.getState().ensureThread("ref_a");
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().mutationSnapshotRefs.has("ref_a")).toBe(authoritative);
+    const record = await queued(storage, "queued work");
+    await storage.markUnknown(record.clientMutationId, "blockedUnknown");
 
-  const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
-  const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
-  fake.emitNotification({
-    method: "thread/queueChanged",
-    params: {
-      threadId: "thread_a",
-      ref: "ref_a",
-      queue: {
-        revision: 2,
-        depth: 1,
-        ids: ["q1"],
-        clientMutationIds: ["another-client-row"],
-        texts: ["other"],
-        preview: ["other"],
+    const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
+    const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: {
+        threadId: "thread_a",
+        ref: "ref_a",
+        queue: {
+          revision: 2,
+          depth: 1,
+          ids: ["q1"],
+          clientMutationIds: ["another-client-row"],
+          texts: ["other"],
+          preview: ["other"],
+        },
       },
-    },
-  });
-  await flushPendingTurnsProjectionForTests();
+    });
+    await flushPendingTurnsProjectionForTests();
 
-  expect(reads).toHaveBeenCalledTimes(1);
-  expect(tx).toHaveBeenCalledTimes(5);
-  expect(pendingTurnEntries("ref_a").find((entry) => entry.id === record.clientMutationId)).toMatchObject({
-    state: "blockedUnknown",
-  });
-});
+    expect(threadsStore.getState().mutationSnapshotRefs.has("ref_a")).toBe(false);
+    expect(threadsStore.getState().threads.get("ref_a")?.queue?.revision).toBe(2);
+    expect({ reads: reads.mock.calls.length, transactions: tx.mock.calls.length }).toEqual({
+      reads: 1,
+      transactions: 5,
+    });
+    expect(pendingTurnEntries("ref_a").find((entry) => entry.id === record.clientMutationId)).toMatchObject({
+      state: "blockedUnknown",
+    });
+  },
+);

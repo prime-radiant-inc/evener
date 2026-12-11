@@ -916,19 +916,13 @@ function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreSt
     thread.queue?.revision !== before.queue?.revision ||
     // A parked mutation can dispatch once its resume-only fence lifts.
     thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
-    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref) ||
-    state.mutationSnapshotRefs.has(ref) !== previous.mutationSnapshotRefs.has(ref)
+    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref)
   );
 }
 
 // The dispatcher needs current queue state even when no composer is mounted.
 threadsStore.subscribe((state, previous) => {
-  if (
-    state.threads === previous.threads &&
-    state.mutationAuthorityRefs === previous.mutationAuthorityRefs &&
-    state.mutationSnapshotRefs === previous.mutationSnapshotRefs
-  )
-    return;
+  if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
   for (const ref of state.threads.keys()) {
     if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
   }
