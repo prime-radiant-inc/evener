@@ -790,13 +790,13 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// publication claims exactly that generation, note generation
 			// included — even for an empty note. A FORCED operation is never
 			// captured here; only its round-tail dispatch claims it.
-			compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
+			compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
 			commit.captured = s.capturableAutomaticCompaction()
 			if err := s.strategy.ManageContext(compactionCtx, &historyTurns, sysLen, emitFn); err != nil {
 				s.emit(bareWarningDataFromError("context strategy error", err))
 			}
 			managedLen := len(historyTurns)
-			injectedTurns := foldInjectedCount()
+			injectedTurns, strategyReported := foldInjected()
 
 			// A pass that found nothing to fold publishes nothing. The resident
 			// history keeps the stubs the sweep installed — the memory the
@@ -810,8 +810,10 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// invalidates the request measurement and the estimate memo keyed on
 			// it. A strategy that rewrites history stages the event that marks it
 			// actual compaction, so an empty stage plus an unchanged length is
-			// exactly "nothing folded".
-			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && managedLen == filteredPreLen {
+			// exactly "nothing folded". A strategy that replaced turns in place
+			// (ooda's orientation banner) reports a zero net delta but still
+			// changed history, so its report alone forces a publication.
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && !strategyReported && managedLen == filteredPreLen {
 				return baselineSynced
 			}
 

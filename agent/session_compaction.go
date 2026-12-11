@@ -758,7 +758,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 		// before it is folded. A damaged transcript refuses the fold rather than
 		// summarizing turns whose payloads it could not restore.
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, histCopy)
+		hydrated, hydrateErr := s.decodeCapturedTurns(ctx, histCopy)
 		if hydrateErr != nil {
 			return false, hydrateErr
 		}
@@ -780,7 +780,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy, droppedAt := s.dropUnleasedWatchAttentionTurns(ctx, histCopy)
 		filteredPreLen := len(histCopy)
 
-		compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
+		compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &histCopy, trigger, instructions)
 		commit.captured = captured
 		if automatic {
 			s.contextMgr.ForceCompactAutomatic(compactionCtx, &histCopy, instructions, emitFn)
@@ -788,7 +788,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 			s.contextMgr.ForceCompact(compactionCtx, &histCopy, instructions, emitFn)
 		}
 		postLen := len(histCopy)
-		injected := foldInjectedCount()
+		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
 			s.rebaseTurnHistoryBaselineAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
@@ -1023,7 +1023,7 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 	return true
 }
 
-func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() int) {
+func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (int, bool)) {
 	preCompactRan := false
 	artifactProduced := false
 	var existingArtifacts []schema.Turn
@@ -1036,6 +1036,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	var pendingSteering []steeringTurnRecord
 	strategyInjected := 0
+	strategyReported := false
 
 	s.mu.Lock()
 	liveBaseline := s.turnHistoryBaseline
@@ -1075,7 +1076,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// ManageContext — not through runPreCompactHook below, so it needs its own
 	// reporting channel into the same injected-turn correction (issue #634).
 	// See contextmgr.WithPostFoldInjectionCallback.
-	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) { strategyInjected += n })
+	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) {
+		strategyInjected += n
+		strategyReported = true
+	})
 	// liveBaseline lets a self-injecting Strategy tell whether the marker
 	// turn it's about to replace sits before or after the N4 boundary — the
 	// net-delta report above can't see a marker-before-baseline removal (it
@@ -1322,7 +1326,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 		}
 	}
-	// injectedTurns reports how many turns were appended directly to *history
+	// foldInjected reports how many turns were appended directly to *history
 	// during this call from either source: runPreCompactHook (pinned-note
 	// handoff, PreCompact plugin hook output, goal-objective steering —
 	// appendSteeringMessagesToHistory above) or a Strategy's own post-fold
@@ -1335,7 +1339,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// runPreCompactHook fires at most once per compactionEmitFunc instance, on
 	// the first EventContextCompaction, and strategyInjected accumulates
 	// across however many times a strategy reports (ordinarily once).
-	injectedTurns := func() int { return len(pendingSteering) + strategyInjected }
+	//
+	// The second result says a strategy reported at all, which includes a
+	// one-for-one marker replacement whose net delta is zero: the count alone
+	// cannot tell a caller whether history content changed.
+	foldInjected := func() (int, bool) { return len(pendingSteering) + strategyInjected, strategyReported }
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() { s.claimCompactionLocked(commit) }
 	commit.claimNoteLocked = func() {
@@ -1355,7 +1363,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			ctx = codemode.WithRootBudget(ctx, budget)
 		}
 	}
-	return ctx, emitFn, commit, injectedTurns
+	return ctx, emitFn, commit, foldInjected
 }
 
 // claimCompactionLocked is the generation-matched publication claim, run by

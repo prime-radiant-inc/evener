@@ -4,7 +4,9 @@ package agent
 // preparation must not publish a fold that folded nothing, the resident
 // history keeps its stubs, and hydration of a stubbed line decodes its
 // recorded bytes once for the turn that asks, releasing them at the processed
-// boundary.
+// boundary. Readers that can run between turns decode without retaining, and a
+// strategy that rewrites turns in place still publishes even when the length
+// is unchanged.
 //
 // Not parallel: the hydration open counter swaps the package-level
 // openTranscriptFile seam.
@@ -21,6 +23,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -209,6 +213,93 @@ func TestStubSweepClearsTheHydrationMemo(t *testing.T) {
 	sweepResidentHistory(t, s)
 	if got := hydrationEntryCount(t, s); got != 0 {
 		t.Fatalf("the processed-boundary sweep left %d decoded payloads resident, want none: bodies outlived the turn", got)
+	}
+}
+
+// TestMetadataReadDoesNotRetainHydration pins that a between-turn reader decodes
+// without filling the memo: the metadata autosave reads the stubbed first user
+// input after the sweep, and that read must not leave a body resident.
+func TestMetadataReadDoesNotRetainHydration(t *testing.T) {
+	turns := plainTurns(12)
+	s := newSweptHistorySession(t, turns)
+	if got := hydrationEntryCount(t, s); got != 0 {
+		t.Fatalf("the sweep left %d decoded payloads resident, want none", got)
+	}
+	if got, want := s.extractOriginalPrompt(), turns[0].Message.Text(); got != want {
+		t.Fatalf("original prompt = %q, want the recorded first input %q", got, want)
+	}
+	if got := hydrationEntryCount(t, s); got != 0 {
+		t.Fatalf("the metadata read left %d decoded payloads resident, want none: a between-turn reader retained bodies", got)
+	}
+}
+
+// TestManualCompactionDoesNotRetainHydration pins that a manual compaction of a
+// stubbed history decodes what it summarizes without filling the memo: the
+// compaction runs outside a model turn, so its bodies must not outlive it.
+func TestManualCompactionDoesNotRetainHydration(t *testing.T) {
+	s := newSweptHistorySession(t, plainTurns(12))
+	before := historyRevisionForTest(t, s)
+	if err := s.requestForceCompact(""); err != nil {
+		t.Fatalf("request force compact: %v", err)
+	}
+	s.applyPendingForceCompact(context.Background())
+	if got := historyRevisionForTest(t, s); got == before {
+		t.Fatal("manual compaction published nothing: the pin would pass without hydrating")
+	}
+	if got := hydrationEntryCount(t, s); got != 0 {
+		t.Fatalf("manual compaction left %d decoded payloads resident, want none: a between-turn fold retained bodies", got)
+	}
+}
+
+// TestPreparationPublishesAnInPlaceStrategyRewrite pins that a strategy which
+// replaces a turn without changing history length still publishes. OODA's
+// orientation banner is swapped one-for-one on every round, so its net delta is
+// zero while the banner content changes; discarding the rewrite leaves the stale
+// banner resident.
+func TestPreparationPublishesAnInPlaceStrategyRewrite(t *testing.T) {
+	turns := plainTurns(12)
+	s := newSweptHistorySession(t, turns)
+	log, err := sessionlog.NewSessionLog(schema.SessionLogPath(s.StateDir(), s.ID()))
+	if err != nil {
+		t.Fatalf("open session log: %v", err)
+	}
+	if err := log.Append(sessionlog.SessionLogEntry{Turn: 1, Action: "assistant", Summary: "started", Outcome: "success"}); err != nil {
+		t.Fatalf("seed session log: %v", err)
+	}
+	ooda, err := contextmgr.NewOODAStrategy(s.contextMgr, &ctxHost{s})
+	if err != nil {
+		t.Fatalf("build ooda strategy: %v", err)
+	}
+	s.strategy = ooda
+	// The opening user turn captured the in-flight boundary before the fold
+	// ran, so the banner OODA appends sits at or after it: a later one-for-one
+	// swap reports a zero net delta.
+	s.mu.Lock()
+	s.turnBaselineCaptured = true
+	s.turnHistoryBaseline = len(s.history)
+	s.mu.Unlock()
+
+	prepareRequestHistoryRound(t, s)
+	s.mu.Lock()
+	if got, want := len(s.history), len(turns)+1; got != want {
+		s.mu.Unlock()
+		t.Fatalf("the first preparation left %d turns, want %d: no orientation banner was installed", got, want)
+	}
+	first := s.history[len(s.history)-1]
+	s.mu.Unlock()
+	if first.Kind != schema.TurnSteering {
+		t.Fatalf("last turn kind %q, want a steering banner", first.Kind)
+	}
+
+	prepareRequestHistoryRound(t, s)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got, want := len(s.history), len(turns)+1; got != want {
+		t.Fatalf("the second preparation left %d turns, want %d: a swap must not change the length", got, want)
+	}
+	second := s.history[len(s.history)-1]
+	if second.Kind != schema.TurnSteering || second.Timestamp.Equal(first.Timestamp) {
+		t.Fatal("the second preparation kept the previous orientation banner: a zero-delta strategy rewrite was not published")
 	}
 }
 

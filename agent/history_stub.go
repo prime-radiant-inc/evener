@@ -61,8 +61,23 @@ func (s *Session) hydrationReset() {
 // its own identity and metadata — the written copy carries a placement TurnID
 // and the entry model — and only the dropped payload sub-values are copied
 // from the decoded entry. A line already decoded in the running turn is served
-// from the memo instead of the transcript.
+// from the memo, and a line decoded here is recorded for the turn's later
+// rounds. Request preparation calls this; readers that can run between turns
+// call decodeTurn.
 func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, error) {
+	return s.hydrateTurnWith(ctx, t, true)
+}
+
+// decodeTurn restores the payload fields a stub dropped without recording them
+// in the hydration memo: a reader outside a model round (the metadata
+// autosave, manual compaction) must not leave bodies resident between turns.
+// A line the running turn already decoded is still served from the memo, which
+// retains nothing new.
+func (s *Session) decodeTurn(ctx context.Context, t schema.Turn) (schema.Turn, error) {
+	return s.hydrateTurnWith(ctx, t, false)
+}
+
+func (s *Session) hydrateTurnWith(ctx context.Context, t schema.Turn, retain bool) (schema.Turn, error) {
 	if t.Stored == nil {
 		return schema.Turn{}, errNoStoredBytes
 	}
@@ -74,7 +89,9 @@ func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, 
 			return schema.Turn{}, err
 		}
 		written = entry.Turn.Message.Content
-		s.hydrationStore(stored, written)
+		if retain {
+			s.hydrationStore(stored, written)
+		}
 	}
 	if len(written) != len(t.Message.Content) {
 		return schema.Turn{}, fmt.Errorf("hydrate turn: entry has %d parts, resident turn has %d", len(written), len(t.Message.Content))
@@ -122,7 +139,7 @@ func (s *Session) hydrateCapturedTurnsBestEffort(turns []schema.Turn) []schema.T
 		if turns[i].BodyStub == nil {
 			continue
 		}
-		if hydrated, err := s.hydrateTurn(context.Background(), turns[i]); err == nil {
+		if hydrated, err := s.decodeTurn(context.Background(), turns[i]); err == nil {
 			turns[i] = hydrated
 		}
 	}
@@ -168,10 +185,22 @@ func (s *Session) hydrateResidentTurn(newest bool, match func(schema.Turn) bool)
 	return s.hydrateCapturedTurnsBestEffort([]schema.Turn{turn})[0], true
 }
 
-// hydrateCapturedTurns hydrates the stubbed turns in a captured history slice.
-// It copies the slice only when it holds a stub, so the common all-resident
-// path is one scan and the caller keeps its own slice.
+// hydrateCapturedTurns hydrates the stubbed turns in a captured history slice
+// for request preparation, recording each decoded line in the turn memo. It
+// copies the slice only when it holds a stub, so the common all-resident path
+// is one scan and the caller keeps its own slice.
 func (s *Session) hydrateCapturedTurns(ctx context.Context, turns []schema.Turn) ([]schema.Turn, error) {
+	return s.hydrateCapturedTurnsWith(ctx, turns, true)
+}
+
+// decodeCapturedTurns is hydrateCapturedTurns for callers that must not retain
+// payloads: manual compaction and post-round strategy readers. A warm memo
+// still serves the read, so the running turn pays nothing extra.
+func (s *Session) decodeCapturedTurns(ctx context.Context, turns []schema.Turn) ([]schema.Turn, error) {
+	return s.hydrateCapturedTurnsWith(ctx, turns, false)
+}
+
+func (s *Session) hydrateCapturedTurnsWith(ctx context.Context, turns []schema.Turn, retain bool) ([]schema.Turn, error) {
 	if !slices.ContainsFunc(turns, func(t schema.Turn) bool { return t.BodyStub != nil }) {
 		return turns, nil
 	}
@@ -181,7 +210,7 @@ func (s *Session) hydrateCapturedTurns(ctx context.Context, turns []schema.Turn)
 		if hydrated[i].BodyStub == nil {
 			continue
 		}
-		turn, err := s.hydrateTurn(ctx, hydrated[i])
+		turn, err := s.hydrateTurnWith(ctx, hydrated[i], retain)
 		if err != nil {
 			return nil, err
 		}

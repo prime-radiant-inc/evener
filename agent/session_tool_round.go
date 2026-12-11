@@ -521,7 +521,7 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Unlock()
 	// The strategy reasons over the turns themselves, so the stubs are read back
 	// first: it must see the payloads every other reader of these turns sees.
-	hist, err := s.hydrateCapturedTurns(ctx, hist)
+	hist, err := s.decodeCapturedTurns(ctx, hist)
 	if err != nil {
 		return err
 	}
