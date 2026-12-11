@@ -45,6 +45,9 @@ public final class BoardStore {
     public private(set) var projectGroups: [BoardProjectGroup] = []
     /// Live has loaded once for this hub; never false again.
     public private(set) var loaded = false
+    /// Needs you has loaded once for this hub; never false again. A request
+    /// can stand there alone, so the Board is whole only once both have.
+    private(set) var needsYouLoaded = false
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
@@ -804,7 +807,10 @@ public final class BoardStore {
                 kept.live = nil
                 loaded = true
             }
-            if readers.needsYou.state.loaded { kept.needsYou = nil }
+            if readers.needsYou.state.loaded {
+                kept.needsYou = nil
+                if !needsYouLoaded { needsYouLoaded = true }
+            }
             if readers.pins.state.loaded { kept.pins = nil }
             if readers.manifest.state.loaded { kept.manifest = nil }
             if let catalog = readers.catalog, catalog.state.loaded { kept.catalog = nil }

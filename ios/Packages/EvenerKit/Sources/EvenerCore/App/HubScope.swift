@@ -445,6 +445,7 @@ public final class HubScope {
         withObservationTracking {
             _ = board.bands
             _ = board.loaded
+            _ = board.needsYouLoaded
             _ = board.retained
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -460,9 +461,10 @@ public final class HubScope {
         let bands = board.bands
         deck.sync(with: bands.needsYou)
         // Rows kept from an earlier connection say nothing about now.
-        guard board.loaded, !board.retained, !paused else { return }
+        guard board.loaded, board.needsYouLoaded, !board.retained, !paused else { return }
         let before = events
-        let changes = events.update(bands, complete: board.live.remaining == 0)
+        let offline = Set((board.manifest?.sources ?? []).filter { !$0.online }.map(\.id))
+        let changes = events.update(bands, complete: board.live.remaining == 0, offlineHosts: offline)
         if events != before { events.save(to: persistence) }
         let first = catchingUp
         catchingUp = false

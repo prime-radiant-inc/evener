@@ -586,7 +586,13 @@ public final class AppModel {
             pendingTarget = nil
             dismissAlert()
             router.dismissSheet()
-            if target.approval { router.openApproval(target.ref) } else { router.open(target.ref) }
+            if target.approval {
+                router.openApproval(target.ref)
+            } else {
+                // The conversation shows, whatever was pushed over it.
+                router.open(target.ref)
+                router.path = []
+            }
             return
         }
         // The saved hubs are read at launch; the target waits for them.

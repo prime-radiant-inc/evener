@@ -232,6 +232,16 @@ struct SessionNotificationTests {
         #expect(harness.app.router.pendingApprovalReveal == approval)
         #expect(harness.app.router.sheet == nil)
 
+        // The session already selected, with a document pushed over it,
+        // shows its conversation.
+        let hub = try #require(harness.app.hub)
+        try await settled("the conversation reads") { hub.conversation?.thread.model != nil }
+        let model = try #require(hub.conversation?.thread.model)
+        harness.app.router.push(.document(try #require(WorkingFile(path: "README.md", model: model))))
+        notes.opened?(SessionEventTarget(hub: second, ref: approval, approval: false))
+        #expect(harness.app.router.path.isEmpty)
+        #expect(harness.app.router.visibleConversation == approval)
+
         // A hub that is no longer paired opens nothing.
         notes.opened?(SessionEventTarget(hub: UUID(), ref: question, approval: false))
         #expect(harness.app.hub?.hub.id == second)
@@ -261,6 +271,40 @@ struct SessionNotificationTests {
         harness.app.hubs.activate(harness.saved[1].id)
         try await settled("the second hub connects") { harness.app.hub?.hub.id == harness.saved[1].id }
         #expect(harness.app.router.selectedSession == nil)
+    }
+
+    /// A request can stand in Needs you alone (an age-archived session),
+    /// and Live can land first: the hub's first read is both.
+    @Test func aHubsFirstReadIncludesNeedsYouEvenWhenLiveLandsFirst() async throws {
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let scope = HubScope(
+            hub: try savedHub(), isDemo: false, session: wire.session, persistence: storage,
+            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        defer { scope.shutDown() }
+        var raised: [SessionEvent] = []
+        var settledBoards = 0
+        scope.eventsChanged = { changes, _ in
+            raised += changes.raised
+            settledBoards += 1
+        }
+        await scope.start()
+        try await wire.connect()
+        let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
+        let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
+        wire.reply(await wire.read(liveKey), NavFixture.response(liveKey, sessions: []))
+        try await settled("Live has landed") { scope.board.loaded }
+        let question = NavFixture.session("local:asked", state: "awaiting") {
+            $0.live = true
+            $0.askPending = true
+            $0.turnEndedAt = "2026-12-01T10:00:00.000Z"
+        }
+        wire.reply(await wire.read(needsYouKey), NavFixture.response(needsYouKey, sessions: [question]))
+        try await settled("the request is on the Board") {
+            scope.board.bands.needsYou.contains { $0.ref == question.ref } && settledBoards > 0
+        }
+        #expect(raised.isEmpty)
+        await wire.close()
     }
 
     @Test func comingToTheScreenWithdrawsNotificationsWhoseCauseEnded() async throws {

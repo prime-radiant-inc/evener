@@ -132,6 +132,8 @@ struct SessionEventTracker: Equatable {
         var key: String
         /// It raised an event that has not ended.
         var active: Bool
+        /// The host the session runs on.
+        var host: String
     }
 
     let hub: UUID
@@ -165,12 +167,15 @@ struct SessionEventTracker: Equatable {
     }
 
     /// Takes in a settled Board. `complete` says Live has no page left to
-    /// read, so a session missing from it has left the Board.
-    mutating func update(_ bands: BoardBands, complete: Bool) -> SessionEventChanges {
+    /// read, so a session missing from it has left the Board, unless its
+    /// host is among `offlineHosts`, whose sessions the hub leaves out.
+    mutating func update(
+        _ bands: BoardBands, complete: Bool, offlineHosts: Set<String> = []
+    ) -> SessionEventChanges {
         let rows = bands.needsYou + bands.working + bands.idle
         guard let before = causes else {
             causes = Dictionary(rows.compactMap { row in
-                Self.cause(of: row).map { (row.ref, Cause(kind: $0.kind, key: $0.key, active: false)) }
+                Self.cause(of: row).map { (row.ref, Cause(kind: $0.kind, key: $0.key, active: false, host: row.hostId)) }
             }, uniquingKeysWith: { first, _ in first })
             return SessionEventChanges()
         }
@@ -197,7 +202,7 @@ struct SessionEventTracker: Equatable {
                 end(row.ref)
                 // A stop already read is recorded without raising, so
                 // marking it unread later raises nothing.
-                next[row.ref] = Cause(kind: cause.kind, key: cause.key, active: cause.live)
+                next[row.ref] = Cause(kind: cause.kind, key: cause.key, active: cause.live, host: row.hostId)
                 guard cause.live else { continue }
                 changes.raised.append(SessionEvent(
                     identity: SessionEventID(hub: hub, ref: row.ref, cause: cause.key), kind: cause.kind,
@@ -209,8 +214,10 @@ struct SessionEventTracker: Equatable {
         }
         // Needs you is read whole, so a session that needed the person and
         // is missing has left the Board. Any other may sit on a Live page
-        // not read yet.
-        for (ref, cause) in before where !present.contains(ref) && (complete || cause.kind != .stopped) {
+        // not read yet. An offline host's sessions are left out, not gone.
+        for (ref, cause) in before where !present.contains(ref) && !offlineHosts.contains(cause.host)
+            && (complete || cause.kind != .stopped)
+        {
             end(ref)
             next[ref] = nil
         }

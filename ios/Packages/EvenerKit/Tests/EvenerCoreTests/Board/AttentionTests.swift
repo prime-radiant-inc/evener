@@ -300,6 +300,21 @@ import Testing
         #expect(back.raised.isEmpty && back.ended.isEmpty)
     }
 
+    @Test func aRequestOnAHostThatDisconnectsStandsWhileItsRowIsGone() throws {
+        let question = row("remote:session") {
+            $0.hostId = "remote"; $0.state = "awaiting"; $0.askPending = true; $0.turnEndedAt = at(2)
+        }
+        var tracker = tracker()
+        _ = tracker.update(bands([row("remote:session") { $0.hostId = "remote"; $0.state = "active" }]), complete: true)
+        let id = try #require(tracker.update(bands([question]), complete: true).raised.first).id
+        // The hub leaves an offline host's sessions out of Live.
+        let away = tracker.update(bands([]), complete: true, offlineHosts: ["remote"])
+        #expect(away.ended.isEmpty)
+        #expect(tracker.active == [id])
+        let back = tracker.update(bands([question]), complete: true)
+        #expect(back.raised.isEmpty && back.ended.isEmpty)
+    }
+
     @Test func aStopThePersonReadBeforeItWasMarkedUnreadRaisesNothing() {
         let working = row("session") { $0.state = "active" }
         let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
