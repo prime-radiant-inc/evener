@@ -34,7 +34,7 @@ struct ConversationDock: View {
     let showsComposer: Bool
     let showsQuestion: Bool
     /// Stop on its own, in the composer's place while the composer is away
-    /// and no approval stands in for it. Passed in so the button and the
+    /// and no approval in front of the person stands in for it. Passed in so the button and the
     /// conversation's decision to show the dock read one value.
     let showsStop: Bool
     let revealDraft: () -> Void

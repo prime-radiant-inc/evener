@@ -28,6 +28,7 @@ control, so the card ends the conversation: stopping the turn is Deny, then
 Stop in the composer that returns, which offers Stop while its draft is
 empty. While the hub is out of reach, Deny cannot be sent, and Stop stays
 under the card; it waits on the phone and reaches the hub when it is back.
+While Find or indexed history has the reading surface, Stop stays too.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes

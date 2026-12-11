@@ -534,6 +534,14 @@ final class DockTests: EvenerUITestCase {
         XCTAssertFalse(element("conversation.dock.bar").exists)
         shot("dock-approval-alone")
 
+        // Reading with Find, the person is away from the card, and Stop is
+        // theirs again until they come back to it.
+        tap("conversation.find")
+        waitFor("find.field")
+        waitFor("dock.stop")
+        tap("find.done")
+        waitUntilGone(element("dock.stop"))
+
         deny.tap()
         waitUntilGone(approval)
         waitFor("dock.field")

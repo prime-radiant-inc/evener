@@ -31,8 +31,10 @@ struct ConversationView: View {
         // history, where the queue is the only thing it has to show.
         let needsYou = duoRail ? nil : NeedsYouEntries.offered(hub: app.hub, scope: scope)
         // Stop on its own, while the composer that holds it is away and no
-        // pending approval stands in for it.
-        let showsStop = !showsComposer && scope.composer.actions.stop.isAvailable && !scope.approvalTakesStopsPlace
+        // pending approval stands in for it. Reading with Find or in located
+        // history, the person is away from the card, and Stop stays.
+        let showsStop = !showsComposer && scope.composer.actions.stop.isAvailable
+            && (isReading || !scope.approvalTakesStopsPlace)
         // The dock's content beyond the triage queue. Without any of it the
         // dock holds only the queue's button, and its bar floats over the
         // transcript instead of ending it at the fold for one control.

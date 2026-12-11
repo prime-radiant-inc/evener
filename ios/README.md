@@ -124,7 +124,8 @@ a request is pending, and so do Stop and **Needs you**: with no messages
 waiting, the card is the last thing on screen. To stop the turn, Deny, then
 Stop in the composer that returns (with an empty draft, as at any time while
 the agent works). While the hub is out of reach, Deny cannot be sent, so
-Stop stays under the card and waits on the phone for the hub. Each request needs its own decision. After the last one clears, the composer
+Stop stays under the card and waits on the phone for the hub. Stop also
+stays while you read with Find or in located history. Each request needs its own decision. After the last one clears, the composer
 returns with its unsent draft.
 
 Hold a Board row and choose **Session info** to inspect it without opening its
