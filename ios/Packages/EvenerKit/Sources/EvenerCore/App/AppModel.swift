@@ -232,12 +232,7 @@ public final class AppModel {
             endVisits()
             if previous == .background { downloadsHeld = false }
             if case .unavailable = hubs.phase { await hubs.load() }
-            if let hub, hub.reach == .hubNeedsUpdate, !hub.isDemo {
-                // The hub may have been updated while the app was away.
-                connect(to: hub.hub, transition: .reconnect)
-            } else {
-                await hub?.resume()
-            }
+            if !retryOutdatedHub() { await hub?.resume() }
             deliverAlerts()
             reconcileNotifications()
             await readNotificationPermission()
@@ -275,6 +270,7 @@ public final class AppModel {
         await start()
         guard activity == .background, hubs.phase == .ready, !Task.isCancelled else { return }
         let settleBy = min(deadline, clock.now() + Self.backgroundSettleBound)
+        retryOutdatedHub()
         for saved in hubs.hubs where saved.id != hub?.hub.id {
             visiting[saved.id] = visitingScope(for: saved)
         }
@@ -398,6 +394,19 @@ public final class AppModel {
     }
 
     private enum HubTransition { case switchHub, reconnect, shareDestination }
+
+    /// Connects afresh to the hub in use when it refused this app's
+    /// protocol: it may have been updated while the app was away. Out of
+    /// front the scope says it is paused, and its session still holds the
+    /// refusal. Whether it did.
+    @discardableResult
+    private func retryOutdatedHub() -> Bool {
+        guard let hub, !hub.isDemo else { return false }
+        let refused = if case .hubIncompatible = hub.session.connectionState { true } else { false }
+        guard hub.reach == .hubNeedsUpdate || refused else { return false }
+        connect(to: hub.hub, transition: .reconnect)
+        return true
+    }
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
         visiting.removeValue(forKey: saved.id)?.shutDown()

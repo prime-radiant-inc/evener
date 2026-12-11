@@ -40,6 +40,12 @@ struct BackgroundRefreshTests {
         return hub
     }
 
+    /// Waits for the session to report the connection the run closed; it
+    /// hears of it from its connection a moment after the run returns.
+    private func expectClosed(_ session: HubSession) async throws {
+        try await settled("the connection is closed") { isSuspended(session) }
+    }
+
     private func isSuspended(_ session: HubSession) -> Bool {
         if case .suspended = session.connectionState { return true }
         return false
@@ -62,13 +68,13 @@ struct BackgroundRefreshTests {
         #expect(hub.board.bands.needsYou.contains { $0.ref == ref })
         #expect(notes.badges.last == hub.board.bands.needsYou.count)
         // The run leaves no connection open.
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
         #expect(hub.reach == .paused)
 
         // A second run right after finds nothing new.
         await harness.app.refreshInBackground()
         #expect(notes.posted.count == postedInFront + 1)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
     }
 
     @Test func nothingChangedRaisesNothing() async throws {
@@ -84,7 +90,7 @@ struct BackgroundRefreshTests {
         #expect(hub.session.generation > generation)
         #expect(notes.posted.isEmpty)
         #expect(notes.withdrawn.isEmpty)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
     }
 
     @Test func aCauseResolvedWhileAwayIsWithdrawn() async throws {
@@ -184,7 +190,7 @@ struct BackgroundRefreshTests {
         clock.advance(by: AppModel.backgroundSettleBound)
         try await settled("the run ends at the bound") { ended.value }
         #expect(notes.posted.isEmpty)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
     }
 
     /// A hub that answers everything but conversation reads, so a background
@@ -219,10 +225,10 @@ struct BackgroundRefreshTests {
         return run
     }
 
-    private func expectConsistentSavedState(_ harness: AppHarness, _ hub: HubScope) {
+    private func expectConsistentSavedState(_ harness: AppHarness, _ hub: HubScope) async throws {
         let saved = SessionEventTracker(hub: hub.hub.id, persistence: harness.persistence)
         #expect(saved.causes == hub.events.causes)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
     }
 
     @Test func theDeadlineStopsARefreshCleanly() async throws {
@@ -239,7 +245,7 @@ struct BackgroundRefreshTests {
         try await settled("the run ends at its deadline") { ended.value }
         // Reads the deadline cut off leave the saved copies as they were.
         #expect(await hub.savedConversations() == copies)
-        expectConsistentSavedState(harness, hub)
+        try await expectConsistentSavedState(harness, hub)
     }
 
     @Test func expiryEndsTheRunPromptly() async throws {
@@ -256,7 +262,7 @@ struct BackgroundRefreshTests {
         // It ends without the test moving the clock.
         try await settled("the expired run ends") { ended.value }
         #expect(await hub.savedConversations() == copies)
-        expectConsistentSavedState(harness, hub)
+        try await expectConsistentSavedState(harness, hub)
     }
 
     @Test func comingToTheFrontEndsTheRunAndKeepsTheHubInUseConnected() async throws {
@@ -294,7 +300,7 @@ struct BackgroundRefreshTests {
         await app.refreshInBackground()
         #expect(notes.posted.map(\.ref) == [DemoHub.ref(of: .failed)])
         #expect(notes.badges.last == relaunched.board.bands.needsYou.count)
-        #expect(isSuspended(relaunched.session))
+        try await expectClosed(relaunched.session)
     }
 
     /// An app on a scripted hub, opened in front with `asking` in Needs you,
@@ -357,7 +363,7 @@ struct BackgroundRefreshTests {
 
         #expect(Set(notes.posted.map(\.ref)) == Set(asking.map(\.ref)))
         #expect(notes.badges.last == asking.count)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
     }
 
     @Test func aNeedsYouWalkThatCannotFinishKeepsTheSavedRecord() async throws {
@@ -381,7 +387,44 @@ struct BackgroundRefreshTests {
         #expect(SessionEventTracker(hub: hub.hub.id, persistence: persistence).causes == recorded)
         #expect(notes.posted.isEmpty)
         #expect(notes.withdrawn.isEmpty)
-        #expect(isSuspended(hub.session))
+        try await expectClosed(hub.session)
+    }
+
+    @Test func aHubUpdatedWhileAwayIsTriedAgainByTheRun() async throws {
+        let updated = Mutex(false)
+        // A hub that answers the handshake with another protocol until it
+        // is updated, and with this app's own from then on.
+        let scripted = ScriptedHub(autoReply: { sent in
+            guard let frame = SentFrame(sent), let id = frame.id, frame.method == WireMethod.initialize.name else {
+                return []
+            }
+            let version = updated.withLock { $0 } ? WireProtocol.version : "\(WireProtocol.version)-older"
+            let answer = try! JSONEncoder().encode(InitializeResponse(protocolVersion: version))
+            return [#"{"id":\#(id),"result":\#(String(decoding: answer, as: UTF8.self))}"#]
+        })
+        let clock = ManualClock()
+        let harness = try AppHarness(
+            saved: [.empty], appClock: clock,
+            connect: { hub, client in
+                try HubSession(hub: hub, client: client, dial: scripted.dialer, http: RecordingHTTPClient(), clock: clock)
+            })
+        await harness.app.start()
+        let outdated = try #require(harness.app.hub)
+        try await settled("the hub is found to need an update") { outdated.reach == .hubNeedsUpdate }
+        await harness.app.sceneChanged(to: .background)
+        updated.withLock { $0 = true }
+
+        let bound = clock.now() + AppModel.backgroundSettleBound
+        let run = Task { await harness.app.refreshInBackground() }
+        // The updated hub answers the handshake; its Board never comes.
+        try await settled("the run waits for the Board until its bound") { clock.hasSleeper(until: bound) }
+        clock.advance(by: AppModel.backgroundSettleBound)
+        await run.value
+
+        let hub = try #require(harness.app.hub)
+        #expect(hub !== outdated)
+        #expect(hub.reach == .paused)
+        try await expectClosed(hub.session)
     }
 
     @Test func aRunInFrontDoesNothing() async throws {
