@@ -411,7 +411,7 @@ struct BoardStoreTests {
         harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: first, remaining: 1))
         try await settled("first catalog page loaded") { store.projects.loaded }
         store.search.setQuery("orchard")
-        try await settled("search requests the next catalog page", within: .seconds(5)) { store.projects.loading }
+        try await settled("search requests the next catalog page") { store.projects.loading }
         let next = catalog.at(offset: limit)
         harness.fail(await harness.read(next))
         try await settled("only the project search needs retrying") { store.projects.failed && !store.reading }

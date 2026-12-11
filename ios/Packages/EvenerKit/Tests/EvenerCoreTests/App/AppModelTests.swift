@@ -338,6 +338,7 @@ struct AppModelTests {
                     PendingInput(id: "not-recorded", text: "waiting", attachmentCount: 0, delivery: .sending),
                 ]
             },
+            hubReach: { .connected },
             persistence: InMemoryPersistence(), readingKey: "reading.test")
         transcript.project()
 
@@ -410,6 +411,13 @@ struct AppModelTests {
     @Test func theLastHolderLeavingClosesTheScope() async throws {
         let (_, hub) = try await AppHarness.exploring(.idle)
         let ref = try #require(hub.board.bands.idle.first?.ref)
+        // A refresh read holds a share of the session's store while it is out.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await !hub.savedConversations().contains(where: { $0.ref == ref }) {
+            try #require(ContinuousClock.now < deadline, "the Board's refresh saves the session")
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await settled("the refresh read let go") { hub.threads.store(for: ref) == nil }
 
         let first = hub.open(ref)
         let second = hub.open(ref)
@@ -662,7 +670,7 @@ struct AppModelTests {
             let model = try #require(hub.conversation?.thread.model)
             harness.app.router.push(.document(try #require(WorkingFile(path: "README.md", model: model))))
         }
-        if situation == .muted { harness.app.settings.questionAlerts = false }
+        if situation == .muted { harness.app.settings.needsYouAlerts = false }
         if situation == .holdingDisabled { harness.app.settings.holdAlerts = false }
         let card = try #require(hub.deck.cards.first { $0.ref == ref })
         try await settled("the card becomes answerable") { card.isAnswerable }
@@ -980,15 +988,19 @@ struct AppModelTests {
         #expect(settings.wantsAlert(for: .approval))
         #expect(settings.wantsAlert(for: .awaitingAnswer))
         settings.failureAlerts = true
-        settings.questionAlerts = false
+        settings.needsYouAlerts = false
         #expect(!settings.wantsAlert(for: .awaitingAnswer))
         #expect(settings.wantsAlert(for: .failed))
         #expect(!settings.wantsAlert(for: .question))
         #expect(!settings.wantsAlert(for: .approval))
-        #expect(settings.wantsAlert(for: .warning))
-        #expect(settings.wantsAlert(for: .restartNeeded))
+        #expect(!settings.wantsAlert(for: .warning))
+        #expect(!settings.wantsAlert(for: .restartNeeded))
         #expect(!settings.wantsAlert(for: .idle))
         #expect(!settings.wantsAlert(for: .waiting))
+        #expect(!settings.notifies(.needsYou) && settings.notifies(.failed))
+        settings.stopAlerts = true
+        #expect(settings.notifies(.stopped))
+        #expect(!settings.wantsAlert(for: .idle))
     }
 
     @Test func settingsStartAtTheDesignsDefaultsAndPersist() async throws {
@@ -996,7 +1008,8 @@ struct AppModelTests {
         let settings = harness.app.settings
         #expect(settings.openAtUnread)
         #expect(settings.alertHaptics)
-        #expect(settings.failureAlerts && settings.questionAlerts && settings.holdAlerts)
+        #expect(settings.failureAlerts && settings.needsYouAlerts && settings.holdAlerts)
+        #expect(!settings.stopAlerts && !settings.notificationOfferDismissed)
         #expect(settings.appearance == .system)
         #expect(settings.textSize == .system)
         #expect(settings.codeSize == .followText)
@@ -1005,7 +1018,9 @@ struct AppModelTests {
         settings.openAtUnread = false
         settings.alertHaptics = false
         settings.failureAlerts = false
-        settings.questionAlerts = false
+        settings.needsYouAlerts = false
+        settings.stopAlerts = true
+        settings.notificationOfferDismissed = true
         settings.holdAlerts = false
         settings.appearance = .dark
         settings.textSize = .larger
@@ -1015,7 +1030,8 @@ struct AppModelTests {
         let relaunched = AppSettings(persistence: harness.persistence)
         #expect(!relaunched.openAtUnread)
         #expect(!relaunched.alertHaptics)
-        #expect(!relaunched.failureAlerts && !relaunched.questionAlerts && !relaunched.holdAlerts)
+        #expect(!relaunched.failureAlerts && !relaunched.needsYouAlerts && !relaunched.holdAlerts)
+        #expect(relaunched.stopAlerts && relaunched.notificationOfferDismissed)
         #expect(relaunched.appearance == .dark)
         #expect(relaunched.textSize == .larger)
         #expect(relaunched.codeSize == .extraLarge)
@@ -1033,7 +1049,7 @@ struct AppModelTests {
         try harness.persistence.save(Saved(), forKey: "app.settings")
         let original = AppSettings(persistence: harness.persistence)
         #expect(!original.openAtUnread)
-        #expect(original.failureAlerts && original.questionAlerts && original.holdAlerts)
+        #expect(original.failureAlerts && original.needsYouAlerts && original.holdAlerts)
         #expect(original.spacing == .comfortable)
 
         try harness.persistence.save(Saved(appearance: "unknown", codeSize: "smaller"), forKey: "app.settings")

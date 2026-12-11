@@ -1,9 +1,9 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -150,12 +150,7 @@ func formatWatchListInspectResult(pending []pendingInspectWatch, history []watch
 		}
 		watches = append(watches, inspectResultFromWatchConfig(&pending[i].cfg))
 	}
-	sort.SliceStable(watches, func(i, j int) bool {
-		if watches[i].Source != watches[j].Source {
-			return watches[i].Source < watches[j].Source
-		}
-		return watches[i].WatchID < watches[j].WatchID
-	})
+	slices.SortStableFunc(watches, compareWatchInspectRows)
 	recent := make([]jobWatchInspectToolResult, 0, len(history))
 	for _, h := range history {
 		recent = append(recent, inspectResultFromWatchHistory(h))
@@ -346,7 +341,7 @@ func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
 			CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
 		})
 	}
-	sort.SliceStable(entries, watchListEntryLess(entries))
+	slices.SortStableFunc(entries, compareWatchListEntries)
 	return entries
 }
 
@@ -441,11 +436,11 @@ func snapshotWatchConfigForProjection(cfg *watchConfig) watchConfig {
 }
 
 func sortWatchStatuses(statuses []WatchStatusInfo) {
-	sort.SliceStable(statuses, func(i, j int) bool {
-		if statuses[i].Source != statuses[j].Source {
-			return statuses[i].Source < statuses[j].Source
+	slices.SortStableFunc(statuses, func(a, b WatchStatusInfo) int {
+		if c := cmp.Compare(a.Source, b.Source); c != 0 {
+			return c
 		}
-		return statuses[i].ID < statuses[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
 }
 
@@ -681,15 +676,21 @@ func watchDerivedNextFireAt(cfg *watchConfig, interval time.Duration) string {
 	return base.Add(interval).Format(time.RFC3339Nano)
 }
 
-// watchListEntryLess orders watch rows by (Source, ID) — the shared ordering
-// for every receiver-keyed watch projection.
-func watchListEntryLess(entries []watchListEntry) func(i, j int) bool {
-	return func(i, j int) bool {
-		if entries[i].Source != entries[j].Source {
-			return entries[i].Source < entries[j].Source
-		}
-		return entries[i].ID < entries[j].ID
+// compareWatchInspectRows orders inspect-shaped watch rows by (Source, WatchID).
+func compareWatchInspectRows(a, b jobWatchInspectToolResult) int {
+	if c := cmp.Compare(a.Source, b.Source); c != 0 {
+		return c
 	}
+	return cmp.Compare(a.WatchID, b.WatchID)
+}
+
+// compareWatchListEntries orders watch rows by (Source, ID) — the shared
+// ordering for every receiver-keyed watch projection.
+func compareWatchListEntries(a, b watchListEntry) int {
+	if c := cmp.Compare(a.Source, b.Source); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
 }
 
 func (jm *jobManager) liveWatchSummariesForReceiver(receiverSessionID, receiverDelegateID string) []watchListEntry {

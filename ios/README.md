@@ -55,8 +55,22 @@ With the default bindings, press **⌘K** to switch sessions, browse the current
 workspace's files or open a command. **⌘F** searches the active transcript.
 When Return sends the draft, **Shift-Return** inserts a line break at the caret.
 In New session, **Return** inserts a line break and **⌘Return** starts the session when Start is enabled.
-**Settings → Session alerts** controls failure alerts, questions and approvals,
-haptics, and whether alerts wait while you read a document or edit a message.
+**Settings → Notifications** has one switch for each thing Evener tells you
+about: a session that needs you (a question, an approval, an awaited reply, a
+warning or a restart; on by default), a session whose turn fails (on), and a
+working session that stops with a reply you have not read (off). While the
+app is open, a banner tells you; otherwise a notification does. A
+notification arrives only while iOS lets Evener run, so after the app has
+been closed it can come late. The same cause notifies once, even across a
+relaunch, and its notification goes away when the cause ends: the request is
+answered or decided, the turn is retried, the session works again or is
+archived, or, for a stop, you read the reply. Tapping a notification opens
+the session on its hub; an approval opens at the decision. The app's icon
+counts the sessions that need you. Evener asks for permission only when you
+turn a notification on, or once from the Board's Needs-you section the first
+time a session needs you; after a refusal, the settings say so and link to
+iOS Settings. The same page holds the banner's haptics and whether banners
+wait while you read a document or edit a message.
 
 Opening a conversation saves the recorded messages and tool results you loaded,
 including earlier pages you read. Recently opened conversations across all hubs
@@ -220,10 +234,12 @@ completion list scrolls vertically. Choosing a built-in session action such as
 `/goal` inserts its invocation so you can edit the argument before sending.
 
 In **Chat**, tap the action count between messages to see what the agent did.
-**Intent** opens the group and shows each action in italic. Tap an intent to
-inspect just that call without leaving the conversation. **Tools** adds each
-call’s command or target. **Activity** also opens its recorded results.
-**Full** includes recorded thinking. Failed calls stay outside the group.
+**Intent** opens the group and shows each action in italic, with the agent's
+thoughts between them where it thought between calls. A lone call stands
+without a count. Tap an intent to inspect just that call without leaving the
+conversation. **Tools** adds each call’s command or target. **Activity** also
+opens its recorded results. **Full** includes recorded thinking. Failed calls
+stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
 
 Routine updates and successful reports show the agent and one line of its finding.
@@ -371,7 +387,9 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
 | `-fresh` | Runs as a fresh install that keeps nothing: no saved hubs, and nothing read from or written to the Keychain, user defaults or disk. Without `-demo` this is first run. |
-| `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
+| `-lateReads <seconds>` | Runs fresh, and the demo hub answers each conversation read that arrives in its first `<seconds>` only once they have passed, as a slow hub would. `DockTests/testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce` sends in that time. |
+| `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `lost` answers the first connection and drops it when the first conversation is left (that conversation is saved on the phone, and the hub is gone for good), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
+| `-notifications <permission>` | Runs as if iOS said `undetermined`, `allowed` or `denied` about notifications, without asking iOS and without showing any; asking, when undetermined, is answered allowed. Without it the app uses iOS's own notifications: on `-demo busy`, sessions stop within a minute or two, one turn fails and one ends on a question, which raise notifications while the app is under Control Center or in the switcher. `NotificationTests` receives one and opens it. |
 | `-transcriptMeasure YES` | A transcript measures its own scrolling: for twelve seconds after each message sent it records when every frame is delivered, then says how they went over the top of the transcript (`transcript.measure`) and on standard output. `TranscriptTests/testScrollingWhileAReplyStreamsIsMeasured` flicks the transcript meanwhile. |
 
 The arguments combine, and `-screen` (below) still stands in for the whole
@@ -420,6 +438,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
 | `board.card.<ref>`, `board.card.questionSummary`, `board.card.approvalSummary`, `board.card.retry` | A Needs-you card, its session summary or its Retry action; `board.deck.empty` is the line when there are none |
+| `board.notificationOffer`, `.allow`, `.dismiss` | The one-time offer to turn notifications on, at the top of Needs you |
 | `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
 | `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
@@ -428,10 +447,13 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
-| `transcript.opened` | The text a thought or a notice opens to |
+| `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
-| `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
-| `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
+| `transcript.notification`, `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; the title line of a job's or delegate's; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
+| `transcript.agentReport`, `transcript.reportDetail`, `transcript.reportText`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s report (the title line of a routine one, the container of any other), the button that opens a routine one in place and what it opens to, its tool step, and individual child transcripts in a recorded list or its details |
+| `transcript.watch.progress`, `.match`, `.notification`, `.sourceJob` | A watch's progress, output-match or other notification, by its title line; the button that opens the job it watches |
+| `transcript.watch.matchedOutput`, `.outputExcerpt`, `.matchUnavailable`, `.message`, `.note` | An output match's matched output, the output when the match is not in it, the line when nothing matched, and the watch's message or note |
+| `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
@@ -468,6 +490,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
 | `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
+| `settings.notifications`, `settings.needsYouAlerts`, `settings.failureAlerts`, `settings.stopAlerts`, `settings.holdAlerts`; `settings.notifications.allow`, `.denied`, `.openSystemSettings` | Settings → Notifications: the switches, and where iOS's permission stands |
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |
 | `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |

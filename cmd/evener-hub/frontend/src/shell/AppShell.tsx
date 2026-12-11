@@ -77,6 +77,7 @@ import {
   consumeRoutedSessionFocus,
   focusRoutedSession,
   openNestedSessionWithOwner,
+  openSchedulesPrimary,
   openTopLevelSession,
   requestRoutedSessionFocus,
 } from "./sessionPlacement";
@@ -95,6 +96,7 @@ import {
 import "../panes/welcome"; // registers the "welcome" pane type
 import "../panes/session"; // registers the "session" pane type
 import "../panes/settings"; // registers the "settings" pane type
+import "../panes/schedules"; // registers the "schedules" pane type
 import "../panes/spawn"; // registers the "spawn" pane type
 // doc and transcript panes open lazily (via openDoc.ts / paneActions.ts), never
 // on the initial route - but a persisted dockview layout CAN contain one, and
@@ -239,7 +241,7 @@ function routePlacementIsApplied(
   const main = routeRole(mainRecord);
   const panes = presentedPanes(workspace.panes).map(routeRole);
 
-  if (route.type === "settings" || route.type === "spawn") {
+  if (route.type === "settings" || route.type === "spawn" || route.type === "schedules") {
     if (workspace.focusedPaneId !== main.id) return false;
     const matchingType = route.type;
     const matchingPanes = panes.filter((pane) => pane.type === matchingType);
@@ -453,6 +455,10 @@ function openRouteAsPane(
   }
   if (route.type === "spawn") {
     workspaceStore.getState().replacePrimary("spawn", route.params);
+    return;
+  }
+  if (route.type === "schedules") {
+    openSchedulesPrimary(route.params);
     return;
   }
   workspaceStore.getState().openPane("welcome", {});
@@ -867,7 +873,12 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       placedPathnameRef.current = pathname;
       return;
     }
-    if (route?.type === "settings" || route?.type === "spawn" || route?.type === "session") {
+    if (
+      route?.type === "settings" ||
+      route?.type === "spawn" ||
+      route?.type === "schedules" ||
+      route?.type === "session"
+    ) {
       if (routePlacementInProgressRef.current) {
         const armedPathname = routePlacementPathnameRef.current;
         routePlacementInProgressRef.current = false;

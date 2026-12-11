@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -287,7 +286,7 @@ func sortJobEventsBySeq(ctx context.Context, events []jobstore.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	slices.SortStableFunc(events, func(a, b jobstore.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	slices.SortStableFunc(events, jobstore.EventSeqCompare)
 	return ctx.Err()
 }
 

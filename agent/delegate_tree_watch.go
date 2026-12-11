@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -315,14 +314,11 @@ func exactUnacknowledgedStableWatchSends(events []jobstore.Event) []jobstore.Wat
 	for _, state := range pending {
 		states = append(states, state)
 	}
-	sort.Slice(states, func(i, j int) bool {
-		if watchSendStateLess(&states[i], &states[j]) {
-			return true
+	slices.SortFunc(states, func(a, b jobstore.WatchSendState) int {
+		if c := compareWatchSendState(&a, &b); c != 0 {
+			return c
 		}
-		if watchSendStateLess(&states[j], &states[i]) {
-			return false
-		}
-		return states[i].DeliveryID < states[j].DeliveryID
+		return cmp.Compare(a.DeliveryID, b.DeliveryID)
 	})
 	return states
 }

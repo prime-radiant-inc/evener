@@ -9,16 +9,16 @@ import Testing
 struct NeverSettled: Error {}
 
 /// Returns once `condition` holds, checking again whenever something it read
-/// changes. A condition that never holds records an issue and throws after
-/// `limit` of real time, so a regression fails instead of hanging the run.
+/// changes. A regression fails instead of hanging the run, naming the wait:
+/// the test's time limit cancels it, and a test without one gives up at
+/// `waitBackstop()`. Either way it records an issue and throws.
 @MainActor
 func settled(
     _ what: String,
-    within limit: Duration = .seconds(30),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: @escaping @MainActor () -> Bool
 ) async throws {
-    let deadline = ContinuousClock.now + limit
+    let deadline = waitBackstop().map { ContinuousClock.now + $0 }
     while true {
         let (changes, changed) = AsyncStream.makeStream(of: Void.self)
         let holds = withObservationTracking {
@@ -28,7 +28,11 @@ func settled(
             changed.finish()
         }
         if holds { return }
-        if ContinuousClock.now >= deadline {
+        if Task.isCancelled {
+            Issue.record("never settled before the test's time limit: \(what)", sourceLocation: sourceLocation)
+            throw CancellationError()
+        }
+        if let deadline, ContinuousClock.now >= deadline {
             Issue.record("never settled: \(what)", sourceLocation: sourceLocation)
             throw NeverSettled()
         }
@@ -53,7 +57,10 @@ final class AppHarness {
     let keyValues = InMemoryKeyValueStore(["hubs.installed": "yes"])
     let credentials: InMemoryHubCredentialStore
     let saved: [SavedHub]
+    /// The demo hub behind each saved hub, by the saved hub's id.
+    let demos: [UUID: DemoHub]
     let app: AppModel
+    private let dependencies: AppDependencies
 
     /// - Parameters:
     ///   - scenarios: one saved hub per scenario, each a demo hub of its own;
@@ -63,6 +70,7 @@ final class AppHarness {
     init(
         saved scenarios: [DemoScenario] = [],
         appClock: any SessionClock = SystemSessionClock(),
+        notifications: RecordingNotifications? = nil,
         connect: (@MainActor (SavedHub, ClientInfo) throws -> HubSession)? = nil
     ) throws {
         var hubs: [SavedHub] = []
@@ -75,6 +83,7 @@ final class AppHarness {
             demos[hub.id] = DemoHub(scenario: scenario, clock: clock)
         }
         saved = hubs
+        self.demos = demos
         credentials = InMemoryHubCredentialStore(hubs: hubs)
         var dependencies = AppDependencies(
             credentials: credentials,
@@ -88,14 +97,25 @@ final class AppHarness {
             return try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http, clock: appClock)
         }
         dependencies.makeDemo = { [clock] scenario in DemoHub(scenario: scenario, clock: clock) }
+        dependencies.notifications = notifications
+        self.dependencies = dependencies
         app = AppModel(dependencies: dependencies)
+    }
+
+    /// Another app on this one's persistence, saved hubs and demo hubs, as
+    /// the app is after a relaunch, with notifications of its own.
+    func relaunched(notifications: RecordingNotifications? = nil) -> AppModel {
+        var next = dependencies
+        next.notifications = notifications
+        return AppModel(dependencies: next)
     }
 
     /// An app running on the demo hub, its Board loaded.
     static func exploring(
-        _ scenario: DemoScenario = .standard, appClock: any SessionClock = SystemSessionClock()
+        _ scenario: DemoScenario = .standard, appClock: any SessionClock = SystemSessionClock(),
+        notifications: RecordingNotifications? = nil
     ) async throws -> (AppHarness, HubScope) {
-        let harness = try AppHarness(appClock: appClock)
+        let harness = try AppHarness(appClock: appClock, notifications: notifications)
         await harness.app.start()
         harness.app.exploreDemo(scenario)
         let hub = try #require(harness.app.hub)
@@ -115,9 +135,13 @@ final class AppHarness {
         sourceLocation: SourceLocation = #_sourceLocation,
         _ condition: @escaping @MainActor () -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = waitBackstop().map { ContinuousClock.now + $0 }
         while !condition() {
-            if ContinuousClock.now >= deadline {
+            if Task.isCancelled {
+                Issue.record("never settled before the test's time limit: \(what)", sourceLocation: sourceLocation)
+                throw CancellationError()
+            }
+            if let deadline, ContinuousClock.now >= deadline {
                 Issue.record("never settled while the demo's time advanced: \(what)", sourceLocation: sourceLocation)
                 throw NeverSettled()
             }

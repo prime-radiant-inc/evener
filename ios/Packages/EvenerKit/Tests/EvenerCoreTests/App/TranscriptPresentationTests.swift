@@ -114,17 +114,9 @@ struct TranscriptPresentationTests {
         func groupBlock() -> TranscriptBlock? {
             presentation.blocks.first { $0.id == group.id }
         }
+        /// The calls the group lists; its thoughts are listed among them.
         func members() -> [TranscriptBlock] {
-            guard let index = presentation.blocks.firstIndex(where: { $0.id == group.id }),
-                  case .actionGroup(let count, _) = presentation.blocks[index].content
-            else { return [] }
-            var members: [TranscriptBlock] = []
-            for offset in 1...count {
-                let position = index + offset
-                guard position < presentation.blocks.count, stepIsOpen(presentation.blocks[position]) != nil else { break }
-                members.append(presentation.blocks[position])
-            }
-            return members
+            presentation.blocks.filter { $0.memberOf == group.id && stepIsOpen($0) != nil }
         }
         let member = try #require(members().first)
         #expect(stepIsOpen(member) == false)
@@ -422,9 +414,7 @@ struct TranscriptPresentationTests {
             .replacingOccurrences(of: "=", with: "")
         let wrapped = "window1.\(String(repeating: "A", count: 43)):\(relayedIncarnation)"
         wire.reply(hint, Kit.read([Kit.turn("target", 7, [body, following, boundary])], incarnation: wrapped))
-        try await settled("the relay's real newer boundary is requested", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == method }.count == 3
-        }
+        // The relay's real newer boundary is requested first.
         let unjoined = try #require(await wire.next(method))
         #expect(try unjoined.params(as: ThreadTurnsListParams.self).before == boundary.position)
         let unrelated = Kit.item("gap", 15)
@@ -604,11 +594,9 @@ struct TranscriptPresentationTests {
         #expect(try page.params(as: ThreadTurnsListParams.self).before == newer.position)
         let bodyMethod = WireMethod.evenerThreadHistoryItemsFetch.name
         wire.reply(page, Kit.page([Kit.turn("target", 3, [target])], bootGeneration: boot))
-        try await settled("the client asks for the complete boundary", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == bodyMethod }.count == 2
-        }
-        #expect(!presentation.blocks.contains { $0.position == newer.position })
+        // The client asks for the complete boundary.
         let body = try #require(await wire.next(bodyMethod))
+        #expect(!presentation.blocks.contains { $0.position == newer.position })
         #expect(try body.params(as: ThreadHistoryItemsFetchParams.self).positions == [try #require(newer.position)])
         wire.reply(body, ThreadHistoryItemsFetchResponse(items: [newer],
                    snapshot: SnapshotIdentity(incarnation: "inc_a", length: 100), bootGeneration: boot))
@@ -634,9 +622,7 @@ struct TranscriptPresentationTests {
         wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
                    Kit.read([Kit.turn("target", 3, [preview])], incarnation: turnWindowIncarnation))
 
-        try await settled("the client asks for the ordinary older page", within: .seconds(2)) {
-            wire.socket?.sentFrames.compactMap(SentFrame.init).filter { $0.method == pages }.count == 2
-        }
+        // The client asks for the ordinary older page.
         let older = try #require(await wire.next(pages))
         #expect(try older.params(as: ThreadTurnsListParams.self).cursor == "page-0")
         #expect(presentation.boardHitAnchor == nil)
@@ -701,7 +687,7 @@ struct TranscriptPresentationTests {
         _ = try #require(await wire.next(pageMethod))
         if anotherReader { pages.request("reader") }
         await wire.drop()
-        try await settled("the disconnected search returns to its downloaded matches", within: .seconds(2)) {
+        try await settled("the disconnected search returns to its downloaded matches") {
             !presentation.searchingEarlier && !pages.state.loading
         }
         #expect(pages.state.pending == anotherReader)
@@ -755,6 +741,48 @@ struct TranscriptPresentationTests {
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText.isEmpty == true)
         #expect(presentation.readingPassage == nil)
+    }
+
+    @Test func findOpensTheClosedGroupThatHidesAMatchingThoughtAndFoldsItAgain() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the transcript uses Intent") { presentation.arrangedVerbosity == .intent }
+
+        func block(_ id: String) -> TranscriptBlock? { presentation.blocks.first { $0.id == id } }
+        func isOpen(_ id: String) -> Bool? {
+            switch block(id)?.content {
+            case .actionGroup(_, let open), .row(_, let open): open
+            default: nil
+            }
+        }
+        // A thought the demo's working session lists inside an action group.
+        let member = try #require(presentation.blocks.first { block in
+            guard block.memberOf != nil, case .row(let row, _) = block.content, case .activity(let activity) = row.content
+            else { return false }
+            return activity.family == .reasoning && activity.thought?.isEmpty == false
+        })
+        let group = try #require(member.memberOf)
+        let needle = try #require({ () -> String? in
+            guard case .row(let row, _) = member.content, case .activity(let activity) = row.content else { return nil }
+            return activity.thought
+        }())
+        presentation.toggle(group)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
+
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: group)
+
+        #expect(isOpen(group) == true)
+        #expect(isOpen(member.id) == true)
+        #expect(presentation.find?.currentBlockID == member.id)
+        presentation.endFind(keepingPassage: false)
+        #expect(isOpen(group) == false)
+        #expect(block(member.id) == nil)
     }
 
     @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {

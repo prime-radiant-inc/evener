@@ -38,6 +38,10 @@ function StepLine({ step, hubId, sessionRef, evidenceOpenByDefault }: { step: Ru
 	const ownIntent = statedIntentOf(step.detail);
 	const { words } = step.detail;
 	const target = words?.target;
+	// A run_code step keeps its compact nested counts beside its intent: the
+	// counts name work the intent does not. Another family's intent already
+	// states what the step did, so its detail stays out of the line.
+	const intentDetail = ownIntent !== undefined && step.label === "run_code" ? words?.detail : undefined;
 	const machine = { ...scaledType(typeRoles.machine, scale), color: palette.inkMid };
 	const evidence = useStepEvidence(step);
 	const hasEvidence = evidence.length > 0 || (step.images?.length ?? 0) > 0;
@@ -66,22 +70,26 @@ function StepLine({ step, hubId, sessionRef, evidenceOpenByDefault }: { step: Ru
 					allowFontScaling={allowFontScaling}
 					style={{ fontSize: 14 * scale, lineHeight: 19 * scale, color: palette.inkHi }}
 				>
-					{ownIntent ||
-						(words ? (
-							<>
-								{words.verb}
-								{target ? (
-									<>
-										{" "}
-										<Text style={machine}>{target}</Text>
-									</>
-								) : null}
-								{words.after ? ` ${words.after}` : null}
-								{words.detail ? ` · ${words.detail}` : null}
-							</>
-						) : (
-							stepWords(step)
-						))}
+					{ownIntent ? (
+						<>
+							{ownIntent}
+							{intentDetail ? ` · ${intentDetail}` : null}
+						</>
+					) : words ? (
+						<>
+							{words.verb}
+							{target ? (
+								<>
+									{" "}
+									<Text style={machine}>{target}</Text>
+								</>
+							) : null}
+							{words.after ? ` ${words.after}` : null}
+							{words.detail ? ` · ${words.detail}` : null}
+						</>
+					) : (
+						stepWords(step)
+					)}
 				</Text>
 				{ownIntent && target ? (
 					<Text allowFontScaling={allowFontScaling} numberOfLines={2} style={machine}>
@@ -101,7 +109,10 @@ function StepLine({ step, hubId, sessionRef, evidenceOpenByDefault }: { step: Ru
 	// exit so the small x is not the only place it is said.
 	const sentence = words ? composeStepWords(words) : stepWords(step);
 	const stateWord = failed ? "failed" : exitOnly ? `exit ${step.detail.exitCode}` : "done";
-	const label = [ownIntent ? [ownIntent, target] : [sentence], stateWord].flat().filter(Boolean).join(", ");
+	const label = [ownIntent ? [ownIntent, intentDetail, target] : [sentence], stateWord]
+		.flat()
+		.filter(Boolean)
+		.join(", ");
 	const lineStyle = { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4 } as const;
 	return (
 		<View>

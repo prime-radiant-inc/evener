@@ -196,6 +196,38 @@ final class DockTests: EvenerUITestCase {
         shot("dock-sent")
     }
 
+    func testAMessageSentBeforeTheConversationIsReadShowsAtOnceAndIsSentOnce() {
+        // The demo hub answers this conversation's reads a minute late, which
+        // leaves room for typing on a slow simulator.
+        launch("-demo", "-session", "long", "-lateReads", "60")
+        type(message, into: "dock.field")
+        XCTAssertFalse(first("transcript.row.").exists, "the read landed before Send could be pressed")
+        XCTAssertTrue(element("dock.send").isEnabled)
+        XCTAssertFalse(element("dock.notice").exists)
+        tap("dock.send")
+
+        // The message is the person's at once, before anything was read.
+        waitForField(message, gone: true)
+        waitFor(element("transcript.pending", holding: message))
+        XCTAssertFalse(first("transcript.row.").exists)
+        shot("dock-sent-before-read")
+
+        // The read lands, and the message reaches the transcript once.
+        XCTAssertTrue(element("transcript.row.user", holding: message).waitForExistence(timeout: 120))
+        waitUntilGone(element("transcript.pending", holding: message))
+        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+    }
+
+    func testACommandTypedBeforeTheConversationIsReadSaysWhySendWaits() {
+        // A foreign harness takes this as a prompt; only the read can say
+        // which kind of session this is, and it answers a minute late.
+        launch("-demo", "-session", "long", "-lateReads", "60")
+        type("/compact", into: "dock.field")
+        XCTAssertFalse(first("transcript.row.").exists, "the read landed before the check")
+        XCTAssertFalse(element("dock.send").isEnabled)
+        waitFor("dock.notice")
+    }
+
     func testAMultilineDraftGrowsTheCapsuleAndThenScrolls() {
         launch("-demo", "-session", "long")
         let field = waitFor("dock.field")

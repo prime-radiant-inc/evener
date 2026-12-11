@@ -3021,9 +3021,6 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 	case "collision":
 		warning.Message += "; displaced: " + d.OtherSource
 		warning.Hint = fmt.Sprintf("Review %s and %s. This session resolves to the copy at %s; source changes are picked up on the next catalog discovery or session startup. Other skills remain usable.", d.Source, d.OtherSource, d.Source)
-	case "unverified_cache_root":
-		warning.Title = "Skill cache fallback"
-		warning.Hint = "Set TMPDIR to a directory this process can verify, or keep using the fallback named in the message. Other skills remain usable."
 	}
 	return warning
 }

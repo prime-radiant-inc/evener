@@ -809,6 +809,30 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SandboxEscalationResolveParams.self, from: json)
     case "SandboxEscalationResolved":
         return try reencode(SandboxEscalationResolved.self, from: json)
+    case "ScheduleDeleteParams":
+        return try reencode(ScheduleDeleteParams.self, from: json)
+    case "ScheduleJobInput":
+        return try reencode(ScheduleJobInput.self, from: json)
+    case "ScheduleJobView":
+        return try reencode(ScheduleJobView.self, from: json)
+    case "ScheduleListResponse":
+        return try reencode(ScheduleListResponse.self, from: json)
+    case "ScheduleRequest":
+        return try reencode(ScheduleRequest.self, from: json)
+    case "ScheduleResponse":
+        return try reencode(ScheduleResponse.self, from: json)
+    case "ScheduleRun":
+        return try reencode(ScheduleRun.self, from: json)
+    case "ScheduleRunNowParams":
+        return try reencode(ScheduleRunNowParams.self, from: json)
+    case "ScheduleRunNowResponse":
+        return try reencode(ScheduleRunNowResponse.self, from: json)
+    case "ScheduleRunsParams":
+        return try reencode(ScheduleRunsParams.self, from: json)
+    case "ScheduleRunsResponse":
+        return try reencode(ScheduleRunsResponse.self, from: json)
+    case "ScheduleSetEnabledParams":
+        return try reencode(ScheduleSetEnabledParams.self, from: json)
     case "SearchHit":
         return try reencode(SearchHit.self, from: json)
     case "SearchParams":
@@ -1479,6 +1503,16 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<UpdateApplyParams, UpdateApplyResponse>.evenerUpdateApply, named: method, from: json)
     case "evener/hub/restart":
         return try decodeParams(WireMethod<HubRestartParams, HubRestartResponse>.evenerHubRestart, named: method, from: json)
+    case "evener/hub/schedule/list":
+        return try decodeParams(WireMethod<NoParams, ScheduleListResponse>.evenerHubScheduleList, named: method, from: json)
+    case "evener/hub/schedule/runs":
+        return try decodeParams(WireMethod<ScheduleRunsParams, ScheduleRunsResponse>.evenerHubScheduleRuns, named: method, from: json)
+    case "evener/hub/schedule/set_enabled":
+        return try decodeParams(WireMethod<ScheduleSetEnabledParams, EmptyResponse>.evenerHubScheduleSetEnabled, named: method, from: json)
+    case "evener/hub/schedule/run_now":
+        return try decodeParams(WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse>.evenerHubScheduleRunNow, named: method, from: json)
+    case "evener/hub/schedule/delete":
+        return try decodeParams(WireMethod<ScheduleDeleteParams, EmptyResponse>.evenerHubScheduleDelete, named: method, from: json)
     case "evener/auth/status":
         return try decodeParams(WireMethod<AuthStatusParams, AuthStatusResponse>.evenerAuthStatus, named: method, from: json)
     case "evener/auth/test":
@@ -1824,6 +1858,16 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<UpdateApplyParams, UpdateApplyResponse>.evenerUpdateApply, named: method, from: json)
     case "evener/hub/restart":
         return try decodeResult(WireMethod<HubRestartParams, HubRestartResponse>.evenerHubRestart, named: method, from: json)
+    case "evener/hub/schedule/list":
+        return try decodeResult(WireMethod<NoParams, ScheduleListResponse>.evenerHubScheduleList, named: method, from: json)
+    case "evener/hub/schedule/runs":
+        return try decodeResult(WireMethod<ScheduleRunsParams, ScheduleRunsResponse>.evenerHubScheduleRuns, named: method, from: json)
+    case "evener/hub/schedule/set_enabled":
+        return try decodeResult(WireMethod<ScheduleSetEnabledParams, EmptyResponse>.evenerHubScheduleSetEnabled, named: method, from: json)
+    case "evener/hub/schedule/run_now":
+        return try decodeResult(WireMethod<ScheduleRunNowParams, ScheduleRunNowResponse>.evenerHubScheduleRunNow, named: method, from: json)
+    case "evener/hub/schedule/delete":
+        return try decodeResult(WireMethod<ScheduleDeleteParams, EmptyResponse>.evenerHubScheduleDelete, named: method, from: json)
     case "evener/auth/status":
         return try decodeResult(WireMethod<AuthStatusParams, AuthStatusResponse>.evenerAuthStatus, named: method, from: json)
     case "evener/auth/test":
@@ -2042,6 +2086,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<NoParams>.evenerPluginUpdated, named: method, from: json)
     case "evener/notices/changed":
         return try decodeParams(WireNotification<NoticesListResponse>.evenerNoticesChanged, named: method, from: json)
+    case "evener/hub/schedule/updated":
+        return try decodeParams(WireNotification<NoParams>.evenerHubScheduleUpdated, named: method, from: json)
     case "evener/thread/resync":
         return try decodeParams(WireNotification<ThreadResyncParams>.evenerThreadResync, named: method, from: json)
     case "evener/thread/activity/changed":
@@ -2493,6 +2539,18 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SandboxEscalationRequested? = nil
     let _: SandboxEscalationResolveParams? = nil
     let _: SandboxEscalationResolved? = nil
+    let _: ScheduleDeleteParams? = nil
+    let _: ScheduleJobInput? = nil
+    let _: ScheduleJobView? = nil
+    let _: ScheduleListResponse? = nil
+    let _: ScheduleRequest? = nil
+    let _: ScheduleResponse? = nil
+    let _: ScheduleRun? = nil
+    let _: ScheduleRunNowParams? = nil
+    let _: ScheduleRunNowResponse? = nil
+    let _: ScheduleRunsParams? = nil
+    let _: ScheduleRunsResponse? = nil
+    let _: ScheduleSetEnabledParams? = nil
     let _: SearchHit? = nil
     let _: SearchParams? = nil
     let _: SearchResponse? = nil

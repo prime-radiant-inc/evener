@@ -373,6 +373,11 @@ test("navigate does not carry an empty host parameter", () => {
   expect(window.location.search).toBe("");
 });
 
+test("urlToPane and paneToURL round-trip /schedules", () => {
+  expect(urlToPane("/schedules")).toEqual({ type: "schedules", params: {} });
+  expect(paneToURL("schedules", {})).toBe("/schedules");
+});
+
 // --- sameParams: the one structural params comparison ---------------------
 
 test("sameParams compares params bags by their JSON, key order included", () => {

@@ -94,7 +94,10 @@ func acpWireTurnStatus(status acpbridge.ReceiptStatus) string {
 }
 
 func acpAdmissionError(err error) error {
-	if errors.Is(err, acpbridge.ErrBusy) || errors.Is(err, acpbridge.ErrConflict) {
+	if errors.Is(err, acpbridge.ErrBusy) {
+		return appwire.TargetBusy(err.Error())
+	}
+	if errors.Is(err, acpbridge.ErrConflict) {
 		return appwire.Conflict(err.Error())
 	}
 	return err
@@ -128,7 +131,12 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	}
 	if w.unavailableLocked() {
 		if _, known := w.store.Lookup(p.ClientMutationID); !known {
-			return out, appwire.Unavailable("the ACP harness is unavailable; saved history is readable")
+			return out, appwire.Unavailable("the ACP harness is unavailable; saved history is readable").NotAccepted(p.ClientMutationID)
+		}
+	}
+	if p.RequireIdle {
+		if _, known := w.store.Lookup(p.ClientMutationID); !known && (w.active != nil || len(w.pending) > 0) {
+			return out, appwire.TargetBusy("target session is busy").NotAccepted(p.ClientMutationID)
 		}
 	}
 	r, fresh, err := w.store.Begin(p.ClientMutationID, text, payload)

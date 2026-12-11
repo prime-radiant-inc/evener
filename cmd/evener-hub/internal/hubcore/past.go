@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -689,19 +688,16 @@ func sortPastEntries(entries []PastEntry) {
 }
 
 // sessionRowCompare is the three-way form of sessionRowLess over past entries
-// for slices.SortFunc.
+// for slices.SortFunc and slices.BinarySearchFunc.
 func sessionRowCompare(a, b PastEntry) int { return compareFromLess(a.row, b.row, sessionRowLess) }
 
 // insertSorted returns a new slice with pe inserted at its sorted position
-// (per sessionMetaLess). Callers own the lock; the input slice must not be
+// (per sessionRowCompare). Callers own the lock; the input slice must not be
 // aliased by anything a concurrent reader still holds (allocate-then-swap,
 // see UpdateMeta's doc).
 func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
-	pos := sort.Search(len(entries), func(k int) bool { return !sessionRowLess(entries[k].row, pe.row) })
-	entries = append(entries, PastEntry{})
-	copy(entries[pos+1:], entries[pos:])
-	entries[pos] = pe
-	return entries
+	pos, _ := slices.BinarySearchFunc(entries, pe, sessionRowCompare)
+	return slices.Insert(entries, pos, pe)
 }
 
 // publishAndSignal mirrors a freshly-swapped index snapshot into the FTS

@@ -123,7 +123,11 @@ Time markers, notes, notices, and tool and agent rows share that edge.
   its output, the file, the search results.
 - System notices are small captions. Warnings are amber chips.
 - A failed turn ends in a cap with Retry.
-- Delegate reports and job outcomes are cards.
+- What a delegate, a job or a watch delivered is a row at the same edge, with
+  no box: a title line (who reported and how it went) that opens the agent,
+  the log or the watch, and a line or two of what it said. A report with
+  concerns gets a few lines more. Any second destination is one button at
+  the end of the title line.
 
 There is no detail-level setting. Machinery is folded and opens in place.
 

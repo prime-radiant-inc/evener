@@ -4867,6 +4867,7 @@ const TRANSCRIPT_SHAPED_NOTIFICATIONS = [
   "evener/marketplace/updated",
   "evener/plugin/updated",
   "evener/notices/changed",
+  "evener/hub/schedule/updated",
   "evener/runtime/session/observation",
   "evener/thread/resync",
   "evener/thread/activity/changed",

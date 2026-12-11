@@ -2818,6 +2818,46 @@ test("a routed Settings primary replaces a stale saved layout", async () => {
   expect(screen.queryByText(/doc pane: saved_/)).toBeNull();
 });
 
+test("a routed Schedules primary promotes Schedules while retaining restored conversation panes", async () => {
+  const client = new FakeClient("ready");
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  threadsStore.setState({
+    threads: new Map([["local:saved_conv", fixtureThread("local:saved_conv", { name: "Saved conv" })]]),
+  });
+  workspaceStore.getState().openPane("session", { ref: "local:saved_conv" });
+  const { unmount } = render(
+    <ClientProvider client={client}>
+      <DockHost />
+    </ClientProvider>,
+  );
+  await sessionBodyEmptyState();
+
+  unmount();
+  expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
+  resetWorkspaceStoreForTests();
+
+  workspaceStore.getState().openPane("schedules", {});
+  render(
+    <ClientProvider client={client}>
+      <DockHost />
+    </ClientProvider>,
+  );
+
+  expect(await screen.findByTestId("schedules-actions")).toBeTruthy();
+  await sessionBodyEmptyState();
+  const panes = workspaceStore.getState().panes;
+  expect(panes.find((p) => p.slot === "main")).toMatchObject({ type: "schedules", params: {}, slot: "main" });
+  expect(panes.find((p) => p.type === "session")).toMatchObject({
+    type: "session",
+    params: { ref: "local:saved_conv" },
+    slot: "secondary",
+  });
+});
+
 test("a corrupt saved layout never suppresses a routed Settings primary", async () => {
   localStorage.setItem(LAYOUT_KEY, JSON.stringify({ nonsense: true }));
   workspaceStore.getState().openPane("settings", { section: "theme" });

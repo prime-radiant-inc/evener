@@ -79,6 +79,16 @@ struct ThreadOrderingTests {
         return (witness, task)
     }
 
+    /// Returns true once the client asks `socket` for a thread's history;
+    /// false when the socket closes or the test is cancelled first.
+    private func asksForHistory(on socket: ScriptedTransport) async -> Bool {
+        let read = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead.name
+        while let sent = await socket.nextSent() {
+            if SentFrame(sent)?.method == read { return true }
+        }
+        return false
+    }
+
     @Test func aReadNeverLandsOnTopOfFramesTheHubSentAfterIt() async throws {
         let hub = hubResolvingEachReadsApproval()
         let session = try session(hub)
@@ -100,7 +110,7 @@ struct ThreadOrderingTests {
             let before = applied
             // A newer read is applied, nothing more is on its way, and the
             // rename the hub sent after that very read has been delivered.
-            await eventually("read \(round) and the frames after it", within: .seconds(10)) {
+            await eventually("read \(round) and the frames after it") {
                 guard let newest = store.model?.history?.appliedGeneration else { return false }
                 return newest > before && !store.isReading && witness.renamedAfter == newest
             }
@@ -132,6 +142,8 @@ struct ThreadOrderingTests {
         Task(priority: .background) { await session.start() }
         let handle = stores.open(K.ref)
         let store = handle.store
+        // The first connection; each round below takes the one it dials.
+        _ = try await hub.nextConnection()
         await eventually("the first read") { store.model?.history != nil && !store.isReading }
 
         var stranded: [Int] = []
@@ -141,8 +153,15 @@ struct ThreadOrderingTests {
             await session.resume()
             // The new connection's announcement must find the session ready:
             // a store that hears it first is refused its read and then waits
-            // for an announcement that has already gone by.
-            await eventually("a read on connection \(round + 1)", within: .seconds(3)) {
+            // for an announcement that has already gone by, so it never asks
+            // the new connection for history. Whether it asks is the store's
+            // doing; how soon is the host's, so the request itself, not a
+            // window, decides a strand.
+            guard await asksForHistory(on: try await hub.nextConnection()) else {
+                stranded.append(round)
+                break
+            }
+            await eventually("the read on connection \(round + 1)") {
                 (store.model?.history?.appliedGeneration ?? 0) > applied
                     && store.model?.history?.invalidatedAtGeneration == nil && !store.isReading
             }
