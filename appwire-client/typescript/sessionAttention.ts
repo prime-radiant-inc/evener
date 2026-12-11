@@ -12,6 +12,7 @@ export type AttentionClass =
   | "warning"
   | "restartNeeded"
   | "working"
+  | "waiting"
   | "idle"
   | "shutDown";
 
@@ -24,6 +25,16 @@ export interface AttentionFacts {
   awaitingAnswer?: boolean;
   // A live child is running (the phone Board counts running subagents).
   runningChildren?: boolean;
+  // The hub's own wake fact: the row's session owns a non-agent job, a live
+  // child or an armed watch that will wake it (NavigationSessionSummary's
+  // wake_pending). Absent from an older hub.
+  wakePending?: boolean;
+  // A non-agent job the row's session owns is still running
+  // (running_job_count): the old-hub stand-in for wakePending.
+  runningJobs?: boolean;
+  // An armed watch on the row's own session will wake it (armed_watch_count):
+  // the old-hub stand-in for wakePending.
+  armedWatches?: boolean;
   // The row's source cannot be reached, whatever state it last reported.
   offline?: boolean;
 }
@@ -56,12 +67,17 @@ export function approvalWaiting(wireState: string, approvalPending: boolean): bo
 
 // attentionState is the precedence order: offline, failed, restart needed,
 // shut down, then a blocking warning, a question, an approval, an awaited
-// answer, working, a nonblocking warning, idle. Only a nonblocking warning
-// yields to running children; a failed child never decides the parent's
-// class, and neither does an awaited answer: a session blocked on a person
-// stays in the needs-you family however many children run (#8280). An
-// awaiting turn with no pending question and no awaited answer is a turn that
-// merely finished: it rests idle, not in the needs-you family (#2629).
+// answer, working. Below those, any wake fact decides a rest: a session whose
+// turn ended but owns a job, a live child, an armed watch or the hub's
+// wake_pending flag is waiting (it will wake on its own), while a nonblocking
+// warning with live work behind it keeps the working presentation it has
+// always had. A rest with no wake fact is idle. A failed child never decides
+// the parent's class, and neither does a wake fact decide a needs-you class:
+// a session blocked on a person stays in the needs-you family however many
+// children run (#8280). An awaiting turn with no pending question and no
+// awaited answer is a turn that merely finished: it rests, so a wake fact
+// reads it waiting rather than idle, but it never re-enters the needs-you
+// family (#2629).
 export function attentionState(wireState: string, facts: AttentionFacts = {}): AttentionClass {
   if (facts.offline) return "shutDown";
   const state = normalizeWireState(wireState);
@@ -72,11 +88,15 @@ export function attentionState(wireState: string, facts: AttentionFacts = {}): A
   if (facts.approvalPending) return "approval";
   if (state === "awaiting" && facts.awaitingAnswer) return "awaitingAnswer";
   if (state === "active") return "working";
-  // Awaiting without a question, the shape an older daemon reported for a
-  // turn that ended asking for a reply, is finished, not blocked on a person.
-  // It rests idle unless children are still running, which keeps the session
-  // Working (#2629).
-  if (facts.runningChildren) return "working";
+  // Any wake fact decides a rest: waiting for the rests the hub counts (idle
+  // and the bare awaiting finish), working for a nonblocking warning, whose
+  // live background work stays what is happening.
+  const wake =
+    facts.wakePending === true ||
+    facts.runningJobs === true ||
+    facts.armedWatches === true ||
+    facts.runningChildren === true;
+  if (wake) return decisive === "warning" ? "working" : "waiting";
   return decisive ?? "idle";
 }
 
@@ -96,8 +116,9 @@ function decisiveClass(state: string): AttentionClass | null {
 }
 
 // attentionNeedsYou says the class belongs to the needs-you family: someone
-// has to look, as opposed to working, idle, shut down or failed. A finished
-// turn is idle, so it never qualifies (#2629).
+// has to look, as opposed to working, waiting, idle, shut down or failed. A
+// finished turn rests - idle, or waiting on a wake source - so it never
+// qualifies (#2629).
 export function attentionNeedsYou(attention: AttentionClass): boolean {
   switch (attention) {
     case "question":

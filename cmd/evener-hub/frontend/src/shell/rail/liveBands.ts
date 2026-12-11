@@ -4,13 +4,12 @@
 // Live's order - the rendered tree, Alt-arrow cycling and the reveal path -
 // reads it from here, so the keyboard walks the rows in the order they show.
 //
-// The rail differs from the shared model in two places, both so that no row
-// the hub lists in Live goes missing and a row's band agrees with its dot:
-// a session the rail presents as working (a resting one, or one with a
-// warning that blocks nothing, whose background job still runs) sits in
-// Working; and a row the shared model bands nowhere (its host is offline, or
-// it has not loaded) rests at the end of Idle rather than dropping out of
-// Live.
+// The rail differs from the shared model in one place, so that no row the hub
+// lists in Live goes missing: a row the shared model bands nowhere (its host
+// is offline, or it has not loaded) rests at the end of Idle rather than
+// dropping out of Live. A resting row that owns a wake source stays in Idle
+// with the shared model's waiting class - the rail keeps no promotion rule of
+// its own.
 //
 // The needs-you section's rows join as the hub sends them, archived ones
 // included: the hub's tier never decays with age, and Next needs you walks
@@ -30,11 +29,9 @@ import {
   rowClassifier,
   usualPlace,
 } from "@evener/appwire-client/state/navigation";
-import { cadenceStateFor } from "../sessionStatus";
 import {
   type BandRailNode,
   cachedBandNode,
-  effectiveSessionState,
   liveSessionNode,
   type OverflowRailNode,
   type RailNode,
@@ -54,16 +51,6 @@ export interface RailLiveRow<Row extends NavigationSessionSummary = RailSession>
 
 export type RailLiveBands<Row extends NavigationSessionSummary = RailSession> = Record<Band, RailLiveRow<Row>[]>;
 
-function presentsWorking(session: NavigationSessionSummary): boolean {
-  return (
-    cadenceStateFor(effectiveSessionState(session), {
-      askPending: session.ask_pending === true,
-      approvalPending: session.approval_pending === true,
-      awaitingAnswer: session.awaiting_answer === true,
-    }) === "working"
-  );
-}
-
 /** Live's loaded rows, with the needs-you section's rows joined in, split
  * into the rail's bands. Every row of `live` lands in exactly one band. */
 export function railLiveBands<Row extends NavigationSessionSummary>(
@@ -81,19 +68,12 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   const shared = liveBands<Row>(current, needsYou, isSeen);
   const bands: RailLiveBands<Row> = { needsYou: [], working: [], idle: [] };
   const placed = new Set<string>();
-  const presentedWorking: RailLiveRow<Row>[] = [];
   for (const band of LIVE_BAND_ORDER) {
     for (const item of shared[band]) {
       placed.add(item.row.ref);
-      // Only a row with nothing else to say yields to its running work: a
-      // failure, question, approval or restart keeps its class, however the
-      // model arrived at it.
-      if ((item.state === "idle" || item.state === "warning") && presentsWorking(item.row))
-        presentedWorking.push({ session: item.row, state: "working", unseen: item.unseen });
-      else bands[band].push({ session: item.row, state: item.state, unseen: item.unseen });
+      bands[band].push({ session: item.row, state: item.state, unseen: item.unseen });
     }
   }
-  bands.working.push(...presentedWorking);
   for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
   return bands;
 }

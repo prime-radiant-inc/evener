@@ -85,6 +85,8 @@ export {
   taskLine,
   usualPlace,
   waitingOnSubagents,
+  waitingOnWatches,
+  wakeFacts,
   whyLine,
   workingActivity,
   workingJobLine,
