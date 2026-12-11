@@ -257,7 +257,7 @@ struct WatchDetail: View {
             }
             if let watch {
                 WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows),
-                                scope: scope)
+                                scope: scope, watchedJob: watchedJob)
             } else {
                 if let recorded {
                     Section("Recorded watch") {
@@ -281,6 +281,8 @@ struct WatchDetail: View {
 private struct WatchDetailRows: View {
     let row: WatchRow
     let scope: SessionScope
+    /// The job a notification said the watch reported on.
+    let watchedJob: String?
 
     var body: some View {
         Section {
@@ -288,6 +290,10 @@ private struct WatchDetailRows: View {
                 .accessibilityIdentifier("overview.watch.summary")
             if watchesAJob {
                 WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)
+            } else if let watchedJob {
+                // A watch on a session reports on that session's jobs; the
+                // notification says which one.
+                WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
             }
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)

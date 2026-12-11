@@ -91,6 +91,19 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(NotificationRowFacts(custom).evidence == .words("custom"))
     }
 
+    @Test func aWatchReportingAFinishedJobShowsItsOutput() throws {
+        let finished = try notification("""
+            <job-notification job_id="job_8" event="command_exited_nonzero" job_type="shell" description="Race detector pass" status="command_exited_nonzero" reason="exit_nonzero" intent="Run the tree tests under -race" output_bytes="96" exit_code="1" transcript_ref="job:job_8" watch_id="watch_1">
+            Job job_8 command_exited_nonzero. Complete output below.
+            excerpt:
+            --- FAIL: TestTreeSettle (0.02s)
+                tree_test.go:88: drain ran before settle
+            FAIL
+            </job-notification>
+            """)
+        #expect(NotificationRowFacts(finished).evidence == .output("FAIL"))
+    }
+
     @Test func aDelegateReportingThroughAJobFrameShowsItsWords() throws {
         let excerpt = #"{"message":"hi","data":{"status":"completed"}}"#
         let delegate = try notification(

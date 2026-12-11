@@ -73,7 +73,12 @@ public struct NotificationRowFacts: Equatable, Sendable {
             return matchedLine(text.flatMap(plainOutput), in: excerpt).map(Evidence.output)
         case .teardown(let reason), .reason(let reason):
             return reason.nonBlank.map { .words($0.trimmed) }
-        case .prose, nil:
+        case .prose:
+            if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
+        case nil:
+            // A job's completion delivered to a watch: its output, else what
+            // the frame says.
+            if let line = excerpt.flatMap(lastLine) { return .output(line) }
             if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
         case .eventTriggered, .progressTick:
             break
