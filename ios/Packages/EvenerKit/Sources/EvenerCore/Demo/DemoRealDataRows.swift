@@ -45,7 +45,8 @@ extension DemoWorld {
                 DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),
                 DemoTools.grep("hook", in: "docs", "Look for other mentions", "docs/hooks.md:1:# Hooks\n"),
                 DemoTool(name: "memory_write", arguments: #"{"scope":"personal"}"#, intent: "Save what I learned",
-                         error: "memory_write: arguments did not match the schema.\nRequired arguments: file_path (string), when (string)"),
+                         error: "memory_write: arguments did not match the schema.\nRequired arguments: file_path (string), when (string)",
+                         summaryTarget: "memory_write"),
             ]),
             DemoRound(preface: [hookFailed], prose: "Editing the hook notes.", tools: [
                 DemoTools.edit("docs/hooks.md", old: "# Hooks", new: "# Hooks and watches", "Retitle the notes"),

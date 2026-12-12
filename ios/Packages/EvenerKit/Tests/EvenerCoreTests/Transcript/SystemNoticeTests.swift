@@ -67,7 +67,10 @@ import Testing
         let failed = notice(text: "PostToolUse hook x command exit 127", exitCode: 127)
         #expect(failed.foldedText == "PostToolUse hook x command exit 127")
         #expect(failed.foldedIsLiteral)
-        #expect(notice(text: "ran", exitCode: 0).foldedText == "ran")
+        // A hook that succeeded is a short caption of its own.
+        #expect(notice(text: "ran", exitCode: 0).foldedText == nil)
+        #expect(!notice(text: "ran", exitCode: 0).failedHook)
+        #expect(failed.failedHook)
     }
 
     @Test func theFailedTurnsErrorItemEchoesItsError() throws {

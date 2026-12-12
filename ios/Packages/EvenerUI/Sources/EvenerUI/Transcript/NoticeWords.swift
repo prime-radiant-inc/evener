@@ -62,7 +62,7 @@ struct NoticeWords {
                 ? Text("Allowed once: \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
                 : Text("Denied: \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
             return NoticeWords(caption: caption, target: decision.deniedPath.isEmpty ? nil : decision.deniedPath)
-        case .quietYield(let label, let commentary):
+        case .quietYield(let label, _):
             let caption = label.map { Text(MarkdownLinks.inline($0)) } ?? Text("Waiting quietly", comment: "Transcript caption: the agent yielded without a message.")
             return NoticeWords(caption: caption)
         case .compactionSummary:
@@ -77,7 +77,7 @@ struct NoticeWords {
         case .attentionWarning(let warning):
             return NoticeWords(caption: Text(verbatim: warning.message))
         case .other(let kind, let text):
-            if kind == .hookCompleted { return NoticeWords(caption: hookCaption(exitCode: notice.exitCode)) }
+            if notice.failedHook { return NoticeWords(caption: Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")) }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, !trimmed.contains("\n"), trimmed.count <= 140 {
                 return NoticeWords(caption: Text(verbatim: trimmed))
@@ -89,15 +89,6 @@ struct NoticeWords {
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))
         }
-    }
-
-    /// A hook that ran with a nonzero exit says so in the app's words; its
-    /// own raw detail opens behind the line.
-    private static func hookCaption(exitCode: Int?) -> Text {
-        if let exitCode, exitCode != 0 {
-            return Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")
-        }
-        return Text("Hook ran", comment: "Transcript caption: a hook ran.")
     }
 
     private static func steering(_ notice: Notice) -> NoticeWords {

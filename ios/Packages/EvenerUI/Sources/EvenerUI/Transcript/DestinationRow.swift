@@ -38,6 +38,7 @@ struct DestinationRow<Evidence: View>: View {
     let identifier: String
     let go: (() -> Void)?
     @ViewBuilder var evidence: Evidence
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         if let go {
@@ -65,7 +66,7 @@ struct DestinationRow<Evidence: View>: View {
                     .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
                     // A name can be a whole sentence; the row stays a glance.
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                 evidence
             }
