@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appwiregen"
 )
 
 // corpusFileName is the conformance corpus in the test target's Fixtures.
@@ -139,12 +140,8 @@ func buildCorpus(model *catalogModel) []byte {
 func emptyCollections(t reflect.Type) (reflect.Value, bool) {
 	v := reflect.New(t).Elem()
 	found := false
-	for _, wf := range wireFields(t) {
-		if wf.index[0] >= t.NumField() {
-			// A field a custom marshaler adds has no place in the Go struct.
-			continue
-		}
-		field := v.FieldByIndex(wf.index)
+	for _, wf := range appwiregen.WireFields(t) {
+		field := v.FieldByIndex(wf.Index)
 		switch {
 		case field.Kind() == reflect.Slice && field.Type().Elem().Kind() != reflect.Uint8:
 			field.Set(reflect.MakeSlice(field.Type(), 0, 0))
