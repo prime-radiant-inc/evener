@@ -1028,14 +1028,17 @@ final class TranscriptTests: EvenerUITestCase {
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        // The long conversation's dock holds the floating triage button
-        // over its transcript, at the same trailing edge.
-        let triage = waitFor("conversation.needsYou")
         XCTAssertGreaterThan(pill.frame.midX, transcript.frame.midX, "the way back is on the trailing side")
-        XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
-        XCTAssertFalse(pill.frame.intersects(triage.frame))
-        XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
-        XCTAssertGreaterThan(pill.frame.maxY, triage.frame.minY - 20)
+        // The long conversation's dock holds the floating triage button
+        // over its transcript, at the same trailing edge. Beside a rail the
+        // button is in the rail, outside the transcript, and shares nothing.
+        let triage = waitFor("conversation.needsYou")
+        if transcript.frame.contains(triage.frame) {
+            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
+            XCTAssertFalse(pill.frame.intersects(triage.frame))
+            XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
+            XCTAssertGreaterThan(pill.frame.maxY, triage.frame.minY - 20)
+        }
         shot("transcript-way-back")
     }
 
