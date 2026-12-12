@@ -644,6 +644,33 @@ func TestProvisionRun_ReleasesHostGateBeforeTerminalRecord(t *testing.T) {
 	}
 }
 
+// The production worker path holds the same ordering the testOnly branch pins
+// above: finish() releases the gate before it writes the completion record,
+// so a client that polls the record to completion and immediately starts the
+// next run is never refused busy by the finishing run's teardown.
+func TestProvisionWorker_ReleasesHostGateBeforeCompletionRecord(t *testing.T) {
+	fixture, _ := newProvisionWorkerFixture(t, func(method string, _ json.RawMessage) hostAdminReply {
+		return unexpectedMethodReply(method)
+	})
+	if err := os.Remove(filepath.Join(fixture.configRoot, agent.UserDocFile)); err != nil {
+		t.Fatal(err)
+	}
+	probe := &gateReleaseProbe{inner: fixture.manager.cfg.gate, store: fixture.store, host: fixture.hostEntry.Name}
+	fixture.manager.cfg.gate = probe
+
+	rec := runProvisionSelections(t, fixture, "worker-gate-order", []appwire.ProvisionSelection{{ID: "agents-doc", Overwrite: true}})
+	assertRecordOutcome(t, rec, hostops.StateComplete, map[string]appwire.ProvisionResultAction{"agents-doc": appwire.ProvisionResultSkipped})
+
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if !probe.observed {
+		t.Fatal("the probe never observed the worker's gate release")
+	}
+	if probe.state.Terminal() {
+		t.Fatalf("the worker released the host gate after the record reached %q; a client that observed the terminal record could still be refused busy", probe.state)
+	}
+}
+
 func TestProvisionWorker_ExecutesInDependencyOrderAndSkipsFailedPrerequisites(t *testing.T) {
 	var localInstances []appwire.InstanceEntry
 	handle := func(method string, params json.RawMessage) hostAdminReply {
