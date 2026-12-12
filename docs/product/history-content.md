@@ -162,12 +162,14 @@ one aggregate record separating items excluded by type, withheld by the item
 cap, truncated beyond that cursor limit and elided by the content budget. The
 record names whether to continue within the same view or re-read a wider view.
 
+Clear keeps the workspace ref but starts a new session. When a local live read
+names only the ref, the hub uses the responding session's journal for saved
+titles and turns. An explicit thread ID still selects its own journal.
+
 Window and item cursors are hub-owned and bind the requested ref, source
-incarnation and projection. The requested ref is what a client sends with a
-cursor and what the binding check compares; it can outlive the session it was
-minted for, because Clear keeps the client's ref while the replacement session
-takes a new id, so a saved item's retained entry also records the session whose
-journal answered the read that minted its cursor. A local fetch opens that
+incarnation and projection. The client sends the requested ref with a cursor,
+and the hub checks that binding. A saved item's retained entry also records
+the session whose journal supplied the item. A local fetch opens that
 journal, a forwarded fetch names it to the owning hub, and the requested ref
 still selects the owner. A read that named no thread of its own records none, so
 its fetch stays ref-only and the owning hub resolves its stable ref itself —

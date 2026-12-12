@@ -147,6 +147,8 @@ For [automatic session names](../session-auto-naming.md), **S09** validates and
 saves the title. **S06** refreshes that session’s history row when the roster
 observes a name change, even if the session stays idle. Until history indexes
 a new session, including one created by Clear, the sidebar uses its live name.
+For a live read by workspace ref, **S06** uses the responding session to
+select **S10** [saved titles and turns](history-content.md).
 
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair
