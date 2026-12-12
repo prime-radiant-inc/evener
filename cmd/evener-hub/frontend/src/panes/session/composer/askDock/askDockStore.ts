@@ -59,7 +59,8 @@ const hydratedAskThreads: AskDockThreads = {
       listener({ threads: changed }, { threads: prior });
     };
 
-    const publishHydrated = (ref: string, hydrated: ThreadModel): void => {
+    const publishHydrated = (ref: string, model: ThreadModel): void => {
+      const hydrated = hydrateForAskDock(ref, model);
       const prior = hydratedThreadsSnapshot.get(ref);
       if (hydrated === prior) return;
       hydratedThreadsSnapshot.set(ref, hydrated);
@@ -79,19 +80,22 @@ const hydratedAskThreads: AskDockThreads = {
           syncHydratorWatch(ref, undefined);
           return;
         }
-        const hydrated = hydrateForAskDock(ref, current);
-        publishHydrated(ref, hydrated);
+        publishHydrated(ref, current);
       });
       askHydratorSubscriptions.set(ref, { hydrator: want, unsubscribe });
     };
 
+    // Live can warm a thread before the first pane loads this module.
+    for (const [ref, model] of threadsStore.getState().threads) {
+      if (!model.askPending) continue;
+      syncHydratorWatch(ref, model);
+      publishHydrated(ref, model);
+    }
     return threadsStore.subscribe((state, previous) => {
       if (state.threads === previous.threads) return;
       const refs = changedThreadRefs(state, previous) ?? snapshotChangedRefs(state.threads, previous.threads);
       if (refs.length === 0) return;
-      // Hydrated priors outlive the per-change pairs: a ref that did not change
-      // keeps its published model, and the refs that did keep their previous
-      // hydrated model as the pair's "before" side.
+      // Compare each changed ref with its last published, hydrated model.
       const changed = new Map<string, ThreadModel>();
       const prior = new Map<string, ThreadModel>();
       for (const ref of refs) {
