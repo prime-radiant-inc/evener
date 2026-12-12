@@ -15,7 +15,7 @@
 - React Native is out of scope and must not be edited. `make test-native` is a gate proving the shared model still works there.
 - No hub, AppWire, notification, alert, or shared `Band`/`LiveBands` shape change.
 - No new Cadence state, widget, widget prop, status dot, or human-copy assertion.
-- Waiting keeps its current state word, why line, and idle presentation family.
+- Waiting keeps its current state word, why line, and indicators: rows waiting on running delegates keep the working indicator; job-only and watch-only waits stay unmarked. The band adds no alert behavior.
 - Empty bands are omitted exactly as they are today.
 - TDD: failing test first, then implementation. Deterministic tests only.
 - Commit each task with the session's required provenance trailer.

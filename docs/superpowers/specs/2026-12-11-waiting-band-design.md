@@ -16,9 +16,11 @@ nothing that will ever wake it.
   continues to float a may-be-stuck row to the top. Waiting holds ended turns
   with an armed wake source, newest turn end first. Idle holds the remaining
   rests, newest turn end first.
-- A Waiting band has its own fold, count, keyboard stop, and reveal target.
+- On web, Waiting has its own fold, count, keyboard stop, and reveal target.
   Collapsing it, cycling through Live, and revealing a session in it behave
-  exactly as they do for the existing bands.
+  exactly as they do for the existing bands. Swift adds no fold: Waiting is a
+  standard Board section with its count, jump shortcut, and the existing
+  previous/next-session cycling.
 - Waiting rows keep the presentation they have now: the Waiting state word,
   its wake reason, and the existing working indicator for running delegates.
   Job-only and watch-only waits stay unmarked, and the band adds no alert
