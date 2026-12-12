@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -222,6 +223,13 @@ func TestHubIdentityPersistsAcrossReopen(t *testing.T) {
 	id, err := NewHubIdentityStore(path).HubID()
 	if err != nil || id == "" {
 		t.Fatalf("HubID = %q, %v", id, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("new durable index mode = %#o, want 0600", mode)
 	}
 	got, err := NewHubIdentityStore(path).HubID()
 	if err != nil || got != id {

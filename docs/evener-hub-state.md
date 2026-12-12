@@ -69,7 +69,8 @@ or paste private files into diagnostics.
 | Temporary leftovers | Not a reason to prune the source or discard durable companions. Investigate uncertain entries rather than deleting them. |
 
 `past_index_db` (by default `index.db`) is **not** disposable: it contains user
-archive/favorite/pin/seen state and hub identity. Leave its selected pathname
+archive/favorite/pin/seen state and hub identity. Startup limits the database
+and its SQLite companions to owner access (`0600`). Leave its selected pathname
 and data intact, even if it happens to be inside the old root. Its
 session-search mirror is a sibling file named `<past_index_db>.session-search.db`
 and is rebuildable. Mirror tables already

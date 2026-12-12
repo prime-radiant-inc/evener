@@ -1,16 +1,31 @@
 package hubcore
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-// sqliteBusyTimeoutMS is the busy_timeout every connection to a hub state
-// database opens with. It is the wait a writer pays once for a concurrent
-// writer's lock, and the whole budget HubIdentityStore.connect's retry may
-// spend on lock conflicts, so the two are defined once here instead of as two
-// numbers that can drift apart.
+// sqliteBusyTimeoutMS bounds both a writer's wait for a lock and the entire
+// lock retry budget in HubIdentityStore.connect.
 const sqliteBusyTimeoutMS = 5000
+
+// SQLite gives new WAL and shared-memory files the database's mode. Create
+// the database owner-only before the first connection and restrict old files.
+func prepareSQLiteIndex(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return chmodSQLiteIndexFiles(path)
+}
 
 // sqliteURIPathEscaper escapes the characters SQLite's URI parser would
 // otherwise treat as query/fragment delimiters (or as the start of a %XX
@@ -19,15 +34,9 @@ const sqliteBusyTimeoutMS = 5000
 // t.TempDir() produces for fuzz seeds — silently opens a truncated path.
 var sqliteURIPathEscaper = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
 
-// sqliteDSN wraps a database path in the DSN every hub store must open it
-// with. The archive, favorite, pin-section, session-seen and hub-identity
-// stores, the session-search mirror and its periodic rebuild, and the
-// rebuildable message-search index all open their own short-lived connections,
-// so a writer must wait out a concurrent writer's lock instead of failing
-// instantly with SQLITE_BUSY, and WAL journaling keeps readers from blocking
-// the writer. WAL mode is persistent in the database file; the busy_timeout
-// and synchronous pragmas apply per connection, which is why they live here in
-// the DSN rather than in a one-time migration.
+// sqliteDSN sets the same connection policy for the durable index and both
+// search databases. WAL persists in the file and lets readers coexist with a
+// writer. The lock timeout and synchronous level apply per connection.
 //
 // synchronous=NORMAL is what keeps a store write from fsyncing the write-ahead
 // log: SQLite's default is FULL, and entering WAL does not change it. Under WAL,

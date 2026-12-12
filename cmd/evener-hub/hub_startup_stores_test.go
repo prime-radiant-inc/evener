@@ -23,6 +23,9 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	if err := os.WriteFile(durable, nil, 0o600); err != nil {
 		t.Fatalf("create durable index: %v", err)
 	}
+	if err := os.Chmod(durable, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	mirror := durable + ".session-search.db"
 	r := &hubRuntime{
 		cfg: Config{
@@ -37,12 +40,20 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 			loadAuthToken: func(string) (string, error) { return "auth-token", nil },
 		},
 	}
+	r.cfg.HubStateRoot = r.hubStateRoot
 	closeStores, err := r.openStores()
 	if err != nil {
 		t.Fatalf("openStores: %v", err)
 	}
 	t.Cleanup(closeStores)
 
+	info, err := os.Stat(durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("existing durable index mode = %#o, want 0600", mode)
+	}
 	if sqliteHasTable(t, durable, "past_sessions_fts") {
 		t.Fatalf("durable index %q contains a session-search FTS table", durable)
 	}
@@ -72,7 +83,9 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	if err := r.archive.Set("", key.Kind, key.ID, true, time.Unix(1, 0)); err != nil {
 		t.Fatalf("archive Set while session search held %q: %v", searchDB, err)
 	}
-	overview := settingsHubOverview(hubcore.WebConfig{PastIndexPath: searchDB, Past: r.past})
+	web, closeWeb := r.buildWeb(nil, "test-host")
+	t.Cleanup(closeWeb)
+	overview := settingsHubOverview(web.cfg)
 	if overview == nil || overview.PastIndex == nil ||
 		overview.PastIndex.Path != tildeHome(mirror) || overview.PastIndex.Size == "" {
 		t.Fatalf("settings past index = %+v, want path %q with a size", overview, tildeHome(mirror))

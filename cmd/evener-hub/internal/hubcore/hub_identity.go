@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,7 +46,7 @@ func (s *HubIdentityStore) open() (*sql.DB, error) {
 	if s.dbPath == "" {
 		return nil, errors.New("hub identity storage is not configured")
 	}
-	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0o700); err != nil {
+	if err := prepareSQLiteIndex(s.dbPath); err != nil {
 		return nil, err
 	}
 	db, err := s.connect()
@@ -65,14 +63,8 @@ func (s *HubIdentityStore) open() (*sql.DB, error) {
 // connect opens a connection with the DSN every opener of index.db shares, and
 // retries a lock conflict while doing it.
 //
-// At hub startup this store is normally not the first opener of index.db: the
-// past index opens the file first, which fixes the file's journal mode, but
-// the durability setting is not inherited: synchronous is per connection, so
-// every opener sets it in its own DSN. A hand-built DSN would land on SQLite's
-// FULL default and pay a per-commit fsync no other opener of this file pays.
-// The store can still be the first opener — startup only logs a failed
-// past-index rebuild, which may leave the file to this store — so it must also
-// work on a brand-new index.db, as it does in this package's tests.
+// The identity store opens the durable index first at startup. Each subsequent
+// opener sets synchronous in its own DSN because it is not inherited.
 //
 // That shared DSN enters WAL on every new connection, and the transition needs
 // the database's exclusive lock. Two connections opening a brand-new index.db
