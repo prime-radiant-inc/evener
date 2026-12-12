@@ -154,3 +154,43 @@ test("expanding and returning without atomic moves keeps the same browsing conte
     else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   }
 });
+
+test("a phone without atomic moves keeps the expanded app inside the dialog", async () => {
+  vi.mocked(useIsMobile).mockReturnValue(true);
+  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  const show = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: undefined });
+  const showPopover = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: showPopover });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const Body = toolRendererFor("display_html").body!;
+    const view = render(
+      <SnapshotWorkspace>
+        <div style={{ overflowY: "auto" }} data-testid="port">
+          <Body item={item} sessionRef="local:s" live={false} />
+        </div>
+      </SnapshotWorkspace>,
+    );
+    await waitFor(() => expect(view.container.querySelector("iframe")).toBeTruthy());
+    const trigger = within(screen.getByTestId("port")).getAllByRole("button")[1]!;
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("iframe")).toBeTruthy();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toBe(document.activeElement);
+  } finally {
+    vi.mocked(useIsMobile).mockReturnValue(false);
+    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    if (show) Object.defineProperty(HTMLElement.prototype, "showPopover", show);
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  }
+});

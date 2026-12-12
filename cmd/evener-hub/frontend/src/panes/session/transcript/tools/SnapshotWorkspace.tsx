@@ -55,7 +55,7 @@ function expandInPlace(container: HTMLElement, target: HTMLElement) {
   };
 }
 
-function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement | null }) {
+function Surface({ seat, target, inDialog }: { seat: SnapshotSeat; target: HTMLElement | null; inDialog: boolean }) {
   const [container] = useState(() => seat.slot.ownerDocument.createElement("div"));
   const inline = seat.slot;
   const mounted = inline.isConnected;
@@ -63,12 +63,17 @@ function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement | n
     if (!target?.isConnected || target === container.parentElement) return;
     if (container.isConnected && typeof target.moveBefore === "function") {
       target.moveBefore(container, null);
+    } else if (inDialog) {
+      // The phone dialog owns the viewport: a popover anchored in the
+      // transcript row would leave the app outside the active dialog, so the
+      // frame moves in and may reload (the no-atomic-move fallback).
+      target.appendChild(container);
     } else if (mounted && container.parentElement === inline && typeof container.showPopover === "function") {
       return expandInPlace(container, target);
     } else {
       target.appendChild(container);
     }
-  }, [container, target, inline, mounted]);
+  }, [container, target, inline, mounted, inDialog]);
   useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
 }
@@ -167,7 +172,12 @@ export function SnapshotWorkspace({ children }: { children: ReactNode }) {
           ))}
       </div>
       {Array.from(active.values(), (seat) => (
-        <Surface key={seat.key} seat={seat} target={selected?.key === seat.key ? target : seat.slot} />
+        <Surface
+          key={seat.key}
+          seat={seat}
+          inDialog={mobile && selected?.key === seat.key}
+          target={selected?.key === seat.key ? target : seat.slot}
+        />
       ))}
     </Workspace.Provider>
   );
