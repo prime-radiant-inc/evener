@@ -28,6 +28,9 @@ struct TranscriptBlockView: View, Equatable {
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
+    /// The kind glyph's box, scaled with the caption it is set in, so the
+    /// images an opened step produced stand in the same column as its words.
+    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
@@ -180,6 +183,7 @@ struct TranscriptBlockView: View, Equatable {
                     images: activity.images, fromSender: false, shelf: shelf,
                     read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
                 )
+                .padding(.leading, StepColumn.width(mark: markSlot))
                 .padding(.bottom, 8)
             }
         }
