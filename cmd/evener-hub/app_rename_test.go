@@ -224,6 +224,20 @@ func TestAppWireRenameReturnsBeforeNavigationRebuildCompletes(t *testing.T) {
 	assertRenameTargets(t, publications, []appwire.NavigationInvalidationTarget{{Kind: appwire.NavigationTargetProject, ProjectKey: fixture.projectKey}})
 }
 
+func TestNavigationRemoteRenameFollowsThreadCapability(t *testing.T) {
+	rename := appwire.EvenerThread{Capabilities: appwire.ThreadCapabilities{Rename: true}}
+	projection := remoteNavigationProjection(t, []appwire.Thread{
+		{ID: "live", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, Evener: rename},
+		{ID: "saved", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded}, Evener: rename},
+		{ID: "live", Source: "host-b", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+	})
+	for ref, want := range map[string]bool{"host-a:live": true, "host-a:saved": true, "host-b:live": false} {
+		if got := navigationProjectedSummary(t, projection, ref).Rename; got != want {
+			t.Errorf("%s: Rename = %v, want %v", ref, got, want)
+		}
+	}
+}
+
 func TestAppWireRenameKeepsNonLocalRefSeparateFromMatchingLocalSession(t *testing.T) {
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	root := t.TempDir()
