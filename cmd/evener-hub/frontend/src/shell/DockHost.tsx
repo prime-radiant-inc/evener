@@ -441,11 +441,8 @@ export function DockHost() {
   // longer lists - idempotent both ways, so a panel removed by dockview
   // itself (native tab close, already mirrored into the store above) is
   // simply absent from BOTH sides by the time this runs again, never
-  // double-removed. The initial title uses a one-time, non-reactive
-  // threadsStore snapshot (not the `threads` reactive value below) so this
-  // effect's own dependency array doesn't re-run the whole reconciliation
-  // on every live thread update - the title-sync effect owns keeping an
-  // already-open pane's title current.
+  // double-removed. Read the initial title from a snapshot so a rename
+  // runs only the title-sync effect, not structural reconciliation.
   useEffect(() => {
     if (!api) return;
     syncingSlots.current = true;
