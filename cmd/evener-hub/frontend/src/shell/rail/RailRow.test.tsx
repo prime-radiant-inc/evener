@@ -3485,6 +3485,37 @@ describe("shared right slot (RailRow.module.css)", () => {
   });
 });
 
+describe("three-line session row CSS", () => {
+  test("the host cue stays on one metadata line", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/white-space:\s*nowrap/);
+  });
+
+  test("the Manager badge stays on the three-line status line", () => {
+    const statusLineRule = topRuleBlock(RAIL_CSS, ".flatStatus > .statusLine");
+    expect(statusLineRule).toMatch(/display:\s*flex/);
+    const managerRule = topRuleBlock(RAIL_CSS, '.statusLine > [data-kind="manager"]');
+    expect(managerRule).toMatch(/flex:\s*none/);
+  });
+
+  test("the offline host suffix cannot be truncated away", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/display:\s*grid/);
+    expect(hostRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*auto\)\s*max-content/);
+    expect(hostRule).toMatch(/min-width:\s*min-content/);
+    expect(hostRule).not.toMatch(/overflow:\s*hidden/);
+
+    const suffixStart = RAIL_CSS.indexOf(".hostCueSuffix");
+    expect(suffixStart).toBeGreaterThanOrEqual(0);
+    const suffixRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", suffixStart));
+    expect(suffixRule).toMatch(/white-space:\s*nowrap/);
+
+    const nameRule = topRuleBlock(RAIL_CSS, ".hostCueName");
+    expect(nameRule).toMatch(/overflow:\s*hidden/);
+    expect(nameRule).toMatch(/text-overflow:\s*ellipsis/);
+  });
+});
+
 test("an incompatible daemon has an attention signal and restart instruction", () => {
   renderRow({ state: "restartRequired", live: true, branch: "" });
   expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
@@ -3796,22 +3827,83 @@ describe("band row counts", () => {
     expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
-  test("desktop two-line session aligns the right slot with the title row above the full-width why line and keeps firstElementChild clickable", () => {
+  test("a desktop Live row uses the three-line reading target: title, status, then age and project", () => {
     const rowInfo = info();
     const node = sessionRailNode(
-      apiNode({ state: "awaiting", ask_pending: true, updated_at: new Date(Date.now() - 60_000).toISOString() }),
-      { live: "question" },
+      apiNode({
+        state: "awaiting",
+        ask_pending: true,
+        project: "prime-radiant",
+        updated_at: new Date(Date.now() - 60_000).toISOString(),
+      }),
+      { live: "question", liveHost: { label: "Build box", online: true } },
     );
     const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
     const row = container.querySelector<HTMLElement>("[data-session-ref]");
+    const title = screen.getByTestId("rail-row-title");
     const why = screen.getByTestId("rail-row-why");
     const age = screen.getByTestId("rail-row-time");
+    // A Live row reads like the flat/mobile three-line row: the title button
+    // holds all three lines, so there is no separate below-row.
+    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(true);
+    expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(false);
+    expect(row?.querySelector(`.${railStyles.belowRow}`)).toBeNull();
+    expect(title.contains(screen.getByTestId("rail-row-status"))).toBe(true);
+    expect(title.contains(why)).toBe(true);
+    expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
+    expect(within(title).getByText("prime-radiant")).toBeTruthy();
+    expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
+    expect(accessibleName(title)).toBe("Fix flaky test, Question, 1m · prime-radiant, Build box");
+    // The age moved out of the right slot; the actions menu keeps it.
+    expect(age.closest(`.${railStyles.rightSlot}`)).toBeNull();
+    expect(row?.querySelector(`.${railStyles.rightSlot}`)?.contains(age)).toBe(false);
+    fireEvent.click(row?.firstElementChild as HTMLElement);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+  });
+
+  test("an idle Live row shows its project in the three-line metadata", () => {
+    const node = sessionRailNode(
+      apiNode({ state: "idle", project: "evener", updated_at: new Date(Date.now() - 2 * 60_000).toISOString() }),
+      { live: "idle" },
+    );
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const title = screen.getByTestId("rail-row-title");
+    expect(within(title).getByText("evener")).toBeTruthy();
+    expect(within(title).getByTestId("rail-row-time").textContent).toBe("2m");
+  });
+
+  test("an offline Live row keeps the offline suffix in its own element", () => {
+    const node = sessionRailNode(apiNode({ state: "idle", project: "evener" }), {
+      live: "idle",
+      liveHost: { label: "Build box", online: false },
+    });
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const host = screen.getByTestId("rail-row-why-host");
+    expect(host.textContent).toBe("Build box (offline)");
+    expect(within(host).getByText("(offline)")).toBeTruthy();
+  });
+
+  test("a compact non-Live row keeps its quota wait below the title and its age in the right slot", () => {
+    const rowInfo = info();
+    const resumesAt = new Date(Date.now() + 90 * 60_000).toISOString();
+    const node = sessionRailNode(
+      apiNode({
+        state: "active",
+        updated_at: new Date(Date.now() - 60_000).toISOString(),
+        failure: { title: "Usage limit reached", cause_kind: "provider", status: 429, resumes_at: resumesAt },
+      }),
+    );
+    const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
+    const row = container.querySelector<HTMLElement>("[data-session-ref]");
+    const title = screen.getByTestId("rail-row-title");
+    const wait = screen.getByTestId("rail-row-quota-wait");
+    const age = screen.getByTestId("rail-row-time");
     expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(true);
-    expect(row?.firstElementChild?.classList.contains(railStyles.textCol as string)).toBe(true);
-    expect(row?.firstElementChild?.contains(screen.getByTestId("rail-row-title"))).toBe(true);
-    expect(row?.firstElementChild?.contains(why)).toBe(false);
+    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(false);
+    expect(row?.firstElementChild?.contains(title)).toBe(true);
+    expect(row?.firstElementChild?.contains(wait)).toBe(false);
     expect(age.closest(`.${railStyles.rightSlot}`)?.parentElement).toBe(row);
-    expect(why.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
+    expect(wait.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });

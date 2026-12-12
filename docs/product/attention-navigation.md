@@ -127,8 +127,11 @@ at the end of Idle rather than dropping it
 ([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
 
 Live is grouped by attention in every Organize-by mode; hosts group the
-Hosts/Projects section below it. A Live row names its host only when Live
-spans hosts and the row is away from this hub, or its host is offline.
+Hosts/Projects section below it. Live rows use the three-line reading target
+on every layout: the title, the line saying why the row is in its band, then
+quiet metadata with the age once, the actual project name, and any host cue.
+A Live row names its host only when Live spans hosts and the row is away
+from this hub, or its host is offline.
 
 A Live row says why it is in its band only where the band's name and the
 row's indicator have not already said it: the kind of attention on a
