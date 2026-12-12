@@ -423,6 +423,11 @@ export async function warmRoute(
     render(<AppShell client={new FakeClient("ready")} />);
   });
   await findLandmark({ timeout: WARM_ROUTE_TRIPWIRE_MS });
+  // AppShell lazy-loads RailHost. A route landmark can be ready while that
+  // chunk is still pending, and then the first test starts before the rail
+  // exists; warm it here rather than racing it against each file's first
+  // assertion.
+  await screen.findByTestId("rail", undefined, { timeout: WARM_ROUTE_TRIPWIRE_MS });
   // Unmounting also clears DockHost's pending debounced layout save (its own
   // effect cleanup), so no warm render leaks a write into a later test.
   cleanup();
