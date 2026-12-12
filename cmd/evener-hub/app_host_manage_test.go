@@ -2079,7 +2079,18 @@ func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
 func TestHostMutationsNotifyTheOneRegisteredSink(t *testing.T) {
 	f := newUpdateFixture(t)
 	fired := 0
-	f.m.OnCommitted(func(hostCommitted) { fired++ })
+	f.m.OnCommitted(func(hostCommitted) {
+		fired++
+		if fired == 3 {
+			// The removal's derived state must already be gone when the wake
+			// fires: a scheduler reading the source registry here must not see
+			// the removed host. The host removed is the one the add registered,
+			// so its presence here is exactly what the ordering pins.
+			if _, ok := f.sources.Source("m4"); ok {
+				t.Error("the removed host's source was still registered when the sink fired")
+			}
+		}
+	})
 
 	if _, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
 		t.Fatalf("Add: %v", err)
@@ -2109,7 +2120,7 @@ func TestHostMutationsNotifyTheOneRegisteredSink(t *testing.T) {
 		t.Fatalf("after the update replay: sink fired %d times, want 2 (a replay commits nothing)", fired)
 	}
 
-	remove := removeRequest(t, f.m, "side")
+	remove := removeRequest(t, f.m, "m4")
 	if _, err := f.m.Remove(context.Background(), remove); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
