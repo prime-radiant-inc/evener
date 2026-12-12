@@ -272,6 +272,68 @@ import Testing
         #expect(await next.read(entry.ref, for: b) == nil)
         #expect(await next.list(b).map(\.ref) == ["local:b"])
     }
+
+    /// Writes are synchronous, so a slow disk holds the thread that writes.
+    /// One stalled write per processor must still leave the threads the
+    /// process shares for async work free; this test runs on them.
+    @Test func stalledWritesLeaveTheSharedAsyncThreadsFree() async throws {
+        let storage = StalledWrites()
+        // Only a starved run reaches this release. It has a thread of its own
+        // because a starved process cannot start dispatch work either.
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 10)
+            _ = storage.release()
+        }
+        let hub = try hub()
+        let caches = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in ConversationCache(persistence: storage) }
+        let writes = caches.enumerated().map { index, cache in
+            cache.schedule(record("local:\(index)"), for: cache.bind(hub))
+        }
+        while storage.stalled < caches.count, !storage.released {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(storage.release())
+        for write in writes { #expect(await write.value) }
+    }
+}
+
+/// Storage whose writes wait until the test releases them.
+private final class StalledWrites: Persistence {
+    private let records = InMemoryPersistence()
+    private let gate = DispatchSemaphore(value: 0)
+    private let state = Mutex((stalled: 0, released: false))
+    var stalled: Int { state.withLock { $0.stalled } }
+    var released: Bool { state.withLock { $0.released } }
+
+    func save<T: Encodable>(_ value: T, forKey key: String) throws {
+        let stalls = state.withLock { state in
+            guard !state.released else { return false }
+            state.stalled += 1
+            return true
+        }
+        if stalls { gate.wait() }
+        try records.save(value, forKey: key)
+    }
+
+    func load<T: Decodable>(_ type: T.Type, forKey key: String) throws -> T? {
+        try records.load(type, forKey: key)
+    }
+
+    func remove(forKey key: String) throws {
+        try records.remove(forKey: key)
+    }
+
+    /// Lets every stalled write go on. Answers whether this call released them.
+    func release() -> Bool {
+        let stalled: Int? = state.withLock { state in
+            guard !state.released else { return nil }
+            state.released = true
+            return state.stalled
+        }
+        guard let stalled else { return false }
+        for _ in 0..<stalled { gate.signal() }
+        return true
+    }
 }
 
 private final class FailedReplacement: Persistence {
