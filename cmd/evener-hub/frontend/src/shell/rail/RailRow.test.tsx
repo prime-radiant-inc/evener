@@ -3485,6 +3485,35 @@ describe("shared right slot (RailRow.module.css)", () => {
   });
 });
 
+describe("three-line session row CSS", () => {
+  test("the host cue stays on one metadata line", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/white-space:\s*nowrap/);
+  });
+
+  test("the Manager badge shares the title line's top offset", () => {
+    const selector = '.flatSession .titleLine > [data-kind="manager"]';
+    const selectorStart = RAIL_CSS.indexOf(selector);
+    expect(selectorStart).toBeGreaterThanOrEqual(0);
+    const managerRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", selectorStart));
+    expect(managerRule).toMatch(/margin-block-start:\s*var\(--space-3\)/);
+  });
+
+  test("the offline host suffix cannot be truncated away", () => {
+    const suffixStart = RAIL_CSS.indexOf(".hostCueSuffix");
+    expect(suffixStart).toBeGreaterThanOrEqual(0);
+    const suffixRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", suffixStart));
+    expect(suffixRule).toMatch(/flex:\s*none/);
+    expect(suffixRule).toMatch(/white-space:\s*nowrap/);
+
+    const nameStart = RAIL_CSS.indexOf(".hostCueName");
+    expect(nameStart).toBeGreaterThanOrEqual(0);
+    const nameRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", nameStart));
+    expect(nameRule).toMatch(/overflow:\s*hidden/);
+    expect(nameRule).toMatch(/text-overflow:\s*ellipsis/);
+  });
+});
+
 test("an incompatible daemon has an attention signal and restart instruction", () => {
   renderRow({ state: "restartRequired", live: true, branch: "" });
   expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
@@ -3822,6 +3851,7 @@ describe("band row counts", () => {
     expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
     expect(within(title).getByText("prime-radiant")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
+    expect(accessibleName(title)).toBe("Fix flaky test, Question, 1m · prime-radiant, Build box");
     // The age moved out of the right slot; the actions menu keeps it.
     expect(age.closest(`.${railStyles.rightSlot}`)).toBeNull();
     expect(row?.querySelector(`.${railStyles.rightSlot}`)?.contains(age)).toBe(false);
@@ -3838,6 +3868,17 @@ describe("band row counts", () => {
     const title = screen.getByTestId("rail-row-title");
     expect(within(title).getByText("evener")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-time").textContent).toBe("2m");
+  });
+
+  test("an offline Live row keeps the offline suffix in its own element", () => {
+    const node = sessionRailNode(apiNode({ state: "idle", project: "evener" }), {
+      live: "idle",
+      liveHost: { label: "Build box", online: false },
+    });
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const host = screen.getByTestId("rail-row-why-host");
+    expect(host.textContent).toBe("Build box (offline)");
+    expect(within(host).getByText("(offline)")).toBeTruthy();
   });
 
   test("a compact non-Live row keeps its quota wait below the title and its age in the right slot", () => {

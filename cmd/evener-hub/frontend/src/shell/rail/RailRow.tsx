@@ -173,6 +173,8 @@ const CLASS = {
   notStarted: requireClass(styles.notStarted, "RailRow.module.css", "notStarted"),
   host: requireClass(styles.host, "RailRow.module.css", "host"),
   hostOffline: requireClass(styles.hostOffline, "RailRow.module.css", "hostOffline"),
+  hostCueName: requireClass(styles.hostCueName, "RailRow.module.css", "hostCueName"),
+  hostCueSuffix: requireClass(styles.hostCueSuffix, "RailRow.module.css", "hostCueSuffix"),
   hostGlyph: requireClass(styles.hostGlyph, "RailRow.module.css", "hostGlyph"),
   star: requireClass(styles.star, "RailRow.module.css", "star"),
   loadingRow: requireClass(styles.loadingRow, "RailRow.module.css", "loadingRow"),
@@ -542,16 +544,18 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 // rail's clock (RailWhyTicking): every other line stays asleep through a
 // tick, and a working row's pulse read refreshes its line on its own cadence.
 
-// A host's plain name, plus the rail's one "(offline)" suffix where the
-// manifest says the host is unreachable.
-function offlineHostLabel(name: string, online: boolean): string {
-  return online ? name : `${name} (offline)`;
-}
-
+// The host name truncates first, so a narrow row keeps the "(offline)"
+// suffix that says the host is unreachable.
 function RailHostCue({ label, online }: NonNullable<SessionRailNode["liveHost"]>) {
   return (
     <span data-testid="rail-row-why-host" data-host-online={String(online)}>
-      {offlineHostLabel(label, online)}
+      <span className={CLASS.hostCueName}>{label}</span>
+      {!online && (
+        <>
+          {" "}
+          <span className={CLASS.hostCueSuffix}>(offline)</span>
+        </>
+      )}
     </span>
   );
 }
@@ -1014,14 +1018,29 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
-  const metadata = threeLine ? (
-    <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
-      <span className={CLASS.metaText}>
-        <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={session.project?.trim()} />
+  const project = session.project?.trim();
+  const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
+  const hasPrimaryMetadata = hasAge || Boolean(project);
+  const hasMetadata = hasPrimaryMetadata || host !== undefined;
+  const metadata =
+    threeLine && hasMetadata ? (
+      <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
+        <VisuallyHidden>{","}</VisuallyHidden>{" "}
+        <span className={CLASS.metaText}>
+          <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={project} />
+        </span>
+        {host && (
+          <>
+            {hasPrimaryMetadata && (
+              <>
+                <VisuallyHidden>{","}</VisuallyHidden>{" "}
+              </>
+            )}
+            <RailHostCue {...host} />
+          </>
+        )}
       </span>
-      {host && <RailHostCue {...host} />}
-    </span>
-  ) : null;
+    ) : null;
   return (
     // data-session-ref is the scroll target Rail's reveal effect (the palette's
     // /project command via railController) queries to bring a session's row
@@ -1049,7 +1068,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           detail={
             threeLine ? (
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
-                {dormant ?? detail}
+                <VisuallyHidden>{","}</VisuallyHidden> {dormant ?? detail}
               </span>
             ) : isMobile ? (
               detail

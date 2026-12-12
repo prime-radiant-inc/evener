@@ -491,6 +491,12 @@
   line-height: var(--line-height-ui);
 }
 
+/* The Manager chip rides outside .sessionTitleButton, so align its top with
+ * the title text the same way the signal and disclosure chevron do. */
+.flatSession .titleLine > [data-kind="manager"] {
+  margin-block-start: var(--space-3);
+}
+
 .flatSession .sessionTitleButton {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -532,10 +538,25 @@
 }
 
 .flatMeta > [data-host-online] {
+  display: flex;
   flex: none;
+  gap: var(--space-1);
   max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostCueName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostCueSuffix {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* Phone drawer and tablet board: the name leads even in an unselected row.
