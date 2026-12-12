@@ -4,8 +4,9 @@ import Foundation
 import Testing
 @testable import EvenerCore
 
-/// The partial-delete demo: its tree has one ended child to remove and one
-/// live child to keep, so the confirmation can show what was skipped.
+/// The partial-delete demo: its tree has two ended children whose cleanup
+/// differs, one scripted to fail, so the confirmation can show what was
+/// skipped.
 @Suite(.timeLimit(.minutes(1)))
 struct DemoPartialDeleteTests {
     private func location(_ ref: String, in h: DemoHarness) async throws -> NavigationSessionLocation? {
@@ -21,17 +22,18 @@ struct DemoPartialDeleteTests {
             .evenerSessionDelete, SessionDeleteParams(ref: "local:partial-parent", includeChildren: true))
 
         #expect(result.deleted == ["partial-ended-child"])
-        #expect(result.skipped.count == 2)
-        #expect(result.skipped.first?.id == "partial-live-child")
-        #expect(result.skipped.first?.reason == "resumed live")
-        #expect(result.skipped.first?.kind == "live")
-        #expect(result.skipped.last?.id == "partial-parent")
-        #expect(result.skipped.last?.reason == "a child target was not removed")
+        #expect(result.skipped.map(\.id) == ["partial-cleanup-child", "partial-parent"])
+        #expect(result.skipped.map(\.reason) == ["simulated cleanup failure", "a child target was not removed"])
+        #expect(result.skipped.allSatisfy { $0.kind.isEmpty })
 
         let parentLocation = try await location("local:partial-parent", in: h)
         let parent = try #require(parentLocation?.session)
         #expect(!parent.live)
         #expect(parent.deletesChildren)
+
+        let cleanupLocation = try await location("local:partial-cleanup-child", in: h)
+        let cleanup = try #require(cleanupLocation?.session)
+        #expect(!cleanup.live)
     }
 
     @Test func theParentsRowSaysItsDeleteRemovesItsChildren() async throws {

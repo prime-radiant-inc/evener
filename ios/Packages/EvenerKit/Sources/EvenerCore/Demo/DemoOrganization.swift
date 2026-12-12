@@ -70,30 +70,27 @@ extension DemoWorld {
 
     func deleteSession(_ params: SessionDeleteParams) throws -> SessionDeleteResponse {
         let item = try session(ref: params.ref)
-        let children = params.includeChildren ? children(of: item) : []
-        var deleted: [String] = []
-        var skipped: [DeletionSkip] = []
-        for child in children {
-            guard !child.isLive else {
-                skipped.append(DeletionSkip(id: child.id, reason: "resumed live", kind: "live"))
-                continue
-            }
-            remove(child)
-            deleted.append(child.id)
+        if params.includeChildren, let cleanupID = cleanupFailureChildID,
+           let cleanup = children(of: item).first(where: { $0.id == cleanupID }) {
+            // The fixture models the hub's supported path: every ended child
+            // passes ownership, then one child's transcript cleanup fails,
+            // which also blocks the parent.
+            let removed = children(of: item).filter { $0.id != cleanup.id }
+            removed.forEach(remove)
+            return SessionDeleteResponse(
+                deleted: removed.map(\.id),
+                skipped: [
+                    DeletionSkip(id: cleanup.id, reason: Self.simulatedCleanupFailureReason),
+                    DeletionSkip(id: item.id, reason: "a child target was not removed"),
+                ],
+                navigation: receipt())
         }
-        // The hub keeps every owner of a skipped target, including a tree's
-        // root, so the root stays with the reason it was blocked.
-        if !skipped.isEmpty {
-            skipped.append(DeletionSkip(id: item.id, reason: "a child target was not removed"))
-        } else if item.isLive, children.isEmpty {
-            skipped.append(DeletionSkip(id: item.id, reason: "live"))
-        } else if item.isLive {
-            skipped.append(DeletionSkip(id: item.id, reason: "resumed live", kind: "live"))
-        } else {
-            remove(item)
-            deleted.append(item.id)
+        guard !item.isLive else {
+            return SessionDeleteResponse(
+                skipped: [DeletionSkip(id: item.id, reason: "live")], navigation: receipt())
         }
-        return SessionDeleteResponse(deleted: deleted, skipped: skipped, navigation: receipt())
+        remove(item)
+        return SessionDeleteResponse(deleted: [item.id], navigation: receipt())
     }
 
     private func remove(_ item: DemoSession) {

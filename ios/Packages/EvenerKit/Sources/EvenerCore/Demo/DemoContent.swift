@@ -179,8 +179,9 @@ extension DemoWorld {
         projects = DemoProjects.all
     }
 
-    /// An ended parent with one ended child and one live child, so a tree
-    /// delete removes the ended child and the parent and skips the live one.
+    /// An ended parent with two ended children, one of whose transcript
+    /// cleanup fails, so a tree delete removes one child and keeps the other
+    /// child and the parent.
     func addPartialDeleteScenario() {
         addProjects()
         let parent = addSession("Rework the webhook retry budget", in: DemoProjects.harbor, minutesAgo: 70,
@@ -192,15 +193,19 @@ extension DemoWorld {
             task: "Read the dispatcher's retry budget and list what spends it.", running: false,
             minutesAgo: 55, report: "Two retries spend the budget; the third is a queue wait.",
             id: "partial-ended-child")
-        addDelegate(
+        let cleanup = addDelegate(
             to: parent, name: "backoff-load-test", description: "Measure backoff under load",
-            task: "Run the backoff load test and report the tail latency.", running: true,
-            minutesAgo: 45, report: "", id: "partial-live-child")
+            task: "Run the backoff load test and report the tail latency.", running: false,
+            minutesAgo: 45, report: "The receiver dropped the last batch; the retry stayed queued.",
+            id: "partial-cleanup-child")
         ended.status = .ended
+        cleanup.status = .ended
         parent.status = .ended
         markSeen(ended)
+        markSeen(cleanup)
         markSeen(parent)
         deletesChildTranscripts = true
+        cleanupFailureChildID = cleanup.id
     }
 
     func addSmokeTestRun() {
