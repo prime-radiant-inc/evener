@@ -21,7 +21,10 @@ let package = Package(
         // about hubs or sessions.
         .target(
             name: "EvenerDesign",
-            dependencies: [.product(name: "EvenerMarkdown", package: "EvenerKit")]
+            dependencies: [.product(name: "EvenerMarkdown", package: "EvenerKit")],
+            // Mermaid's browser build and the page script that draws with it.
+            // ios/scripts/vendor-mermaid.sh updates the build.
+            resources: [.copy("Mermaid")]
         ),
 
         // Board, Conversation, sheets, pairing.
