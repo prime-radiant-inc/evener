@@ -1149,15 +1149,21 @@ func TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink(t *test
 		t.Fatalf("write hub.toml: %v", err)
 	}
 	cfg, hosts, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
+	sources := appsource.NewRegistry()
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})
 	navigation := newTestNavigationService(t, newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC()))
 	if _, err := navigation.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceManifest}, nil); err != nil {
 		t.Fatal(err)
 	}
-	registerHostManageHandlers(server, appsource.NewRegistry(), cfg, hosts, navigation, nil)
+	registerHostManageHandlers(server, sources, cfg, hosts, navigation, nil)
 
 	if _, err := dispatchAppwire[appwire.HostMutationResult](t.Context(), t, server.Router(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
 		t.Fatalf("add: %v", err)
+	}
+	// The sink fires only after the live phase, so the source the commit
+	// registered is already visible when the wake lands.
+	if _, ok := sources.Source("m4"); !ok {
+		t.Fatal("the committed add did not register the added host's source")
 	}
 
 	navigation.refreshPending(t.Context())

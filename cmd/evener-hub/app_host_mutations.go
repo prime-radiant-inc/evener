@@ -214,6 +214,15 @@ func (m *hubHostManager) finalizeOrCollide(plan *hostCommitPlan, receipt HostMut
 	if err != nil {
 		return nil, err
 	}
+	// Every committed host mutation converges here, after its live phase
+	// (the source registration, rebind, or teardown retirement the commit
+	// implies) and after the collision reconcile, so this is the one point
+	// the sink may fire: a scheduler woken by it can never read a manifest
+	// that predates the registration the commit just made. It emits under
+	// the mutation lock like agentsDoc does — the sink busts a navigation
+	// memo and cannot re-enter the manager. Receipt replays, pre-commit
+	// refusals, and compensations that un-commit never reach this point.
+	m.hook.EmitCommitted(hostCommitted{})
 	if finalized.Outcome == hostReceiptOutcomeCollisionDropped {
 		arm := m.collisionArm(finalized)
 		return &arm, nil
