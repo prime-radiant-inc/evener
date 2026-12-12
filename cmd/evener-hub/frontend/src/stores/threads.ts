@@ -2304,7 +2304,7 @@ function handleDiscoveredMutations(
       void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, mutationStateGenerations.get(targetRef) ?? 0);
       continue;
     }
-    void handleReady(client, epoch, targetRef);
+    void handleReady(client, epoch, targetRef, { paced: true });
   }
 }
 
@@ -2335,7 +2335,7 @@ async function hydrateDiscoveryRefForWork(
     return;
   const pending = pendingThreadHydrations.get(targetRef);
   if (pending?.client === client && pending.epoch === epoch) return;
-  void handleReady(client, epoch, targetRef);
+  void handleReady(client, epoch, targetRef, { paced: true });
 }
 
 async function refreshUncertainMutationAuthority(
@@ -7407,6 +7407,8 @@ interface TrackedRefreshOptions {
   registerCompletion?: boolean;
   /** Runs when a published model is also current mutation authority. */
   onAuthoritativePublished?: (model: ThreadModel) => void;
+  /** Schedule through the transcript-residency scheduler even for a foreground-intent read. */
+  paced?: boolean;
 }
 
 async function refreshTrackedThread(
@@ -7421,15 +7423,23 @@ async function refreshTrackedThread(
   // cannot carry that retired read's rejection into the reconnect callback.
   if (!canonicalThreadOwnerActive(ref)) return undefined;
   const intent = options.intent ?? "foreground";
-  if (intent !== "background") return refreshTrackedThreadNow(client, epoch, ref, targetedResync, options);
+  if (intent !== "background" && !options.paced)
+    return refreshTrackedThreadNow(client, epoch, ref, targetedResync, options);
   let attempt: number | undefined;
   const residency = transcriptResidency();
   residency.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
   await residency.scheduleHydration(
     ref,
-    intent,
-    async (signal) => {
-      attempt = await refreshTrackedThreadNow(client, epoch, ref, targetedResync, options, signal);
+    intent === "background" ? "background" : "foreground",
+    async (signal, scheduledIntent) => {
+      attempt = await refreshTrackedThreadNow(
+        client,
+        epoch,
+        ref,
+        targetedResync,
+        { ...options, intent: scheduledIntent },
+        signal,
+      );
     },
     // Recovery needs a fresh read, even when its pending publication claim was
     // retired before the scheduler's issued predecessor has settled.
@@ -7603,6 +7613,8 @@ async function handleReady(
     authoritativePublishedRefs?: Set<string>;
     /** The caller's outer replay pass covers this ref. */
     deferReplay?: boolean;
+    /** Discovery permission to pace a targeted read when no pane holds it. */
+    paced?: boolean;
   },
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
@@ -7626,11 +7638,13 @@ async function handleReady(
   // read failed before publishing a model, with no pending attempt left.
   const watchRefs = targetRef ? new Set([targetRef]) : new Set(watchRefCounts.keys());
   const authoritativePublishedRefs = options?.authoritativePublishedRefs ?? new Set<string>();
+  const paceRef = (ref: string) => foregroundHolds(ref) === 0 && (!targetedResync || options?.paced === true);
   await Promise.all([
     ...Array.from(refs, (ref) =>
       refreshTrackedThread(client, epoch, ref, targetedResync, {
         reopenOnlyClientMutationId: options?.reopenOnlyClientMutationId,
         intent: hydrationIntentFor(ref),
+        paced: paceRef(ref),
         onAuthoritativePublished: () => {
           authoritativePublishedRefs.add(ref);
         },
@@ -7661,7 +7675,13 @@ async function handleReady(
     await Promise.all(
       discovered
         .filter((ref) => !alreadyHydrated.has(ref))
-        .map((ref) => handleReady(client, epoch, ref, { authoritativePublishedRefs, deferReplay: true })),
+        .map((ref) =>
+          handleReady(client, epoch, ref, {
+            authoritativePublishedRefs,
+            deferReplay: true,
+            paced: true,
+          }),
+        ),
     );
     if (
       !isCurrentMutationRuntime(runtime) ||

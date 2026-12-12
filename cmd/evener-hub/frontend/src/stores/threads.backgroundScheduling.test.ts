@@ -1,20 +1,24 @@
 import "fake-indexeddb/auto";
-import { AppwireClient } from "@evener/appwire-client";
+import { AppwireClient, type ThreadReadResponse } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import type { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import { LegacyHistorySocket } from "@evener/appwire-client/testing/legacyHistorySocket";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { connectFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   acquireBackgroundThread,
   backgroundTranscriptSnapshotForTests,
   installHydrationRetrySchedulerForTests,
   resetThreadsStoreForTests,
+  setMutationStorageForTests,
   threadsStore,
 } from "./threads";
+import { flushIndexedDBUntil, mutationReceipt, readResponse } from "./threadsSessionActionsTestUtils";
 
 let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
@@ -509,5 +513,80 @@ describe("background thread claims", () => {
       client.close();
       restoreRetryScheduler();
     }
+  });
+
+  test("ready recovery paces offscreen canonical reads while visible and watched reads stay independent", async () => {
+    const storage = new MutationOutboxIndexedDB({
+      databaseName: `background-recovery-${crypto.randomUUID()}`,
+    });
+    for (const ref of ["ref_a", "ref_b", "ref_c"]) {
+      await storage.enqueueIntent({
+        targetRef: ref,
+        method: "turn/queue",
+        payload: { ref, input: [{ type: "text", text: ref }] },
+        attachments: [],
+        optimisticDisplay: { text: ref },
+      });
+    }
+    setMutationStorageForTests(storage);
+    const fake = connectFakeClient("connecting");
+    const reads: Array<{
+      ref: string;
+      includeTurns: boolean;
+      settled: boolean;
+      resolve: () => void;
+    }> = [];
+    fake.on("thread/read", (params) => {
+      if (!params.ref) throw new Error("thread/read test request requires ref");
+      const requestGeneration = params.requestGeneration;
+      const read = {
+        ref: params.ref,
+        includeTurns: params.includeTurns !== false,
+        settled: false,
+        resolve: () => {},
+      };
+      const response = new Promise<ThreadReadResponse>((resolve) => {
+        read.resolve = () => {
+          read.settled = true;
+          resolve({ ...readResponse(read.ref), requestGeneration });
+        };
+      });
+      reads.push(read);
+      return response;
+    });
+    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    const answerNext = async (matches: (read: (typeof reads)[number]) => boolean = () => true) => {
+      await flushIndexedDBUntil(() => reads.some((read) => !read.settled && matches(read)));
+      const read = reads.find((candidate) => !candidate.settled && matches(candidate));
+      expect(read).toBeDefined();
+      read!.resolve();
+    };
+    fake.emitReady();
+    await flushIndexedDBUntil(() => reads.length >= 2);
+    expect(reads).toHaveLength(2);
+    expect(reads.map((read) => read.ref)).toEqual(["ref_a", "ref_b"]);
+
+    const visible = threadsStore.getState().ensureThread("ref_visible");
+    await flushIndexedDBUntil(() => reads.some((read) => read.ref === "ref_visible"));
+    const watched = threadsStore.getState().watchThread("ref_a", { includeTurns: false });
+    await flushIndexedDBUntil(() => reads.some((read) => read.ref === "ref_a" && !read.includeTurns));
+
+    await answerNext((read) => read.ref === "ref_a" && read.includeTurns);
+    await answerNext((read) => read.ref === "ref_b" && read.includeTurns);
+    await answerNext((read) => read.ref === "ref_c" && read.includeTurns);
+    await answerNext((read) => read.ref === "ref_visible");
+    await answerNext((read) => read.ref === "ref_a" && !read.includeTurns);
+    await flushIndexedDBUntil(() => fake.calls.filter((call) => call.method === "turn/queue").length >= 3);
+    expect(
+      fake.calls
+        .filter((call) => call.method === "turn/queue")
+        .map((call) => (call.params as { ref: string }).ref)
+        .sort(),
+    ).toEqual(["ref_a", "ref_b", "ref_c"]);
+    await Promise.all([visible, watched]);
+    expect([...threadsStore.getState().threads.keys()]).toEqual(
+      expect.arrayContaining(["ref_a", "ref_b", "ref_c", "ref_visible"]),
+    );
+    expect(threadsStore.getState().watchedThreads.has("ref_a")).toBe(true);
   });
 });

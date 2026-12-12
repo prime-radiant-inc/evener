@@ -21,7 +21,7 @@ interface HydrationTask {
   ref: string;
   intent: "background" | "foreground";
   controller: AbortController;
-  run(signal: AbortSignal): Promise<void>;
+  run(signal: AbortSignal, intent: "background" | "foreground"): Promise<void>;
   promise: Promise<void>;
   resolve(): void;
   reject(error: unknown): void;
@@ -41,7 +41,7 @@ export interface TranscriptResidency {
   scheduleHydration(
     ref: string,
     intent: "background" | "foreground",
-    run?: (signal: AbortSignal) => Promise<void>,
+    run?: (signal: AbortSignal, intent: "background" | "foreground") => Promise<void>,
     demand?: "join" | "replace",
   ): Promise<void>;
   revoke(ref: string, reason: "gap" | "storage" | "alias" | "deleted"): void;
@@ -145,7 +145,7 @@ export function createTranscriptResidency(
     task.queued = false;
     task.started = true;
     networkHydrations += 1;
-    void task.run(task.controller.signal).then(
+    void task.run(task.controller.signal, task.intent).then(
       () => settleHydration(task),
       (error: unknown) => settleHydration(task, error),
     );
@@ -191,7 +191,7 @@ export function createTranscriptResidency(
   function scheduleHydration(
     ref: string,
     intent: "background" | "foreground",
-    run?: (signal: AbortSignal) => Promise<void>,
+    run?: (signal: AbortSignal, intent: "background" | "foreground") => Promise<void>,
     demand: "join" | "replace" = "join",
   ): Promise<void> {
     if (!ready || disposed) return Promise.resolve();
@@ -215,7 +215,7 @@ export function createTranscriptResidency(
       ref,
       intent,
       controller,
-      run: run ?? ((signal) => port.hydrate?.(ref, intent, signal) ?? Promise.resolve()),
+      run: run ?? ((signal, currentIntent) => port.hydrate?.(ref, currentIntent, signal) ?? Promise.resolve()),
       promise,
       resolve,
       reject,
