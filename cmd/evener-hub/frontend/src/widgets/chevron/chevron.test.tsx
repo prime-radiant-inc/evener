@@ -37,7 +37,7 @@ test("the icon box is square, so rotating it cannot change its painted width", (
   const { container } = render(<Chevron />);
   const svg = svgOf(container);
   expect(svg.getAttribute("width")).toBe(svg.getAttribute("height"));
-  expect(svg.getAttribute("viewBox")).toBe("0 0 16 16");
+  expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
 });
 
 test("size sets both dimensions, keeping the box square at any size", () => {
@@ -90,9 +90,40 @@ test("the icon is decorative: aria-hidden, never focusable, no title", () => {
 // and no colour literal is needed outside tokens.css (styles/token-contract).
 test("the stroke inherits the consumer's ink rather than naming a colour", () => {
   const { container } = render(<Chevron />);
-  const path = container.querySelector("path");
-  expect(path?.getAttribute("stroke")).toBe("currentColor");
-  expect(path?.getAttribute("fill")).toBe("none");
+  const svg = svgOf(container);
+  expect(svg.getAttribute("stroke")).toBe("currentColor");
+  expect(svg.getAttribute("fill")).toBe("none");
+});
+
+// The name is the mapping: four distinct drawings would also pass a
+// distinctness check with right and left transposed.
+test("each direction draws the side it names", () => {
+  for (const [direction, name] of [
+    ["right", "chevron-right"],
+    ["down", "chevron-down"],
+    ["left", "chevron-left"],
+    ["up", "chevron-up"],
+  ] as const) {
+    const { container, unmount } = render(<Chevron direction={direction} />);
+    const classes = (svgOf(container).getAttribute("class") ?? "").split(/\s+/);
+    expect(classes, direction).toContain(`lucide-${name}`);
+    unmount();
+  }
+});
+
+// One optical weight at every box size, shared with the rest of the app's
+// icons: the stroke is declared in CSS pixels and exempted from the 24-unit
+// grid's scale, so a 10px chevron paints as thick as a 24px one.
+test("every size paints the family's one stroke weight", () => {
+  for (const size of [10, 14, 24]) {
+    const { container, unmount } = render(<Chevron size={size} />);
+    const svg = svgOf(container);
+    expect(svg.getAttribute("stroke-width"), `size ${size}`).toBe("1.5");
+    for (const node of svg.querySelectorAll("path, circle, rect, line, polyline, polygon")) {
+      expect(node.getAttribute("vector-effect"), `size ${size}`).toBe("non-scaling-stroke");
+    }
+    unmount();
+  }
 });
 
 test("open sets data-open on the svg and leaves it absent when uncontrolled", () => {

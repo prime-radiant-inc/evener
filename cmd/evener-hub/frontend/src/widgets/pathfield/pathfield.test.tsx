@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useTestDrivenFakeTimers } from "../../testing/fakeTimers";
-import { PATHS } from "../toolicon";
 import { PathField, type PathFieldProps } from "./index";
 import styles from "./pathfield.module.css";
 
@@ -168,8 +167,8 @@ test("its browse rows draw the shared ToolIcon glyphs", async () => {
   await open(user);
   const dirRow = await screen.findByRole("option", { name: /ssl/ });
   const fileRow = await screen.findByRole("option", { name: /cert.pem/ });
-  expect(dirRow.querySelector("svg path")?.getAttribute("d")).toBe(PATHS.folder);
-  expect(fileRow.querySelector("svg path")?.getAttribute("d")).toBe(PATHS.file);
+  expect(dirRow.querySelector('svg[class*="lucide-folder"]')).not.toBeNull();
+  expect(fileRow.querySelector('svg[class*="lucide-file-text"]')).not.toBeNull();
 });
 
 test("file typing filters entries and relists for dotfiles", async () => {

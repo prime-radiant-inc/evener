@@ -71,22 +71,23 @@ SIL Open Font License 1.1; the package notice and license are reproduced below.
 
 Use the same symbol for the same action in the browser, the installed Home
 Screen app, the iPhone shell and the on-device editor. The hub draws these
-symbols with SVG. Native iOS controls use the corresponding SF Symbols.
+symbols from [Lucide](https://lucide.dev) (ISC); native iOS controls use the
+corresponding SF Symbols.
 
-| Action | Shape | iOS symbol |
-| --- | --- | --- |
-| New session, including within a project | Plus | `plus` |
-| Send a message or start a session | Paper airplane | `paperplane.fill` |
-| Attach an image | Paperclip | `paperclip` |
-| More actions | Three horizontal dots | `ellipsis` |
-| Back | Backward chevron | `chevron.backward` |
-| Show or hide Sessions | Window with the leading sidebar marked | `sidebar.leading` |
-| Show or hide Overview | Window with the trailing sidebar marked | `sidebar.trailing` |
-| Search or find in a session | Magnifying glass | `magnifyingglass` |
-| Settings | Gear | `gearshape` |
-| Switch hubs in the iPhone app | Server rack | `server.rack` |
-| Close a sheet | Cross | `xmark` |
-| Share through the system share sheet | Up arrow emerging from a square | `square.and.arrow.up` |
+| Action | Shape | Lucide icon | iOS symbol |
+| --- | --- | --- | --- |
+| New session, including within a project | Plus | `plus` | `plus` |
+| Send a message or start a session | Paper airplane | `send` | `paperplane.fill` |
+| Attach an image | Paperclip | `paperclip` | `paperclip` |
+| More actions | Three horizontal dots | `ellipsis` | `ellipsis` |
+| Back | Backward chevron | `chevron-left` | `chevron.backward` |
+| Show or hide Sessions | Window with the leading sidebar marked | `panel-left` | `sidebar.leading` |
+| Show or hide Overview | Window with the trailing sidebar marked | `panel-right` | `sidebar.trailing` |
+| Search or find in a session | Magnifying glass | `search` | `magnifyingglass` |
+| Settings | Gear | `settings` | `gearshape` |
+| Switch hubs in the iPhone app | Server rack | `server` | `server.rack` |
+| Close a sheet | Cross | `x` | `xmark` |
+| Share through the system share sheet | Up arrow emerging from a square | `upload` | `square.and.arrow.up` |
 
 The plus opens a new-session form. The paper airplane submits it. A compact
 composer shows the plane alone in a circle. A wider composer can also show
@@ -101,6 +102,26 @@ for the full stroke, including rounded ends. On a labeled button, center the
 glyph in its own slot beside the text. Check the control at its rendered size
 in light and dark themes. The **IconButton**, **Menu** and **SendIcon** sections
 in `/dev/widgets` render the production drawings.
+
+Every web icon paints one optical weight: 1.5 CSS px at every box size
+(`widgets/internal/iconStroke.ts`). Lucide states its stroke in viewBox units,
+so each glyph opts into `nonScalingStroke`; a 12 px glyph and a 24 px glyph
+then draw the same line, and `styles/icon-family.contract.test.ts` fails any
+other declared weight, any icon element drawn without the exemption, and any
+stylesheet that states a stroke weight. A glyph reached through a lookup table
+(`widgets/toolicon`, `widgets/chevron`, `panes/session/transcript/tools/taskCheck`)
+is covered where it draws instead: each of those suites asserts the 1.5 px
+stroke and the non-scaling effect on the rendered nodes. The same contract applies to the glyphs that
+are not actions: `widgets/toolicon` (one glyph per tool family),
+`widgets/chevron`, `widgets/dialog/CloseIcon`, `widgets/openbutton`,
+`widgets/copybutton`, `widgets/sendicon`, `widgets/steeringglyph`,
+`widgets/failureglyph`, and the pane glyphs beside them.
+
+The product mark (`widgets/toolicon`'s `mark` kind), the Forge brand marks
+(`panes/session/composer/ForgeMark`), the app mark in
+`notifications/favicon.ts`, and the meter and cadence charts keep their own
+drawings: a brand mark must not change when the icon family does, and a chart
+mark's weight is part of its data.
 
 ## Design model: an editorial instrument
 
@@ -1023,8 +1044,8 @@ during implementation (noted inline); this table is the one to trust.
 | **DiffBlock** | `{unified: string}` | Per-line domain notation on already-diffed text (dedicated add/remove tints plus `+`/`−` markers); does not compute a diff itself. |
 | **Tree** | `{nodes: T[]; onActivate; onToggle; renderRow; appearance?: "flat"; releaseModifierKeys?: boolean; isSelected?: (node) => boolean \| undefined}` (generic over `T extends {id; children?; expanded?}`) | Keyboard-navigable (`role="tree"`), roving tabindex, Up/Down/Right/Left/Enter. Fully controlled: `renderRow(node, {depth, expanded, hasChildren, focused, toggle, activate})` owns the content; Tree owns its outer box, structure, ARIA and keyboard path. By default the inset, rounded rows and nested `--edge` guides frame the tree; selected rows use the shared ListRow lift. `appearance="flat"` removes the outer inset, guides and rounded lift; selection uses `--hover-1` as a flat tint. Both keep nesting, hover and pressed washes, reduced-motion-aware press and a distinct keyboard ring. A caller styles only the content it supplies: `focused` reflects focus on the treeitem itself, so row content can reveal focus-only affordances. A row keeps focus when it moves to another branch, and focus falls to a neighbour when its row leaves the tree. `isSelected` adds `aria-selected`; `releaseModifierKeys` lets Alt-held arrows and Alt+Home/End through to the desktop global chords. |
 | **VirtualList** | `{count; estimateSize; renderRow; dynamic?; getItemKey?; onChange?; onLayout?; anchorToEnd?; followEnd?; ref?: Ref<VirtualListHandle>}` | Wraps `@tanstack/react-virtual`; `ref` exposes `{scrollToIndex, getScrollElement, isLayoutCurrent, getVisibleRange, scrollToOffset?, isMeasurementReady?}` via the React 19 ref-as-prop pattern (not a `forwardRef` wrapper). Sizes come from `estimateSize` alone unless `dynamic` opts in to `measureElement`. `getItemKey` keys rows by identity, needed by any consumer that prepends; `anchorToEnd` keeps a live-append list pinned to its end while the reader is there (requires `getItemKey`). |
-| **Chevron** | `{direction?: "right"\|"down"\|"left"\|"up" ("right"); size?: number (14)}` | The app's one chevron: every disclosure triangle, tree twisty and dropdown caret draws from it. A square block-level SVG box, so rotating it in CSS cannot overhang its layout box; a fixed direction draws a different path rather than transforming. Decorative, stroke in currentColor. |
-| **ToolIcon** | `{kind: ToolIconKind; size?: number (14); tone?: "alive"\|"attention"\|"danger"}` | The transcript row-kind glyph: one line-art icon per tool family (terminal, file, edit, search, …, with `wrench` for every unregistered or MCP tool), plus `person`/`thought`, the status shapes `check`/`cross`/`alert`/`info`, and two chrome glyphs: `mark`, the evener mark (two level bars) that the rail's brand tile and the agent's SpeakerAvatar both draw, and `shield`, effective access (the New session access tile). They are kinds here so the product mark and the tile glyphs share the family's grid and stroke weight. Same 16-grid stroke grammar and square box as Chevron; single-colour, currentColor. `tone` is for a glyph whose hue IS the state (the activity sidebar's agent and job rows: working, needs you, failed); it is reported as `data-tone` on the `<svg>`. Omitted, the icon inherits the surrounding ink, so a settled row stays in its caller's quiet ink. On the semantic allowlist for its tones. |
+| **Chevron** | `{direction?: "right"\|"down"\|"left"\|"up" ("right"); size?: number (14)}` | The app's one chevron: every disclosure triangle, tree twisty and dropdown caret draws from it. A square block-level SVG box, so rotating it in CSS cannot overhang its layout box; a fixed direction draws the family's glyph for that side rather than transforming. Decorative, stroke in currentColor. |
+| **ToolIcon** | `{kind: ToolIconKind; size?: number (14); tone?: "alive"\|"attention"\|"danger"}` | The transcript row-kind glyph: one line-art icon per tool family (terminal, file, edit, search, …, with `wrench` for every unregistered or MCP tool), plus `person`/`thought`, the status shapes `check`/`cross`/`alert`/`info`, and two chrome glyphs: `mark`, the evener mark (two level bars) that the rail's brand tile and the agent's SpeakerAvatar both draw, and `shield`, effective access (the New session access tile). They are kinds here so the product mark and the tile glyphs share the family's grid and stroke weight. The same square block box as Chevron, drawn from the icon family's 24-unit grid at the family's one optical stroke weight; single-colour, currentColor. `mark` alone keeps its own two-bar path, because a brand mark must not change when the icon family does. `tone` is for a glyph whose hue IS the state (the activity sidebar's agent and job rows: working, needs you, failed); it is reported as `data-tone` on the `<svg>`. Omitted, the icon inherits the surrounding ink, so a settled row stays in its caller's quiet ink. On the semantic allowlist for its tones. |
 | **SpeakerAvatar** | `{speaker: "user"\|"agent"; size?: number (24)}` | The transcript's round speaker tile at exchange-boundary headers, glyph scaled with the tile. The user wears ToolIcon `person` in `--ink-mid` on a hairline-edged tile. The agent wears ToolIcon `mark`, the evener mark (two level bars, an equals sign), in `--on-accent` on a solid `--accent` tile: the product's own sign, the same glyph the rail header leads with. Decorative (`aria-hidden`) because the header beside it names the speaker in words. |
 | **SendIcon** | none | Send and Start share the paper airplane across platforms. The decorative stroke inherits the button's text colour, and the glyph's shared action-symbol size matches the Steer wheel and the Stop sign beside it. When the card hides its label, the plane sits in a round button. |
 | **VisuallyHidden** | `{children: ReactNode}` | Text for assistive tech only: the accessible name of an icon-only control, or a live-region announcement with no visible twin. Use it instead of a local `.srOnly` recipe. |
@@ -1065,8 +1086,8 @@ expand-all/collapse-all baselines reach it; the body mounts only while open.
 (`src/panes/session/transcript/tools/taskCheck.tsx`) is also transcript grammar rather than a
 widget, but unlike ToolRunGroup it serves TWO surfaces: the transcript's inline task card
 (`tools/taskCard.tsx`) and the tasks pane (`chrome/TasksPanel.tsx`), which the 2026-09
-task-rendering rework put on one grammar. It is a 16px square box drawn in the same line-art
-contract ToolIcon uses (stroke currentColor, 1.75, round caps/joins), the inner mark naming the
+task-rendering rework put on one grammar. It is the family's square box drawn in the same line-art
+contract ToolIcon uses (stroke currentColor at the family's one optical weight, round caps/joins), the inner mark naming the
 state: plus = added, check = done, ✕ = cancelled, arrow = started, empty box = pending (not
 started yet — distinct from cancelled's ✕, so "won't happen" reads differently from "hasn't
 happened yet"). The glyph alone carries subtle semantic colour — the one scoped, user-approved
@@ -1962,6 +1983,60 @@ Home Screen standalone viewport behavior, and native saved-hub integration.
   translucent status cluster down to the physical bottom edge,
   `useKeyboardInset` measures against the rendered mobile shell element, and
   mobile Overview `.head` reserves `env(safe-area-inset-top, 0px)`.
+
+## Lucide icon license notice
+
+From `lucide-react` 1.91.0, distributed unmodified. The web UI renders these
+icons through that package (see §Action icons).
+
+```text
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+The same text ships inside the app under Settings → About, and the package's
+license file is copied to `cmd/evener-hub/frontend/LICENSES/lucide.txt`.
 
 ## Source Serif 4 license notice
 

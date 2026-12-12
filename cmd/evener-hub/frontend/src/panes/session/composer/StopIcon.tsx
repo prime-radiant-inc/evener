@@ -1,20 +1,19 @@
+import { Octagon } from "lucide-react";
 import styles from "../../../styles/actionSymbol.module.css";
+import { ICON_STROKE } from "../../../widgets/internal/iconStroke";
 
-// The composer's Stop sign: an octagon on the same 14-unit grid, stroke
-// weight and currentColor as the Send plane and the Steer wheel beside it.
-// The actionSymbol class owns the size.
+// The composer's Stop sign: the icon family's octagon, in currentColor like
+// the Send plane and the Steer wheel beside it. The actionSymbol class owns
+// the size.
 export function StopIcon() {
   return (
-    <svg
-      viewBox="0 0 14 14"
+    <Octagon
+      size={18}
       className={styles.symbol}
+      strokeWidth={ICON_STROKE}
+      nonScalingStroke
       aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinejoin="round"
-    >
-      <path d="M4.2 1.3h5.6l2.9 2.9v5.6l-2.9 2.9H4.2l-2.9-2.9V4.2z" />
-    </svg>
+      focusable="false"
+    />
   );
 }
