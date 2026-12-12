@@ -519,10 +519,7 @@ func projectName(m schema.SessionMeta) string {
 // The fallback triggers on SessionDisplayName having nothing better to offer
 // than the ID itself, not on it returning "" — returning the bare ID IS its
 // documented last resort, so an emptiness check could only ever fire for a
-// session with no ID at all. Testing for the ID also keeps this row agreeing
-// with the live tier, which renders ShortID directly while the past index
-// catches up: without it a freshly spawned session showed the short form for a
-// few seconds and then replaced it with the raw payload.
+// session with no ID at all. Live and indexed rows use the same fallback.
 func nodeTitle(m schema.SessionMeta, kind string) string {
 	base := truncateTitle(schema.SessionDisplayName(m))
 	if base == "" || base == strings.TrimSpace(m.ID) {
@@ -804,6 +801,7 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 		}
 		meta := schema.SessionMeta{
 			ID:        le.SessionID,
+			Name:      le.probedName,
 			CreatedAt: startedAt,
 			UpdatedAt: startedAt,
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: le.WorkingDir},

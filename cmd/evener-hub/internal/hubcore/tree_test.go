@@ -92,6 +92,7 @@ func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
 		t.Fatalf("project replacement inherited retired title: %#v", sessions[0])
 	}
 
+	live[0].probedName = "replacement-name"
 	tree = BuildTreeAt(metas, live, nil, now, nil)
 	if len(tree.Projects) != 1 {
 		t.Fatalf("unresolved replacement projects = %#v, want the live replacement to retain its project row", tree.Projects)
@@ -99,6 +100,9 @@ func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
 	sessions = allSessions(tree.Projects[0])
 	if len(sessions) != 1 || sessions[0].ID != "new-instance" {
 		t.Fatalf("unresolved project replacement = %#v, want only new instance", sessions)
+	}
+	if sessions[0].Title != live[0].probedName || tree.Live[0].Title != live[0].probedName {
+		t.Fatalf("unindexed replacement titles: project=%q live=%q", sessions[0].Title, tree.Live[0].Title)
 	}
 }
 

@@ -90,6 +90,9 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 	if got := readRow().Title; got != meta.Name {
 		t.Fatalf("idle row title = %q, want %q", got, meta.Name)
 	}
+	if publications != 2 {
+		t.Fatal("a name change must also invalidate live rows absent from the index")
+	}
 }
 
 func TestRosterHistoryRefreshTriggers(t *testing.T) {
