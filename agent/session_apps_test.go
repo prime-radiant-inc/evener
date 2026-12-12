@@ -53,17 +53,18 @@ func TestSessionAppsCodeMode(t *testing.T) {
 				t.Fatal("missing run_code")
 			}
 			catalog := s.buildCodeCatalog()
-			for _, name := range []string{"display_html", "debug_html"} {
-				if !direct[name] {
-					t.Errorf("missing direct %s", name)
-				}
-				if _, nested := catalog.Resolve(name); nested {
-					t.Errorf("nested %s in catalog", name)
-				}
-				out := s.execNestedTool(t.Context(), t.Context(), "outer", "cell", nil, NestedToolRequest{Tool: name, Args: []byte("{}")})
-				if out.OK || out.ErrorCode != codeErrRejected {
-					t.Errorf("nested %s result = %+v", name, out)
-				}
+			if !direct["display_html"] {
+				t.Fatal("missing direct display_html")
+			}
+			if direct["debug_html"] {
+				t.Fatal("unexpected direct debug_html")
+			}
+			if _, nested := catalog.Resolve("display_html"); nested {
+				t.Error("nested display_html in catalog")
+			}
+			out := s.execNestedTool(t.Context(), t.Context(), "outer", "cell", nil, NestedToolRequest{Tool: "display_html", Args: []byte("{}")})
+			if out.OK || out.ErrorCode != codeErrRejected {
+				t.Errorf("nested display_html result = %+v", out)
 			}
 			dir := s.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
 			if dir == "" {
@@ -87,7 +88,7 @@ func TestSessionAppsRestore(t *testing.T) {
 	workspace, state := t.TempDir(), t.TempDir()
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
 	s := newSession(t, withDir(workspace), withConfig(cfg))
-	for name, key := range map[string]string{"display_html": "path", "debug_html": "snapshot_ref"} {
+	for name, key := range map[string]string{"display_html": "path"} {
 		found := false
 		for _, def := range s.ToolDefinitions() {
 			if def.Name == name {

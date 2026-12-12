@@ -3711,7 +3711,6 @@ public struct SessionObservationMetadata: Codable, Hashable, Sendable {
 }
 
 public struct SessionOperationRequest: Codable, Hashable, Sendable {
-    public var htmlDebug: HTMLDebugRequest?
     public var discover: ThreadListParams?
     public var read: ThreadReadParams?
     public var turns: ThreadTurnsListParams?
@@ -3730,7 +3729,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
     public var schedule: ScheduleRequest?
 
     public init(
-        htmlDebug: HTMLDebugRequest? = nil,
         discover: ThreadListParams? = nil,
         read: ThreadReadParams? = nil,
         turns: ThreadTurnsListParams? = nil,
@@ -3748,7 +3746,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         stop: SessionStopRequest? = nil,
         schedule: ScheduleRequest? = nil
     ) {
-        self.htmlDebug = htmlDebug
         self.discover = discover
         self.read = read
         self.turns = turns
@@ -3768,7 +3765,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case htmlDebug
         case discover
         case read
         case turns
@@ -3793,7 +3789,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
             return
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
-        self.htmlDebug = try container.decodeIfPresent(HTMLDebugRequest.self, forKey: .htmlDebug)
         self.discover = try container.decodeIfPresent(ThreadListParams.self, forKey: .discover)
         self.read = try container.decodeIfPresent(ThreadReadParams.self, forKey: .read)
         self.turns = try container.decodeIfPresent(ThreadTurnsListParams.self, forKey: .turns)
@@ -3814,7 +3809,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(self.htmlDebug, forKey: .htmlDebug)
         try container.encodeIfPresent(self.discover, forKey: .discover)
         try container.encodeIfPresent(self.read, forKey: .read)
         try container.encodeIfPresent(self.turns, forKey: .turns)
@@ -3835,7 +3829,6 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
 }
 
 public struct SessionOperationResponse: Codable, Hashable, Sendable {
-    public var htmlDebug: HTMLDebugResult?
     public var actor: SessionActor
     public var discover: SessionDiscovery?
     public var read: ThreadHistoryReadResponse?
@@ -3856,7 +3849,6 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
     public var followUps: [SessionStatusFollowUp]
 
     public init(
-        htmlDebug: HTMLDebugResult? = nil,
         actor: SessionActor = SessionActor(),
         discover: SessionDiscovery? = nil,
         read: ThreadHistoryReadResponse? = nil,
@@ -3876,7 +3868,6 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         schedule: ScheduleResponse? = nil,
         followUps: [SessionStatusFollowUp] = []
     ) {
-        self.htmlDebug = htmlDebug
         self.actor = actor
         self.discover = discover
         self.read = read
@@ -3898,7 +3889,6 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case htmlDebug
         case actor
         case discover
         case read
@@ -3925,7 +3915,6 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
             return
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
-        self.htmlDebug = try container.decodeIfPresent(HTMLDebugResult.self, forKey: .htmlDebug)
         self.actor = try container.decodeIfPresent(SessionActor.self, forKey: .actor) ?? SessionActor()
         self.discover = try container.decodeIfPresent(SessionDiscovery.self, forKey: .discover)
         self.read = try container.decodeIfPresent(ThreadHistoryReadResponse.self, forKey: .read)
@@ -3948,7 +3937,6 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(self.htmlDebug, forKey: .htmlDebug)
         try container.encode(self.actor, forKey: .actor)
         try container.encodeIfPresent(self.discover, forKey: .discover)
         try container.encodeIfPresent(self.read, forKey: .read)

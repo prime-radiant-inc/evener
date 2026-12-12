@@ -939,11 +939,6 @@ extension WireMethod where Params == SessionDocumentParams, Result == SessionDoc
     public static var evenerSessionDocument: WireMethod<SessionDocumentParams, SessionDocumentResponse> { WireMethod<SessionDocumentParams, SessionDocumentResponse>("evener/session/document") }
 }
 
-extension WireMethod where Params == HTMLDebugBrowserParams, Result == HTMLDebugBrowserResponse {
-    /// Forwards a bounded browser claim or result to the opted-in owning hub over an authenticated bridge. Never relays onward.
-    public static var evenerHtmlDebugBrowser: WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse> { WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse>("evener/htmlDebug/browser") }
-}
-
 extension WireMethod where Params == HTMLDisplayReadParams, Result == HTMLDisplayReadResponse {
     /// Reads immutable HTML source only when the recipient owns a matching successful display in the named local session.
     public static var evenerHtmlDisplayRead: WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse> { WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse>("evener/htmlDisplay/read") }

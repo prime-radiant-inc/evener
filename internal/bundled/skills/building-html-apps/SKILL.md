@@ -1,6 +1,6 @@
 ---
 name: building-html-apps
-description: Create, edit, display or debug a self-contained interactive HTML app in chat.
+description: Create, edit and display a self-contained interactive HTML app in chat.
 user-invocable: true
 ---
 # Build a counter
@@ -14,13 +14,4 @@ Use the actual apps directory in your session instructions, not the checkout. Wr
 <script>const button=document.querySelector('button');button.onclick=()=>{button.textContent=String(Number(button.textContent)+1)}</script>
 ```
 
-Call `display_html` on that file and keep the returned `snapshot_ref`. If `debug_html` and a compatible browser are available, pass that reference, `viewport: {"width":390,"height":844}`, and this JavaScript body:
-
-```js
-const b = await debug.waitFor(() => document.querySelector('button'));
-const before = b.textContent;
-b.click();
-return {before, after: b.textContent};
-```
-
-This synthetic click should take the blue snapshot from `0` to `1` in a fresh frame, even if the visible copy already shows `7`. Report what the inspection actually returned. Edit `color:blue` to `color:pink` in the same file and display again. Use the second reference to check pink; the first still identifies blue. After an inspection error, use its evidence to correct the editable file and explicitly display the revision. If capture succeeded but no compatible browser is available, report the snapshot as saved and interaction as unverified.
+Call `display_html` on that file and keep the returned `snapshot_ref`. Edit `color:blue` to `color:pink` in the same file and display again. Use the second reference to check pink; the first still identifies blue.

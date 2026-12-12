@@ -1550,50 +1550,6 @@ export interface GoalUpdatedParams {
   goal: GoalState | null;
 }
 
-export interface HTMLDebugBrowserClaim {
-  runId: string;
-  claimToken: string;
-  snapshotRef: string;
-  javascript: string;
-  viewport: HTMLDebugViewport;
-  deadlineMs: number;
-}
-
-export interface HTMLDebugBrowserParams {
-  sessionId: string;
-  action: string;
-  payload: unknown;
-}
-
-export interface HTMLDebugBrowserResponse {
-  status: number;
-  claim?: HTMLDebugBrowserClaim;
-}
-
-export interface HTMLDebugRequest {
-  callId: string;
-  snapshotRef: string;
-  javascript: string;
-  viewport: HTMLDebugViewport;
-  deadlineMs: number;
-}
-
-export interface HTMLDebugResult {
-  snapshot_ref: string;
-  ok: boolean;
-  value?: unknown;
-  reason?: string;
-  console?: string[];
-  errors?: string[];
-  elapsed_ms: number;
-  truncated: boolean;
-}
-
-export interface HTMLDebugViewport {
-  width: number;
-  height: number;
-}
-
 export interface HTMLDisplayReadParams {
   sessionId: string;
   displayId: string;
@@ -4974,7 +4930,6 @@ export interface SessionObservationMetadata {
 }
 
 export interface SessionOperationRequest {
-  htmlDebug?: HTMLDebugRequest;
   discover?: ThreadListParams;
   read?: ThreadReadParams;
   turns?: ThreadTurnsListParams;
@@ -4994,7 +4949,6 @@ export interface SessionOperationRequest {
 }
 
 export interface SessionOperationResponse {
-  htmlDebug?: HTMLDebugResult;
   actor: SessionActor;
   discover?: SessionDiscovery;
   read?: ThreadHistoryReadResponse;
@@ -7168,7 +7122,6 @@ export const METHOD_NAMES = [
   "evener/host/provision/run",
   "evener/session/image",
   "evener/session/document",
-  "evener/htmlDebug/browser",
   "evener/htmlDisplay/read",
   "evener/session/documentDownloadChunk",
 ] as const;
@@ -7881,7 +7834,6 @@ export interface MethodTypes {
   "evener/host/provision/run": { params: HostProvisionRunParams; result: HostProvisionRunResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
-  "evener/htmlDebug/browser": { params: HTMLDebugBrowserParams; result: HTMLDebugBrowserResponse };
   "evener/htmlDisplay/read": { params: HTMLDisplayReadParams; result: HTMLDisplayReadResponse };
   "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }

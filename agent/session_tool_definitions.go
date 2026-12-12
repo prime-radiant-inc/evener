@@ -372,7 +372,6 @@ var defaultPreloadedTools = map[string]bool{
 	"read_file":       true,
 	"write_file":      true,
 	"display_html":    true,
-	"debug_html":      true,
 	"edit_file":       true,
 	"apply_patch":     true,
 	"grep":            true,
@@ -427,8 +426,8 @@ func (s *Session) isCodeModeOnlySurface() bool {
 
 func (s *Session) isCodeModeOnlyDirectToolLocked(canonicalName string) bool {
 	switch canonicalName {
-	// HTML publishing and inspection need their own recorded tool calls in the transcript.
-	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html", "debug_html":
+	// HTML publishing needs its own recorded tool call in the transcript.
+	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html":
 		return true
 	case "update_goal":
 		return s.hasGoalConfigured()

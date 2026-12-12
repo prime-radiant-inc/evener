@@ -33,26 +33,6 @@ for (const engine of [chromium, firefox, webkit]) {
       requests.filter((url) => !url.startsWith("about:")),
       ["source", "chat", "viewer?viewer=1"].map((path) => `${origin}/${path}`),
     );
-    const observation = await page.evaluate(async () => {
-      const hidden = document.createElement("iframe");
-      hidden.hidden = true;
-      hidden.src = "/viewer?viewer=1#debug";
-      const loaded = new Promise((resolve) => (hidden.onload = resolve));
-      document.body.append(hidden);
-      await loaded;
-      const channel = new MessageChannel();
-      const outcome = new Promise((resolve) => (channel.port1.onmessage = (event) => resolve(event.data)));
-      hidden.contentWindow.postMessage(
-        {
-          type: "evener:html-debug",
-          javascript: `const b = await debug.waitFor(() => document.querySelector("#counter"));const before=b.value;b.click();return [before,b.value];`,
-        },
-        location.origin,
-        [channel.port2],
-      );
-      return await outcome;
-    });
-    assert.deepEqual(observation.value, ["0", "1"]);
     assert.equal(await counter.getAttribute("value"), "7");
     console.log(`${engine.name()} ${browser.version()}: inert source and fixed local counter passed`);
   } finally {

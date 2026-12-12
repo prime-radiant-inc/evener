@@ -2,7 +2,7 @@
 
 A project-bound session on the owning host edits files in its own `sessions/<session-id>/apps/` directory. Displaying a file is explicit: `display_html` takes one app-relative `.html` filename. The session reads one regular, valid UTF-8 file without following symlinks and accepts at most 1 MiB. Source bytes, including line endings, are preserved. The editable file is never the source of a historical preview.
 
-In sessions with HTML tools, the agent calls `display_html` and `debug_html` directly, including in Code Mode. Each display needs its own successful transcript entry so the viewer and debugger can resolve the saved snapshot. The agent can prepare files inside `run_code` and publish them in a subsequent direct call.
+In sessions with HTML tools, the agent calls `display_html` directly, including in Code Mode. Each display needs its own successful transcript entry so the viewer can resolve the saved snapshot. The agent can prepare files inside `run_code` and publish them in a subsequent direct call.
 
 The owner stores a bare `html-apps.git` alongside the project's sessions directory. Each display has a create-only Git ref to a tree containing the source blob and its display record. Replaying the recorded call resolves the original ref before opening the source. Distinct calls have distinct display IDs even when Git shares their source blob. Use the returned `snapshot_ref` to identify the display, not a path or Git hash. A failure has no successful tool state.
 
