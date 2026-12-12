@@ -1075,8 +1075,9 @@ The holds are capped; Needs-you sessions and those whose own turn is active
 take them ahead of waiting sessions, whose threads stay quiet until something
 wakes them, and within each
 group a held session keeps its hold and free places go to the most recently
-active. It lets go when the session leaves Needs-you and Working, after saving the final
-state, and every holder's subscription ends with the connection as before. A
+active. It lets go when the session leaves Needs-you, Working and Waiting, after
+saving the final state, and every holder's subscription ends with the connection
+as before. A
 Recent session is read once through a share of the same lease, given up as soon
 as the read lands, so the subscription a hub registers for a read of a session
 with a live relay ends unless a view holds it. Saved snapshots and Board

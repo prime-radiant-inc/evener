@@ -248,7 +248,7 @@ for inline catalog commands, skills and attachment markers. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Saved conversations share a
 100 MB on-device history budget. While the app is on screen and connected it
-keeps a saved copy of every Needs-you, Working and Recent session on the Board,
+keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
 the same shared lease their conversation joins, and their frames are written
