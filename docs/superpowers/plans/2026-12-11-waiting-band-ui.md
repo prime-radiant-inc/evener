@@ -51,9 +51,9 @@ In `liveBands.test.ts`, add:
 test("waiting rests form their own band between working and idle", () => {
   const bands = railLiveBands(
     [
-      session("turn", { state: "active" }),
-      session("watch", { state: "idle", wake_pending: true }),
-      session("dead", { state: "idle" }),
+      row("local:turn", { state: "active" }),
+      row("local:watch", { state: "idle", wake_pending: true }),
+      row("local:dead", { state: "idle" }),
     ],
     [],
   );
@@ -79,16 +79,26 @@ export type RailBand = Band | "waiting";
 
 Use it for `BandRailNode.band` and `cachedBandNode`.
 
-In `liveBands.ts`, add `RAIL_BAND_ORDER`, change `RailLiveBands` to `Record<RailBand, RailLiveRow<Row>[]>`, and partition the shared model's Working rows:
+In `liveBands.ts`, add `RAIL_BAND_ORDER`, change `RailLiveBands` to `Record<RailBand, RailLiveRow<Row>[]>`, and project each shared `ClassifiedRow` into a `RailLiveRow` before partitioning Working. The shared rows carry `row`; the rail rows expose that same session as `session`. Preserve state and unread, then keep the fallback that lands any unbanded live row in Idle:
 
 ```ts
+const queued = new Map(needsYou.map((row) => [row.ref, row]));
+const current = live.map((row) => queued.get(row.ref) ?? row);
 const shared = liveBands<Row>(current, needsYou, isSeen);
+const toRailRow = ({ row, state, unseen }: ClassifiedRow<Row>): RailLiveRow<Row> => ({
+  session: row,
+  state,
+  unseen,
+});
 const bands: RailLiveBands<Row> = {
-  needsYou: shared.needsYou,
-  working: shared.working.filter((row) => row.state !== "waiting"),
-  waiting: shared.working.filter((row) => row.state === "waiting"),
-  idle: shared.idle,
+  needsYou: shared.needsYou.map(toRailRow),
+  working: shared.working.filter((row) => row.state !== "waiting").map(toRailRow),
+  waiting: shared.working.filter((row) => row.state === "waiting").map(toRailRow),
+  idle: shared.idle.map(toRailRow),
 };
+const placed = new Set(RAIL_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref)));
+for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
+return bands;
 ```
 
 Use `RAIL_BAND_ORDER` in `railLiveBands`, `holdLiveBands`, `liveBandRefs`, `liveCycleRefs`, `liveBandFoldOf`, and `liveBandNodes`. In `RailRow.tsx`, map the `waiting` band label through `stateWord("waiting")`; every other band keeps the existing `STATE_LABELS` mapping. In `Rail.tsx`, use `RAIL_BAND_ORDER` for the Live non-empty check.
@@ -125,7 +135,8 @@ git commit -m "web: give waiting rests their own rail band"
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/App/ConversationRefresher.swift` — include waiting in `ordered` and `row(_:in:)` between working and idle.
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/App/HubScope.swift` — include waiting in row lookup.
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift` — flatten waiting rows between working and idle.
-- Modify: `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Board/AttentionTests.swift`, `.../Board/BoardRowTests.swift` (or the existing band tests), and any EvenerUI source the compiler requires.
+- Modify: `ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardView.swift`, `.../Board/BoardIndex.swift`, `.../Board/BoardSearchResults.swift`, and `.../Shell/AppShell.swift` — mount Waiting's section, add its jump/count, include it in search results, and include it in session cycling.
+- Modify: `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Board/AttentionTests.swift` and `.../Board/BoardRowTests.swift` (or the existing band tests); add Waiting jump coverage to `ios/UITests/BoardTests.swift`.
 
 **Interfaces:**
 - Consumes: `BoardState.waiting`, the existing `BoardBands` type, `Attention.newestEndedFirst`.
@@ -167,7 +178,14 @@ bands.working = stuck + bands.working
 bands.waiting = waiting.sorted(by: Self.newestEndedFirst)
 ```
 
-Update `ConversationRefresher.ordered`, `ConversationRefresher.row`, `HubScope` row lookup, and `SessionEvents` flattening to include `bands.waiting` between `working` and `idle`. Fix any EvenerUI exhaustive switches the compiler names.
+Update `ConversationRefresher.ordered`, `ConversationRefresher.row`, `HubScope` row lookup, and `SessionEvents` flattening to include `bands.waiting` between `working` and `idle`. Add `.waiting` to the refresher's live eligibility filter, while preserving its existing subscription priority: `ordered` includes all four bands; non-waiting live rows (Needs you and Working) take subscription places first, then Waiting rows; idle/Recent rows stay excluded.
+
+Wire EvenerUI explicitly; non-exhaustive switches and tuple lists will not all produce compiler errors:
+
+- `BoardView.swift`: include `bands.waiting.count` in `BoardIndex`, mount `BoardBandSection(hub:destination:rows:)` for `.working` and `.waiting` with their `.id(BoardDestination...)` anchors, and keep `BoardRecentSection` after Waiting with `.id(BoardDestination.recent)`.
+- `BoardIndex.swift`: add `.waiting` to `BoardDestination`, the section/count inputs, the section list between Working and Recent, and the compact jump menu. `\(destination.title)` supplies each label and `board.jump.\(destination.rawValue)` the accessibility identifier.
+- `BoardSearchResults.swift`: include `bands.waiting` in `boardRows` so a found Waiting session carries its Board metadata.
+- `AppShell.swift`: include `bands.waiting` in `orderedLiveRefs` so previous/next session cycling reaches Waiting rows.
 
 - [ ] **Step 4: Run the tests and confirm they pass**
 
@@ -177,7 +195,7 @@ Expected: PASS.
 - [ ] **Step 5: Run the full EvenerKit suite and commit**
 
 Run: `ios/scripts/test-kit.sh`
-Expected: all tests pass, zero recorded issues. EvenerUI is not compiled by this script; run `swiftc -parse` on changed EvenerUI files and grep every `BoardBand` switch for `.waiting`, or perform a real EvenerUI build if the environment allows it.
+Expected: all tests pass, zero recorded issues. EvenerUI is not compiled by this script; run `swiftc -parse` on changed EvenerUI files and grep every `BoardBand` switch for `.waiting`, or perform a real EvenerUI build if the environment allows it. Run the UI coverage with `ios/scripts/ui-test.sh --only BoardTests/testWaitingShortcutOpensAWakableSession`.
 
 ```bash
 git add ios
