@@ -88,9 +88,11 @@ public final class MermaidRenderer {
         let session = try await readySession()
         do {
             return try await session.draw(source: key.source, isDark: key.isDark, width: CGFloat(key.width))
-        } catch let error as NSError where !(error.domain == WKErrorDomain && error.code == WKError.javaScriptExceptionOccurred.rawValue) {
-            // Mermaid's own rejection is a JavaScript exception. Anything else
-            // is the web view failing.
+        } catch let error as MermaidRenderError {
+            // The diagram could not be drawn; the web view is fine.
+            throw error
+        } catch {
+            // Anything else is the web view failing.
             lose(session)
             throw error
         }
@@ -186,6 +188,7 @@ private final class Session: NSObject, WKNavigationDelegate {
             in: nil,
             contentWorld: .page
         )
+        if let answer = reply as? [String: Any], answer["rejected"] != nil { throw MermaidRenderError.rejected }
         guard let size = reply as? [String: Any],
               let drawnWidth = (size["width"] as? NSNumber)?.doubleValue,
               let drawnHeight = (size["height"] as? NSNumber)?.doubleValue,
@@ -261,6 +264,14 @@ private final class Session: NSObject, WKNavigationDelegate {
             "tertiaryColor": hex(Theme.inset),
             "textColor": hex(Theme.ink),
             "lineColor": hex(Theme.inkSecondary),
+            // Pie slices and their legend need colors that tell apart.
+            "pie1": hex(Theme.accent),
+            "pie2": hex(Signal.working.mark),
+            "pie3": hex(Signal.needsYou.mark),
+            "pie4": hex(Signal.failed.mark),
+            "pie5": hex(Theme.inkSecondary),
+            "pie6": hex(Theme.accentInk),
+            "pieSectionTextColor": hex(Theme.onInk),
             "edgeLabelBackground": hex(Theme.inset),
             "fontFamily": "-apple-system, system-ui, sans-serif",
         ]
@@ -294,6 +305,7 @@ private final class Session: NSObject, WKNavigationDelegate {
 }
 
 enum MermaidRenderError: Error {
+    case rejected
     case missingResource
     case noPicture
 }

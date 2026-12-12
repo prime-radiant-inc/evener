@@ -28,6 +28,9 @@ window.renderDiagram = async function renderDiagram(source, theme) {
     drawn += 1;
     const { svg } = await mermaid.render("diagram-" + drawn, source);
     out.innerHTML = svg;
+  } catch (error) {
+    // Mermaid rejecting the diagram is an answer, not a fault of the page.
+    return { rejected: true };
   } finally {
     // A render that throws leaves its scratch element in the body.
     for (const node of [...document.body.children]) {
