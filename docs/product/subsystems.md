@@ -255,7 +255,7 @@ for inline catalog commands, skills and attachment markers. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Saved conversations share a
 100 MB on-device history budget. While the app is on screen and connected it
-keeps a saved copy of every Needs-you, Working and Recent session on the Board,
+keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
 the same shared lease their conversation joins, and their frames are written
@@ -349,10 +349,11 @@ and Recent activity orders each project's sessions by most recent activity,
 asking the hub for the same order through the navigation read's `sortKey` when
 it advertises `navigationProjectSort` and ordering the rows it already has
 otherwise. Its Live section is the
-exception by design: it reads as attention bands (Needs you, Working, Idle)
-from the shared
+exception by design: it reads as attention bands (Needs you, Working,
+Waiting, Idle) from the shared
 [live attention model](../../appwire-client/typescript/state/navigation/liveAttention.ts),
-the same one the phone Board reads, and
+the same one the phone Board reads, with the same Waiting band parted out of
+Working, and
 [the rail's band layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
 is the one order its rows, Alt-arrow cycling and reveal all follow
 ([attention navigation](attention-navigation.md#live-bands-on-the-rail)).

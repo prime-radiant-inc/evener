@@ -55,7 +55,6 @@ import {
   watchGloss,
 } from "@evener/appwire-client";
 import {
-  type Band,
   type BoardState,
   boardState,
   passedQuotaResetText,
@@ -132,6 +131,7 @@ import {
   type HostRailNode,
   type OverflowRailNode,
   type ProjectRailNode,
+  type RailBand,
   type RailNode,
   type RailProject,
   type RailSession,
@@ -1270,9 +1270,11 @@ function RailCount({ count, testId }: { count: number; testId?: string }) {
   );
 }
 
-// A collapsed band still says how many loaded sessions it hides.
-// The rail's band words are the cadence state words, so they read one table.
-const bandLabel = (band: Band): string => STATE_LABELS[band === "needsYou" ? "needs-you" : band];
+// A collapsed band still says how many loaded sessions it hides. The band
+// words read the same tables the rows do: the cadence table's, except
+// Waiting, which names the shared attention class its rows carry.
+const bandLabel = (band: RailBand): string =>
+  band === "waiting" ? stateWord("waiting") : STATE_LABELS[band === "needsYou" ? "needs-you" : band];
 
 function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
   return (

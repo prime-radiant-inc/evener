@@ -111,8 +111,8 @@ private final class RefresherRig {
         })
     }
 
-    /// A session whose turn ended while its subagents run: waiting, filed in
-    /// Working.
+    /// A session whose turn ended while its subagents run: waiting, in its
+    /// own band.
     static func waiting(_ ref: String, updated: Int) -> BoardRow {
         BoardClassifier().row(NavFixture.session(ref, state: "idle") { row in
             row.updatedAt = DemoTime.rfc3339(updated)
@@ -166,7 +166,7 @@ private final class RefresherRig {
     @Test func openingTheAppSavesEveryBoardSessionAndANeverOpenedOnePaintsFromIt() async throws {
         let (harness, hub) = try await AppHarness.exploring(.standard)
         let bands = hub.board.bands
-        let live = Set((bands.needsYou + bands.working).map(\.ref))
+        let live = Set((bands.needsYou + bands.working + bands.waiting).map(\.ref))
         let recent = Set(bands.idle.map(\.ref))
         try #require(!live.isEmpty && !recent.isEmpty)
         let deadline = ContinuousClock.now + .seconds(30)
@@ -213,7 +213,7 @@ private final class RefresherRig {
     @Test func clearingDownloadsHoldsUntilTheAppReturnsOrASessionIsOpened() async throws {
         let (harness, hub) = try await AppHarness.exploring(.standard)
         let bands = hub.board.bands
-        let all = Set((bands.needsYou + bands.working + bands.idle).map(\.ref))
+        let all = Set((bands.needsYou + bands.working + bands.waiting + bands.idle).map(\.ref))
         func saved() async -> Set<String> { Set(await hub.savedConversations().map(\.ref)) }
         let deadline = ContinuousClock.now + .seconds(30)
         while await saved() != all {
@@ -247,7 +247,9 @@ private final class RefresherRig {
         await harness.app.sceneChanged(to: .background)
         await harness.app.sceneChanged(to: .active)
         try await settled("the Board reloads") { hub.board.loaded && !hub.board.retained }
-        let now = Set((hub.board.bands.needsYou + hub.board.bands.working + hub.board.bands.idle).map(\.ref))
+        let now = Set(
+            (hub.board.bands.needsYou + hub.board.bands.working + hub.board.bands.waiting
+                + hub.board.bands.idle).map(\.ref))
         while await saved() != now.union([opened]) {
             try #require(ContinuousClock.now < deadline + .seconds(60), "the Board's sessions are saved again")
             try await Task.sleep(for: .milliseconds(25))
@@ -418,8 +420,8 @@ private final class RefresherRig {
     @Test func aSessionWaitingOnItsSubagentsIsHeld() async throws {
         let rig = try Rig()
         rig.session("p1")
-        rig.bands.working = [Rig.waiting("p1", updated: 1)]
-        #expect(rig.bands.working[0].state == .waiting)
+        rig.bands.waiting = [Rig.waiting("p1", updated: 1)]
+        #expect(rig.bands.waiting[0].state == .waiting)
 
         let report = await rig.refresher.refresh(until: nil, holding: true)
 
@@ -436,7 +438,7 @@ private final class RefresherRig {
         for ref in waiting + ["w0"] { rig.session(ref) }
         // Every waiting session is newer than the one producing output.
         rig.bands.working = [Rig.row("w0", state: "active", updated: 0)]
-            + waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
+        rig.bands.waiting = waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
 
         let report = await rig.refresher.refresh(until: nil, holding: true)
 
@@ -452,11 +454,11 @@ private final class RefresherRig {
         let rig = try Rig()
         let waiting = (0..<ConversationRefresher.subscriptionLimit).map { "p\($0)" }
         for ref in waiting + ["w0"] { rig.session(ref) }
-        rig.bands.working = waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
+        rig.bands.waiting = waiting.enumerated().map { Rig.waiting($0.element, updated: 10 + $0.offset) }
         _ = await rig.refresher.refresh(until: nil, holding: true)
         for ref in waiting { #expect(rig.stores.store(for: ref) != nil) }
 
-        rig.bands.working = [Rig.row("w0", state: "active", updated: 0)] + rig.bands.working
+        rig.bands.working = [Rig.row("w0", state: "active", updated: 0)]
         _ = await rig.refresher.refresh(until: nil, holding: true)
 
         #expect(rig.stores.store(for: "w0") != nil)

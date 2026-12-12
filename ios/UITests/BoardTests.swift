@@ -300,6 +300,19 @@ final class BoardTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
+    func testWaitingShortcutOpensAWakableSession() {
+        launch("-demo")
+        waitFor("board.section.needsYou")
+        let menu = element("board.jump.menu")
+        if menu.isHittable { menu.tap() }
+        tap("board.jump.waiting")
+        let waiting = waitFor("board.section.waiting")
+        let row = waitFor(first("board.row.", in: waiting))
+        wait(for: row, toBe: "isHittable == true")
+        row.tap()
+        waitFor("transcript")
+    }
+
     func testAnEmptyHubInvitesANewSession() {
         launch("-demo", "empty")
         waitFor("board.invitation")

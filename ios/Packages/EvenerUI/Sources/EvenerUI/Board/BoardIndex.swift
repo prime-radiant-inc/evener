@@ -3,12 +3,13 @@ import EvenerDesign
 import SwiftUI
 
 enum BoardDestination: String {
-    case needsYou, working, recent, projects
+    case needsYou, working, waiting, recent, projects
 
     var title: LocalizedStringResource {
         switch self {
         case .needsYou: "Needs you"
         case .working: "Working"
+        case .waiting: "Waiting"
         case .recent: "Recent"
         case .projects: "Projects"
         }
@@ -20,6 +21,7 @@ enum BoardDestination: String {
 struct BoardIndex: View {
     let needsYou: Int
     let working: Int
+    let waiting: Int
     let recent: Int
     let projects: Int
     let hasMoreLiveSessions: Bool
@@ -29,7 +31,8 @@ struct BoardIndex: View {
 
     var body: some View {
         let sections: [(destination: BoardDestination, count: Int)] = [
-            (.needsYou, needsYou), (.working, working), (.recent, recent), (.projects, projects)
+            (.needsYou, needsYou), (.working, working), (.waiting, waiting), (.recent, recent),
+            (.projects, projects)
         ].filter { $0.1 > 0 }
         if sections.count > 1 {
             ViewThatFits(in: .horizontal) {
@@ -85,8 +88,8 @@ struct BoardIndex: View {
     }
 
     private func count(_ value: Int, in section: BoardDestination, spoken: Bool = false) -> Text {
-        // Live pages can add both working and recent sessions.
-        if hasMoreLiveSessions, section == .working || section == .recent {
+        // Live pages can add working, waiting and recent sessions.
+        if hasMoreLiveSessions, section == .working || section == .waiting || section == .recent {
             return spoken ? Text("At least \(value)") : Text("\(value)+")
         }
         return Text(value, format: .number)
