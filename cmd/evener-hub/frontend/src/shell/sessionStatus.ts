@@ -6,6 +6,10 @@ import type { CadenceState } from "../widgets";
 export function cadenceStateFor(wireState: string, facts: AttentionFacts = {}): CadenceState {
   const attention = attentionState(wireState, facts);
   if (attentionNeedsYou(attention)) return "needs-you";
+  // A waiting rest will wake on its own. Running children are work in flight
+  // on its behalf, so it draws the working signal; a rest that only a job or
+  // an armed watch will wake stays in the idle family and draws none.
+  if (attention === "waiting") return facts.runningChildren ? "working" : "idle";
   switch (attention) {
     case "failed":
       return "failed";

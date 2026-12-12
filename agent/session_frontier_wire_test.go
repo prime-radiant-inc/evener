@@ -31,6 +31,8 @@ func (s frontierWireSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {
 func (s frontierWireSource) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
 	return s.s.PendingAskSnapshot()
 }
+
+func (s frontierWireSource) AwaitingAnswerState() (bool, string)                      { return s.s.AwaitingAnswerState() }
 func (s frontierWireSource) FailedToolCalls() (int, bool)                             { return s.s.FailedToolCallsSnapshot() }
 func (s frontierWireSource) RestingFailure() *appwire.ThreadFailure                   { return nil }
 func (s frontierWireSource) PendingEscalations() []appwire.SandboxEscalationRequested { return nil }

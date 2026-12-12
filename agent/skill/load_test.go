@@ -4,10 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/internal/bundled"
 )
 
 func TestSkillRenderPreservesCompleteInstructions(t *testing.T) {
@@ -89,6 +92,175 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	doc := decodeSkillDocument(t, rendered.Content)
 	if doc.Name != "plugin:probe" || doc.Description != "current description" || doc.Instructions != wantBody {
 		t.Fatalf("Render(Load()) document = %+v", doc)
+	}
+}
+
+// Load reparses the source, so it must carry the discovery-time bundled flag
+// and read a bundled descriptor from the embedded bundle rather than the
+// filesystem.
+func TestSkillLoadReadsBundledSourceFromEmbed(t *testing.T) {
+	descriptor := Descriptor{
+		CatalogName: "doctoring-evener",
+		Meta: SkillMeta{
+			Name:      "doctoring-evener",
+			SkillFile: "bundled://doctoring-evener/SKILL.md",
+			Dir:       "bundled://doctoring-evener",
+		},
+		Bundled: true,
+	}
+	loaded, diagnostics, err := Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() bundled error = %v, diagnostics = %+v", err, diagnostics)
+	}
+	if len(diagnostics) != 0 {
+		t.Fatalf("Load() diagnostics = %+v, want none", diagnostics)
+	}
+	if !loaded.Descriptor.Bundled {
+		t.Fatal("Load() dropped the bundled flag")
+	}
+	if loaded.Descriptor.Meta.Dir != descriptor.Meta.Dir || loaded.Descriptor.Meta.SkillFile != descriptor.Meta.SkillFile {
+		t.Fatalf("Load() identity = %+v, want %+v", loaded.Descriptor.Meta, descriptor.Meta)
+	}
+	wantBytes, err := fs.ReadFile(bundled.Skills(), "doctoring-evener/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDigest := sha256.Sum256(wantBytes)
+	if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
+		t.Fatalf("Load() digest = %q, want embedded digest %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
+	}
+	if strings.TrimSpace(loaded.Body) == "" {
+		t.Fatal("Load() returned an empty bundled body")
+	}
+}
+
+// A continuation rebuilds Dir from the recorded source with filesystem path
+// helpers before calling Load. The embedded source fixes the virtual directory,
+// so both paths render the same identity.
+func TestSkillLoadNormalizesEmbeddedVirtualDirectory(t *testing.T) {
+	catalog := Descriptor{
+		CatalogName: "doctoring-evener",
+		Meta: SkillMeta{
+			Name:      "doctoring-evener",
+			SkillFile: "bundled://doctoring-evener/SKILL.md",
+			Dir:       "bundled://doctoring-evener",
+		},
+		Bundled: true,
+	}
+	continuation := catalog
+	continuation.Meta.Dir = filepath.Dir(catalog.Meta.SkillFile)
+	continuation.Bundled = false
+
+	want, _, err := Load(catalog)
+	if err != nil {
+		t.Fatalf("Load(catalog) error = %v", err)
+	}
+	got, _, err := Load(continuation)
+	if err != nil {
+		t.Fatalf("Load(continuation) error = %v", err)
+	}
+	if got.Descriptor.Meta.Dir != catalog.Meta.Dir {
+		t.Fatalf("Load(continuation) dir = %q, want %q", got.Descriptor.Meta.Dir, catalog.Meta.Dir)
+	}
+	if Render(got).Digest != Render(want).Digest {
+		t.Fatal("Load(continuation) rendered a different identity than the catalog descriptor")
+	}
+}
+
+// A non-bundled project override of a bundled name stays non-bundled and keeps
+// reading the filesystem source.
+func TestSkillLoadKeepsFilesystemOverrideNonBundled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "SKILL.md")
+	descriptor := parseLoadFixture(t, path, []byte("---\nname: probe\ndescription: fixture\n---\nBODY_6a2d\n"))
+	descriptor.CatalogName = "probe"
+
+	loaded, _, err := Load(descriptor)
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if loaded.Descriptor.Bundled {
+		t.Fatal("Load() invented a bundled flag for a filesystem override")
+	}
+	if loaded.Body != "BODY_6a2d\n" {
+		t.Fatalf("Load() body = %q, want the filesystem body", loaded.Body)
+	}
+}
+
+// A descriptor flagged bundled must name an embedded source; Load never maps a
+// filesystem path back into the bundle.
+func TestSkillLoadRefusesBundledDescriptorWithoutEmbeddedPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "SKILL.md")
+	descriptor := parseLoadFixture(t, path, []byte("---\nname: probe\ndescription: fixture\n---\nBODY_7c11\n"))
+	descriptor.CatalogName = "probe"
+	descriptor.Bundled = true
+
+	_, diagnostics, err := Load(descriptor)
+	if err == nil {
+		t.Fatal("Load() accepted a bundled descriptor with a filesystem source")
+	}
+	if len(diagnostics) != 1 || diagnostics[0].Category != "unreadable_source" || diagnostics[0].Source != path {
+		t.Fatalf("Load() diagnostics = %+v", diagnostics)
+	}
+}
+
+func TestSkillRenderDocEnvelope(t *testing.T) {
+	const content = "COMPANION_9d14\nsecond line\n"
+	rendered := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+	})
+
+	const open, closeTag = "<skill-doc>\n", "\n</skill-doc>"
+	encoded, ok := strings.CutPrefix(rendered, open)
+	if !ok {
+		t.Fatal("missing skill-doc envelope")
+	}
+	encoded, ok = strings.CutSuffix(encoded, closeTag)
+	if !ok {
+		t.Fatal("missing skill-doc envelope terminator")
+	}
+	var doc SkillDocDocument
+	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+	}
+	if doc != want {
+		t.Fatalf("SkillDocDocument = %+v, want %+v", doc, want)
+	}
+	if strings.Contains(rendered, `"notice"`) {
+		t.Fatalf("empty Notice was serialized: %s", rendered)
+	}
+
+	const windowNotice = "[lines 1-2/7; offset=3]"
+	withNotice := RenderDoc(SkillDocDocument{
+		Skill:   "pkg:probe",
+		Doc:     "references/doc.md",
+		Source:  "bundled://probe/references/doc.md",
+		Content: content,
+		Notice:  windowNotice,
+	})
+	encoded, ok = strings.CutPrefix(withNotice, open)
+	if !ok {
+		t.Fatal("missing skill-doc envelope with notice")
+	}
+	encoded, ok = strings.CutSuffix(encoded, closeTag)
+	if !ok {
+		t.Fatal("missing skill-doc envelope terminator with notice")
+	}
+	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Notice != windowNotice || doc.Content != content {
+		t.Fatalf("SkillDocDocument with notice = %+v", doc)
 	}
 }
 

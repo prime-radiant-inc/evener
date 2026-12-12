@@ -5,11 +5,14 @@ import rankCasesRaw from "../../testdata/filesearch/rank_cases.json?raw";
 import type { AppwireClientLike } from "./clientLike";
 import { WireError } from "./errors";
 import {
+  completeFileMentionAt,
   createFileMentionStore,
   FILE_MENTION_DEBOUNCE_MS,
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
   type FileMentionToken,
+  fileMentionExtendsAt,
+  formatFileMention,
   matchFileMentionPositions,
   parseFileMentionToken,
   rankFileMentions,
@@ -550,6 +553,70 @@ describe("spliceFileMention", () => {
       query: "@modal/",
       quoted: true,
     });
+  });
+});
+
+describe("formatFileMention", () => {
+  it("quotes and escapes only when the path requires it", () => {
+    expect(formatFileMention("docs/a.md")).toBe("@docs/a.md");
+    expect(formatFileMention("my file.txt")).toBe('@"my file.txt"');
+    expect(formatFileMention("a\\b.txt")).toBe("@a\\b.txt");
+    expect(formatFileMention("a b\\c.txt")).toBe('@"a b\\\\c.txt"');
+    expect(formatFileMention('say "hi".txt')).toBe('@"say \\"hi\\".txt"');
+    expect(formatFileMention("@weird.md")).toBe('@"@weird.md"');
+  });
+});
+
+describe("completeFileMentionAt", () => {
+  it("accepts only whole unquoted mentions bounded like the token parser", () => {
+    expect(completeFileMentionAt("see @docs/a.md now", 4, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md.", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md,", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md)", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("(@docs/a.md)", 1, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md]", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.mdx", 0, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("@docs/a.md[", 0, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("x@docs/a.md", 1, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("see @docs/a.md now", 8, "@docs/a.md")).toBe(false);
+  });
+
+  it("carries the label's own open brackets the way the token parser does", () => {
+    expect(completeFileMentionAt("@docs/[0].txt ok", 0, "@docs/[0].txt")).toBe(true);
+    expect(completeFileMentionAt("@docs/[0]rest", 0, "@docs/[0")).toBe(false);
+  });
+
+  it("accepts whole quoted mentions regardless of the text after them", () => {
+    expect(completeFileMentionAt('see @"my file.txt" ok', 4, '@"my file.txt"')).toBe(true);
+    expect(completeFileMentionAt('x@"my file.txt"', 1, '@"my file.txt"')).toBe(false);
+    expect(completeFileMentionAt('@"my file.txt"x', 0, '@"my file.txt"')).toBe(true);
+  });
+
+  it("bounds a bracket-free label at the splice's own suffix punctuation even when prose continues past it", () => {
+    // The completeness check is the judgment a fresh pick and a draft restore
+    // answer, so it takes the splice's whole suffix class: punctuation that
+    // already bounds the mention - closers, an apostrophe, an ellipsis -
+    // keeps the pick byte-identical to the plain splice. Text the person
+    // then types against the label answers fileMentionExtendsAt instead. A
+    // label carrying its own open brackets keeps the parser's bracket
+    // grammar instead: a `]` that closes one belongs to the label.
+    expect(completeFileMentionAt("(@docs/a.md)—then compare", 1, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md}—then", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("'@docs/a.md'—then", 1, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md's notes", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md...then rerun", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md. then", 0, "@docs/a.md")).toBe(true);
+    expect(completeFileMentionAt("@docs/a.md—then", 0, "@docs/a.md")).toBe(false);
+    expect(completeFileMentionAt("@docs/[0]rest", 0, "@docs/[0")).toBe(false);
+  });
+
+  it("extends the label by the token parser's own scan for text typed against it", () => {
+    expect(fileMentionExtendsAt("@docs/a.md.bak", 0, "@docs/a.md")).toBe(true);
+    expect(fileMentionExtendsAt("@docs/a.md...then rerun", 0, "@docs/a.md")).toBe(true);
+    expect(fileMentionExtendsAt("@docs/a.md. then", 0, "@docs/a.md")).toBe(false);
+    expect(fileMentionExtendsAt("@docs/a.md rest", 0, "@docs/a.md")).toBe(false);
+    expect(fileMentionExtendsAt('@"my file.txt"x', 0, '@"my file.txt"')).toBe(false);
   });
 });
 

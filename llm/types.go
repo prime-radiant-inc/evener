@@ -144,6 +144,10 @@ type ContentPart struct {
 	// build user-facing text (apptranscript.UserFacingTextForTurn) rely on it
 	// exclusively instead of matching the part's text shape.
 	Machinery bool `json:"machinery,omitempty"`
+
+	// SchemaDisclosureKeys is internal transcript metadata for complete
+	// deferred schemas carried by this part, including when its body is stubbed.
+	SchemaDisclosureKeys *[]string `json:"schema_disclosure_keys,omitempty"`
 }
 
 // ImageData holds an image content part, supplied either by URL or inline bytes.
@@ -624,6 +628,11 @@ type ResponseFormat struct {
 	Type       string         `json:"type"`                  // "text", "json", "json_schema"
 	JSONSchema map[string]any `json:"json_schema,omitempty"` // when type=json_schema
 	Strict     bool           `json:"strict,omitempty"`
+	// NegotiateStrict asks OpenAI-family adapters to determine wire strictness
+	// from JSONSchema via openaichat.StrictExpressible: strict=true with a
+	// StrictifyJSONSchema copy when expressible, else strict=false with the
+	// original schema.
+	NegotiateStrict bool `json:"negotiate_strict,omitempty"`
 }
 
 // Request is a provider-agnostic chat-completion request.
@@ -660,8 +669,19 @@ type Request struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
 
 	WebSearch bool `json:"web_search,omitempty"`
+	// AuthoritativeTools makes req.Tools authoritative on the wire: provider
+	// Transport.Body["tools"] constants and ProviderOptions["<protocol>"]["tools"]
+	// replacements are ignored so callers (such as --tool-mode code_mode_only)
+	// keep their prepared tool catalog instead of having profile-pinned native
+	// tools replace it.
+	AuthoritativeTools bool `json:"authoritative_tools,omitempty"`
+	// RequireNoTools enforces that the final wire body carries no tool
+	// definitions, tool-choice controls, or native search fields before send.
+	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
+	UncachedTailMessages           int                   `json:"-"`
+	DisablePromptCache             bool                  `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`
@@ -1236,8 +1256,9 @@ func EffortReachesWire(tier string, res registry.Resolved) bool {
 	return false
 }
 
-// IntFromAny extracts an integer from a JSON-decoded value.
-// Handles json.Number, float64, and int; returns 0 for other types.
+// IntFromAny extracts an integer from a loosely typed numeric value.
+// Handles json.Number, float64, int, and int64 — provider-option decoding can
+// hand over int64 where a JSON decoder never would; returns 0 for other types.
 func IntFromAny(v any) int {
 	switch x := v.(type) {
 	case json.Number:
@@ -1247,6 +1268,8 @@ func IntFromAny(v any) int {
 		return int(x)
 	case int:
 		return x
+	case int64:
+		return int(x)
 	default:
 		return 0
 	}

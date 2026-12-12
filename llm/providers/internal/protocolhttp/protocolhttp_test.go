@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/providers/internal/transport"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -60,27 +61,11 @@ func testRes(baseURL, auth string) registry.Resolved {
 }
 
 type captureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
+	transporttest.CaptureSink
 }
 
-func (s *captureSink) AppendAttempt(_ context.Context, r apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, r)
-	return nil
-}
-func (s *captureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
-}
-
-// records returns a copy of the attempts appended so far. Every read goes
-// through it: the producer appends from its own goroutine, so an unguarded
-// read is only accidentally safe.
 func (s *captureSink) records() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
+	return s.Records()
 }
 
 func TestPrepareRunsPruneConstantsAuthPrepareInOrder(t *testing.T) {
@@ -177,10 +162,11 @@ func TestDoDecodesStampsAndLogs(t *testing.T) {
 		t.Fatalf("wire body = %s", gotBody)
 	}
 	llm.WaitForPriorAPIAttempts(ctx)
-	if len(sink.attempts) != 1 {
-		t.Fatalf("attempts = %d", len(sink.attempts))
+	records := sink.records()
+	if len(records) != 1 {
+		t.Fatalf("attempts = %d", len(records))
 	}
-	rec := sink.attempts[0]
+	rec := records[0]
 	if rec.ProviderInstance != "inst" || rec.Request.Protocol != res.Protocol || strings.Join(rec.Request.PrunedFields, ",") != "metadata" || *rec.Response.StatusCode != 200 {
 		t.Fatalf("record = %+v", rec)
 	}
@@ -205,10 +191,11 @@ func TestDoDecodesStampsAndLogs(t *testing.T) {
 func assertOneAttemptCompleted(ctx context.Context, t *testing.T, sink *captureSink, wantStatus int, wantErr error) {
 	t.Helper()
 	llm.WaitForPriorAPIAttempts(ctx)
-	if len(sink.attempts) != 1 {
-		t.Fatalf("attempts = %d, want 1", len(sink.attempts))
+	records := sink.records()
+	if len(records) != 1 {
+		t.Fatalf("attempts = %d, want 1", len(records))
 	}
-	rec := sink.attempts[0]
+	rec := records[0]
 	if wantStatus == 0 {
 		if rec.Response != nil {
 			t.Fatalf("record response = %+v, want none", rec.Response)
@@ -384,10 +371,11 @@ func TestCredentialMaterialCoversURLUserinfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	llm.WaitForPriorAPIAttempts(ctx)
-	if len(sink.attempts) != 1 {
-		t.Fatalf("attempts = %d", len(sink.attempts))
+	records := sink.records()
+	if len(records) != 1 {
+		t.Fatalf("attempts = %d", len(records))
 	}
-	raw, err := json.Marshal(sink.attempts[0])
+	raw, err := json.Marshal(records[0])
 	if err != nil {
 		t.Fatal(err)
 	}

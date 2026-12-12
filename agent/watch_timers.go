@@ -178,7 +178,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 		target:            cfg.target,
 	}
 	snap.lastTickOutputBytes = cfg.lastTickOutputBytes
-	snap.targetTransitioning = run != nil && (run.terminal != nil || run.finalize != nil || run.stopStatus != "")
+	snap.targetTransitioning = run.isTransitioningLocked()
 	dec := decideProgressTick(snap)
 	if dec.coalesce {
 		// A coalesced tick is a fire the model does not hear: the watch ran on its

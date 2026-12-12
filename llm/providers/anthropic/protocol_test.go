@@ -212,10 +212,10 @@ func TestProtocolBuildBody_HighThinkingClampsUnderUnknownOutputCapFallback(t *te
 	if err != nil {
 		t.Fatalf("BuildBody: %v", err)
 	}
-	if got := intFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != fallbackMaxTokens-1 {
+	if got := llm.IntFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != fallbackMaxTokens-1 {
 		t.Fatalf("budget_tokens = %d, want %d under the fallback max_tokens", got, fallbackMaxTokens-1)
 	}
-	if got := intFromAny(body["max_tokens"]); got != fallbackMaxTokens {
+	if got := llm.IntFromAny(body["max_tokens"]); got != fallbackMaxTokens {
 		t.Fatalf("max_tokens = %d, want the fallback %d", got, fallbackMaxTokens)
 	}
 }
@@ -305,10 +305,10 @@ func TestProtocolBuildBody_BudgetEffortClampedToOutputCeiling(t *testing.T) {
 	if !ok {
 		t.Fatalf("thinking = %#v, want a budget object", body["thinking"])
 	}
-	if got := intFromAny(thinking["budget_tokens"]); got != 131071 {
+	if got := llm.IntFromAny(thinking["budget_tokens"]); got != 131071 {
 		t.Fatalf("budget_tokens = %d, want 131071 (output ceiling minus the one token max_tokens must exceed the budget by)", got)
 	}
-	if got := intFromAny(body["max_tokens"]); got != 131072 {
+	if got := llm.IntFromAny(body["max_tokens"]); got != 131072 {
 		t.Fatalf("max_tokens = %d, want the admitted 131072", got)
 	}
 	effortCfg, ok := body["output_config"].(map[string]any)
@@ -320,10 +320,10 @@ func TestProtocolBuildBody_BudgetEffortClampedToOutputCeiling(t *testing.T) {
 	// the same way instead of failing the request.
 	req.MaxTokens = new(32768)
 	body = protoBuild(t, req, res)
-	if got := intFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != 32767 {
+	if got := llm.IntFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != 32767 {
 		t.Fatalf("budget_tokens = %d, want 32767 under the admitted 32768", got)
 	}
-	if got := intFromAny(body["max_tokens"]); got != 32768 {
+	if got := llm.IntFromAny(body["max_tokens"]); got != 32768 {
 		t.Fatalf("max_tokens = %d, want the admitted 32768", got)
 	}
 
@@ -361,10 +361,10 @@ func TestProtocolBuildBody_BudgetEffortClampedUnderProviderOptionMaxTokens(t *te
 	req.MaxTokens = new(131072)
 	req.ProviderOptions = map[string]any{registry.ProtocolAnthropic: map[string]any{"max_tokens": 8192}}
 	body := protoBuild(t, req, res)
-	if got := intFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != 8191 {
+	if got := llm.IntFromAny(body["thinking"].(map[string]any)["budget_tokens"]); got != 8191 {
 		t.Fatalf("budget_tokens = %d, want 8191 under the caller's 8192 override", got)
 	}
-	if got := intFromAny(body["max_tokens"]); got != 8192 {
+	if got := llm.IntFromAny(body["max_tokens"]); got != 8192 {
 		t.Fatalf("max_tokens = %d, want the caller's 8192 override", got)
 	}
 

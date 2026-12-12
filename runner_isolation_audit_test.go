@@ -9,18 +9,6 @@ import (
 	"testing"
 )
 
-// The UI qualification runner (scripts/native/ios/run-ui-tests.sh) calls its
-// hub "isolated", and on a Mac it runs from an operator's shell. An Evener
-// agent session exports EVENER_STATE_DIR, EVENER_CREDENTIALS_CONFIG and
-// friends in exactly that shell, and the hub treats an inherited
-// EVENER_STATE_DIR as authoritative over every XDG path, so the fixture hub
-// would read the operator's real state directory or credentials file while
-// the run kept calling itself isolated. The e2e harness solved this for its
-// own scripts (e2e_isolate_home in scripts/lib/e2e-lib.sh); the runner must
-// drop the same list through the same shared helper, so the two copies
-// cannot drift apart. `make lint`'s runner-isolation-shared-unset-helper
-// check (internal/devtool/repoaudit) holds both callers to the helper.
-
 // evenerEnvOverrides lists every EVENER_* override an operator's shell can
 // carry into a fixture run. The test below fails when the helper leaves any
 // of them set.

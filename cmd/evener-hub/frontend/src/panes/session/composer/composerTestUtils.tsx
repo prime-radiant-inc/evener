@@ -78,6 +78,13 @@ export function readResponse(ref: string, overrides: Partial<Thread> = {}): Thre
   return { thread: testThread(ref, overrides) };
 }
 
+export function acpThread(ref: string): Thread {
+  const thread = testThread(ref);
+  thread.evener.harness = "pi";
+  thread.evener.capabilities = { ...FULL_CAPABILITIES, queue: false, steer: false, fileInput: false };
+  return thread;
+}
+
 export async function mountComposerWithHandle(
   ref: string,
   overrides: Partial<Thread> = {},

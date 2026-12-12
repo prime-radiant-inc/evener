@@ -225,6 +225,36 @@ func TestHubSearchIncludesMatchingPastSession(t *testing.T) {
 	}
 }
 
+// A saved ACP harness thread is an ordinary session to search: the hub lists
+// it in the Past group by its recorded task, and the message index finds its
+// transcript text, both admitted the way a native top-level session is.
+func TestHubSearchFindsSavedACPThreadInPastAndMessages(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	index, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	refreshHubMessageSearchOnce(context.Background(), index, cfg.Past)
+	search := hubcore.WebConfig{Past: cfg.Past, MessageSearch: index}
+
+	past, err := hubSearch(context.Background(), search, appwire.SearchParams{Query: "observation", SessionKind: appwire.SearchSessionKindRoot}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(past.Past) != 1 || past.Past[0].ID != id {
+		t.Fatalf("past = %+v, want only the saved ACP thread matched by its task", past.Past)
+	}
+
+	messages, err := hubSearch(context.Background(), search, appwire.SearchParams{Query: "observed", SessionKind: appwire.SearchSessionKindRoot}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages.InSessions) != 1 || messages.InSessions[0].ID != id || messages.InSessions[0].HitCount != 1 || len(messages.InSessions[0].Hits) != 1 {
+		t.Fatalf("inSessions = %+v, want the saved ACP thread's transcript hit", messages.InSessions)
+	}
+}
+
 // TestHubSearchLiveResultCarriesApprovalPending pins #2567's wire contract: a
 // live session blocked on a sandbox approval surfaces in search the same way
 // it surfaces in navigation, computed from the same LiveEntry.PendingEscalation
@@ -266,6 +296,27 @@ func TestHubSearchLiveResultCarriesAskPending(t *testing.T) {
 	}
 	if resp.Live[0].ApprovalPending {
 		t.Fatalf("live=%+v, want ApprovalPending false with no pending escalation", resp.Live)
+	}
+}
+
+// A live session paused in send_and_await_answer carries the flag on its
+// search hit, the same way its navigation row does.
+func TestHubSearchLiveResultCarriesAwaitingAnswer(t *testing.T) {
+	roster := hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{
+			PID: 1, WorkingDir: "/projects/evener", SessionID: "02wMz5TxvLgZ6BB3uYgqz5",
+			Status: appwire.ThreadStatusAwaiting, AwaitingAnswer: true,
+		},
+	)
+	resp, err := hubSearch(context.Background(), hubcore.WebConfig{Roster: roster}, appwire.SearchParams{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Live) != 1 || !resp.Live[0].AwaitingAnswer {
+		t.Fatalf("live=%+v, want one result carrying AwaitingAnswer", resp.Live)
+	}
+	if resp.Live[0].AskPending {
+		t.Fatalf("live=%+v, want AskPending false with no pending question", resp.Live)
 	}
 }
 

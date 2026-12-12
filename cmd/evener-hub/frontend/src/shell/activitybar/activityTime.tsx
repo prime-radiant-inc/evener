@@ -11,7 +11,9 @@ export function agentActivityTime(sub: SessionDelegate): ActivityTimeValue | und
 
 export function jobActivityTime(job: JobActivityJob): ActivityTimeValue | undefined {
   if (job.terminal) return validActivityTime(job.endedAt, "ended");
-  return validActivityTime(job.lastOutputAt, "output") ?? validActivityTime(job.startedAt, "started");
+  // A live row states its elapsed run, not its last write: the quiet chip
+  // owns the gap since output.
+  return validActivityTime(job.startedAt, "started");
 }
 
 export function watchActivityTime(watch: SessionWatch): ActivityTimeValue | undefined {

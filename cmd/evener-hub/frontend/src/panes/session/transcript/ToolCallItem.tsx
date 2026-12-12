@@ -106,12 +106,13 @@ function FindExcerpt({
   const texts = toolCallTexts(item, { intent, cwd });
   if (texts === null) return null;
   if (holdsNeedle(intent, needle) || (summary !== "" && holdsNeedle(summary, needle))) return null;
-  // A descriptor's `bodyTexts` are the texts its body paints whole, so an open
-  // body needs no excerpt for them - it would be a second copy, and Find's
-  // first range would land on the copy. Other bodies may fold or clip the text
-  // they mount (a tail fold, a CSS line clamp), so they keep the fallback.
+  // An open body needs no excerpt for a text it mounts: the second copy would
+  // take Find's first range. A descriptor's `bodyPreviewTexts` names the
+  // mounted subset; without it every `bodyTexts` entry mounts. A hit outside
+  // that subset (a fold, a clip, a closed disclosure) keeps the excerpt.
   const descriptor = toolRendererFor(item.toolName ?? "");
-  if (bodyOpen && descriptor.bodyTexts !== undefined && texts.body.some((text) => holdsNeedle(text, needle))) {
+  const shownBody = texts.visibleBody ?? texts.body;
+  if (bodyOpen && descriptor.bodyTexts !== undefined && shownBody.some((text) => holdsNeedle(text, needle))) {
     return null;
   }
   for (const text of [...texts.body, texts.summary]) {
@@ -333,8 +334,10 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     if (hydrator === undefined || !expanded || disclosureTranscriptKey === undefined) return;
     hydrator.pin("disclosure", disclosureTranscriptKey);
     if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    else if (!live && item.overlayKey === undefined && (item.argumentsJSON || item.output || item.raw !== undefined))
+      hydrator.offerToCache([hydrator.bodyFor(item) ?? item]);
     return () => hydrator.unpin("disclosure", disclosureTranscriptKey);
-  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item]);
+  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item, live]);
 
   // The descriptor's statusLine hook renders the row's standalone status
   // line in the slot below the summary; the delegate descriptor is the one
@@ -512,7 +515,15 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           ) : (
             <>
               {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}
-              {Body && <Body item={hydratedItem} live={live} sessionRef={sessionRef} cwd={cwd} />}
+              {Body && (
+                <Body
+                  item={hydratedItem}
+                  live={live}
+                  sessionRef={sessionRef}
+                  cwd={cwd}
+                  disclosureScope={disclosureScope}
+                />
+              )}
               <ImageGallery images={hydratedItem.outputImages} size={descriptor.outputImageSize} />
             </>
           )}

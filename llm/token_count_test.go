@@ -544,6 +544,44 @@ func TestEstimateInputTokens_ResolvedRowBeatsTheNameFallback(t *testing.T) {
 	}
 }
 
+// A local-path image rides the chat wire as a text marker naming the file
+// (LocalImagePathMarker), so the chat budget must bill the marker's text, not
+// the image-token estimate for a picture the request never carries. Rows that
+// inline local files keep the image estimate, and inline Data keeps it on chat
+// too.
+func TestEstimateInputTokens_LocalPathImageBillsTheChatMarker(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2048, 2048))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imgReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentImage, Image: &ImageData{URL: path}},
+	}}}}
+	markerReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentText, Text: "[image: " + strings.TrimSpace(path) + "]"},
+	}}}}
+	dataReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentImage, Image: &ImageData{Data: buf.Bytes()}},
+	}}}}
+
+	chat := registry.Resolved{Protocol: registry.ProtocolOpenAIChat}
+	want := EstimateInputTokensForResolved(chat, markerReq).Tokens
+	if got := EstimateInputTokensForResolved(chat, imgReq).Tokens; got != want {
+		t.Errorf("chat local-path image = %d tokens, want %d (the marker's text budget)", got, want)
+	}
+	if got := EstimateInputTokensForResolved(registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}, imgReq).Tokens; got <= want {
+		t.Errorf("responses local-path image = %d tokens, want the image estimate above the marker budget %d", got, want)
+	}
+	if got := EstimateInputTokensForResolved(chat, dataReq).Tokens; got <= want {
+		t.Errorf("chat inline data image = %d tokens, want the image estimate above the marker budget %d", got, want)
+	}
+}
+
 // ReplaysAssistantThinking is default-on for chat unless the row is reasoning = false.
 func TestReplaysAssistantThinkingChatDefaultOnAndDisabledRow(t *testing.T) {
 	t.Parallel()
@@ -1005,14 +1043,13 @@ func TestEstimateMessagesInputTokensForResolved_ResponsesOmitDropsAPartDetail(t 
 }
 
 // A tool-result image is billed only where the adapter puts one on the wire. The
-// chat builder emits the tool text alone -- Chat Completions has no portable
-// image-bearing tool-message representation, so its cap only decides whether the
-// image fields are stripped before serialization (chatcompletions/messages.go) --
-// while the Google builder emits the image inside the function response when the
-// row declares MultimodalToolResults and refuses the request without it. The
-// Anthropic and Responses builders emit it either way. Billing any of the others
-// overcounts, which fails the budget early and compacts a request the provider
-// would have taken.
+// Anthropic, Responses, and Chat Completions builders emit raster tool-result
+// images whenever the row does not positively declare text-only, while the
+// Google builder emits the image inside the function response only when the row
+// declares MultimodalToolResults and refuses the request without it. Positively
+// text-only rows strip tool-result images before dispatch, so billing them
+// would overcount, failing the budget early and compacting a request the
+// provider would have taken.
 func TestEstimateMessagesInputTokensForResolved_BillsToolResultImagesOnlyWhenTheyRide(t *testing.T) {
 	t.Parallel()
 	toolResult := func(withImage bool) []Message {
@@ -1036,14 +1073,17 @@ func TestEstimateMessagesInputTokensForResolved_BillsToolResultImagesOnlyWhenThe
 
 	declared, undeclared := true, false
 	chat := registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: registry.ProtocolOpenAIChat}
-	withCap, withoutCap := chat, chat
-	withCap.Caps = registry.Caps{MultimodalToolResults: &declared}
-	withoutCap.Caps = registry.Caps{MultimodalToolResults: &undeclared}
+	chatVision, chatTextOnly := chat, chat
+	chatVision.Caps = registry.Caps{InputModalities: []string{"text", "image"}}
+	chatTextOnly.Caps = registry.Caps{InputModalities: []string{"text"}}
 
-	for _, row := range []registry.Resolved{withCap, withoutCap} {
-		if got, want := EstimateMessagesInputTokensForResolved(row, toolResult(true)).Tokens, textOnly(row); got != want {
-			t.Fatalf("chat tool-result image = %d, want the text-only estimate %d: the builder never serializes the image", got, want)
+	for _, row := range []registry.Resolved{chat, chatVision} {
+		if got, want := EstimateMessagesInputTokensForResolved(row, toolResult(true)).Tokens, textOnly(row)+imageCost(row); got != want {
+			t.Fatalf("chat tool-result image = %d, want %d: the builder emits a follow-up user image_url message", got, want)
 		}
+	}
+	if got, want := EstimateMessagesInputTokensForResolved(chatTextOnly, toolResult(true)).Tokens, textOnly(chatTextOnly); got != want {
+		t.Fatalf("text-only chat tool-result image = %d, want the text-only estimate %d: text-only rows strip images", got, want)
 	}
 	google := registry.Resolved{Instance: "google", ModelID: "gemini-3-pro", Protocol: registry.ProtocolGoogle,
 		Caps: registry.Caps{InputModalities: []string{"text", "image"}}}
@@ -1064,14 +1104,15 @@ func TestEstimateMessagesInputTokensForResolved_BillsToolResultImagesOnlyWhenThe
 			t.Fatalf("%s tool-result image = %d, want %d: the adapter emits it regardless of the cap", row.Protocol, got, want)
 		}
 	}
-	blind := registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: registry.ProtocolAnthropic}
+	blind := registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: registry.ProtocolAnthropic,
+		Caps: registry.Caps{InputModalities: []string{"text"}}}
 	if got, want := EstimateMessagesInputTokensForResolved(blind, toolResult(true)).Tokens, textOnly(blind); got != want {
 		t.Fatalf("image-blind anthropic tool-result image = %d, want the text-only estimate %d: request assembly drops the bytes (#4217)", got, want)
 	}
 	synthesized := registry.Resolved{Instance: "gateway", ModelID: "gpt-4o", Protocol: registry.ProtocolAnthropic,
-		Synthesized: true, Caps: registry.Caps{InputModalities: []string{"text", "image"}}}
-	if got, want := EstimateMessagesInputTokensForResolved(synthesized, toolResult(true)).Tokens, textOnly(synthesized); got != want {
-		t.Fatalf("synthesized-row tool-result image = %d, want %d: projection and accounting share RowSeesToolResultMedia", got, want)
+		Synthesized: true}
+	if got, want := EstimateMessagesInputTokensForResolved(synthesized, toolResult(true)).Tokens, textOnly(synthesized)+imageCost(synthesized); got != want {
+		t.Fatalf("synthesized-row tool-result image = %d, want %d: unknown-modality synthesized rows try raster images once", got, want)
 	}
 	if got := EstimateMessagesInputTokens(toolResult(true)).Tokens; got <= EstimateMessagesInputTokens(toolResult(false)).Tokens {
 		t.Fatalf("name-based tool-result image = %d, want more than the text-only estimate: names carry no cap to read", got)
@@ -1770,6 +1811,29 @@ func TestEstimateInputTokens_ToolCallArgsBillWhatTheWireSends(t *testing.T) {
 	for p, args := range map[string]string{registry.ProtocolOpenAIResponses: strings.TrimSpace(call.WireArguments()), registry.ProtocolOpenAIChat: strings.TrimSpace(call.WireArguments()), registry.ProtocolAnthropic: string(call.Arguments)} {
 		if got, want := EstimateMessagesInputTokensForResolved(registry.Resolved{Protocol: p}, msgs).Tokens, (2+len(args))/4; got != want {
 			t.Errorf("%s estimate = %d, want %d for %q", p, got, want, args)
+		}
+	}
+}
+
+func TestIsImageMediaType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mediaType string
+		want      bool
+	}{
+		// An empty media type reads as the image default the tool layer
+		// applies, so it must classify as an image.
+		{"", true},
+		{"image/png", true},
+		// Spelling is trimmed and case-folded before the prefix test.
+		{"  IMAGE/PNG  ", true},
+		{"application/pdf", false},
+		{"text/plain", false},
+		// Without the slash it is not an image media type at all.
+		{"imagepng", false},
+	} {
+		if got := IsImageMediaType(tc.mediaType); got != tc.want {
+			t.Errorf("IsImageMediaType(%q) = %v, want %v", tc.mediaType, got, tc.want)
 		}
 	}
 }

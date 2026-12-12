@@ -66,3 +66,44 @@ test("body shows the loaded skill's instructions, not its <skill-context> JSON",
   expect(screen.getByText("Find the root cause first.")).toBeTruthy();
   expect(screen.queryByText(/skill-context|"instructions"/)).toBeNull();
 });
+
+// A companion doc read returns a <skill-doc> block of JSON: the row names the
+// skill and doc, and the body shows the doc's content as markdown, never the
+// JSON around it.
+test("names the doc a use_skill read and shows its content, not its <skill-doc> JSON", () => {
+  const d = toolRendererFor("use_skill");
+  const args = JSON.stringify({ skill_name: "using-code-mode", doc: "references/api-reference.md" });
+  const output = `<skill-doc>\n${JSON.stringify({
+    skill: "using-code-mode",
+    doc: "references/api-reference.md",
+    source: "bundled:using-code-mode/references/api-reference.md",
+    content: "# API reference\n\nCall a script through codemode.\n",
+  })}\n</skill-doc>`;
+  const step = item({ toolName: "use_skill", argumentsJSON: args, output });
+  expect(d.summary(step)).toBe("Read skill doc: using-code-mode/references/api-reference.md");
+  const Body = d.body;
+  if (!Body) throw new Error("expected use_skill body renderer");
+  const { container } = render(<Body item={step} live={false} />);
+  expect(screen.getByRole("heading", { name: "API reference" })).toBeTruthy();
+  expect(screen.getByText("Call a script through codemode.")).toBeTruthy();
+  expect(container.textContent).not.toContain("<skill-doc>");
+  expect(container.textContent).not.toContain('"content"');
+  expect(screen.queryByTestId("use-skill-notice")).toBeNull();
+});
+
+test("body displays a companion doc's window notice distinctly from its markdown", () => {
+  const d = toolRendererFor("use_skill");
+  const args = JSON.stringify({ skill_name: "local-guide", doc: "references/long.md" });
+  const output = `<skill-doc>\n${JSON.stringify({
+    skill: "local-guide",
+    doc: "references/long.md",
+    source: "/repo/.agents/skills/local-guide/references/long.md",
+    content: "# Long guide\n\nFirst section.\n",
+    notice: "[lines 1-3/120; offset=4]",
+  })}\n</skill-doc>`;
+  const Body = d.body;
+  if (!Body) throw new Error("expected use_skill body renderer");
+  render(<Body item={item({ toolName: "use_skill", argumentsJSON: args, output })} live={false} />);
+  expect(screen.getByRole("heading", { name: "Long guide" })).toBeTruthy();
+  expect(screen.getByTestId("use-skill-notice").textContent).toBe("[lines 1-3/120; offset=4]");
+});

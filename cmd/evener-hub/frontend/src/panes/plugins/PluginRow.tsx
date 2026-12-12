@@ -12,12 +12,11 @@ import type {
 } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import type { ReactElement } from "react";
-import { Button, type CadenceState, Chip, ListRow, StatusDot, Switch } from "../../widgets";
+import { type CadenceState, Chip, ListRow, StatusDot, Switch, VisuallyHidden } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { hasPresentComponents, PluginContentsList, PluginLoadWarnings } from "./PluginContents";
 import { countsSummary, hookTotal } from "./pluginCounts";
 import styles from "./pluginRow.module.css";
-import { handleRowEscape, pluginDetailBodyId } from "./pluginRowFocus";
 import { pluginStatusChips } from "./pluginStatusChips";
 
 const CLASS = {
@@ -53,13 +52,14 @@ function componentsCounts(components: PluginComponents): string {
 export function InstalledPluginRow({
   entry,
   components,
-  expanded = false,
+  selected = false,
   onOpen,
 }: {
   entry: PluginEntry;
   components?: PluginComponentsEntry;
-  /** Whether this row's detail body is expanded under it. */
-  expanded?: boolean;
+  /** Whether this row's detail sheet is open; rides aria-current, since a
+   * sheet opener owns no disclosure attributes. */
+  selected?: boolean;
   onOpen: () => void;
 }): ReactElement {
   const chips = pluginStatusChips(entry);
@@ -71,15 +71,21 @@ export function InstalledPluginRow({
     <ListRow
       data-kind="plugin-row"
       data-mode="installed"
-      aria-expanded={expanded}
-      aria-controls={expanded ? pluginDetailBodyId(entry.plugin, entry.marketplace) : undefined}
-      onKeyDown={(event) => handleRowEscape(event, expanded, onOpen)}
+      aria-current={selected ? "true" : undefined}
       leading={<StatusDot state={pluginStatus(entry)} />}
-      label={entry.plugin}
+      label={
+        <>
+          {entry.plugin}
+          {/* The group header owns the visible marketplace, but a buttons-mode
+              list drops group context, so the name carries the pair the
+              protocol addresses an installed plugin by. */}
+          <VisuallyHidden>{` from ${entry.marketplace}`}</VisuallyHidden>
+        </>
+      }
       chips={chips.length > 0 ? chips : undefined}
       meta={
         <>
-          {`@ ${entry.marketplace} · v${entry.version || "unknown"}`}
+          {`v${entry.version || "unknown"}`}
           {counts !== undefined && (
             <>
               {" "}
@@ -95,44 +101,26 @@ export function InstalledPluginRow({
 
 export function CatalogPluginRow({
   plugin,
-  detailBodyId,
-  expanded = false,
   installed,
+  selected = false,
   onOpen,
-  onInstall,
-  installDisabled,
 }: {
   plugin: MarketplaceCatalogPlugin;
-  /** The id of this row's detail body when expanded (aria-controls); absent
-   * for a caller that never expands the row. */
-  detailBodyId?: string;
-  /** Whether this row's detail body is expanded under it. */
-  expanded?: boolean;
   installed: boolean;
+  /** Whether this row's detail sheet is open; rides aria-current, since a
+   * sheet opener owns no disclosure attributes. */
+  selected?: boolean;
   onOpen: () => void;
-  onInstall: () => void;
-  installDisabled: boolean;
 }): ReactElement {
   return (
     <ListRow
       data-kind="plugin-row"
       data-mode="catalog"
-      aria-expanded={expanded}
-      aria-controls={expanded ? detailBodyId : undefined}
-      onKeyDown={(event) => handleRowEscape(event, expanded, onOpen)}
+      aria-current={selected ? "true" : undefined}
       label={plugin.name}
       chips={installed ? <Chip kind="installed">Installed</Chip> : undefined}
-      meta={<span data-kind="plugin-meta">{[plugin.description, plugin.category].filter(Boolean).join(" · ")}</span>}
+      meta={<span data-kind="plugin-meta">{plugin.category ?? ""}</span>}
       onSelect={onOpen}
-      // An installed row has no trailing control, so it stays one whole-row
-      // button; a not-installed row splits around the Install control.
-      trailingAction={
-        installed ? undefined : (
-          <Button size="sm" disabled={installDisabled} onClick={onInstall}>
-            Install
-          </Button>
-        )
-      }
     />
   );
 }

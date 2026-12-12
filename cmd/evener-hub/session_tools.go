@@ -29,6 +29,7 @@ type sessionOperations struct {
 	resolve    topLevelSessionResolver
 	relays     *hubRelay
 	server     *appserver.Server
+	schedules  *hubSchedules
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -663,6 +664,12 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 			stop.Interrupt.Receipt.Actor = response.Actor
 		}
 		response.Stop = &stop
+	} else if request.Schedule != nil {
+		sched, err := handleScheduleArm(appsource.WithManagerInputCaller(ctx, ""), o.schedules, caller, *request.Schedule)
+		if err != nil {
+			return response, err
+		}
+		response.Schedule = &sched
 	}
 	if request.Discover != nil || request.Read != nil || request.Turns != nil || request.Fetch != nil || request.Activity != nil || request.Tasks != nil || request.Job != nil || request.JobOutput != nil || request.Models != nil {
 		// A per-item stamp bound cannot enforce a per-response cap, and the
@@ -1591,9 +1598,14 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an
 			// archived session, not a live read that failed: serve its saved
-			// index with the request's own view, limits and held snapshot
-			// instead of answering with the live-failure full-body fallback.
-			archived := needsOwnSavedReadShape(params) && rosterEstablishesAbsence(ctx, cfg, params)
+			// index without a live-read-failed fallback marker, and preserve
+			// the request's own view/limits/held snapshot when requested.
+			// Check roster absence only when the caller needs the archived read
+			// shape or asked for ServingFacts; an ordinary saved fallback takes
+			// no roster snapshot.
+			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
+			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {
 				savedParams = params
@@ -1607,6 +1619,9 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			if ok {
 				if archived {
 					return saved, nil
+				}
+				if absenceConfirmed {
+					return withoutHeldHistoryFlags(saved), nil
 				}
 				return fallbackServingFacts(withoutHeldHistoryFlags(saved), "live-read-failed"), nil
 			}
@@ -1647,6 +1662,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 	}
 
+	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
+	// of the session that answered, not the session that minted the ref.
+	savedParams := params
+	if source.ID() == appwire.LocalSourceID && strings.TrimSpace(params.ThreadID) == "" {
+		savedParams.ThreadID = resp.Thread.SessionID
+	}
+
 	// A past session (a daemon that does not own the ref answers with an
 	// empty live thread) gets its turns from the windowed past item page,
 	// so that page runs BEFORE the merge and the merge never asks for the
@@ -1656,7 +1678,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// discarded in the same request.
 	var pastPage *appwire.ThreadReadResponse
 	if !params.LiveOnly && params.IncludeTurns && liveItemCandidatesEmpty && !resp.DeltaOnly {
-		fallbackParams := savedFallbackReadParams(params)
+		fallbackParams := savedFallbackReadParams(savedParams)
 		past, ok, pastErr := pastThreadItemReadResponseOwned(ctx, cfg, fallbackParams, func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
 		})
@@ -1686,9 +1708,16 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// live source with candidates but no turns, or no past entry at all),
 	// preserving the old includePastTurns decision exactly.
 	wantPastTurns := !params.LiveOnly && params.IncludeTurns && !resp.DeltaOnly && pastPage == nil && len(resp.Thread.Turns) == 0
-	resp.Thread, err = mergePastThreadForRead(ctx, cfg, params, resp.Thread, wantPastTurns)
+	// The saved page already projected this session, so the merge reuses it
+	// instead of decoding meta.json again; the saved roots describe the same
+	// session, so only the hub-owned capability bits are stamped on top.
+	savedPageMerged := pastPage != nil && liveThreadCanMergeLocalPast(resp.Thread)
+	if savedPageMerged {
+		resp.Thread = mergeSavedPastThreadForRead(resp.Thread, *pastPage, wantPastTurns)
+	} else {
+		resp.Thread, err = mergePastThreadForRead(ctx, cfg, savedParams, resp.Thread, wantPastTurns)
+	}
 	resp.Thread = applyThreadResumeRequirement(ctx, cfg, params.Ref, params.ThreadID, resp.Thread)
-	resp.Thread = applyHubCapabilities(cfg, resp.Thread)
 	if err != nil {
 		read.finish(false)
 		return appwire.ThreadReadResponse{}, err
@@ -1793,8 +1822,14 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// lean read, and stops the packer re-resolving it on every shrink.
 	resp.Thread = annotateThreadProject(resp.Thread)
 	// Local forks copy persisted history in the hub. A live daemon's
-	// own unsupported fork flag does not describe this hub-owned action.
-	resp.Thread = applyHubCapabilities(cfg, resp.Thread)
+	// own unsupported fork flag does not describe this hub-owned action. A
+	// response merged from the saved page already carries that page's roots, so
+	// only the hub-owned capability bits are stamped on top.
+	if savedPageMerged {
+		resp.Thread = applyHubThreadFacts(ctx, cfg, resp.Thread)
+	} else {
+		resp.Thread = applyHubCapabilities(cfg, resp.Thread)
+	}
 	if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 		if target, parseErr := appwire.ParseRef(resp.Thread.Evener.Ref); parseErr == nil {
 			if supported, known := daemon.SessionToolsSupported(target); known {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -281,7 +284,17 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 				res.ToolName = s.providerVisibleToolName("list_dir")
 			}
 			res.Depth = depth
-			return formatDirListing(res), nil
+			structuredEntries := res.Entries
+			if structuredEntries == nil {
+				structuredEntries = []execenv.DirEntry{}
+			}
+			return tool.StructuredResult{
+				Output: formatDirListing(res),
+				Value: map[string]any{
+					"entries":   structuredEntries,
+					"truncated": res.Truncated || res.WalkTruncatedAt > 0,
+				},
+			}, nil
 		},
 	})
 
@@ -318,10 +331,16 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if err != nil {
 				return "", err
 			}
+			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
+			// programmatic callers, while direct Output uses sanitized lines.
+			var sb strings.Builder
 			for i, match := range matches {
-				matches[i] = execenv.OneLinePath(match)
+				if i > 0 {
+					sb.WriteByte('\n')
+				}
+				sb.WriteString(execenv.OneLinePath(match))
 			}
-			result := strings.Join(matches, "\n")
+			result := sb.String()
 			// Notes about the result follow its paths after a blank line
 			// (searchresult.WithNotes), so a reader never counts one as a path.
 			var notes []string
@@ -334,10 +353,21 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if truncatedAt > 0 {
 				notes = append(notes, fmt.Sprintf("Glob cap (%d candidate matches) reached before exclusions; narrow pattern or path to see more.", truncatedAt))
 			}
+			output := result
 			if len(notes) > 0 {
-				return searchresult.WithNotes(result, notes...), nil
+				output = searchresult.WithNotes(result, notes...)
 			}
-			return result, nil
+			structuredPaths := matches
+			if structuredPaths == nil {
+				structuredPaths = []string{}
+			}
+			return tool.StructuredResult{
+				Output: output,
+				Value: map[string]any{
+					"paths":     structuredPaths,
+					"truncated": truncatedAt > 0,
+				},
+			}, nil
 		},
 	}); err != nil {
 		return err
@@ -374,6 +404,8 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	return nil
 }
 
+var errDetachedShellTimeout = errors.New(`invalid_request: timeout_ms cannot be combined with mode "detached" because detached processes outlive the session without a runtime timer; use mode "background" for a timed background command or omit timeout_ms to launch detached`)
+
 func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, error) {
 	mode, err := parseShellMode(args)
 	if err != nil {
@@ -393,6 +425,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
 		WorkingDir: stringArg(args, "cwd"),
 	}
+	if strings.IndexByte(parsed.Command, 0) >= 0 {
+		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
+	}
 	var ok bool
 	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
@@ -402,6 +437,25 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	if parsed.MaxRuntimeMS > 0 && parsed.MaxRuntimeMS < minShellMaxRuntimeMS {
 		parsed.MaxRuntimeMS = minShellMaxRuntimeMS
+	}
+	// Nested run_code tools.shell({ timeout_ms }) supplies an explicit per-command
+	// deadline via context so direct DefShell schema stays untouched. Give the
+	// foreground block window a small grace margin above MaxRuntimeMS so the
+	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
+	if outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string); outerCallID != "" {
+		parsed.NotifyOnKeptSync = true
+	}
+	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
+		if parsed.Mode == shellModeDetached {
+			return shellArgs{}, errDetachedShellTimeout
+		}
+		if parsed.MaxRuntimeMS == 0 || nestedMS < parsed.MaxRuntimeMS {
+			parsed.MaxRuntimeMS = nestedMS
+		}
+		if parsed.Mode == shellModeForeground {
+			parsed.WaitForRuntimeDeadline = true
+			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
+		}
 	}
 	return parsed, nil
 }
@@ -510,7 +564,13 @@ func runDetachedShell(ctx context.Context, env execenv.ExecutionEnvironment, s *
 	}
 	state := detachedShellToolResult{Type: "shell", Mode: string(shellModeDetached), Status: "started", PID: started.PID}
 	b, _ := json.Marshal(state)
-	return tool.StateResult{Output: string(b), State: state}, nil
+	sv := map[string]any{
+		"type":   state.Type,
+		"mode":   state.Mode,
+		"status": state.Status,
+		"pid":    state.PID,
+	}
+	return tool.StateResult{Output: string(b), State: state, StructuredValue: sv}, nil
 }
 
 // detachSupportedBy reports whether env can disown a command, through the
@@ -569,6 +629,7 @@ const (
 	shellToolResultDefaultMaxChars = 6_000
 	shellToolResultMinJSONChars    = 800
 	minShellMaxRuntimeMS           = 1000
+	maxShellStructuredBytes        = 256 << 10
 )
 
 func enforceShellToolJSONLimit(reg *tool.Registry) {
@@ -661,7 +722,8 @@ func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsPro
 		// A failed shell status means the machinery could not launch or
 		// finalize the command; the model and the no-progress signal must see
 		// that as a failed call, not a successful mutation.
-		IsError: res.Status == string(jobstore.StatusFailed),
+		IsError:         res.Status == string(jobstore.StatusFailed),
+		StructuredValue: shellStructuredValue(res, out),
 	}, nil
 }
 
@@ -708,7 +770,8 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 			// A failed shell status means the machinery could not finalize
 			// the command; the model and the no-progress signal must see that
 			// as a failed call, not a successful mutation.
-			IsError: res.Status == string(jobstore.StatusFailed),
+			IsError:         res.Status == string(jobstore.StatusFailed),
+			StructuredValue: shellStructuredValue(res, out),
 		}, nil
 	}
 
@@ -728,7 +791,11 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	if maxChars > 0 {
 		charBudget = max(maxChars-(len([]rune(footer))+1), 1)
 	}
-	digest := shellInlineDigestWithin(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget)
+	ref := ""
+	if jobID != "" {
+		ref = shellTranscriptRef(jobID)
+	}
+	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true
 	out.Output = &digest
 	out.Truncated = &peekTruncated
@@ -738,11 +805,61 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 		// the registry keeps exit status, job reference, and offset_bytes together.
 		rendered = strings.TrimSuffix(digest, "\n") + " " + footer
 	}
+	isErr := res.Status == string(jobstore.StatusFailed)
+	var uncachedTurnOutput string
+	// Every disp.Keep completion (byte, char, or line bound) replaces rendered
+	// with a compact digest, so every retained foreground completion receives a
+	// bounded one-turn preview before folding to that digest on the next turn.
+	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
+		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
+	}
 	return tool.StateResult{
-		Output:  rendered,
-		State:   out,
-		IsError: res.Status == string(jobstore.StatusFailed),
+		Output:             rendered,
+		UncachedTurnOutput: uncachedTurnOutput,
+		State:              out,
+		IsError:            isErr,
+		StructuredValue:    shellStructuredValue(res, out),
 	}, nil
+}
+
+// boundShellStructuredOutput returns s unchanged when within maxBytes, or a
+// UTF-8-safe head+tail excerpt with an explicit omission marker strictly within
+// maxBytes.
+func boundShellStructuredOutput(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	const maxMarkerBytes = 64
+	if maxBytes <= maxMarkerBytes {
+		return runetrim.Cut(s, maxBytes)
+	}
+	bodyBudget := maxBytes - maxMarkerBytes
+	headBudget := bodyBudget / 2
+	tailBudget := bodyBudget - headBudget
+	head := runetrim.Cut(s, headBudget)
+	tail := runetrim.TrimLeadingPartialString(s[len(s)-tailBudget:])
+	omitted := len(s) - len(head) - len(tail)
+	return head + fmt.Sprintf(cappedoutput.OmissionMarker, omitted) + tail
+}
+
+func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
+	structuredOut := boundShellStructuredOutput(res.Output, maxShellStructuredBytes)
+	sv := map[string]any{
+		"output":      structuredOut,
+		"status":      out.Status,
+		"mode":        out.Mode,
+		"truncated":   len(res.Output) > maxShellStructuredBytes || res.DroppedBytes > 0 || res.Truncated,
+		"total_bytes": res.TotalBytes,
+		"timed_out":   out.TimedOut || res.Reason == "run_timeout",
+	}
+	if out.ExitCode != nil {
+		sv["exit_code"] = *out.ExitCode
+	}
+	if out.JobID != "" {
+		sv["job_id"] = out.JobID
+		sv["transcript_ref"] = "job:" + out.JobID
+	}
+	return sv
 }
 
 // shellSettleDisposition is the keep-vs-discard decision for a within-bound
@@ -950,14 +1067,14 @@ func applyShellTimeoutPolicy(deps *toolDeps, args shellArgs) shellArgs {
 	return args
 }
 
-func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (string, error) {
+func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (tool.StructuredResult, error) {
 	if args.Mode == shellModeDetached {
-		return "", errors.New("invalid_request: detached execution is not yet available")
+		return tool.StructuredResult{}, errors.New("invalid_request: detached execution is not yet available")
 	}
 	// A non-streaming environment has no job manager, so it cannot background a
 	// command; making that explicit beats silently running it in the foreground.
 	if args.Background {
-		return "", errors.New("invalid_request: background requires a streaming execution environment")
+		return tool.StructuredResult{}, errors.New("invalid_request: background requires a streaming execution environment")
 	}
 	args = applyShellTimeoutPolicy(deps, args)
 	timeout := args.BlockTimeoutMS
@@ -987,11 +1104,121 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		fmt.Fprintf(&b, "[ERROR: Command timed out after %dms. Partial output is shown above.\nYou can retry with a longer timeout by setting the %s parameter.]\n", timeout, timeoutParam)
 	}
 	fmt.Fprintf(&b, "exit_code=%d duration_ms=%d timed_out=%t\n", res.ExitCode, res.DurationMS, res.TimedOut)
-	return b.String(), err
+
+	var stopStatus jobstore.Status
+	if errors.Is(err, context.Canceled) && !res.TimedOut {
+		stopStatus = jobstore.StatusCancelled
+	}
+	var waitErr error
+	if err != nil && !errors.Is(err, execenv.ErrOutputTruncated) {
+		_, isExitErr := errors.AsType[*exec.ExitError](err)
+		_, isStartRefusal := errors.AsType[*execenv.CommandStartError](err)
+		if !isExitErr && !isStartRefusal {
+			waitErr = err
+		}
+	}
+	status, _ := shellTerminalDecisionWithSignal(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
+
+	var combined string
+	switch {
+	case res.Stdout == "":
+		combined = res.Stderr
+	case res.Stderr == "":
+		combined = res.Stdout
+	case strings.HasSuffix(res.Stdout, "\n"):
+		combined = res.Stdout + res.Stderr
+	default:
+		combined = res.Stdout + "\n" + res.Stderr
+	}
+	captureTruncated := res.StdoutTruncated || res.StderrTruncated || errors.Is(err, execenv.ErrOutputTruncated)
+	sv := map[string]any{
+		"output":    boundShellStructuredOutput(combined, maxShellStructuredBytes),
+		"stdout":    boundShellStructuredOutput(res.Stdout, maxShellStructuredBytes),
+		"stderr":    boundShellStructuredOutput(res.Stderr, maxShellStructuredBytes),
+		"status":    string(status),
+		"mode":      string(shellModeForeground),
+		"exit_code": res.ExitCode,
+		"truncated": len(combined) > maxShellStructuredBytes || captureTruncated,
+		"timed_out": res.TimedOut,
+	}
+	if !captureTruncated {
+		sv["total_bytes"] = int64(len(res.Stdout) + len(res.Stderr))
+	}
+	return tool.StructuredResult{
+		Output: b.String(),
+		Value:  sv,
+	}, err
+}
+
+const maxGrepStructuredEncodedBytes = 2 << 20
+
+func jsonEncodedBytes(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
+	const envelopeBytes = len(`{"matches":[],"truncated":true,"artifactRef":"artifact:01234567890123456789012345"}`) + 64
+	if len(all) == 0 {
+		return []tool.GrepMatch{}, false
+	}
+	// Fast upper bound: each JSON byte escapes to at most 6 bytes (\uXXXX), plus
+	// fixed field overhead (~80 bytes per row). Skip json.Marshal entirely when
+	// the conservative sum fits comfortably within the 2 MiB budget.
+	upper := envelopeBytes
+	for _, m := range all {
+		upper += len(m.Path)*6 + len(m.Text)*6 + 80
+		if upper > maxGrepStructuredEncodedBytes {
+			break
+		}
+	}
+	if upper <= maxGrepStructuredEncodedBytes {
+		return all, false
+	}
+
+	usedBytes := envelopeBytes
+	truncated := false
+	for i := range all {
+		mBytes := jsonEncodedBytes(all[i]) + 1
+		if i == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			for len(all[0].Text) > 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				all[0].Text = runetrim.Cut(all[0].Text, len(all[0].Text)/2)
+				mBytes = jsonEncodedBytes(all[0]) + 1
+			}
+			if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				return []tool.GrepMatch{}, true
+			}
+			usedBytes += mBytes
+			truncated = true
+			continue
+		}
+		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			return all[:i], true
+		}
+		usedBytes += mBytes
+	}
+	return all, truncated
 }
 
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	g := parseFileGrepArgs(args)
+	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
+		res, err := se.GrepStructured(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+		if err != nil {
+			return res.Text, err
+		}
+		matches, sizeTruncated := boundGrepStructuredMatches(res.Rows)
+		return tool.StructuredResult{
+			Output: res.Text,
+			Value: map[string]any{
+				"matches":   matches,
+				"truncated": res.Truncated || sizeTruncated,
+			},
+		}, nil
+	}
 	return env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -92,7 +92,7 @@ func (p *hubHostCredentialsPusher) Push(ctx context.Context, params appwire.Host
 	// Read the local store first: the entry keys are the instance names. Sorted
 	// so the report is deterministic regardless of the file's own key order.
 	names := p.creds.Names()
-	sort.Strings(names)
+	slices.Sort(names)
 
 	// evener/instance/list is the authority for "present on the host". It takes
 	// EmptyParams and is called exactly once; the join is on the returned

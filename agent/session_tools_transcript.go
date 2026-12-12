@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -162,6 +163,7 @@ func projectToolResultsForTranscript(calls []llm.ToolCallData, results []tool.Ex
 		toolResult := *parts[i].ToolResult
 		toolResult.Content = placeholder
 		projected[i].ToolResult = &toolResult
+		projected[i].SchemaDisclosureKeys = nil
 	}
 	if projected == nil {
 		return parts
@@ -646,6 +648,58 @@ func searchArtifactTranscript(deps *toolDeps, args retainedReadArgs) (any, error
 	return boundedRetainedSearchResult(args, "", result)
 }
 
+// flushLiveJobOutput pays a running job's output barrier before a path-based
+// read resolves its log. The output store publishes at most once per sync
+// interval, so without this read a running job's transcript or artifact tools
+// serve the last published prefix and miss every byte appended since, even
+// when the tool runs in the process that owns the job. Flush is that same
+// barrier taken now; closed jobs have no live owner and need none.
+func flushLiveJobOutput(deps *toolDeps, jobID string) error {
+	if deps == nil || deps.flushLiveJobOutput == nil {
+		return nil
+	}
+	return deps.flushLiveJobOutput(jobID)
+}
+
+// flushLiveJobOutput publishes the output metadata of a job this process is
+// still running. Path readers clamp to the published window, so the publish is
+// what makes bytes appended since the last barrier visible to them. The job ID
+// encodes its owner, and watchHolderSessions names every live session in this
+// process (the root, delegates, and their descendants), so one lookup covers a
+// reader in this session, a delegate, or an ancestor. A saved or out-of-process
+// job has no live holder and keeps the sidecar it has.
+func (s *Session) flushLiveJobOutput(jobID string) error {
+	holder := s.jobOwnerSession(jobID)
+	if holder == nil || holder.jobManager == nil {
+		return nil
+	}
+	holder.jobManager.mu.Lock()
+	run := holder.jobManager.running[jobID]
+	holder.jobManager.mu.Unlock()
+	if run == nil || run.output == nil {
+		return nil
+	}
+	return run.output.Flush()
+}
+
+// jobOwnerSession finds the live session a job ID's encoded owner names, when
+// that session is in this process's session tree. It covers reads in either
+// direction: a delegate reading its root's job, or a session reading another
+// live delegate's job. An unencoded ID or an owner outside the live tree names
+// no running store.
+func (s *Session) jobOwnerSession(jobID string) *Session {
+	encoded := encodedJobOwner(jobID)
+	if encoded == "" {
+		return nil
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.id == encoded {
+			return holder
+		}
+	}
+	return nil
+}
+
 func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if deps == nil {
 		// Preserve the legacy nil-dependency validation contract used by callers
@@ -654,6 +708,9 @@ func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	}
 	jobID, err := parseJobTranscriptID(args.Ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
 	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
@@ -677,6 +734,9 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	}
 	jobID, err := parseJobTranscriptID(args.Ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
 	compiled, err := compileOutputMatch(args.OutputMatch)
@@ -931,6 +991,9 @@ func readJobTranscript(deps *toolDeps, ref, rangeArg, format string) (any, error
 	if jobID == "" {
 		return nil, errors.New("invalid_request: job transcript_ref must be job:<job_id>")
 	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
+		return nil, err
+	}
 	snap, err := readLocalJobSnapshot(deps.stateDir, jobID, maxJobOutputRetentionBytes)
 	if err != nil {
 		return nil, err
@@ -1067,6 +1130,18 @@ func publicTranscriptEntry(entry transcript.Entry) (transcript.Entry, bool) {
 	entry.Turn.AttentionID = ""
 	entry.Turn.AttentionResolution = nil
 	entry.Turn.DelegateDeliveryCommits = nil
+	var content []llm.ContentPart
+	for i, part := range entry.Turn.Message.Content {
+		if part.SchemaDisclosureKeys != nil {
+			if content == nil {
+				content = append([]llm.ContentPart(nil), entry.Turn.Message.Content...)
+			}
+			content[i].SchemaDisclosureKeys = nil
+		}
+	}
+	if content != nil {
+		entry.Turn.Message.Content = content
+	}
 	return entry, true
 }
 
@@ -1098,7 +1173,7 @@ func publicTranscriptData(data transcriptData) transcriptData {
 		entry.Seq = len(public.Entries)
 		public.Entries = append(public.Entries, entry)
 		if retainLines {
-			line, include, err := publicTranscriptLine(data.EntryLines[i], entry.Seq, entry.Turn)
+			line, include, err := publicTranscriptLine(data.EntryLines[i], entry.Seq, data.Entries[i].Turn)
 			if err != nil || !include {
 				// The retained line was strictly decoded into entry above, and its
 				// turn already passed the same inclusion check.
@@ -1144,7 +1219,8 @@ func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool,
 	delete(rawTurn, "attention_id")
 	delete(rawTurn, "attention_resolution")
 	delete(rawTurn, "delegate_delivery_commits")
-	dropOriginalOrdinalSpellings(rawTurn)
+	stripPublicSchemaKeys(rawTurn, turn.Message.Content)
+	dropJSONFieldSpellings(rawTurn, "original_ordinal")
 	encodedTurn, err := json.Marshal(rawTurn)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode public transcript turn: %w", err)
@@ -1161,18 +1237,40 @@ func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool,
 	return encoded, true, nil
 }
 
-// dropOriginalOrdinalSpellings deletes every key naming original_ordinal,
-// however it is cased: encoding/json matches field names case-insensitively, so
-// any spelling left in the map would decode into the field. An absent key and a
-// null both decode to nil, and omitting it keeps an ordinary turn's line
-// unchanged. Only this field is touched: it is the one the projection decided,
-// and no other key contradicts that decision.
-func dropOriginalOrdinalSpellings(m map[string]json.RawMessage) {
+func stripPublicSchemaKeys(rawTurn map[string]json.RawMessage, parts []llm.ContentPart) {
+	if !slices.ContainsFunc(parts, func(p llm.ContentPart) bool { return p.SchemaDisclosureKeys != nil }) {
+		return
+	}
+	var message map[string]json.RawMessage
+	if json.Unmarshal(rawTurn["message"], &message) != nil {
+		return
+	}
+	var content []json.RawMessage
+	if json.Unmarshal(message["content"], &content) != nil {
+		return
+	}
+	for i := range content {
+		var part map[string]json.RawMessage
+		if json.Unmarshal(content[i], &part) != nil {
+			return
+		}
+		if dropJSONFieldSpellings(part, "schema_disclosure_keys") {
+			content[i], _ = json.Marshal(part)
+		}
+	}
+	message["content"], _ = json.Marshal(content)
+	rawTurn["message"], _ = json.Marshal(message)
+}
+
+// encoding/json accepts any casing of a field name, so public redaction must too.
+func dropJSONFieldSpellings(m map[string]json.RawMessage, field string) bool {
+	before := len(m)
 	for key := range m {
-		if strings.EqualFold(key, "original_ordinal") {
+		if strings.EqualFold(key, field) {
 			delete(m, key)
 		}
 	}
+	return len(m) != before
 }
 
 // readMarkdownPage builds the markdown envelope for the resolved transcript.
@@ -1187,14 +1285,20 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	var data transcriptData
 	var err error
 	if expandTurn == nil {
-		data, err = readTranscriptFull(ctx, path, root)
+		// The range read decodes only the entries this render's window shows.
+		// An expansion retains every line, so it keeps the whole-file read.
+		data, err = readTranscriptPublicRange(ctx, path, root, func(total int) (int, int) {
+			return parseRange(rangeArg, total)
+		})
 	} else {
 		data, err = readTranscriptFullWithEntryLines(ctx, path, root)
 	}
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
+	if expandTurn != nil {
+		data = publicTranscriptData(data)
+	}
 
 	// Try the strict parser; on a malformed spec, fall back to the default and
 	// record a warning. parseRangeErr never errors on "".
@@ -1222,30 +1326,34 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	}
 
 	renderOpt := renderOpts{meta: meta, fullResultFor: expandTurn}
+	var boundedExpansion bool
 	if expandTurn != nil {
 		renderOpt.fullResultFor = &expansionFirst
 		exact, err = transcriptExpansionJSONL(data, *expandTurn)
 		if err != nil {
 			return nil, err
 		}
-	}
-	content, rmeta := renderTranscript(data.Header, data.Entries, effectiveRange, renderOpt)
-	var expansion *transcriptTurnExpansion
-	var continuation *transcriptTurnContinuation
-	if expandTurn != nil {
 		if maxBytes == 0 {
 			maxBytes = defaultExpansionBytes
 		}
 		if offsetBytes > len(exact) {
 			return nil, fmt.Errorf("invalid_request: offset_bytes %d exceeds expanded turn length %d", offsetBytes, len(exact))
 		}
-		if offsetBytes > 0 || len(exact) > maxBytes {
-			boundedOpt := renderOpts{meta: meta}
-			boundedOpt.fullResultFor = &expansionFirst
-			boundedOpt.headTailEvidenceFor = &expansionFirst
-			content, rmeta = renderTranscript(data.Header, data.Entries, effectiveRange, boundedOpt)
-			rmeta.Truncated = true
+		// A page-wise expansion serves the expanded turn as head/tail evidence
+		// rather than its full body. Deciding here, before the render, keeps the
+		// page-wise shape to one render of the transcript.
+		boundedExpansion = offsetBytes > 0 || len(exact) > maxBytes
+		if boundedExpansion {
+			renderOpt.headTailEvidenceFor = &expansionFirst
 		}
+	}
+	content, rmeta := renderTranscriptForRead(data.Header, data.Entries, effectiveRange, renderOpt)
+	if boundedExpansion {
+		rmeta.Truncated = true
+	}
+	var expansion *transcriptTurnExpansion
+	var continuation *transcriptTurnContinuation
+	if expandTurn != nil {
 		end := min(offsetBytes+maxBytes, len(exact))
 		chunk := exact[offsetBytes:end]
 		expansion = &transcriptTurnExpansion{
@@ -1521,11 +1629,18 @@ const formatOutline = "outline"
 // range applied) so the model is never silently wrong. Valid ranges produce the
 // filtered outline with absolute turn numbers.
 func readOutline(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	data, err := readTranscriptFull(ctx, path, root)
+	data, err := readTranscriptPublicOutlineRange(ctx, path, root, func(total int) (int, int) {
+		if rangeArg == "" {
+			return 0, total - 1
+		}
+		if start, end, err := parseRangeErr(rangeArg, total); err == nil {
+			return start, end
+		}
+		return 0, total - 1
+	})
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
 
 	n := len(data.Entries)
 	start, end := 0, n-1
@@ -1555,6 +1670,16 @@ const formatJSONL = "jsonl"
 
 var readRawLinesForRange = rawLinesForRange
 
+// countPublicTranscriptEntries reports how many public entries a transcript
+// holds. It is a seam so a test can prove the scan's count agrees with a full
+// decode of every line.
+var countPublicTranscriptEntries = countPublicTranscriptEntriesSkim
+
+// renderTranscriptForRead is the read path's renderer, held as a variable so a
+// test can count how many times one transcript read renders the entries.
+// Production always uses renderTranscript.
+var renderTranscriptForRead = renderTranscript
+
 // readRawEnvelope is the wire shape for bounded semantic transcript-v2 NDJSON.
 type readRawEnvelope struct {
 	TranscriptRef string      `json:"transcript_ref,omitempty"`
@@ -1577,20 +1702,19 @@ type readRawMeta struct {
 // malformed range falls back to the default and records range_warning; expand_turn
 // does not apply to raw output.
 func readRaw(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	_, entries, _, err := readTranscript(ctx, path, root)
+	total, err := countPublicTranscriptEntries(ctx, path, root)
 	if err != nil {
 		return nil, err
 	}
-	entries = publicTranscriptEntries(entries)
 
 	effectiveRange := rangeArg
 	var rangeWarning string
-	if _, _, err := parseRangeErr(rangeArg, len(entries)); err != nil {
+	if _, _, err := parseRangeErr(rangeArg, total); err != nil {
 		rangeWarning = fmt.Sprintf("invalid range %q; rendered the default instead. Accepted: %s", rangeArg, turnwindow.Grammar)
 		effectiveRange = ""
 	}
 
-	start, end := parseRange(effectiveRange, len(entries))
+	start, end := parseRange(effectiveRange, total)
 	content, lines, skipped, truncated, err := readRawLinesForRange(ctx, path, root, start, end)
 	if err != nil {
 		return nil, err

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -312,6 +311,6 @@ func sortedStagedMarkerNames(markers map[string]HostStagedReceipt) []string {
 	for name := range markers {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }

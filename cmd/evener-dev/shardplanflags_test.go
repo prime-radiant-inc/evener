@@ -4,7 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -130,7 +130,7 @@ func TestEveryFlagIsInExactlyOneTable(t *testing.T) {
 	}
 	for name, tableNames := range where {
 		if len(tableNames) > 1 {
-			sort.Strings(tableNames)
+			slices.Sort(tableNames)
 			t.Errorf("%s is in %s: one of them decides what happens to it, and which one is an accident of the order the branches are written in",
 				name, strings.Join(tableNames, " and "))
 		}

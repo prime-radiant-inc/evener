@@ -35,35 +35,18 @@ const stableWorktreeDisposalReason = "isolation_disposed"
 // refuses the op, and an admitted op holds disposeWG so Close() joins it before
 // draining (spec §P1 "Dispose-turn vs own-close protocol").
 func (s *Session) worktreeDispose(ctx context.Context, id string, force, forceDirty bool) (WorktreeDisposeResult, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return WorktreeDisposeResult{}, errors.New("invalid_request: manage_worktree dispose: id is required")
+	lane, release, err := s.acquireDelegateLaneOp("dispose", "disposing", id, nil)
+	if err != nil {
+		return WorktreeDisposeResult{}, err
 	}
-	if !isDelegateID(id) {
-		return WorktreeDisposeResult{}, fmt.Errorf("invalid_request: manage_worktree dispose: %q is not a delegate id", id)
-	}
-	// Closing gate (spec §P1 step 1): admit the op iff the session is not closing,
-	// registering it on disposeWG under one s.mu hold so a successful admission
-	// happens-before Close()'s join. Refuse otherwise — a closing session is
-	// already collecting its own lanes.
-	if !s.beginDispose() {
-		return WorktreeDisposeResult{}, errors.New("manage_worktree dispose: session is closing")
-	}
-	defer s.endDispose()
-	return s.disposeDelegateLane(ctx, id, force, forceDirty)
+	defer release()
+	return s.disposeDelegateLane(ctx, lane, force, forceDirty)
 }
 
 // isDelegateID reports whether id has the delegate id shape (dlg_…). Only a
 // delegate lane can be disposed; a bare worktree name or job id is refused as an
 // invalid_request rather than silently missing.
 func isDelegateID(id string) bool { return strings.HasPrefix(id, "dlg_") }
-
-// disposeOwnerError maps an ownership or snapshot error to the model-facing
-// invalid_request form for dispose. A delegate this session cannot control
-// gets the named refusal rather than the generic busy path.
-func disposeOwnerError(id string, err error) error {
-	return worktreeDelegateOwnerError("dispose", id, err)
-}
 
 // worktreeDelegateOwnerError maps an ownership or snapshot error to the
 // model-facing invalid_request form for a delegate-lane operation.
@@ -74,39 +57,98 @@ func worktreeDelegateOwnerError(op, id string, err error) error {
 	return fmt.Errorf("invalid_request: manage_worktree %s: %w", op, err)
 }
 
-// disposeDelegateLane performs explicit isolation disposal from the
-// stable delegate descriptor and controller state. jobs.jsonl remains solely
-// the shell/watch authority and is never consulted for delegate ownership or
-// lifecycle.
-func (s *Session) disposeDelegateLane(ctx context.Context, id string, force, forceDirty bool) (WorktreeDisposeResult, error) {
-	if s.delegateController == nil {
-		return WorktreeDisposeResult{}, errors.New("manage_worktree dispose: stable delegate controller is unavailable")
+// delegateLaneAdmission is the shared admission context of a delegate-lane
+// operation: the validated delegate id, its stable owner snapshot, and the
+// resolved lane path and sidecar directory.
+type delegateLaneAdmission struct {
+	id       string
+	state    delegateWorktreeSnapshot
+	lanePath string
+	metaDir  string
+}
+
+// acquireDelegateLaneOp runs the admission ladder every delegate-lane
+// operation (dispose, unlock) holds before it may touch a lane: id
+// validation, the closing gate (spec §P1: beginDispose/endDispose, so
+// Close() joins an admitted op before draining its lanes), the subtree
+// handoff fence, the stable owner snapshot, and the lane-path resolution.
+// The returned release must be deferred by the caller; it releases the
+// fence and the close-gate registration in the reverse order they were
+// acquired. Unwinding a refused admission is the helper's own deferred
+// job, so a future refusal added mid-ladder cannot leak the fence or the
+// close-gate registration. action names the operation's gerund in the
+// busy refusal; busyWrap, when non-nil, is wrapped into that refusal so
+// callers can classify it.
+//
+// err is a named return so the deferred unwind below can observe which
+// return statement fired; a plain local would read as nil on every refusal
+// and leak the close-gate registration.
+func (s *Session) acquireDelegateLaneOp(op, action, id string, busyWrap error) (admission delegateLaneAdmission, release func(), err error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return delegateLaneAdmission{}, nil, fmt.Errorf("invalid_request: manage_worktree %s: id is required", op)
 	}
-	// Fence the whole subtree before the quiescence snapshot and keep it through
-	// the lane teardown: the point-in-time reads below cannot see a cold-restore
-	// commit, and a descendant that starts after the read would run in a lane
-	// being unlocked and removed.
+	if !isDelegateID(id) {
+		return delegateLaneAdmission{}, nil, fmt.Errorf("invalid_request: manage_worktree %s: %q is not a delegate id", op, id)
+	}
+	if !s.beginDispose() {
+		return delegateLaneAdmission{}, nil, fmt.Errorf("manage_worktree %s: session is closing", op)
+	}
+	fenced := false
+	defer func() {
+		if err == nil {
+			return
+		}
+		// A refused admission unwinds exactly what it acquired, in reverse:
+		// the subtree fence, then the close-gate registration.
+		if fenced {
+			s.delegateController.endSubtreeLaneHandoff(id)
+		}
+		s.endDispose()
+	}()
+	if s.delegateController == nil {
+		return delegateLaneAdmission{}, nil, fmt.Errorf("manage_worktree %s: stable delegate controller is unavailable", op)
+	}
+	// Fence the whole subtree before the quiescence snapshot and keep it
+	// through the lane operation: the point-in-time reads below cannot see a
+	// cold-restore commit, and a descendant that starts after the read would
+	// run in a lane being operated on.
 	if s.delegateController.beginSubtreeLaneHandoff(id) != laneHandoffAcquired {
 		// Distinguish a permanent ownership refusal from the retryable busy
-		// path: a caller retrying an id it can never dispose must be told so.
+		// path: a caller retrying an id it can never operate on must be told so.
 		if ownerErr := s.delegateController.stableWorktreeOwnerError(s, id); ownerErr != nil {
-			return WorktreeDisposeResult{}, disposeOwnerError(id, ownerErr)
+			return delegateLaneAdmission{}, nil, worktreeDelegateOwnerError(op, id, ownerErr)
 		}
-		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s became active while disposing; retry once it is idle", id)
+		busyErr := fmt.Errorf("manage_worktree %s: %s became active while %s; retry once it is idle", op, id, action)
+		if busyWrap != nil {
+			busyErr = fmt.Errorf("%w: %w", busyErr, busyWrap)
+		}
+		return delegateLaneAdmission{}, nil, busyErr
 	}
-	defer s.delegateController.endSubtreeLaneHandoff(id)
-	state, err := s.delegateController.stableWorktreeSnapshotForOwner(s, id)
-	if err != nil {
-		return WorktreeDisposeResult{}, disposeOwnerError(id, err)
+	fenced = true
+	state, snapshotErr := s.delegateController.stableWorktreeSnapshotForOwner(s, id)
+	if snapshotErr != nil {
+		return delegateLaneAdmission{}, nil, worktreeDelegateOwnerError(op, id, snapshotErr)
 	}
-	resumabilityClosed := !state.resumable
-	alreadyDisposed := resumabilityClosed && state.notResumableReason == stableWorktreeDisposalReason
 	lanePath := filepath.Clean(strings.TrimSpace(state.descriptor.WorkingDir))
 	if lanePath == "" || lanePath == "." {
-		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s has no recorded lane path", id)
+		return delegateLaneAdmission{}, nil, fmt.Errorf("manage_worktree %s: %s has no recorded lane path", op, id)
 	}
+	return delegateLaneAdmission{id: id, state: state, lanePath: lanePath, metaDir: metaDirForLane(lanePath)},
+		func() {
+			s.delegateController.endSubtreeLaneHandoff(id)
+			s.endDispose()
+		}, nil
+}
 
-	metaDir := metaDirForLane(lanePath)
+// disposeDelegateLane performs explicit isolation disposal from the
+// admitted lane's stable delegate descriptor and controller state. jobs.jsonl
+// remains solely the shell/watch authority and is never consulted for delegate
+// ownership or lifecycle.
+func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmission, force, forceDirty bool) (WorktreeDisposeResult, error) {
+	id, state, lanePath, metaDir := lane.id, lane.state, lane.lanePath, lane.metaDir
+	resumabilityClosed := !state.resumable
+	alreadyDisposed := resumabilityClosed && state.notResumableReason == stableWorktreeDisposalReason
 	sc, scErr := worktree.ReadSidecar(metaDir, id)
 	if scErr != nil && resumabilityClosed {
 		if laneWorktreePresent(lanePath) {
@@ -181,6 +223,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, id string, force, for
 		}
 	}
 
+	var err error
 	if laneDirPresent {
 		err = s.disposeEvaluateLane(run, id, lanePath, sc, force, forceDirty)
 	} else if !alreadyDisposedHalfRemoved {

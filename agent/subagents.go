@@ -9,7 +9,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -553,6 +552,45 @@ func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent 
 	return kept, diffToolNames(ceiling, kept)
 }
 
+// narrowSubagentToolCeiling intersects an already-resolved role/parent ceiling
+// with caller-requested tool names (normalizing wire names to canonical names).
+// It never widens past ceiling, always retains resultToolName when present in
+// ceiling, and keeps the recovery reader when narrowed tools can truncate
+// output. Returned names are sorted and deduplicated so the narrowed list can
+// feed directly into subagentToolScopeIsReadOnly and durable descriptors.
+func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []string {
+	if len(requested) == 0 || len(ceiling) == 0 {
+		return ceiling
+	}
+	allowedSet := make(map[string]bool, len(ceiling))
+	for _, name := range ceiling {
+		allowedSet[name] = true
+	}
+	selected := make(map[string]bool, len(requested)+2)
+	for _, raw := range requested {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		canonical := s.canonicalToolName(trimmed)
+		if allowedSet[canonical] {
+			selected[canonical] = true
+		} else if allowedSet[trimmed] {
+			selected[trimmed] = true
+		}
+	}
+	resultName := s.resultToolName()
+	if allowedSet[resultName] {
+		selected[resultName] = true
+	}
+	narrowed := slices.Collect(maps.Keys(selected))
+	if allowedSet["read_transcript"] {
+		narrowed = ensureRecoveryReader(narrowed, s.reg)
+	}
+	slices.Sort(narrowed)
+	return narrowed
+}
+
 // probeExclusionForSpawn resolves the CLI-MCP half of the exclusion a spawn
 // applies to its own ceiling, for the workspace that child will spawn in.
 //
@@ -655,7 +693,7 @@ func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool
 	for name := range selected {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -1489,6 +1527,10 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.Manager = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
+	subCfg.codeWorkerPool = s.codeWorkerPool
+	subCfg.codeWorkerPoolInherited = true
+	subCfg.rootCodeBudget = s.rootCodeBudget
+	subCfg.rootCodeBudgetInherited = true
 	subCfg.MCPConfigFiles = nil
 	subCfg.MCPInline = nil
 	subCfg.spawn.sessionID = ""
@@ -1569,6 +1611,25 @@ func (s *Session) prepareSubagentRunFromSelection(
 	if err != nil {
 		return nil, err
 	}
+	// Resolve inherited ToolMode/CodeMode after computing the child's final
+	// effective tool policy/ceiling: when run_code is excluded, fall back to
+	// direct so authorized direct tools stay callable.
+	parentHasRunCode := s.reg != nil && s.reg.Get("run_code") != nil
+	childDropsRunCode := slices.Contains(subCfg.spawn.deniedToolNames, "run_code")
+	if frozen != nil {
+		childDropsRunCode = childDropsRunCode || (parentHasRunCode && !slices.Contains(subCfg.spawn.toolNameCeiling, "run_code"))
+	} else if !allTools {
+		if len(allowedTools) > 0 && !slices.Contains(allowedTools, "run_code") {
+			childDropsRunCode = true
+		} else if slices.Contains(deniedTools, "run_code") {
+			childDropsRunCode = true
+		}
+	}
+	roleName := ""
+	if agent != nil {
+		roleName = agent.Name
+	}
+	applyChildCodeToolMode(&subCfg.CodeMode, &subCfg.ToolMode, childDropsRunCode, roleName)
 
 	subEnv, ownsFreshEnv, hasPreparedEnv, err := s.prepareChildEnvironment(ctx, workingDir, subCfg.spawn.sessionID, allTools, allowedTools, frozen)
 	if err != nil {
@@ -2506,12 +2567,10 @@ func (s *Session) hookContextAlreadyPresent(text string) bool {
 		return false
 	}
 	wrapped := wrapHookContext(text)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, turn := range s.history {
-		if turn.Kind == schema.TurnSteering &&
-			turn.SteeringKind == events.SteeringKindHookContext &&
-			turn.Message.Text() == wrapped {
+	for _, turn := range s.hydrateResidentTurns(func(t schema.Turn) bool {
+		return t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindHookContext
+	}) {
+		if turn.Message.Text() == wrapped {
 			return true
 		}
 	}
@@ -3699,14 +3758,11 @@ func (a *subagent) lastAssistantText() string {
 	if a == nil || a.sess == nil {
 		return ""
 	}
-	a.sess.mu.Lock()
-	defer a.sess.mu.Unlock()
-	for _, turn := range slices.Backward(a.sess.history) {
-		if turn.Kind == schema.TurnAssistant {
-			return turn.Message.Text()
-		}
+	turn, ok := a.sess.hydrateResidentTurn(true, func(t schema.Turn) bool { return t.Kind == schema.TurnAssistant })
+	if !ok {
+		return ""
 	}
-	return ""
+	return turn.Message.Text()
 }
 
 func (a *subagent) followUpProvenance(inputProvenance *provenance.Causal) *provenance.Causal {

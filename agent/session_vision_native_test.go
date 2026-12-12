@@ -24,7 +24,7 @@ func visionRouteError(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 500, "vision route exploded", nil, nil)
 }
 
-// visionRouteRefusal is the permanent model-refusal wording cheapmodel learns
+// visionRouteRefusal is the permanent model-refusal wording singlecall learns
 // a route by, so its internal session-model fallback fires.
 func visionRouteRefusal(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
@@ -111,7 +111,7 @@ func TestDescribeImage_TextOnlyPrimaryModelRunsSideChannel(t *testing.T) {
 	})
 	client := llm.NewClient()
 	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-codex")))
+	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("o3-mini")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
@@ -226,7 +226,7 @@ func TestDescribeImage_NoSessionFallbackWhenSessionModelCannotSeeImages(t *testi
 	}
 }
 
-// The refusal fallback cheapmodel already owns stays as is: the route
+// The refusal fallback singlecall already owns stays as is: the route
 // refuses, the session model describes, no extra attempt appears.
 func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) {
 	t.Parallel()
@@ -252,7 +252,7 @@ func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) 
 }
 
 // A text-only session model is never handed the describe request through
-// cheapmodel's refusal fallback: the configured route's refusal reports
+// singlecall's refusal fallback: the configured route's refusal reports
 // unavailable instead of asking a model that cannot see the image — the
 // hallucination hazard in #4213.
 func TestDescribeImage_TextOnlySessionRefusesToDescribeOnRouteRefusal(t *testing.T) {
@@ -419,25 +419,21 @@ func TestDescribeImage_UncataloguedFallbackDoesNotPreventNativeSkip(t *testing.T
 	}
 }
 
-// When the active primary model is uncatalogued, it does not qualify for native vision
-// and the side-channel runs.
-func TestDescribeImage_UncataloguedPrimaryModelRunsSideChannel(t *testing.T) {
+// When the active primary model is uncatalogued (unknown modalities), it tries
+// native image delivery once instead of running the preemptive side-channel.
+func TestDescribeImage_UncataloguedPrimaryModelTriesNativeImageOnce(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("a png")}, nil
-		},
-	})
+	openai := newFakeErrAdapter("openai", nil)
 	client := llm.NewClient()
 	client.Register(openai)
 	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "a png" {
-		t.Fatalf("uncatalogued-primary result = %+v, want side-channel description", result)
+	if result.outcome != visionSideChannelSuccess || result.description != "" {
+		t.Fatalf("uncatalogued-primary result = %+v, want native skip with no description", result)
 	}
-	if len(openai.Requests()) != 1 {
-		t.Fatalf("side-channel calls = %d, want 1", len(openai.Requests()))
+	if len(openai.Requests()) != 0 {
+		t.Fatalf("side-channel calls = %d, want 0", len(openai.Requests()))
 	}
 }
 
@@ -856,7 +852,7 @@ func TestDescribeImage_NormalizesDocumentMediaTypes(t *testing.T) {
 	}
 }
 
-// When both the configured route and the session model refuse, cheapmodel
+// When both the configured route and the session model refuse, singlecall
 // reports ErrAllModelsRefused after its own single session attempt; the
 // vision path must not add a third.
 func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) {
@@ -883,9 +879,9 @@ func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) 
 	}
 }
 
-// An unservable configured route is cheapmodel's to reroute onto the session
+// An unservable configured route is singlecall's to reroute onto the session
 // model; when that run fails ordinarily, the retry must not re-ask the
-// session model cheapmodel already tried.
+// session model singlecall already tried.
 func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
@@ -894,7 +890,7 @@ func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 		},
 	})
 	// The route's provider does not exist: no override is registered and the
-	// registry cannot resolve it, so CanServe fails and cheapmodel reroutes
+	// registry cannot resolve it, so CanServe fails and singlecall reroutes
 	// the attempt onto the session model before any wire call.
 	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{VisionModel: "nosuchprov/vision-missing"}))

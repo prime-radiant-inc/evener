@@ -1,0 +1,158 @@
+import AppWireTypes
+import Foundation
+
+/// A child conversation identified by a delegate tool or a daemon notification.
+public struct InlineAgent: Hashable, Identifiable, Sendable {
+    public enum Target: Hashable, Sendable {
+        case transcript(String)
+        case delegateID(String)
+    }
+    public let target: Target
+    public let name: String
+    public var id: String {
+        switch target {
+        case .transcript(let ref), .delegateID(let ref): ref
+        }
+    }
+    var ref: String? {
+        if case .transcript(let ref) = target { return ref }
+        return nil
+    }
+}
+
+extension SessionScope {
+    private var agentResolver: InlineAgentResolver { InlineAgentResolver(ref: ref, model: thread.model) }
+
+    /// Ordinary tool steps don't depend on the live delegate projection.
+    public func inlineAgents(for row: TranscriptRow) -> [InlineAgent] {
+        guard case .activity(let activity) = row.content else { return [] }
+        return inlineAgents(for: activity.item)
+    }
+
+    public func inlineAgents(for item: ItemModel) -> [InlineAgent] {
+        guard InlineAgentResolver.tools.contains(item.toolName ?? "") else { return [] }
+        return agentResolver.inlineAgents(for: item)
+    }
+
+    public func inlineAgent(for notification: SteeringNotification) -> InlineAgent? {
+        agentResolver.inlineAgent(for: notification)
+    }
+
+    public func inlineAgent(inJobListEntry entry: JSONValue) -> InlineAgent? {
+        agentResolver.jobAgent(entry)
+    }
+
+    func linkedAgent(id: String) async -> String? {
+        if let known = agentResolver.agent(id: id, ref: nil, name: nil)?.ref { return known }
+        return await delegates.lookupChild(id, sessionID: thread.model?.imageSessionId)
+    }
+}
+
+extension ActivityCollection where Row == SessionDelegate {
+    /// A descendant can be opened only through an unbroken chain of owned
+    /// child sessions on this source. An orphaned or ambiguous row waits.
+    func childRef(for id: String, owner: String) -> String? {
+        let matches = rows.filter { $0.delegateId == id }
+        guard !matches.isEmpty else { return nil }
+        let source = owner.prefix { $0 != ":" }
+        let byChild = Dictionary(grouping: rows, by: \.childRef)
+        func owned(_ row: SessionDelegate) -> Bool {
+            var row = row
+            var visited: Set<String> = [owner]
+            while isValidTranscriptRef(row.childRef), row.childRef.prefix(while: { $0 != ":" }) == source,
+                  visited.insert(row.childRef).inserted {
+                if row.ownerRef == owner { return true }
+                guard let parents = byChild[row.ownerRef], parents.count == 1, let parent = parents.first,
+                      parent.rootRef == row.rootRef,
+                      row.parentDelegateId.isEmpty || row.parentDelegateId == parent.delegateId else { return false }
+                row = parent
+            }
+            return false
+        }
+        let targets = Set(matches.filter(owned).map(\.childRef))
+        return targets.count == 1 ? targets.first : nil
+    }
+}
+
+extension ThreadModel {
+    var agentResolver: InlineAgentResolver { InlineAgentResolver(ref: ref, model: self) }
+}
+
+/// A recorded receipt can identify its child even when the parent is offline.
+/// Resolving a bare delegate id needs the owner's live projection.
+struct InlineAgentResolver {
+    let ref: String
+    let model: ThreadModel?
+    static let tools: Set<String> = ["delegate", "delegate_send", "job_send_message", "job_status", "job_read_output", "job_list", "job_stop"]
+
+    func inlineAgents(for item: ItemModel) -> [InlineAgent] {
+        guard item.type == "commandExecution", item.prevalOnly != true else { return [] }
+        switch item.toolName {
+        case "delegate", "delegate_send", "job_send_message":
+            let launch = item.toolName == "delegate"
+            let state = item.raw?.objectMembers
+            guard state?.string("type").map({ $0 == "delegate" }) != false else { return [] }
+            // Only a launch's output is a receipt. A send's output is the delegate's own prose.
+            let receipt = launch ? parseJSONObject(item.output) : nil
+            let outline = item.outlineMeta?.delegate
+            let arguments = parseArguments(item.argumentsJSON)
+            let id = state?.string("delegate_id") ?? receipt?.string("delegate_id") ?? outline?.delegateId.nonBlank
+                ?? (launch ? nil : arguments.string("to"))
+            guard id?.nonBlank != nil else { return [] }
+            let recorded = state?.string("transcript_ref") ?? receipt?.string("transcript_ref")
+            let child = recordedChildRef(recorded) ?? outline?.transcriptRef.nonBlank
+            let name = state?.string("name") ?? receipt?.string("name") ?? arguments.string("name")
+            return [agent(id: id, ref: child, name: name)].compactMap { $0 }
+        case "job_status", "job_read_output", "job_stop":
+            return [jobAgent(item.raw)].compactMap { $0 }
+        case "job_list":
+            var seen: Set<InlineAgent.Target> = []
+            return (item.raw?["items"]?.arrayElements ?? []).compactMap { jobAgent($0) }
+                .filter { seen.insert($0.target).inserted }
+        default:
+            return []
+        }
+    }
+
+    func inlineAgent(for notification: SteeringNotification) -> InlineAgent? {
+        guard notification.source == .delegate else { return nil }
+        return agent(id: notification.delegateId, ref: recordedChildRef(notification.transcriptRef), name: notification.name)
+    }
+
+    /// A producer records its own children as local. A controller may have
+    /// qualified the receipt already. Only the producer's local spelling is relative.
+    private func recordedChildRef(_ child: String?) -> String? {
+        guard let child, child.hasPrefix("local:"), let colon = ref.firstIndex(of: ":") else { return child }
+        return String(ref[..<colon]) + String(child.dropFirst("local".count))
+    }
+
+    func jobAgent(_ row: JSONValue?) -> InlineAgent? {
+        guard row?["type"]?.stringValue == "delegate" else { return nil }
+        let child = recordedChildRef(row?["transcript_ref"]?.stringValue)
+        return agent(id: row?["id"]?.stringValue, ref: child,
+                     name: row?["name"]?.stringValue ?? row?["description"]?.stringValue)
+    }
+
+    fileprivate func agent(id: String?, ref explicitRef: String?, name: String?) -> InlineAgent? {
+        let source = ref.prefix(while: { $0 != ":" })
+        func target(_ child: String, _ label: String?) -> InlineAgent? {
+            guard isValidTranscriptRef(child), child != ref, source != "job",
+                  child.prefix(while: { $0 != ":" }) == source else { return nil }
+            return InlineAgent(target: .transcript(child), name: label?.trimmed.nonBlank ?? child)
+        }
+        if let explicitRef = explicitRef?.nonBlank { return target(explicitRef, name) }
+        guard let id = id?.nonBlank, isDelegateID(id) else { return nil }
+        var match: InlineAgent?
+        for row in model?.delegates ?? [] where row.delegateId == id {
+            guard let model, let ref = row.ownedChildRef(of: model),
+                  let child = target(ref, name?.nonBlank ?? row.description) else { continue }
+            if let match, match.ref != child.ref { return nil }
+            match = child
+        }
+        if let retained = model?.delegateRefs[id] {
+            guard retained.count == 1, let child = retained.first, match == nil || match?.ref == child else { return nil }
+            return match ?? target(child, name)
+        }
+        return match ?? InlineAgent(target: .delegateID(id), name: name?.trimmed.nonBlank ?? id)
+    }
+}

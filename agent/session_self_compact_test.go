@@ -326,8 +326,11 @@ func indexOfTurnText(history []schema.Turn, want string) int {
 func currentHistory(t *testing.T, s *Session) []schema.Turn {
 	t.Helper()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]schema.Turn{}, s.history...)
+	turns := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	// A turn past the preserve tail carries a stub between turns, so a fold's
+	// assertions read the history hydrated.
+	return s.hydrateCapturedTurnsBestEffort(turns)
 }
 
 func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {
@@ -608,7 +611,7 @@ func TestSessionCompact_PreservesConcurrentAppendDuringSlowFold(t *testing.T) {
 // call landing first) goes through, so this exercises exactly the conflict
 // this fix protects against without needing a second concurrent LLM call.
 // (A second real ForceCompact racing the same cheap-model route would itself
-// serialize behind A's in-flight call via cheapmodel.Caller's single-flight
+// serialize behind A's in-flight call via singlecall.Caller's single-flight
 // probe -- a real, separate mechanism this test must not fight to stay
 // focused on the history-publication race.) A is then unblocked, finds its
 // publish conflicts with the competing one (s.historyRevision moved), and --

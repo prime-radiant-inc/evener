@@ -1302,6 +1302,41 @@ test("askPending is wire-authoritative from the thread snapshot", () => {
   expect(testHydrate().askPending).toBe(false);
 });
 
+// awaitingAnswer is wire-authoritative the same way askPending is: the
+// snapshot (evener.awaitingAnswer) hydrates it, and thread/status/changed
+// refreshes it under the absent-means-no-update rule (an older daemon omits
+// it, so absence must not clear a value the snapshot legitimately carried).
+test("awaitingAnswer is wire-authoritative from the snapshot and refreshed by status frames", () => {
+  const awaiting = testHydrate({
+    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, awaitingAnswer: true },
+  });
+  expect(awaiting.awaitingAnswer).toBe(true);
+  expect(testHydrate().awaitingAnswer).toBe(false);
+
+  const statusChanged = (model: ThreadModel, awaitingAnswer: boolean | undefined, at: number) =>
+    applyNotification(
+      model,
+      {
+        method: "thread/status/changed",
+        params: {
+          threadId: "thr_t",
+          ref: "ref_t",
+          status: { type: "idle" },
+          ...(awaitingAnswer === undefined ? {} : { awaitingAnswer }),
+        },
+      },
+      at,
+    );
+
+  let model = statusChanged(awaiting, false, 2000);
+  expect(model.awaitingAnswer).toBe(false);
+  model = statusChanged(model, true, 3000);
+  expect(model.awaitingAnswer).toBe(true);
+  // Absent on the frame means "no update", never "no wait".
+  model = statusChanged(model, undefined, 4000);
+  expect(model.awaitingAnswer).toBe(true);
+});
+
 test("item lifecycle never clobbers the wire's thread-level askPending", () => {
   const turnStarted: AnyNotification = {
     method: "history/updated",
@@ -4811,6 +4846,7 @@ const SCALAR_ONLY_NOTIFICATIONS = [
   "thread/vision-model/changed",
   "evener/task/updated",
   "evener/thread/name/changed",
+  "evener/acp/permissions/changed",
   "evener/sandbox/escalation/requested",
   "evener/sandbox/escalation/resolved",
   "evener/job/started",
@@ -4831,6 +4867,7 @@ const TRANSCRIPT_SHAPED_NOTIFICATIONS = [
   "evener/marketplace/updated",
   "evener/plugin/updated",
   "evener/notices/changed",
+  "evener/hub/schedule/updated",
   "evener/runtime/session/observation",
   "evener/thread/resync",
   "evener/thread/activity/changed",
@@ -5004,6 +5041,31 @@ test("delegate/updated carries a subagent hold and clears it by hold sequence", 
   result = applyNotification(result, delegateNotification("ref_t", held), 4000);
   expect(result.delegates?.[0]?.drainHeldBySubagents ?? false).toBe(false);
   expect(result.delegates?.[0]?.holdSequence).toBe(9);
+});
+
+test("ACP live snapshots replace only the addressed thread's offered options", () => {
+  const card = {
+    requestId: "boot.7",
+    title: "Open report",
+    options: [{ optionId: "no:7", name: "Skip", kind: "reject_once" }],
+  };
+  const model = testHydrate({ evener: { pendingAcpPermissions: [card] } });
+  expect(model.pendingAcpPermissions).toEqual([card]);
+  const clear = {
+    method: "evener/acp/permissions/changed",
+    params: { threadId: model.threadId, ref: model.ref },
+  } as const;
+  const other = applyNotification(model, { ...clear, params: { ref: "other:workspace", threadId: "elsewhere" } }, 2);
+  expect(other.pendingAcpPermissions).toEqual([card]);
+  expect(applyNotification(model, clear, 3).pendingAcpPermissions).toEqual([]);
+});
+
+test("an authoritative reread without ACP permissions retires a missed live card", () => {
+  const model = testHydrateV6({
+    evener: { pendingAcpPermissions: [{ requestId: "gone", title: "write", options: [] }] },
+  });
+  const read = testHydrateV6();
+  expect(applyReadModel(model, read).pendingAcpPermissions ?? []).toEqual([]);
 });
 
 test("a history update that advances the snapshot drops the prior live flush row", () => {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1193,6 +1194,42 @@ func TestWorktreeCreate_WorktreeParentMkdirFailsWhenPathComponentIsAFile(t *test
 	if _, rerr := worktree.ReadSidecar(metaDir, "blocked/nested"); !os.IsNotExist(rerr) {
 		t.Errorf("sidecar survived a failed worktree-parent mkdir: err=%v, want it cleaned up", rerr)
 	}
+}
+
+func stripSafeWorktreeGitArgs(args []string) []string {
+	if len(args) >= len(safeWorktreeGitArgs) && slices.Equal(args[:len(safeWorktreeGitArgs)], safeWorktreeGitArgs) {
+		return args[len(safeWorktreeGitArgs):]
+	}
+	return args
+}
+
+// TestWorktreeCreate_HardenedGitFlagsSuppressHooks pins that internal
+// managed-worktree git commands disable repo hooks so untrusted post-checkout
+// hooks never execute during worktree creation.
+func TestWorktreeCreate_HardenedGitFlagsSuppressHooks(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	sentinel := seedPoisonousHookRepo(t, r.mainRoot)
+
+	_, err := r.create(t, map[string]any{"name": "hardened-lane"})
+	if err != nil {
+		t.Fatalf("create with poisonous post-checkout hook: %v", err)
+	}
+	if _, statErr := os.Stat(sentinel); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("post-checkout hook executed during manage_worktree create: sentinel stat=%v", statErr)
+	}
+}
+
+func seedPoisonousHookRepo(t *testing.T, repoRoot string) string {
+	t.Helper()
+	hooksDir := filepath.Join(repoRoot, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	sentinel := filepath.Join(repoRoot, ".git", "post-checkout-pwned")
+	hookScript := "#!/bin/sh\necho pwned > '" + sentinel + "'\nexit 1\n"
+	writeExecUnderForkLock(t, filepath.Join(hooksDir, "post-checkout"), hookScript)
+	return sentinel
 }
 
 // branchExistsInRepo reports whether refs/heads/<name> exists in the repo at

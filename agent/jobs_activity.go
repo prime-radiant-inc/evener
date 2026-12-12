@@ -10,7 +10,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -776,21 +775,18 @@ func liveActivitySessionLabel(s *Session) string {
 	id := s.id
 	name := s.naming.value
 	prompt := s.cfg.spawn.subagentTask
-	for _, turn := range s.history {
-		if turn.Kind == schema.TurnUserInput {
-			// The projection the label must match: an attachment adds a
-			// machinery manifest to the user turn, and the label carries the
-			// user's prose — never the manifest — like every other
-			// user-facing surface (bubbles, fork prefill, metadata). A
-			// file-only turn is identified by its attachment names.
-			prompt = apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
-			if prompt == "" && len(turn.Files) > 0 {
-				prompt = attachedFileSummary(turn.Files)
-			}
-			break
+	s.mu.Unlock()
+	// The projection the label must match: an attachment adds a machinery
+	// manifest to the user turn, and the label carries the user's prose — never
+	// the manifest — like every other user-facing surface (bubbles, fork
+	// prefill, metadata). A file-only turn is identified by its attachment
+	// names. A stubbed turn's prose is re-read from its recorded range.
+	if turn, ok := s.hydrateResidentTurn(false, func(t schema.Turn) bool { return t.Kind == schema.TurnUserInput }); ok {
+		prompt = apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
+		if prompt == "" && len(turn.Files) > 0 {
+			prompt = attachedFileSummary(turn.Files)
 		}
 	}
-	s.mu.Unlock()
 	return activitySessionLabel(schema.SessionMeta{ID: id, Name: name, OriginalPrompt: prompt})
 }
 
@@ -851,7 +847,7 @@ func sortedStableActivityDelegateIDs(records map[string]delegateSnapshot) []stri
 	for id := range records {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -1011,7 +1007,7 @@ func sortedActivityChildIDs(children map[string]*activitySessionSnapshot) []stri
 	for id := range children {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
@@ -41,7 +42,7 @@ func restartRequiredDaemon(ctx context.Context, cfg hubcore.WebConfig, ref, thre
 // the same publication use lookupDaemonOwnerIn with the snapshot they already
 // hold, so the two answers cannot come from different publications.
 func lookupDaemonOwner(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string, verifyCompatibleAncestry bool) (hubcore.LiveEntry, bool, error) {
-	return lookupDaemonOwnerIn(ctx, cfg, liveRosterView(cfg.Roster), ref, threadID, verifyCompatibleAncestry)
+	return lookupDaemonOwnerIn(ctx, cfg, hubThreadFactsFor(ctx, cfg).viewOf(), ref, threadID, verifyCompatibleAncestry)
 }
 
 // lookupDaemonOwnerIn is lookupDaemonOwner with every roster question answered
@@ -109,6 +110,11 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		// delegate descriptor before that daemon can be classified as the owner.
 		child, ok, err := ownershipEntryIn(ctx, cfg, view, threadID)
 		if err != nil {
+			// Confirmed-absent metadata ends the walk; the roster found no daemon above.
+			if cfg.Past != nil && cfg.Past.ConfirmAbsent(threadID) {
+				reachedRoot = true
+				break
+			}
 			return hubcore.LiveEntry{}, false, fmt.Errorf("read session ownership for %s: %w", threadID, err)
 		}
 		if !ok {
@@ -116,19 +122,20 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		}
 		// A fork's parent records provenance, not daemon ownership. An
 		// independent activity root does not require its parent's metadata.
-		if !child.Meta.IsSubagent && (child.Meta.JobTreeRootSessionID == "" || child.Meta.JobTreeRootSessionID == threadID) {
+		row := child.Row()
+		if !row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID) {
 			reachedRoot = true
 			break
 		}
-		subagentAncestry = subagentAncestry || child.Meta.IsSubagent
+		subagentAncestry = subagentAncestry || row.IsSubagent
 		if jobTreeRootID == "" {
-			jobTreeRootID = child.Meta.JobTreeRootSessionID
+			jobTreeRootID = row.JobTreeRootSessionID
 		}
-		if child.Meta.ParentSessionID == "" {
-			reachedRoot = !child.Meta.IsSubagent
+		if row.ParentSessionID == "" {
+			reachedRoot = !row.IsSubagent
 			break
 		}
-		parentID := child.Meta.ParentSessionID
+		parentID := row.ParentSessionID
 		stateDir := child.StateDir
 		if parent, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: parentID}); ok {
 			stateDir = parent.StateDir
@@ -136,7 +143,7 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		// Missing indexed metadata cannot hide a known live parent. The next
 		// iteration checks the roster first; verifying its descriptor then
 		// reports unreadable ownership instead of permitting a delegate write.
-		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: child.Meta.IsSubagent})
+		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: row.IsSubagent})
 		threadID = parentID
 	}
 
@@ -168,9 +175,95 @@ func ownershipEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string)
 // ownershipEntryIn is ownershipEntry with its roster question answered from the
 // caller's publication, so a walk does not consult a newer one here either.
 func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterView, threadID string) (hubcore.PastEntry, bool, error) {
+	entry, ok, err := persistedEntry(ctx, cfg, threadID)
+	if err == nil && !ok && cfg.StateDir != "" && !view.absence() {
+		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
+	}
+	return entry, ok, err
+}
+
+// sessionDaemonAbsent reports whether no daemon, unconfirmed claim, running
+// in-process child, or pending launch holds sessionID.
+func sessionDaemonAbsent(cfg hubcore.WebConfig, sessionID string) bool {
+	if cfg.Roster != nil {
+		if unconfirmedDaemonForThread(cfg.Roster, sessionID) {
+			return false
+		}
+		if _, live := liveDaemonForThread(cfg.Roster, sessionID); live {
+			return false
+		}
+		if cfg.Roster.IsSubagentActive(sessionID) {
+			return false
+		}
+	}
+	if cfg.ResumeLocks != nil && cfg.ResumeLocks.HasPendingLaunch(sessionID) {
+		return false
+	}
+	return true
+}
+
+// metaLessACPChildStateDir resolves a delegated ACP child that crashed before
+// writing its own metadata, answering the ownership walk's question without a
+// meta.json to read. The child's own artifacts locate its state directory, a
+// committed delegate journal in that directory must name the child, and both
+// the child and the ACP session that owns it must be verified absent. A live
+// owner could still spawn the child, so its absence is required even though the
+// child itself has never run.
+func metaLessACPChildStateDir(ctx context.Context, cfg hubcore.WebConfig, childID string) (string, bool, error) {
+	if cfg.Past == nil || !sessionDaemonAbsent(cfg, childID) {
+		return "", false, nil
+	}
+	projects, err := filepath.Glob(cfg.Past.StateGlob())
+	if err != nil {
+		return "", false, err
+	}
+	for _, stateDir := range projects {
+		found, err := sessionArtifactsPresent(stateDir, childID)
+		if err != nil {
+			return "", false, err
+		}
+		if !found {
+			continue
+		}
+		ownerID, ok, err := acpOwnerOfDelegate(ctx, cfg, stateDir, childID)
+		if err != nil {
+			return "", false, err
+		}
+		if !ok || !sessionDaemonAbsent(cfg, ownerID) {
+			continue
+		}
+		return stateDir, true, nil
+	}
+	return "", false, nil
+}
+
+// acpOwnerOfDelegate names the hosted ACP session whose committed delegate
+// journal in stateDir owns childID.
+func acpOwnerOfDelegate(ctx context.Context, cfg hubcore.WebConfig, stateDir, childID string) (string, bool, error) {
+	for _, entry := range cfg.Past.All() {
+		row := entry.Row()
+		if entry.StateDir != stateDir || row.ACPHarness == "" || row.IsSubagent {
+			continue
+		}
+		owned, err := agent.SessionOwnedDelegateIDs(ctx, stateDir, row.ID)
+		if err != nil {
+			return "", false, err
+		}
+		if slices.Contains(owned, childID) {
+			return row.ID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func persistedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: threadID}); ok {
 		return entry, true, nil
 	}
+	return unindexedEntry(ctx, cfg, threadID)
+}
+
+func unindexedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if cfg.StateDir == "" {
 		return hubcore.PastEntry{}, false, nil
 	}
@@ -199,15 +292,12 @@ func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterVie
 		if err != nil {
 			return hubcore.PastEntry{}, false, err
 		}
-		if found.ID != "" {
+		if found.Row().ID != "" {
 			return hubcore.PastEntry{}, false, fmt.Errorf("session %s has ambiguous project ownership", threadID)
 		}
-		found = hubcore.PastEntry{ID: threadID, Meta: meta, StateDir: dir}
+		found = hubcore.NewPastEntryFromMeta(meta, dir)
 	}
-	if found.ID == "" && !view.absence() {
-		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
-	}
-	return found, found.ID != "", nil
+	return found, found.Row().ID != "", nil
 }
 
 // rosterView answers the ownership questions an ancestry walk asks, either
@@ -230,7 +320,10 @@ type rosterView struct {
 	// bySession is that publication's session-keyed view, what Find answers
 	// from. Live may hold several entries naming one session; this holds the
 	// one Find would return, so both answers come from the same publication.
-	bySession    map[string]hubcore.LiveEntry
+	bySession map[string]hubcore.LiveEntry
+	// byRef is the publication's workspace-ref index, keyed the way
+	// liveForThread keys its fallback scan. A nil index keeps that scan.
+	byRef        map[string]hubcore.LiveEntry
 	fromSnapshot bool
 }
 
@@ -309,6 +402,10 @@ func (v rosterView) liveForThread(threadID string) (hubcore.LiveEntry, bool) {
 		return entry, true
 	}
 	workspaceRef := localAppRef(threadID)
+	if v.byRef != nil {
+		entry, ok := v.byRef[workspaceRef]
+		return entry, ok
+	}
 	for _, entry := range v.snapshot.Live {
 		if !entry.Crashed && localSpawnWorkspaceRef(entry.Entry) == workspaceRef {
 			return entry, true

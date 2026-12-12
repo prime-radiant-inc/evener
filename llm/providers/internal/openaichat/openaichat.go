@@ -7,11 +7,82 @@ package openaichat
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/invariant"
 	"primeradiant.com/evener/llm"
 )
+
+// MaxJSONObjectSchemaInstructionBytes caps the schema instruction appended to
+// the system prompt when a route lacks native json_schema support and
+// downgrades an object-root schema to json_object mode.
+const MaxJSONObjectSchemaInstructionBytes = 16 * 1024
+
+// NegotiateJSONSchema decides whether schema can ride OpenAI strict mode
+// losslessly: when StrictExpressible holds, it returns a StrictifyJSONSchema
+// copy with strict=true; otherwise it returns the original schema with
+// strict=false so optional fields do not trigger HTTP 400.
+func NegotiateJSONSchema(schema map[string]any) (map[string]any, bool) {
+	if schema == nil {
+		return nil, false
+	}
+	if StrictExpressible(schema) {
+		return StrictifyJSONSchema(schema), true
+	}
+	return schema, false
+}
+
+// CheckAcyclicSchema returns a typed ConfigurationError when schema contains a
+// Go reference cycle. Passing an empty instance leaves ProviderInstance unset.
+func CheckAcyclicSchema(schema map[string]any, instance string) error {
+	if CyclicSchema(schema) {
+		return &llm.ConfigurationError{
+			ProviderInstance: instance,
+			Message:          "response_format json_schema contains a cycle",
+			Cause:            ErrCyclicSchema,
+		}
+	}
+	return nil
+}
+
+// JSONObjectFallbackInstruction builds a bounded system-prompt instruction for
+// routes that downgrade json_schema to json_object mode. Roots that explicitly
+// exclude JSON objects cannot be satisfied by json_object and return a typed
+// ConfigurationError before dispatch; object-compatible schemas (including
+// local $ref definitions that resolve to objects) are allowed. A nil schema
+// returns an empty instruction and nil error.
+func JSONObjectFallbackInstruction(schema map[string]any) (string, error) {
+	if schema == nil {
+		return "", nil
+	}
+	if err := CheckAcyclicSchema(schema, ""); err != nil {
+		return "", err
+	}
+	if !llm.SchemaAllowsObjectRoot(schema) {
+		return "", &llm.ConfigurationError{
+			Message: "json_object fallback requires an object-compatible root JSON schema",
+		}
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return "", &llm.ConfigurationError{
+			Message: fmt.Sprintf("response_format json_schema is not valid JSON: %v", err),
+			Cause:   err,
+		}
+	}
+	const prefix = "Output only a valid JSON object matching this JSON Schema. Do not include any extra text.\n\nJSON Schema:\n"
+	const suffix = "\n... (schema truncated)"
+	if len(prefix)+len(raw) <= MaxJSONObjectSchemaInstructionBytes {
+		return prefix + string(raw), nil
+	}
+	avail := MaxJSONObjectSchemaInstructionBytes - len(prefix) - len(suffix)
+	for avail > 0 && !utf8.RuneStart(raw[avail]) {
+		avail--
+	}
+	return prefix + string(raw[:avail]) + suffix, nil
+}
 
 // ToChatResponseFormat maps an llm.ResponseFormat onto the Chat Completions
 // "response_format" object.
@@ -22,12 +93,17 @@ func ToChatResponseFormat(rf llm.ResponseFormat) map[string]any {
 	case "json_schema":
 		out := map[string]any{"type": "json_schema"}
 		if rf.JSONSchema != nil {
+			wireSchema := rf.JSONSchema
+			strict := rf.Strict
+			if rf.NegotiateStrict {
+				wireSchema, strict = NegotiateJSONSchema(rf.JSONSchema)
+			}
 			schema := map[string]any{
 				"name":   "response",
-				"schema": rf.JSONSchema,
+				"schema": wireSchema,
 			}
-			if rf.Strict {
-				schema["strict"] = true
+			if strict || rf.NegotiateStrict {
+				schema["strict"] = strict
 			}
 			out["json_schema"] = schema
 		}

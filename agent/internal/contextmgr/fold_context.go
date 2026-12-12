@@ -30,6 +30,10 @@ type postFoldInjectionCallbackKey struct{}
 // and needs not call reportPostFoldInjection at all; a caller that does not
 // install this callback (e.g. a test driving ManageContext directly) is
 // unaffected — reportPostFoldInjection silently no-ops.
+//
+// The callback runs even when the net delta is zero. A one-for-one replacement
+// changes history content without changing its length, and a caller deciding
+// whether history must be published needs to know that it changed.
 func WithPostFoldInjectionCallback(ctx context.Context, callback func(int)) context.Context {
 	return context.WithValue(ctx, postFoldInjectionCallbackKey{}, callback)
 }
@@ -38,13 +42,10 @@ func WithPostFoldInjectionCallback(ctx context.Context, callback func(int)) cont
 // WithPostFoldInjectionCallback: report n turns net-appended after this
 // strategy's own fold layers. n may be negative (e.g. a self-injecting
 // strategy that nets out more markers removed than added) or zero (steady
-// state: an old marker was replaced by a new one of the same count) — zero is
-// a no-op, since the caller's own before/after delta already accounts for it
-// correctly.
+// state: an old marker was replaced by a new one of the same count). A zero
+// delta still reports: the caller's before/after count cannot see the
+// replacement, but the history content changed and must be published.
 func reportPostFoldInjection(ctx context.Context, n int) {
-	if n == 0 {
-		return
-	}
 	if callback, ok := ctx.Value(postFoldInjectionCallbackKey{}).(func(int)); ok {
 		callback(n)
 	}

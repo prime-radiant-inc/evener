@@ -13,22 +13,20 @@ func TestRenderPrompt(t *testing.T) {
 		t.Fatal("objective must be XML-escaped inside <objective>...</objective> tags")
 	}
 
-	// One distinctive phrase from each §4 paragraph must be present.
-	phrases := []struct {
-		phrase    string
-		paragraph string
-	}{
-		{"do not redefine success", "Continuation behavior"},
-		{"merely-compatible", "Fidelity"},
-		{"the loop ends on", "How this loop ends"},
-		{"do not count as progress", "How this loop ends"},
-		{`status "blocked"`, "When to call update_goal(blocked)"},
-		{"Completion audit:", "Completion audit"},
-		{"does NOT end the goal", "How this loop ends"},
+	// Structural headings and tool tokens must be present without pinning
+	// human-readable prose wording.
+	sections := []string{
+		"How this loop ends:",
+		"Continuation behavior:",
+		"Work from evidence:",
+		"Progress visibility:",
+		"Fidelity:",
+		"Completion audit:",
+		"update_goal",
 	}
-	for _, p := range phrases {
-		if !strings.Contains(out, p.phrase) {
-			t.Fatalf("prompt missing phrase %q (from paragraph %q)", p.phrase, p.paragraph)
+	for _, s := range sections {
+		if !strings.Contains(out, s) {
+			t.Fatalf("prompt missing structural token %q", s)
 		}
 	}
 

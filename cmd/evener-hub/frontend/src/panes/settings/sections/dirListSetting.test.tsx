@@ -59,14 +59,16 @@ describe("PathListEditor", () => {
       label: "Plugin directories",
       addLabel: "New directory",
       kind: "dir" as const,
-      directory: {
-        validatePath: async (path: string) => ({ valid: true, path: path === "~" ? "/opt" : path }),
-        createDirectory: async () => {},
+      paths: {
+        directory: {
+          validatePath: async (path: string) => ({ valid: true, path: path === "~" ? "/opt" : path }),
+          createDirectory: async () => {},
+        },
+        complete: vi.fn(async () => []),
       },
       items: ["/opt/plugins", "/home/user/.evener/plugins"],
       onAdd: vi.fn(async () => ({ ok: true }) as const),
       onRemove: vi.fn(),
-      complete: vi.fn(async () => []),
       emptyMessage: "No plugin directories. Add one below.",
       removeConfirmTitle: "Remove directory",
       removeConfirmBody: (path: string) => `Remove "${path}" from plugin directories?`,
@@ -157,7 +159,20 @@ describe("PathListEditor", () => {
     const user = userEvent.setup();
     const onAdd = vi.fn(async () => ({ ok: true }) as const);
     const complete = vi.fn(async () => ["/opt/plugins/evener-lint"]);
-    render(<PathListEditor {...baseProps({ onAdd, complete })} />);
+    render(
+      <PathListEditor
+        {...baseProps({
+          onAdd,
+          paths: {
+            directory: {
+              validatePath: async (path: string) => ({ valid: true, path: path === "~" ? "/opt" : path }),
+              createDirectory: async () => {},
+            },
+            complete,
+          },
+        })}
+      />,
+    );
     await user.click(picker());
     await screen.findByRole("textbox", { name: "Path" });
     await screen.findByRole("button", { name: "Open /opt/plugins/evener-lint" });
@@ -195,7 +210,20 @@ describe("PathListEditor", () => {
   test("kind:dir browses directories only", async () => {
     const user = userEvent.setup();
     const complete = vi.fn(async () => ["/opt/plugins/evener-lint"]);
-    render(<PathListEditor {...baseProps({ kind: "dir", complete })} />);
+    render(
+      <PathListEditor
+        {...baseProps({
+          kind: "dir",
+          paths: {
+            directory: {
+              validatePath: async (path: string) => ({ valid: true, path: path === "~" ? "/opt" : path }),
+              createDirectory: async () => {},
+            },
+            complete,
+          },
+        })}
+      />,
+    );
     await user.click(picker());
     expect(await screen.findByRole("button", { name: "Open /opt/plugins/evener-lint" })).toBeTruthy();
     expect(complete).toHaveBeenCalledWith("/opt/", false);
@@ -206,7 +234,20 @@ describe("PathListEditor", () => {
   test("kind:file browses files too, and a file row lands in the add field", async () => {
     const user = userEvent.setup();
     const complete = vi.fn(async () => ["/etc/mcp/", "/etc/mcp.json"]);
-    render(<PathListEditor {...baseProps({ kind: "file", complete })} />);
+    render(
+      <PathListEditor
+        {...baseProps({
+          kind: "file",
+          paths: {
+            directory: {
+              validatePath: async (path: string) => ({ valid: true, path: path === "~" ? "/opt" : path }),
+              createDirectory: async () => {},
+            },
+            complete,
+          },
+        })}
+      />,
+    );
     await user.click(picker());
     await user.click(await screen.findByRole("option", { name: /mcp\.json/ }));
     expect(complete).toHaveBeenCalledWith("", true);

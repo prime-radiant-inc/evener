@@ -512,6 +512,8 @@ function partText(group: Group): string {
 			return `searched the web ${times}`;
 		case "shell":
 			return oneName ? `ran ${oneName}` : `ran ${n} ${plural("command", "commands")}`;
+		case "code":
+			return `ran ${n} ${plural("code cell", "code cells")}`;
 		case "skill":
 			return oneName ? `used skill ${oneName}` : `used ${n} ${plural("skill", "skills")}`;
 		case "tasks":

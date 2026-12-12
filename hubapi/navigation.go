@@ -237,10 +237,14 @@ type NavigationSessionSummary struct {
 	Rename     bool   `json:"rename,omitempty"`
 	Live       bool   `json:"live"`
 	AskPending bool   `json:"ask_pending,omitempty"`
-	// ApprovalPending is true while the session is blocked on a sandbox
-	// escalation a human must allow or deny (M7). The row keeps its real State
-	// ("active": the escalation blocks mid-turn); the flag says why the session
-	// is in NeedsYou, beside AskPending for a question.
+	// AwaitingAnswer is true while the agent ended its turn on
+	// send_and_await_answer and the human's reply has not resumed it. It puts
+	// the row in NeedsYou like a question, but it is not one: AskPending stays
+	// false. Additive: an older hub omits it, decoding as false.
+	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
+	// ApprovalPending puts a session waiting on a native sandbox escalation
+	// or an ACP permission in Needs You without changing its State. The
+	// harness's permission options belong to the conversation, not this row.
 	ApprovalPending bool `json:"approval_pending,omitempty"`
 	// ApprovalTool and ApprovalTarget say what the oldest pending escalation
 	// asks for, so the row can say why it waits ("wants to write outside the
@@ -252,6 +256,14 @@ type NavigationSessionSummary struct {
 	// bound and the target to the label bound.
 	ApprovalTool   string `json:"approval_tool,omitempty"`
 	ApprovalTarget string `json:"approval_target,omitempty"`
+	// WakePending is true while the session's live entry owns anything that
+	// can wake it: a running non-agent job, a live child, or an armed watch
+	// on the row (the hub's one wake-source predicate). It is the raw fact
+	// beside State — a working session carries it too — so a client derives
+	// its resting presentation from the flag without re-deriving the
+	// sources. Absent when the session owns nothing that can wake it, and
+	// from an older hub.
+	WakePending bool `json:"wake_pending,omitempty"`
 	// Question is the first question of the session's pending ask (S1b). It
 	// is present only on a row that carries AskPending and whose daemon named
 	// the question.
@@ -290,8 +302,11 @@ type NavigationSessionSummary struct {
 	// stays reachable through a pin, and this flag lets a client suppress the
 	// row's unread dot for it. Absent when it is not, and from an
 	// older hub.
-	Archived  bool       `json:"archived,omitempty"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Archived bool `json:"archived,omitempty"`
+	// DeletesChildren says a single-session delete also permanently removes
+	// this row's delegated child transcripts: an ACP root's whole tree.
+	DeletesChildren bool       `json:"deletes_children,omitempty"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
 	// CreatedAt is when the session started. A project's rows are ordered by
 	// it, newest first, so a client that joins the Current and Recent tiers
 	// can keep that order across the tier boundary.

@@ -2,6 +2,7 @@ package llm_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -780,11 +780,11 @@ func planCopilotLiveRuns(roster []copilotLiveModel) []copilotLiveRun {
 		}
 		runs = append(runs, copilotLiveRun{scenario: scenario, family: copilotLivePinMissingFamily, MissingPin: true})
 	}
-	sort.Slice(runs, func(i, j int) bool {
-		if runs[i].family != runs[j].family {
-			return runs[i].family < runs[j].family
+	slices.SortFunc(runs, func(a, b copilotLiveRun) int {
+		if c := cmp.Compare(a.family, b.family); c != 0 {
+			return c
 		}
-		return runs[i].scenario.Name < runs[j].scenario.Name
+		return cmp.Compare(a.scenario.Name, b.scenario.Name)
 	})
 	return runs
 }

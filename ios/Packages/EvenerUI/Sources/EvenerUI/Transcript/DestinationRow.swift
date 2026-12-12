@@ -1,0 +1,117 @@
+import EvenerDesign
+import SwiftUI
+
+/// Where a destination row goes.
+enum DestinationKind {
+    case job, watch, agent
+
+    /// A destination row's identifier: the area, `go`, the kind, and the
+    /// thing's id when the area holds more than one of a kind, as in
+    /// `transcript.go.agent.<ref>`.
+    func identifier(_ area: String, _ id: String? = nil) -> String {
+        let kind =
+            switch self {
+            case .job: "job"
+            case .watch: "watch"
+            case .agent: "agent"
+            }
+        return ["\(area).go.\(kind)", id].compactMap { $0 }.joined(separator: ".")
+    }
+}
+
+/// A row that goes to where a job, a watch or an agent lives: its log, its
+/// details, its conversation. One target, one destination.
+///
+/// Its words read as one sentence: what happened, or the bare kind where
+/// nothing happened, in the app's voice and secondary ink, then the thing's
+/// name in primary ink. A little evidence may sit under them inside the same
+/// target. A forward chevron at the trailing edge, level with the first
+/// line, says it goes somewhere; a row that goes nowhere has none and is not
+/// a button. What unfolds in place carries its chevron after its words
+/// instead (`FoldLine`).
+struct DestinationRow<Evidence: View>: View {
+    let kind: DestinationKind
+    /// What happened, in place of the bare kind.
+    var event: Text?
+    let name: String?
+    var signal: Signal?
+    let identifier: String
+    let go: (() -> Void)?
+    @ViewBuilder var evidence: Evidence
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if let go {
+            Button(action: go) { row(goes: true) }
+                .buttonStyle(.plain)
+                .accessibilityHint(hint)
+                .accessibilityIdentifier(identifier)
+        } else {
+            row(goes: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private func row(goes: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            if let signal {
+                StatusMark(signal)
+                    // Centred on the first line's lower-case letters.
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + $0.height * 0.35 }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                words
+                    .textStyle(.supporting)
+                    .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
+                    .multilineTextAlignment(.leading)
+                    // A name can be a whole sentence; the row stays a glance.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                evidence
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if goes {
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.inkTertiary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, FoldLine.inset)
+        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var words: Text {
+        let lead = event ?? kindWord
+        guard let name else { return lead }
+        let named = Text(verbatim: name).foregroundStyle(Theme.ink)
+        return Text("\(lead) \(named)", comment: "A row that opens a job, watch or agent: what happened, then its name.")
+    }
+
+    private var kindWord: Text {
+        switch kind {
+        case .job: Text("Job", comment: "A row that opens a job's log, before the job's name.")
+        case .watch: Text("Watch", comment: "A row that opens a watch's details, before the watch's name.")
+        case .agent: Text("Agent", comment: "A row that opens an agent's conversation, before the agent's name.")
+        }
+    }
+
+    private var hint: Text {
+        switch kind {
+        case .job: Text("Opens the job log")
+        case .watch: Text("Opens watch details")
+        case .agent: Text("Opens the agent’s conversation")
+        }
+    }
+}
+
+extension DestinationRow where Evidence == EmptyView {
+    init(kind: DestinationKind, event: Text? = nil, name: String?, signal: Signal? = nil, identifier: String,
+         go: (() -> Void)?) {
+        self.init(kind: kind, event: event, name: name, signal: signal, identifier: identifier, go: go) {
+            EmptyView()
+        }
+    }
+}

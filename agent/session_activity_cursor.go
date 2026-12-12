@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/hmac"
@@ -30,14 +31,18 @@ type sessionActivityKey struct {
 	SourceSessionID string
 }
 
+func (key sessionActivityKey) compare(other sessionActivityKey) int {
+	if c := cmp.Compare(key.At, other.At); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(key.ID, other.ID); c != 0 {
+		return c
+	}
+	return cmp.Compare(key.SourceSessionID, other.SourceSessionID)
+}
+
 func (key sessionActivityKey) before(other sessionActivityKey) bool {
-	if key.At != other.At {
-		return key.At < other.At
-	}
-	if key.ID != other.ID {
-		return key.ID < other.ID
-	}
-	return key.SourceSessionID < other.SourceSessionID
+	return key.compare(other) < 0
 }
 func sessionActivityCreationKey(at time.Time, id string) sessionActivityKey {
 	return sessionActivityKey{At: at.UTC().Format("2006-01-02T15:04:05.000000000Z"), ID: id}

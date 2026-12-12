@@ -98,12 +98,14 @@ func eventDataProgramCases(text string, n int, flag bool) []eventDataProgramCase
 		{GoalUpdatedData{Goal: &GoalStateData{Objective: text, Status: text, Iterations: n}}, EventGoalUpdated},
 		{NotesUpdatedData{HumanNote: text, AgentNote: text}, EventNotesUpdated},
 		{UrlsUpdatedData{URLs: []SessionURLData{{ID: text, URL: text, Label: text, AddedBy: text, AddedAt: int64(n)}}}, EventUrlsUpdated},
-		{SandboxEscalationRequestedData{EscalationID: text, Mode: text, Tool: text, PartiallyRan: flag}, EventSandboxEscalationRequested},
+		{SandboxEscalationRequestedData{EscalationID: text, Mode: text, Tool: text, PartiallyRan: flag, OuterCallID: text, InnerCallID: text}, EventSandboxEscalationRequested},
 		{SandboxEscalationResolvedData{EscalationID: text}, EventSandboxEscalationResolved},
 		{RoundStartedData{RoundID: text}, EventRoundStarted},
 		{RoundEndedData{RoundID: text}, EventRoundEnded},
 		{ExecutionStartedData{TurnID: text}, EventExecutionStarted},
 		{ExecutionFirstRecordedData{TurnID: text}, EventExecutionFirstRecorded},
 		{ExecutionEndedData{TurnID: text, Status: text}, EventExecutionEnded},
+		{SubLMUsageData{QueryID: text, AttemptGroupID: text, CellID: text, OuterCallID: text, RequestedRoute: text, ActualRoute: text, DurationMS: int64(n), Status: text}, EventSubLMUsage},
+		{CodeCallActivityData{OuterCallID: text, InnerCallID: text, CellID: text, Kind: "tool", Name: text, Intent: text, Phase: text, Status: "completed", DurationMS: int64(n), Error: text, LaunchedHandle: text}, EventCodeCallActivity},
 	}
 }

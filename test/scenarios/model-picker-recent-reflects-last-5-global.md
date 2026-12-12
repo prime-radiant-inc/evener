@@ -94,7 +94,7 @@ Recent — spawn real sessions.
    The settings page renders **two** model pickers — the schema declares
    both `model` (label `Model`) and `fast_cheap_model` (label `Fast cheap
    model`) as `modelPicker` controls
-   (`cmd/evener-hub/internal/launchconfig/schema.go:85,87`). Open the one
+   (`internal/launchconfig/schema.go:85,87`). Open the one
    whose block label reads exactly `Model`; only one panel is open at a
    time, so the listbox query above is unambiguous once it is.
 

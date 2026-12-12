@@ -145,11 +145,10 @@ func TestSandboxedGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testi
 // directory it visits to the shared budget, on top of whatever ignore
 // discovery already charged for the same tree, so a huge tree grepNative
 // walks after ignore discovery completes still costs unbounded work. The tree
-// here has no .gitignore and is small enough that ignore discovery alone
-// stays well under the lowered listing budget, so a refusal can only be
-// attributed to grepNative's own walk over the tree it is grepping, not to
-// ignore discovery's separate pass over the same tree. Sandboxed sessions
-// always use native grep — LocalExecutionEnvironment.Grep routes to
+// here has no .gitignore, and the single walk lists the base plus every
+// directory — 31 listings — so a refusal at the lowered budget of 25 can
+// only be attributed to the walk over the tree it is grepping. Sandboxed
+// sessions always use native grep — LocalExecutionEnvironment.Grep routes to
 // sfs.grepNative whenever e.sandbox() is non-nil, even with ripgrep present —
 // so env.Grep is enough to reach this arm without defeating ripgrep
 // detection.
@@ -157,7 +156,7 @@ func TestSandboxedGrepWalkIsChargedToTheBudget(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 
 	const dirCount = 30
-	const budget = 40
+	const budget = 25
 	for i := range dirCount {
 		dir := filepath.Join(worktree, fmt.Sprintf("dir%02d", i))
 		if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -19,7 +19,7 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-var managerComposedSchemaNames = []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control"}
+var managerComposedSchemaNames = []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control", "schedule"}
 
 func captureManagerRequest(t *testing.T) (*Session, llm.Request) {
 	t.Helper()

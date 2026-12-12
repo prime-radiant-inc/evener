@@ -16,7 +16,12 @@ var secureOpenat2 = unix.Openat2
 // and RESOLVE_NO_SYMLINKS makes lexical path cleaning match kernel resolution, so
 // the pre-open textual denylist check is already authoritative. The fd re-check is
 // pure defense-in-depth here and may be skipped if /proc is unavailable.
-var canonicalRecheckRequired = false
+const canonicalRecheckRequired = false
+
+// secureStatLeafFlags open a stat's leaf beneath its admitted parent fd
+// without following it. The canonical recheck never runs on Linux (the flag
+// above is false), so these exist to keep the shared stat code compiling.
+var secureStatLeafFlags = unix.O_NOFOLLOW | unix.O_CLOEXEC
 
 // canonicalPathOfFd returns the kernel's canonical path for an open fd via
 // /proc/self/fd. Used to re-verify the denylist against the real (true-cased)

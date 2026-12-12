@@ -21,9 +21,11 @@ import (
 
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // docScratchTestServer seeds a past session whose meta records a scratch temp
@@ -529,5 +531,62 @@ func TestThreadReadLeavesScratchDirUnsetWhenNoScratchExists(t *testing.T) {
 	}
 	if got := applyHubCapabilities(web.cfg, thread).Evener.ScratchDir; got != "" {
 		t.Fatalf("ScratchDir = %q, want empty for a session with no scratch directory", got)
+	}
+}
+
+// A saved read whose stable ref followed a Clear to a new live session must
+// announce the scratch the doc route serves for that ref — the replacement's
+// root — not the predecessor's retained tree, which the doc route refuses.
+func TestSavedPredecessorAnnouncesTheScratchItsRefNowServes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	predDir := filepath.Join(root, "projects", "project-predecessor-0000000000")
+	replDir := filepath.Join(root, "projects", "project-replacement-0000000000")
+	predID, replID := hubtest.SessionID(t), hubtest.SessionID(t)
+	now := time.Unix(1700000000, 0).UTC()
+	predBase := testfs.CanonicalTempDir(t)
+	seedPastJournal(t, predDir, predID, "", schema.SessionMeta{
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: t.TempDir()},
+		ScratchTempDir: predBase,
+		CreatedAt:      now, UpdatedAt: now,
+	}, completedExecution("older"))
+	predScratch := agentsandbox.SessionScratchDirPath(predBase, predID, predID)
+	if err := os.MkdirAll(predScratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replBase := testfs.CanonicalTempDir(t)
+	if err := schema.SaveSessionMeta(replDir, schema.SessionMeta{
+		ID:             replID,
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: t.TempDir()},
+		ScratchTempDir: replBase,
+		CreatedAt:      now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replScratch := agentsandbox.SessionScratchDirPath(replBase, replID, replID)
+	if err := os.MkdirAll(replScratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{
+		Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+		Roster: hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+			Entry:     rendezvous.Entry{PID: os.Getpid(), Endpoint: "ws://127.0.0.1:1/rpc", Protocol: appwire.ProtocolVersion, SourceID: appwire.LocalSourceID, ThreadID: replID, SessionID: replID, StateDir: replDir, WorkspaceRef: appwire.LocalRef(predID).String()},
+			SessionID: replID,
+		}),
+	}
+	entry, ok := cfg.Past.Find(predID)
+	if !ok {
+		t.Fatal("predecessor is not indexed")
+	}
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := projectPastEntryThread(t.Context(), cfg, entry, meta, pastEntryThreadProjection{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thread.Evener.ScratchDir != replScratch {
+		t.Fatalf("saved predecessor announced scratch %q, want the ref's current root %q", thread.Evener.ScratchDir, replScratch)
 	}
 }

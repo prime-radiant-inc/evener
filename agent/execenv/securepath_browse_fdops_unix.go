@@ -169,6 +169,11 @@ func (s *sandboxFS) globCached(ctx context.Context, tool, base, pattern string, 
 // displayRoot, when non-empty, formats returned file paths relative to
 // displayRoot when under it, or as absolute paths when outside it (#6176).
 func (s *sandboxFS) grepNative(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, displayRoot ...string) (string, error) {
+	res, err := s.grepNativeStructured(ctx, pattern, base, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, cache, displayRoot...)
+	return res.Text, err
+}
+
+func (s *sandboxFS) grepNativeStructured(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, displayRoot ...string) (StructuredGrepResult, error) {
 	root := base
 	if len(displayRoot) > 0 && displayRoot[0] != "" {
 		root = displayRoot[0]
@@ -178,17 +183,18 @@ func (s *sandboxFS) grepNative(ctx context.Context, pattern, base, globFilter st
 
 // grepConfinedNative is used by GrepConfinedFiles for memory search.
 func (s *sandboxFS) grepConfinedNative(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, outputRoot string) (string, error) {
-	return s.grepNativeInternal(ctx, pattern, base, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, cache, outputRoot, true)
+	res, err := s.grepNativeInternal(ctx, pattern, base, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, cache, outputRoot, true)
+	return res.Text, err
 }
 
-func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, displayRoot string, scopeRelative bool) (string, error) {
+func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, displayRoot string, scopeRelative bool) (StructuredGrepResult, error) {
 	globFilters, err := expandGrepFilter(globFilter)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	a, err := newGrepAccum(pattern, caseInsensitive, maxResults, outputMode, ctxLines)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	// The base opens without O_DIRECTORY, so a named file is admitted by the
 	// same read policy as a directory; its type then picks the search.
@@ -197,7 +203,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		if displayRoot != "" {
 			a.pathPrefix, err = filepath.Rel(displayRoot, canonical)
 			if err != nil {
-				return "", err
+				return StructuredGrepResult{}, err
 			}
 		}
 	} else {
@@ -206,26 +212,27 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 	}
 	baseFd, err := s.openRead("grep", canonical, unix.O_RDONLY|unix.O_NONBLOCK)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(baseFd, &st); err != nil {
 		_ = unix.Close(baseFd)
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		if !scopeRelative {
 			a.namedFile = true
 			a.namedFilePath = grepDisplayPath(canonical, displayRoot)
 		}
-		return grepNamedFile(ctx, baseFd, canonical, a, globFilters, skip)
+		out, err := grepNamedFile(ctx, baseFd, canonical, a, globFilters, skip)
+		return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 	}
 	defer func() { _ = unix.Close(baseFd) }()
 	basePath := browseBasePath(baseFd, canonical)
 
 	budget := newGlobBudget("grep")
 	fsys := cancelFS{ctx: ctx, fsys: &secureDirFS{baseFd: baseFd, basePath: basePath, fs: s, budget: budget, ctx: ctx}}
-	return grepTreeWalk{
+	out, err := grepTreeWalk{
 		ctx:         ctx,
 		acc:         a,
 		globFilters: globFilters,
@@ -239,6 +246,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		read:        func(rel string) ([]byte, error) { return secureBrowseReadFile(fsys, rel) },
 		masked:      s.underMasked,
 	}.run()
+	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 }
 
 // grepNamedFile searches the one file a grep's path names, given its

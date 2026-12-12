@@ -255,6 +255,11 @@ function sessionRailNode(session: RailSession, overrides: Partial<SessionRailNod
   return { id: session.row_id, kind: "session", session, expanded: false, children: [], ...overrides };
 }
 
+// The Cadence state the rendered row's signal dot draws.
+function signalState(): string | null {
+  return screen.getByTestId("rail-row-signal").querySelector("[data-state]")?.getAttribute("data-state") ?? null;
+}
+
 function projectRailNode(project: RailProject, children: ProjectRailNode["children"] = []): ProjectRailNode {
   return { id: `projectnode:${project.key}`, kind: "project", project, expanded: false, children };
 }
@@ -481,7 +486,7 @@ describe("compact session status", () => {
     expect(within(panel).getByText("Idle")).toBeTruthy();
   });
 
-  test("failed descendants do not hide running work", () => {
+  test("failed descendants never read as the row's own failure, and running children draw the working signal", () => {
     const session = apiNode({
       state: "idle",
       running_job_count: 2,
@@ -489,7 +494,9 @@ describe("compact session status", () => {
     });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    // A resting row waiting on running children has work in flight on its
+    // behalf, and a failed child never becomes the row's own failure.
+    expect(signalState()).toBe("working");
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
   });
@@ -529,14 +536,14 @@ describe("compact session status", () => {
     expect(screen.queryByRole("img", { name: "Failed" })).toBeNull();
   });
 
-  test("a running descendant gives an otherwise quiet session the spinner", () => {
+  test("a running descendant leaves a quiet session waiting on it, with the working spinner", () => {
     const session = apiNode({ state: "idle", subagents: { running: 1, failed: 0, done: 0 } });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(signalState()).toBe("working");
   });
 
-  test("a running job gives an otherwise quiet session the spinner", () => {
+  test("a running job leaves a quiet session waiting, without a spinner", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "idle", running_job_count: 1 }))}
@@ -545,7 +552,8 @@ describe("compact session status", () => {
       />,
     );
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
   });
 
   test.each([
@@ -584,7 +592,7 @@ describe("compact session status", () => {
     expect(within(panel).getByText("Question waiting")).toBeTruthy();
   });
 
-  test("a needs_response rest yields to running work", () => {
+  test("a needs_response rest with running work waits, not working and not needing you", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: false, running_job_count: 1 }))}
@@ -593,8 +601,32 @@ describe("compact session status", () => {
       />,
     );
 
-    expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     expect(screen.queryByRole("img", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
+  });
+
+  // A turn stopped on send_and_await_answer waits on a person, so running
+  // background work never demotes the row: the dot and the hover card both
+  // read the wait, not the work.
+  test.each([
+    ["job", { running_job_count: 1 }],
+    ["subagent", { subagents: { running: 1, failed: 0, done: 0 } }],
+  ] as const)("an awaited answer outranks running %s work", (_workKind, work) => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "awaiting", awaiting_answer: true, ...work }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Working" })).toBeNull();
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByText("Waiting for you")).toBeTruthy();
+    expect(within(panel).queryByText("Question waiting")).toBeNull();
+    expect(within(panel).queryByText("Idle")).toBeNull();
   });
 
   test("a pending approval outranks running work", () => {
@@ -855,9 +887,10 @@ describe("compact session status", () => {
 
   // A tap opens the session. Holding the second line opens the same context
   // card as holding the name, and lifting the hold does not open the session.
-  test("a hoverless tap opens the session and only a long press opens the context panel", () => {
+  test.each(["(hover: none)", "(hover: hover)"])("a tap opens the session; a hold inspects it on %s", (hover) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const restoreViewport = installMobileViewport([MOBILE_QUERY, "(hover: none)"]);
+    const restoreViewport = installMobileViewport([MOBILE_QUERY, hover]);
+    const touch = { button: 0, pointerId: 1, pointerType: "touch", clientX: 5, clientY: 5 };
     const rowInfo = info();
     try {
       render(
@@ -874,25 +907,29 @@ describe("compact session status", () => {
 
       // Real touch order: the pointer lifts, then the compatibility mousedown
       // focuses the row. That focus must not open the card on its own.
-      fireEvent.pointerDown(title, { button: 0 });
-      fireEvent.pointerUp(title, { button: 0 });
+      fireEvent.pointerDown(title, touch);
+      fireEvent.pointerUp(title, touch);
+      fireEvent.mouseOver(title);
       fireEvent.mouseDown(title, { button: 0 });
       expect(screen.queryByRole("tooltip")).toBeNull();
 
       fireEvent.click(title);
       expect(rowInfo.activate).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
       expect(screen.queryByRole("tooltip")).toBeNull();
 
-      fireEvent.pointerDown(reason, { button: 0, clientX: 5, clientY: 5 });
+      fireEvent.pointerDown(reason, touch);
       act(() => {
         vi.advanceTimersByTime(LONG_PRESS_MS);
       });
       expect(screen.getByRole("tooltip")).toBeTruthy();
 
-      fireEvent.pointerUp(reason, { clientX: 5, clientY: 5 });
+      fireEvent.pointerUp(reason, touch);
       fireEvent.click(reason);
       expect(rowInfo.activate).toHaveBeenCalledOnce();
       expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.pointerDown(document.body, touch);
+      expect(screen.queryByRole("tooltip")).toBeNull();
     } finally {
       restoreViewport();
     }
@@ -3448,6 +3485,37 @@ describe("shared right slot (RailRow.module.css)", () => {
   });
 });
 
+describe("three-line session row CSS", () => {
+  test("the host cue stays on one metadata line", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/white-space:\s*nowrap/);
+  });
+
+  test("the Manager badge stays on the three-line status line", () => {
+    const statusLineRule = topRuleBlock(RAIL_CSS, ".flatStatus > .statusLine");
+    expect(statusLineRule).toMatch(/display:\s*flex/);
+    const managerRule = topRuleBlock(RAIL_CSS, '.statusLine > [data-kind="manager"]');
+    expect(managerRule).toMatch(/flex:\s*none/);
+  });
+
+  test("the offline host suffix cannot be truncated away", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/display:\s*grid/);
+    expect(hostRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*auto\)\s*max-content/);
+    expect(hostRule).toMatch(/min-width:\s*min-content/);
+    expect(hostRule).not.toMatch(/overflow:\s*hidden/);
+
+    const suffixStart = RAIL_CSS.indexOf(".hostCueSuffix");
+    expect(suffixStart).toBeGreaterThanOrEqual(0);
+    const suffixRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", suffixStart));
+    expect(suffixRule).toMatch(/white-space:\s*nowrap/);
+
+    const nameRule = topRuleBlock(RAIL_CSS, ".hostCueName");
+    expect(nameRule).toMatch(/overflow:\s*hidden/);
+    expect(nameRule).toMatch(/text-overflow:\s*ellipsis/);
+  });
+});
+
 test("an incompatible daemon has an attention signal and restart instruction", () => {
   renderRow({ state: "restartRequired", live: true, branch: "" });
   expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
@@ -3455,19 +3523,32 @@ test("an incompatible daemon has an attention signal and restart instruction", (
   expect(within(panel).getByText("Restart required")).toBeTruthy();
 });
 
-test.each([
-  ["own activity", { state: "active" }, { state: "idle" }],
-  ["job activity", { state: "idle", running_job_count: 1 }, { state: "idle" }],
-] as const)("normalized navigation preserves %s in the rendered sidebar", (_name, parentState, childState) => {
+test("normalized navigation preserves own activity in the rendered sidebar", () => {
   const resource = normalizedRailResource(
     { kind: "project_page", projectKey: "project", tier: "current", offset: 0, limit: 50 },
-    { ...parentState, running_job_count: "running_job_count" in parentState ? parentState.running_job_count : 0 },
-    childState,
+    { state: "active", running_job_count: 0 },
+    { state: "idle" },
   );
   const parent = [...selectRailModel(resource).sessions.values()].find((session) => session.ref === "parent");
   if (!parent) throw new Error("missing parent");
   render(<RailRow node={sessionRailNode(parent)} info={info()} actions={actions()} />);
   expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+});
+
+test("normalized navigation preserves a resting parent's running job", () => {
+  const resource = normalizedRailResource(
+    { kind: "project_page", projectKey: "project", tier: "current", offset: 0, limit: 50 },
+    { state: "idle", running_job_count: 1 },
+    { state: "idle" },
+  );
+  const parent = [...selectRailModel(resource).sessions.values()].find((session) => session.ref === "parent");
+  if (!parent) throw new Error("missing parent");
+  render(<RailRow node={sessionRailNode(parent)} info={info()} actions={actions()} />);
+  // The count survives the normalized graph, and the row reads it as a waiting
+  // rest: no signal of its own, the hover card still carrying the job.
+  expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  const panel = hoverForTooltip(screen.getByText("Parent"));
+  expect(within(panel).getByTestId("rail-context-jobs").textContent).toContain("1");
 });
 
 test("restart-required navigation disables daemon actions in the sidebar menu", async () => {
@@ -3734,6 +3815,7 @@ describe("band row counts", () => {
   test.each([
     { band: "needsYou" as const, count: 2 },
     { band: "working" as const, count: 6 },
+    { band: "waiting" as const, count: 3 },
     { band: "idle" as const, count: 1 },
   ])("renders an uncolored inline count beside the label for $band", ({ band, count }) => {
     render(<RailRow node={bandNode(band, count)} info={info({ hasChildren: true })} actions={actions()} />);
@@ -3746,22 +3828,83 @@ describe("band row counts", () => {
     expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
-  test("desktop two-line session aligns the right slot with the title row above the full-width why line and keeps firstElementChild clickable", () => {
+  test("a desktop Live row uses the three-line reading target: title, status, then age and project", () => {
     const rowInfo = info();
     const node = sessionRailNode(
-      apiNode({ state: "awaiting", ask_pending: true, updated_at: new Date(Date.now() - 60_000).toISOString() }),
-      { live: "question" },
+      apiNode({
+        state: "awaiting",
+        ask_pending: true,
+        project: "prime-radiant",
+        updated_at: new Date(Date.now() - 60_000).toISOString(),
+      }),
+      { live: "question", liveHost: { label: "Build box", online: true } },
     );
     const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
     const row = container.querySelector<HTMLElement>("[data-session-ref]");
+    const title = screen.getByTestId("rail-row-title");
     const why = screen.getByTestId("rail-row-why");
     const age = screen.getByTestId("rail-row-time");
+    // A Live row reads like the flat/mobile three-line row: the title button
+    // holds all three lines, so there is no separate below-row.
+    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(true);
+    expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(false);
+    expect(row?.querySelector(`.${railStyles.belowRow}`)).toBeNull();
+    expect(title.contains(screen.getByTestId("rail-row-status"))).toBe(true);
+    expect(title.contains(why)).toBe(true);
+    expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
+    expect(within(title).getByText("prime-radiant")).toBeTruthy();
+    expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
+    expect(accessibleName(title)).toBe("Fix flaky test, Question, 1m · prime-radiant, Build box");
+    // The age moved out of the right slot; the actions menu keeps it.
+    expect(age.closest(`.${railStyles.rightSlot}`)).toBeNull();
+    expect(row?.querySelector(`.${railStyles.rightSlot}`)?.contains(age)).toBe(false);
+    fireEvent.click(row?.firstElementChild as HTMLElement);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+  });
+
+  test("an idle Live row shows its project in the three-line metadata", () => {
+    const node = sessionRailNode(
+      apiNode({ state: "idle", project: "evener", updated_at: new Date(Date.now() - 2 * 60_000).toISOString() }),
+      { live: "idle" },
+    );
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const title = screen.getByTestId("rail-row-title");
+    expect(within(title).getByText("evener")).toBeTruthy();
+    expect(within(title).getByTestId("rail-row-time").textContent).toBe("2m");
+  });
+
+  test("an offline Live row keeps the offline suffix in its own element", () => {
+    const node = sessionRailNode(apiNode({ state: "idle", project: "evener" }), {
+      live: "idle",
+      liveHost: { label: "Build box", online: false },
+    });
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const host = screen.getByTestId("rail-row-why-host");
+    expect(host.textContent).toBe("Build box (offline)");
+    expect(within(host).getByText("(offline)")).toBeTruthy();
+  });
+
+  test("a compact non-Live row keeps its quota wait below the title and its age in the right slot", () => {
+    const rowInfo = info();
+    const resumesAt = new Date(Date.now() + 90 * 60_000).toISOString();
+    const node = sessionRailNode(
+      apiNode({
+        state: "active",
+        updated_at: new Date(Date.now() - 60_000).toISOString(),
+        failure: { title: "Usage limit reached", cause_kind: "provider", status: 429, resumes_at: resumesAt },
+      }),
+    );
+    const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
+    const row = container.querySelector<HTMLElement>("[data-session-ref]");
+    const title = screen.getByTestId("rail-row-title");
+    const wait = screen.getByTestId("rail-row-quota-wait");
+    const age = screen.getByTestId("rail-row-time");
     expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(true);
-    expect(row?.firstElementChild?.classList.contains(railStyles.textCol as string)).toBe(true);
-    expect(row?.firstElementChild?.contains(screen.getByTestId("rail-row-title"))).toBe(true);
-    expect(row?.firstElementChild?.contains(why)).toBe(false);
+    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(false);
+    expect(row?.firstElementChild?.contains(title)).toBe(true);
+    expect(row?.firstElementChild?.contains(wait)).toBe(false);
     expect(age.closest(`.${railStyles.rightSlot}`)?.parentElement).toBe(row);
-    expect(why.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
+    expect(wait.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });

@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -24,7 +25,17 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	// attribution alone.
 	defer func() { err = llm.RewriteErrorProvider(err, res.Instance) }()
 	caps := res.Caps
-	system, messages, err := toAnthropicMessages(req.Messages, llm.RowSeesToolResultMedia(res, "application/pdf"))
+	ttl := registry.StringValue(caps.CacheTTL)
+	pdfCap := llm.RowSeesToolResultMedia(res, "application/pdf")
+	hasUncachedTail := !req.DisablePromptCache && req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
+
+	split := -1
+	var splitMarker map[string]any
+	if hasUncachedTail {
+		split = len(req.Messages) - req.UncachedTailMessages
+		splitMarker = cacheMarker(ttl)
+	}
+	system, messages, err := toAnthropicMessagesWithCacheSplit(req.Messages, split, splitMarker, pdfCap)
 	if err != nil {
 		return nil, err
 	}
@@ -36,17 +47,22 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
 		maxTokens = *req.MaxTokens
 	}
-	ttl := registry.StringValue(caps.CacheTTL)
 	body := map[string]any{
-		"max_tokens":    maxTokens,
-		"messages":      messages,
-		"cache_control": cacheMarker(ttl),
+		"max_tokens": maxTokens,
+		"messages":   messages,
+	}
+	if !req.DisablePromptCache && !hasUncachedTail {
+		body["cache_control"] = cacheMarker(ttl)
 	}
 	if protocolhttp.ModelInBody(res) {
 		body["model"] = res.WireID
 	}
 	if system != "" {
-		body["system"] = []map[string]any{{"type": "text", "text": system, "cache_control": cacheMarker(ttl)}}
+		var sysMarker map[string]any
+		if !req.DisablePromptCache {
+			sysMarker = cacheMarker(ttl)
+		}
+		body["system"] = buildAnthropicSystemBlocks(system, sysMarker)
 	}
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
@@ -67,16 +83,19 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	if err := applyAnthropicTools(body, req, webSearch); err != nil {
 		return nil, err
 	}
-	// applyAnthropicTools already marked the last tool for caching, but with
-	// no ttl; re-mark it so the row's CacheTTL rides along. It writes tools
-	// only when there are some, so the assertion is the whole guard.
-	if tools, ok := body["tools"].([]map[string]any); ok && len(tools) > 0 && ttl != "" {
-		tools[len(tools)-1]["cache_control"] = cacheMarker(ttl)
+	// applyAnthropicTools marked the last tool for caching with no ttl; re-mark
+	// with the row's CacheTTL, or strip it when prompt caching is disabled.
+	if tools, ok := body["tools"].([]map[string]any); ok && len(tools) > 0 {
+		if req.DisablePromptCache {
+			delete(tools[len(tools)-1], "cache_control")
+		} else if ttl != "" {
+			tools[len(tools)-1]["cache_control"] = cacheMarker(ttl)
+		}
 	}
 	applyThinkingShape(body, req, res, enforceCompletionContract)
 	if ov, ok := req.ProviderOptions[registry.ProtocolAnthropic].(map[string]any); ok {
 		for k, v := range ov {
-			if k == "beta_headers" {
+			if k == "beta_headers" || ((hasUncachedTail || req.DisablePromptCache) && k == "cache_control") || (req.AuthoritativeTools && k == "tools") {
 				continue
 			}
 			body[k] = v
@@ -89,6 +108,24 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 		}
 	}
 	return body, nil
+}
+
+const workspaceBlockMarker = "\n<workspace>\n"
+
+// buildAnthropicSystemBlocks splits system at the final "\n<workspace>\n"
+// boundary when caching is enabled so the shared instruction prefix caches
+// across sessions, worktrees, and delegates while preserving system bytes.
+func buildAnthropicSystemBlocks(system string, marker map[string]any) []map[string]any {
+	if marker == nil {
+		return []map[string]any{{"type": "text", "text": system}}
+	}
+	if idx := strings.LastIndex(system, workspaceBlockMarker); idx > 0 {
+		return []map[string]any{
+			{"type": "text", "text": system[:idx], "cache_control": marker},
+			{"type": "text", "text": system[idx:]},
+		}
+	}
+	return []map[string]any{{"type": "text", "text": system, "cache_control": marker}}
 }
 
 // applyThinkingShape writes the thinking body the row's ThinkingShape selects:
@@ -192,4 +229,27 @@ func providerOptionMaxTokens(req llm.Request) any {
 // effort-derived budget the same way.
 func transportBodyMaxTokens(res registry.Resolved) any {
 	return res.Transport.Body["max_tokens"]
+}
+
+func markLastAnthropicContentBlockForCache(messages []map[string]any, marker map[string]any) {
+	for _, msg := range slices.Backward(messages) {
+		blocks, ok := msg["content"].([]map[string]any)
+		if !ok || len(blocks) == 0 {
+			continue
+		}
+		for _, block := range slices.Backward(blocks) {
+			typ, _ := block["type"].(string)
+			if typ == "thinking" || typ == "redacted_thinking" {
+				continue
+			}
+			if typ == "text" {
+				txt, _ := block["text"].(string)
+				if strings.TrimSpace(txt) == "" {
+					continue
+				}
+			}
+			block["cache_control"] = marker
+			return
+		}
+	}
 }

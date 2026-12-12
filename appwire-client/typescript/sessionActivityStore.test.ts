@@ -76,6 +76,7 @@ test("summary-only runtime is qualified by resolved session without adding any w
     sessionId: "root-session",
     status: { type: "idle" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(client.calls.map(({ method }) => method)).toEqual(["thread/read", "evener/thread/activity/read"]);
   expect(client.calls[0]?.params).toEqual({
@@ -181,6 +182,66 @@ test("a status frame askPending updates runtime before the registry listener", a
     params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
   });
   expect(store.getSnapshot().runtime?.askPending).toBe(true);
+});
+
+// Every holder of the shared snapshot re-renders with it, so a status frame
+// that carries no change must not mint one: the runtime object and the
+// snapshot both keep their identity, and no subscriber wakes.
+test("a status frame with unchanged content keeps the runtime identity and wakes no subscriber", async () => {
+  const client = runtimeClient();
+  const store = owner(client);
+  store.start();
+  await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
+  const before = store.getSnapshot();
+  const runtime = before.runtime;
+  let wakes = 0;
+  const unsubscribe = store.subscribe(() => {
+    wakes += 1;
+  });
+  try {
+    client.emitNotification({
+      method: "thread/status/changed",
+      params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
+    });
+    expect(store.getSnapshot().runtime).toBe(runtime);
+    expect(store.getSnapshot()).toBe(before);
+    expect(wakes).toBe(0);
+
+    // A frame that does change the status still republishes.
+    client.emitNotification({
+      method: "thread/status/changed",
+      params: { ref: activityRef, threadId: "wire-root", status: { type: "active" } },
+    });
+    expect(store.getSnapshot()).not.toBe(before);
+    expect(store.getSnapshot().runtime?.status).toEqual({ type: "active" });
+    expect(wakes).toBe(1);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a status frame awaitingAnswer updates runtime before the registry listener and survives activity refreshes", async () => {
+  const client = runtimeClient();
+  const store = owner(client);
+  store.start();
+  await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, awaitingAnswer: true },
+  });
+  expect(store.getSnapshot().runtime?.awaitingAnswer).toBe(true);
+  // An activity refresh rebuilds runtime via runtimeFor(); it must keep the
+  // awaited-answer flag received on the live status frame.
+  await store.refresh("summary");
+  expect(store.getSnapshot().runtime?.awaitingAnswer).toBe(true);
+  // Explicit clears must also stick across refreshes.
+  client.emitNotification({
+    method: "thread/status/changed",
+    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" }, awaitingAnswer: false },
+  });
+  expect(store.getSnapshot().runtime?.awaitingAnswer).toBe(false);
+  await store.refresh("summary");
+  expect(store.getSnapshot().runtime?.awaitingAnswer).toBe(false);
 });
 
 test("a resolved frame before the initial response keeps the other approval in the activity runtime", async () => {
@@ -671,6 +732,7 @@ test.each([activityRef, "remote:canonical-root"])(
       sessionId: "root-session",
       status: { type: "active", activeFlags: ["waitingOnTool"] },
       askPending: false,
+      awaitingAnswer: false,
     });
     await store.refresh("summary");
     expect(store.getSnapshot().runtime?.status.type).toBe("active");
@@ -771,6 +833,7 @@ test("a reconnect snapshot begun before a matching status cannot overwrite the n
     sessionId: "root-session",
     status: { type: "active" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(callsTo(client, "thread/read")).toBe(2);
   expect(callsTo(client, "evener/thread/jobs/list")).toBe(0);
@@ -801,6 +864,7 @@ test("a status before the first lean reply waits for both wire and activity iden
     sessionId: "root-session",
     status: { type: "active" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(callsTo(client, "thread/read")).toBe(1);
 });
@@ -887,6 +951,7 @@ test("replacement status waits for its context and survives retirement of the fo
       sessionId: "replacement-session",
       status: { type: "active" },
       askPending: false,
+      awaitingAnswer: false,
     });
     expect(callsTo(client, "thread/read")).toBe(2);
     expect(callsTo(client, "evener/thread/jobs/list")).toBe(0);
@@ -915,6 +980,7 @@ test("same-session opaque summary epoch changes retain qualified live status", a
     sessionId: "root-session",
     status: { type: "active" },
     askPending: false,
+    awaitingAnswer: false,
   });
   expect(callsTo(client, "thread/read")).toBe(1);
 });

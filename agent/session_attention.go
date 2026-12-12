@@ -12,7 +12,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1250,7 +1249,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 	s.rootAttentionWake = false
 	s.rootAttentionRetry.disarmIfArmed()
 	s.attentionMu.Unlock()
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -1376,7 +1375,7 @@ func (s *Session) flushAwaitingDelegateAttentionResolutions() error {
 		awaiting = append(awaiting, id)
 	}
 	s.attentionMu.Unlock()
-	sort.Strings(awaiting)
+	slices.Sort(awaiting)
 	if err := s.delegateController.forgetDelegateAttention(s.owningDelegateID, awaiting...); err != nil {
 		return err
 	}
@@ -2154,7 +2153,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 			ids = append(ids, id)
 		}
 		s.attentionMu.Unlock()
-		sort.Strings(ids)
+		slices.Sort(ids)
 
 		resolved := make([]string, 0, len(ids))
 		for _, id := range ids {

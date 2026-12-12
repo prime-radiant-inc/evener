@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/execsupport/proclive"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
@@ -439,8 +440,12 @@ func reapHubDaemons(hubLog string) {
 	}
 	deadline := time.Now().Add(e2eDaemonReapTimeout)
 	for len(live) > 0 && time.Now().Before(deadline) {
+		// Liveness goes through proclive, the probe every other owner uses: a
+		// daemon this process cannot signal (EPERM — owned by another uid) is
+		// alive, so it stays in the wait instead of reading as exited and
+		// being dropped from the reaping without a kill attempt.
 		live = slices.DeleteFunc(live, func(proc *os.Process) bool {
-			return proc.Signal(syscall.Signal(0)) != nil
+			return !proclive.Alive(proc.Pid)
 		})
 		if len(live) == 0 {
 			break

@@ -1,0 +1,143 @@
+package hub
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/testwait"
+)
+
+func TestHarnessFailedInstallReceipt(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	deny := installDenyTransport(t)
+	h := harnessAdmin{operations: map[string]appwire.HarnessOperation{}}
+	h.run(root, appwire.HarnessEntry{ID: "antigravity"}, appwire.HarnessOperation{Action: "install"})
+	if len(deny.Attempts()) != 1 {
+		t.Fatalf("download attempts: %v", deny.Attempts())
+	}
+	b, err := json.Marshal(h.operations["antigravity"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var op map[string]string
+	if err := json.Unmarshal(b, &op); err != nil {
+		t.Fatal(err)
+	}
+	if op["failedStage"] != "installing" || op["failureReason"] != "download" {
+		t.Fatalf("receipt: %s", b)
+	}
+}
+
+func TestHarnessAdminSettingsReconnect(t *testing.T) {
+	acpTestHost(t)
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "executed")
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{LocalHostName: "selected-host"}))
+	defer host.Close()
+	client := dialHubRPCInitialized(t, host)
+	type row struct {
+		ID                            string
+		Manual, Installed, Registered bool
+		Operation                     *struct{ ID, Stage string }
+	}
+	list := func() map[string]row {
+		t.Helper()
+		var raw json.RawMessage
+		if err := client.Request(t.Context(), "evener/harness/list", appwire.EmptyParams{}, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Host, Account string
+			Entries       []row
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Host != "selected-host" || result.Account == "" || strings.Contains(string(raw), "OWNER_OUTPUT") || strings.Contains(string(raw), "/bin/sh") {
+			t.Fatalf("unsafe or unbound inventory: %s", raw)
+		}
+		rows := map[string]row{}
+		for _, r := range result.Entries {
+			rows[r.ID] = r
+		}
+		return rows
+	}
+	rows := list()
+	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["opencode"].Installed || rows["opencode"].Registered {
+		t.Fatalf("wrong inventory: %+v", rows)
+	}
+	for _, action := range []string{"enable", "disable"} {
+		var result struct{ Operation struct{ ID, Action string } }
+		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "opencode", "action": action}, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Operation.ID == "" || result.Operation.Action != action {
+			t.Fatalf("no operation: %+v", result)
+		}
+		client.Close()
+		client = dialHubRPCInitialized(t, host)
+		testwait.Until(t, "operation receipt after reconnect", func() bool {
+			r := list()["opencode"]
+			return r.Operation != nil && r.Operation.ID == result.Operation.ID && r.Operation.Stage == "complete" && r.Registered == (action == "enable")
+		})
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("inventory or registry edit launched executable: %v", err)
+	}
+	for _, a := range []map[string]string{{"id": "fixture", "action": "install"}, {"id": "fixture", "action": "disable"}, {"id": "../bad", "action": "install"}, {"id": "opencode", "action": "install"}, {"id": "opencode", "action": "upgrade"}} {
+		if err := client.Request(t.Context(), "evener/harness/action", a, nil); err == nil {
+			t.Fatalf("accepted %v", a)
+		}
+	}
+}
+
+func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='fixture'\ncommand='/usr/bin/true'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "fixture", Action: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := func() appwire.HarnessEntry {
+		t.Helper()
+		inv, err := h.list(t.Context(), appwire.EmptyParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range inv.Entries {
+			if e.ID == "fixture" {
+				return e
+			}
+		}
+		t.Fatal("missing custom fixture")
+		return appwire.HarnessEntry{}
+	}
+	testwait.Until(t, "connection refusal", func() bool {
+		e := row()
+		return e.Connection == "failed" && e.Operation != nil && e.Operation.Stage == "failed" && e.Operation.ID == res.Operation.ID
+	})
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='fixture'\ncommand='/usr/bin/false'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if e := row(); e.Connection != "" || e.Operation != nil {
+		t.Fatalf("superseded profile retained old check: %+v", e)
+	}
+}

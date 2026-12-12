@@ -22,6 +22,10 @@ func TestOutputPageSelectsLatestAndBackwardRanges(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = output.Close() })
 	appendOutput(t, output, strings.Repeat("p", 100)+strings.Repeat("s", 100))
+	// The descriptor resolves the sidecar, which publishes at the barrier.
+	if err := output.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)

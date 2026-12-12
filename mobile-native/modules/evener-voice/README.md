@@ -42,7 +42,7 @@ Run from `mobile-native`:
 node modules/evener-voice/ensure-model.mjs
 ```
 
-The same check runs during `npm ci` postinstall with `--skip-if-excluded`, so while `mobile-native/package.json` lists `evener-voice` under `expo.autolinking.ios.exclude` postinstall prints the skip and downloads nothing. Removing the exclusion restores the postinstall download, and the installer tests use their own fixture asset so they never need it. It downloads pinned Silero when absent and copies the custom wake assets from the tracked `resources/wake-word/` export. It verifies SHA-256 before writing, refuses to replace a bad existing file and verifies every selected file. Installed root-level ONNX copies and the generated `resources/wake-models.json` are ignored in Git. The three trainer originals are tracked and each fits the repository's 1 MiB file limit.
+The model installer downloads pinned Silero when absent and copies the custom wake assets from the tracked `resources/wake-word/` export. It verifies SHA-256 before writing, refuses to replace a bad existing file and verifies every selected file. Installed root-level ONNX copies and the generated `resources/wake-models.json` are ignored in Git. The three trainer originals are tracked and each fits the repository's 1 MiB file limit.
 
 Wake manifests must have non-empty IDs/phrases and satisfy the Swift settings
 limits before any assets are installed. Generated JSON is replaced atomically;
@@ -54,16 +54,6 @@ a truncated output from an earlier install does not prevent recovery.
 - Silero is MIT. Notices live in `resources/` and are included with the model in CocoaPods' `EvenerVoiceModels.bundle`. The runtime checks the model checksum before inference. The app module itself does not introduce an open-source license grant.
 - `wake-models.custom.json` is the default installer manifest. It pins the custom classifier and the trainer's paired mel/embedding models, including their modified FP16 weight storage with FP32 operators. Do not substitute the upstream feature assets for these. Streaming feature semantics follow openWakeWord v0.6.0, and the runtime verifies all three hashes. The first-party classifier and Apache-2.0 feature models retain their training-data notices in `resources/wake-word/NOTICE.md`.
 - `wake-models.pretrained.json` retains the upstream Alexa option and its original feature assets. That classifier is CC BY-NC-SA 4.0, personal-use preview only. Notices and license texts are bundled.
-
-`Podfile.lock` records the module and both ONNX pods when the app builds the
-module. The app build excludes `evener-voice` through `mobile-native/package.json`,
-so the committed lock lists neither; remove that exclusion, provision the wake
-models, and update the lock through the normal
-[full-app prebuild and pod installation flow](../../../docs/design/mobile/ios-build-distribution.md).
-Removing the exclusion does not rerun postinstall, and the podspec reads the
-generated `resources/wake-models.json`, so run `npm ci` (or
-`node modules/evener-voice/ensure-model.mjs`, adding `--wake-manifest` for a
-custom model) before regenerating the lock.
 
 ### Swapping the wake model
 

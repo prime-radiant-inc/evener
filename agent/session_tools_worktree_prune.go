@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,15 +19,9 @@ import (
 // sweeps in order): registered managed worktrees, sidecar reconciliation,
 // then git registry hygiene.
 func (s *Session) worktreePrune(ctx context.Context, orphanedDelegateDays float64) (WorktreePruneResult, error) {
-	st := s.worktreeStateSnapshot()
-	if err := st.resolutionError("prune"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("prune", false)
+	if err != nil {
 		return WorktreePruneResult{}, err
-	}
-	if st.env == nil {
-		return WorktreePruneResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreePruneResult{}, errors.New("manage_worktree prune: not in a git repository")
 	}
 	run, files, done, err := s.worktreeControlRunWithFiles(ctx, st.mainRepoRoot)
 	if err != nil {

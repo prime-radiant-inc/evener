@@ -10,11 +10,11 @@ import (
 
 // attentionLevel maps a normalized UI state plus its pending facts to an
 // attention level. Only an actionable condition puts a session in needs_you: a
-// pending question or approval, a warning, or a restart. A resting session
-// reporting awaiting with no pending question is finished and rests idle
-// (#2629).
-func attentionLevel(normalized string, askPending, approvalPending bool) string {
-	if hubapi.NeedsAction(normalized, askPending, approvalPending) {
+// pending question, awaited answer, or approval, a warning, or a restart. A
+// resting session reporting awaiting with no pending question or awaited
+// answer is finished and rests idle (#2629).
+func attentionLevel(normalized string, askPending, approvalPending, awaitingAnswer bool) string {
+	if hubapi.NeedsAction(normalized, askPending, approvalPending, awaitingAnswer) {
 		return "needs_you"
 	}
 	switch normalized {
@@ -37,8 +37,39 @@ func attentionLevel(normalized string, askPending, approvalPending bool) string 
 // below and BuildTree's needs-you tier (tree.go) both call this single
 // function for their inclusion decision, so a live session can never light
 // one without the other; see AttentionSummary's doc.
-func promotedAttentionLevel(normalized string, askPending, pendingEscalation bool) string {
-	return attentionLevel(normalized, askPending, pendingEscalation)
+func promotedAttentionLevel(normalized string, askPending, pendingEscalation, awaitingAnswer bool) string {
+	return attentionLevel(normalized, askPending, pendingEscalation, awaitingAnswer)
+}
+
+// wakeSourceArmed reports whether a live entry owns anything that can wake
+// its session: a non-terminal non-agent job (a managed background shell —
+// a detached shell leaves no job record, so nothing here can see one), a
+// live child (an active or awaiting child state, or a running tally), or an
+// armed watch on the session's own row. A child that rests idle or whose
+// state the daemon did not report never counts — liveness is not activity —
+// and ChildWatches never counts: those watches wake the child, and the
+// child's row carries them.
+func wakeSourceArmed(entry LiveEntry) bool {
+	for _, job := range entry.RunningJobs {
+		if isDelegateJob(job.JobType) || terminalJobStatus(job.Status) {
+			continue
+		}
+		return true
+	}
+	if entry.Subagents.Running > 0 {
+		return true
+	}
+	for _, state := range entry.RunningSubagentStates {
+		if state == appwire.ThreadStatusActive || state == appwire.ThreadStatusAwaiting {
+			return true
+		}
+	}
+	for _, watch := range entry.Watches {
+		if watch.Active {
+			return true
+		}
+	}
+	return false
 }
 
 // tierEligible reports whether a session belongs to the tier-eligible
@@ -79,6 +110,26 @@ func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string
 	return true
 }
 
+// NewAttentionSources builds the root index and meta lookup DeriveAttention
+// constructs per call, so a path deriving more than once over the same metas
+// — the hub wake derives the watcher's attention with archive decisions and
+// the roster's without — pays for them once and serves every derive through
+// DeriveAttentionFromRoots. The lookup reads through pointers into metas:
+// finish every derive before mutating or reallocating the slice, or later
+// derives observe the change.
+func NewAttentionSources(metas []schema.SessionMeta) (*RootIndex, func(id string) (schema.SessionMeta, bool)) {
+	metaByID := make(map[string]*schema.SessionMeta, len(metas))
+	for i := range metas {
+		metaByID[metas[i].ID] = &metas[i]
+	}
+	return NewRootIndex(metas), func(id string) (schema.SessionMeta, bool) {
+		if m, ok := metaByID[id]; ok {
+			return *m, true
+		}
+		return schema.SessionMeta{}, false
+	}
+}
+
 // DeriveAttention computes the attention map + summary over the same inputs
 // BuildTree consumes. Only tier-eligible sessions (live, top-level, not
 // manually archived — tierEligible above) carry attention; everything else
@@ -90,22 +141,12 @@ func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string
 // just as it stays in the tier. Cheap by construction — in-memory inputs
 // only, no disk, no BuildTree (spec v5 watcher section).
 func DeriveAttention(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
-	metaByID := make(map[string]*schema.SessionMeta, len(metas))
-	for i := range metas {
-		metaByID[metas[i].ID] = &metas[i]
-	}
-	return DeriveAttentionFromRoots(NewRootIndex(metas), func(id string) (schema.SessionMeta, bool) {
-		if m, ok := metaByID[id]; ok {
-			return *m, true
-		}
-		return schema.SessionMeta{}, false
-	}, live, decisions)
+	roots, meta := NewAttentionSources(metas)
+	return DeriveAttentionFromRoots(roots, meta, live, decisions)
 }
 
-// DeriveAttentionFromRoots is DeriveAttention over a prebuilt RootIndex, with
-// meta looking up the persisted meta for a live session (titles only), so a
-// caller that already holds the past index's RootIndex pays nothing per call
-// for the lineage pass.
+// DeriveAttentionFromRoots is DeriveAttention over a prebuilt sources pair
+// from NewAttentionSources.
 func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.SessionMeta, bool), live []LiveEntry, decisions map[ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
 	runningSubagents := RunningSubagentIDs(live)
 	out := make(map[string]appwire.AttentionEntry, len(live))
@@ -119,13 +160,23 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 			continue
 		}
 		state := NormalizeState(le.Status)
-		level := promotedAttentionLevel(state, le.PendingAsk, le.PendingEscalation)
+		level := promotedAttentionLevel(state, le.PendingAsk, le.PendingEscalation, le.AwaitingAnswer)
+		// A resting session with an armed wake source is waiting, not idle:
+		// its turn ended, but something it owns will wake it
+		// (wakeSourceArmed), while no person is needed. Only an idle rest
+		// and a bare awaiting rest qualify — needs_you, error and working
+		// outrank waiting, and an ended or never-loaded session rests for
+		// good no matter what its last probe still listed.
+		if level == "idle" && (state == "idle" || state == "awaiting") && wakeSourceArmed(le) {
+			level = "waiting"
+		}
 		e := appwire.AttentionEntry{
 			ID:              le.SessionID,
 			Level:           level,
 			AskPending:      le.PendingAsk,
 			ApprovalPending: le.PendingEscalation,
-			NeedsResponse:   hubapi.NeedsResponse(state, le.PendingAsk),
+			AwaitingAnswer:  le.AwaitingAnswer,
+			NeedsResponse:   hubapi.NeedsResponse(state, le.PendingAsk, le.AwaitingAnswer),
 			PublishedAt:     publishedAt,
 		}
 		if le.PendingAsk {
@@ -151,6 +202,8 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 			sum.Error++
 		case "working":
 			sum.Working++
+		case "waiting":
+			sum.Waiting++
 		}
 	}
 	return out, sum
@@ -182,7 +235,8 @@ func (w *AttentionWatcher) Tick(cur map[string]appwire.AttentionEntry, sum appwi
 	var changed []appwire.AttentionChanged
 	for id, e := range cur {
 		prev, had := w.prev[id]
-		if !had || prev.Level != e.Level || prev.AskPending != e.AskPending || prev.ApprovalPending != e.ApprovalPending || prev.NeedsResponse != e.NeedsResponse {
+		if !had || prev.Level != e.Level || prev.AskPending != e.AskPending || prev.ApprovalPending != e.ApprovalPending ||
+			prev.NeedsResponse != e.NeedsResponse || prev.AwaitingAnswer != e.AwaitingAnswer {
 			pl := "idle"
 			if had {
 				pl = prev.Level

@@ -5,6 +5,7 @@
 
 import type { HistoryServingFacts } from "./historyServing";
 import type {
+  ACPPermission,
   CommandDescriptor,
   ConversationProvenanceState,
   EvenerDelegateInfo,
@@ -427,6 +428,15 @@ export function comparePositions(left: ThreadItemPosition | undefined, right: Th
  * `"unknown"` and `"none"` are sentinels the source never returns. */
 export type OlderFrontier = "unknown" | "none" | (string & {});
 
+export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean {
+  return !!thread.harness && thread.harness !== "evener";
+}
+
+/** A saved foreign thread must reconnect before either client may submit a prompt. */
+export function needsHarnessReconnect(thread: Pick<ThreadModel, "harness" | "resumeRequired">): boolean {
+  return hasForeignHarness(thread) && thread.resumeRequired === true;
+}
+
 export interface ThreadModel {
   ref: string;
   servingFacts?: HistoryServingFacts;
@@ -449,6 +459,15 @@ export interface ThreadModel {
   instanceId?: string;
   name: string;
   status: ThreadStatus;
+  /** Foreign runtime on the owning host. Native sessions omit it. */
+  harness?: string;
+  // The envelope failure's title (EvenerThread.Failure.Title): the sanitized
+  // explanation an owner whose harness generation failed serves alongside a
+  // read-only transcript — a restore failure or a mid-flight vendor exit. No
+  // transcript row carries it, so the panes read it from the model. Snapshot-
+  // authoritative like the harness identity: a fresh read without it clears
+  // a held title.
+  failureTitle?: string;
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved
@@ -488,12 +507,19 @@ export interface ThreadModel {
   defaultReasoningEffort?: string;
   visionModel: string;
   askPending: boolean;
+  // The wire's awaited-answer wait (EvenerThread.awaitingAnswer): the agent
+  // ended its turn on communicate_next send_and_await_answer and the human has
+  // not replied. Wire-authoritative like askPending: hydrate sets it from the
+  // snapshot, and thread/status/changed refreshes it under the same
+  // absent-means-no-update rule.
+  awaitingAnswer: boolean;
   // Surface-on-entry snapshot of blocked sandbox-exemption approval cards
   // (M7) — appwire/types_thread.go's ThreadEvener.PendingEscalations doc comment: "a
   // HUMAN-CLIENT field only ... never part of the model's transcript or any
   // model-visible projection." THREAD-level, never a turn item; always an
   // array (hydrateThread defaults an absent wire value to []).
   pendingEscalations: SandboxEscalationRequested[];
+  pendingAcpPermissions?: ACPPermission[];
   // The display structure every consumer reads. For a v6 read it is derived
   // from `history` and `overlay` (reducer.ts): recorded turns ordered by their
   // first item's position, tool state laid over in-progress items, notices at
@@ -811,6 +837,8 @@ export interface CachedSessionMeta {
   readonly cachedHeader?: CachedSessionHeader;
   readonly savedAt: number;
   readonly accessedAt: number;
+  /** The rail's archive decision, so eviction can spare unarchived sessions. */
+  readonly archived?: boolean;
   readonly outlineBytes: number;
   readonly bodyBytes: number;
 }

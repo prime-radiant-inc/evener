@@ -167,13 +167,16 @@ func TestHubThreadListOptionalAndExplicitSourceErrors(t *testing.T) {
 	}
 }
 
-func TestPastEntryThreadForListUsesMetadataOnly(t *testing.T) {
-	entry := hubcore.PastEntry{StateDir: "/path-that-must-not-be-opened", Meta: schema.SessionMeta{ID: "session-1", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/project"}}}
-	thread, err := pastEntryThreadForList(context.Background(), hubcore.WebConfig{}, entry)
+// TestPastEntryThreadSkeletonUsesTheRowOnly proves a roster row is projected
+// from the resident row alone: the state directory has no readable detail, so a
+// skeleton that loaded meta.json would fail instead of returning the row.
+func TestPastEntryThreadSkeletonUsesTheRowOnly(t *testing.T) {
+	entry := hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: "session-1", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/project"}}, "/path-that-must-not-be-opened")
+	thread, err := pastEntryThreadSkeleton(context.Background(), hubcore.WebConfig{}, entry)
 	if err != nil {
-		t.Fatalf("metadata projection: %v", err)
+		t.Fatalf("row projection: %v", err)
 	}
-	if thread.ID != entry.Meta.ID || thread.CWD != entry.Meta.EnvInfo.WorkingDir {
-		t.Fatalf("metadata projection=%+v, want session metadata", thread)
+	if thread.ID != entry.Row().ID || thread.CWD != entry.Row().WorkingDir {
+		t.Fatalf("row projection=%+v, want the resident row", thread)
 	}
 }

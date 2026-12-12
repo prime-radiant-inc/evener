@@ -991,3 +991,136 @@ func TestOverlayAccessorsStartCleanAndClosedIgnoresRecords(t *testing.T) {
 		t.Fatalf("a record after Close changed the snapshot: %d -> %d", len(before), len(after))
 	}
 }
+
+func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
+	t.Parallel()
+	o := newOverlay()
+	o.Event(events.New(events.ExecutionStartedData{TurnID: "t_1"}))
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Recorded(assistantRecord(0, "t_1", "r_1", callPart("c_rc", "run_code")))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "run_code", CallID: "c_rc"}))
+
+	// An activity event with no outer call is ignored.
+	none(t, o.Event(events.New(events.CodeCallActivityData{})))
+
+	// Unknown outer call produces no changes.
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_unknown",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading file",
+		Status:      "started",
+	})))
+
+	// A phase publishes the appended line and the latest phase in the live
+	// item's raw state as one upsert, so a running step's progress line can
+	// read the phase the way it reads the settled evidence.
+	firstPhase := upserted(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "phase",
+		Phase:       "scan",
+		Intent:      "Scanning repository",
+		Status:      "started",
+	}))))
+	if firstPhase.Item.Output == "" || !strings.HasSuffix(firstPhase.Item.Output, "\n") {
+		t.Fatalf("phase output = %q, want a non-empty newline-terminated line", firstPhase.Item.Output)
+	}
+	if got := codeCallPhase(t, firstPhase.Item.Raw); got != "scan" {
+		t.Fatalf("live phase = %q, want scan", got)
+	}
+
+	// A later phase replaces the live phase rather than accumulating history.
+	secondPhase := upserted(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "phase",
+		Phase:       "draft",
+		Intent:      "Drafting answer",
+		Status:      "started",
+	}))))
+	if secondPhase.Key != firstPhase.Key {
+		t.Fatalf("second phase key = %q, want %q", secondPhase.Key, firstPhase.Key)
+	}
+	if got := codeCallPhase(t, secondPhase.Item.Raw); got != "draft" {
+		t.Fatalf("live phase after replacement = %q, want draft", got)
+	}
+	if want := strings.Count(firstPhase.Item.Output, "\n") + 1; strings.Count(secondPhase.Item.Output, "\n") != want {
+		t.Fatalf("second phase output = %q, want the first line kept plus one new line", secondPhase.Item.Output)
+	}
+
+	dTool := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		InnerCallID: "inner_1",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading config",
+		Status:      "started",
+	}))))
+	if dTool.Field != appwire.OverlayDeltaOutput || dTool.Key != firstPhase.Key || dTool.Delta == "" || !strings.HasSuffix(dTool.Delta, "\n") {
+		t.Fatalf("tool delta = %+v, want non-empty newline-terminated output delta on same key", dTool)
+	}
+
+	dLog := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "log",
+		Intent:      "Processed batch 1",
+	}))))
+	if dLog.Key != firstPhase.Key || !strings.HasSuffix(dLog.Delta, "\n") {
+		t.Fatalf("log delta = %+v, want newline-terminated output delta on same key", dLog)
+	}
+
+	dErr := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "shell",
+		Status:      "error",
+		Error:       "exit status 1",
+	}))))
+	if dErr.Key != firstPhase.Key || !strings.HasSuffix(dErr.Delta, "\n") {
+		t.Fatalf("error delta = %+v, want newline-terminated output delta on same key", dErr)
+	}
+
+	dDone := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID:    "c_rc",
+		Kind:           "tool",
+		Name:           "shell",
+		Status:         "completed",
+		LaunchedHandle: "job_123",
+	}))))
+	if dDone.Key != firstPhase.Key || !strings.Contains(dDone.Delta, "job_123") || !strings.HasSuffix(dDone.Delta, "\n") {
+		t.Fatalf("completed handle delta = %+v, want handle line on same key", dDone)
+	}
+
+	// Completed without a launched handle emits no extra line.
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "read_file",
+		Status:      "completed",
+	})))
+
+	// Once the outer tool ends, late activity events are ignored.
+	o.Event(events.New(events.ToolCallEndData{ToolName: "run_code", CallID: "c_rc", Output: "done"}))
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Late event",
+		Status:      "started",
+	})))
+}
+
+// codeCallPhase reads the single live phase from an overlay item's raw state,
+// which carries the same code_call shape the settled evidence uses.
+func codeCallPhase(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var envelope struct {
+		CodeCall schema.CodeCallEvidence `json:"code_call"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("raw %s: %v", raw, err)
+	}
+	if len(envelope.CodeCall.Phases) != 1 {
+		t.Fatalf("raw %s: phases = %+v, want exactly one", raw, envelope.CodeCall.Phases)
+	}
+	return envelope.CodeCall.Phases[0].Phase
+}

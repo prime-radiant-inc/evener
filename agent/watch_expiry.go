@@ -1,16 +1,16 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 type expiredJobWatch struct {
@@ -228,11 +228,7 @@ func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
 		return nil
 	}
 
-	ids := make([]string, 0, len(receivers))
-	for receiver := range receivers {
-		ids = append(ids, receiver)
-	}
-	sort.Strings(ids)
+	ids := slices.Sorted(maps.Keys(receivers))
 	// One receiver's route being unavailable must not stop the rest from being
 	// told: collect every failure and keep notifying the remaining receivers,
 	// so a single unroutable session can never suppress a legitimate notice to
@@ -291,9 +287,8 @@ func restartCancelledCallbackWatchAttentionID(receiverSessionID string, cancelle
 		}
 		origins = append(origins, watch.WatchID+"@"+watch.Generation)
 	}
-	sort.Strings(origins)
-	sum := sha256.Sum256([]byte(strings.Join(origins, "\n")))
-	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + hex.EncodeToString(sum[:8])
+	slices.Sort(origins)
+	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + shorthash.Sum([]byte(strings.Join(origins, "\n")))
 }
 
 // watchFrameOrigin identifies the watch config a durable watch-send frame came

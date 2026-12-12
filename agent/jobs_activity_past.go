@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -286,7 +286,7 @@ func sortJobEventsBySeq(ctx context.Context, events []jobstore.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	sort.SliceStable(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
+	slices.SortStableFunc(events, jobstore.EventSeqCompare)
 	return ctx.Err()
 }
 
@@ -581,7 +581,7 @@ func (c *historicalActivityCache) rootDelegates(stateDir, rootSessionID string) 
 		byCreator[creator] = append(byCreator[creator], id)
 	}
 	for creator := range byCreator {
-		sort.Strings(byCreator[creator])
+		slices.Sort(byCreator[creator])
 	}
 	idx := &rootDelegateIndex{byCreator: byCreator, state: state, journal: journal, diagnostics: diagnostics}
 	c.delegateIndex[rootSessionID] = idx
@@ -801,7 +801,10 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 					row.needsAttention = true
 				}
 			}
-			if !row.needsAttention {
+			// A foreign ACP harness owns its child's attention; the vendor
+			// transcript is not an Evener session transcript, and a child
+			// that crashed before spawn has none at all.
+			if !row.needsAttention && aggregate.Descriptor.ACPHarness == "" {
 				transcriptPath, childSessionID, err := delegateTranscriptPathFromRef(stateDir, aggregate.Descriptor.TranscriptRef)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)

@@ -1,4 +1,10 @@
-import { type ComposerMention, checkAttachmentCaps, NO_ACTIVE_TURN, sessionActionError } from "@evener/appwire-client";
+import {
+  type ComposerMention,
+  checkAttachmentCaps,
+  hasForeignHarness,
+  NO_ACTIVE_TURN,
+  sessionActionError,
+} from "@evener/appwire-client";
 import { ownPendingSend } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { tellIPhoneHost } from "../../../shell/iPhoneHost";
@@ -36,6 +42,7 @@ import {
   patchSelectionText,
   serializeSkillDocument,
   skillAtomMentions,
+  submissionMentions,
 } from "./skillDocument";
 import {
   beginRecoverySubmission,
@@ -132,7 +139,13 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
   // same rule): mount restoration must not adopt rows from a possibly-stale
   // in-memory snapshot while the ref's current read is still in flight.
   const recoveryProjectionLoaded = useThreadsStore((s) => s.pendingProjectionLoadedRefs.has(ref));
-  const selectionMeta = useMemo(() => ({ commandNames, mentions }), [commandNames, mentions]);
+  // Submission locations are judged on the document a recovery restores
+  // (file pills as prose), so an unchanged resend replays the same mutation
+  // identity; drafts keep the raw list the snapshot carries.
+  const selectionMeta = useMemo(
+    () => ({ commandNames, mentions: submissionMentions({ text, skillNames, commandNames, mentions }) }),
+    [text, skillNames, commandNames, mentions],
+  );
   const [busyAction, updateBusyAction] = useState<BusyAction>(null);
   const busyActionRef = useRef<BusyAction>(null);
   const externalBusyRef = useRef(externalBusy);
@@ -421,7 +434,7 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     const pendingRefusal = attachments.refusalReason();
     if (pendingRefusal) return toasts.push("error", pendingRefusal);
     const model = liveThreadModel(ref);
-    if (!model) return;
+    if (!model || (hasForeignHarness(model) && attachments.items.length > 0)) return;
     if (kind === "send" || kind === "queue") {
       const allowed = liveAvailability();
       if (!(kind === "send" ? allowed.canSend : allowed.canQueue)) {
@@ -451,7 +464,12 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     const submittedAttachments = attachments.items;
     const submittedSkillNames = [...skillNamesRef.current];
     const submittedCommandNames = [...selectionMetaRef.current.commandNames];
-    const submittedMentions = selectionMetaRef.current.mentions;
+    const submittedMentions = submissionMentions({
+      text: submittedText,
+      skillNames: submittedSkillNames,
+      commandNames: submittedCommandNames,
+      mentions: selectionMetaRef.current.mentions,
+    });
     // Press-time adoption: the row this press persists must name the same
     // occurrences its own `submittedText` spells, not whatever the editor
     // marks by the time the write lands.
@@ -718,7 +736,12 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
             attachments.toInputAttachments(),
             skillNamesRef.current,
             selectionMetaRef.current.commandNames,
-            selectionMetaRef.current.mentions,
+            submissionMentions({
+              text: textRef.current,
+              skillNames: skillNamesRef.current,
+              commandNames: selectionMetaRef.current.commandNames,
+              mentions: selectionMetaRef.current.mentions,
+            }),
             undefined,
             source.getSnapshot().adoptedImageMarkers,
             source.getSnapshot().adoptedImageRanges,

@@ -2,17 +2,30 @@
 
 import type { ThreadItem } from "@evener/appwire-client";
 import {
+  AppwireClient,
   hydrateThread,
   makeTranscriptDisplayConfig,
   type TranscriptDisplayConfigV1,
   wireItemToModel,
 } from "@evener/appwire-client";
+import { FAKE_INITIALIZE_RESULT, FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { outlineParityCase } from "@evener/appwire-client/testing/outlineParityFixtures";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import type { ReactElement } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import callsFixture from "../../../../../../../agent/testdata/toolwire/calls.json?raw";
 import memoryCalls from "../../../../../../../agent/testdata/toolwire/memory.json?raw";
+import type { BodyHydrator } from "../../../stores/bodyHydrator";
+import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
+import {
+  captureOutlineHistory,
+  closeOutlineSession,
+  commitOutlineRead,
+  openCachedOutline,
+  setTranscriptCachePortForTests,
+} from "../../../stores/outlineTranscriptSync";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import {
   createTranscriptRenderContext,
@@ -20,6 +33,7 @@ import {
   TranscriptRenderProvider,
 } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { BodyHydrationProvider, hydrateThreadModel } from "./bodyHydration";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
@@ -30,6 +44,9 @@ import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + g
 import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
 import "./tools/jobTools"; // registers the real "delegate_send" (openTranscriptRef/openTranscriptInline)
 import "./tools/jobWatch"; // registers the real "job_watch" (hasBody predicate)
+import "./tools/compactContext"; // registers the real "compact_context" (hasBody predicate)
+import "./tools/memoryTools"; // registers the real memory summaries
+import "./tools/useSkillTool"; // registers the real "use_skill" summary
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
@@ -254,6 +271,253 @@ function renderAtLevel(
 function renderTools(node: ReactElement, source?: SourceFixture) {
   return renderAtLevel(toolsConfig, "test:tools", node, source);
 }
+
+interface OutlineDisclosureRow {
+  ref: string;
+  key: string;
+  row: ThreadItem;
+}
+
+async function outlineDisclosureFixture(
+  { ref, key, row }: OutlineDisclosureRow,
+  itemsView: "full" | "outline" = "full",
+) {
+  const response = {
+    thread: wireThread(ref, { turns: [{ id: turn.id, itemsView, status: "completed", items: [row] }] }),
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: `inc-${key}`, length: 2 },
+  };
+  const options = { indexedDB: new IDBFactory(), keyRange: IDBKeyRange };
+  const disk = new IndexedDBTranscriptCachePort(options);
+  setTranscriptCachePortForTests(disk);
+  const socket = new FakeSocket({
+    autoInitialize: true,
+    initializeResult: {
+      ...FAKE_INITIALIZE_RESULT,
+      features: { ...FAKE_INITIALIZE_RESULT.features, historyOutlineV1: true },
+    },
+  });
+  const client = new AppwireClient({ url: "ws://fixture/rpc", socketFactory: () => socket });
+  onTestFinished(() => {
+    closeOutlineSession(ref);
+    client.close();
+  });
+  const connected = client.connect();
+  socket.open();
+  await connected;
+  const model = hydrateThread(response, ref, 0);
+  const committed = await commitOutlineRead({ client, ref, response, model, readFreshFence: true });
+  if (committed?.outcome !== "applied") throw new Error("missing durable outline");
+  const { session } = committed;
+  const online = captureOutlineHistory(ref, model);
+  function renderRow(model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) {
+    const recorded = hydrateThreadModel(model, hydrator).turns[0]!;
+    const item = recorded.items[0]!;
+    return renderAtLevel(
+      config,
+      ref,
+      <BodyHydrationProvider hydrator={hydrator}>
+        <ToolCallItem item={item} turn={recorded} live={item.status === "inProgress"} sessionRef={ref} />
+      </BodyHydrationProvider>,
+    );
+  }
+  let writes = 0;
+  disk.subscribeWrites(() => {
+    writes++;
+  });
+  const bodyRequests = () =>
+    socket.sent
+      .map((frame) => JSON.parse(frame))
+      .filter((frame) => frame.method === "evener/thread/history/items/fetch");
+  const settle = () => expect.poll(() => session.hydrator.isPinned("liveWrite", key)).toBe(false);
+  const readBodies = () => disk.getBodies(session.hubScope, session.cacheKey, [key]);
+  return {
+    ref,
+    key,
+    row,
+    response,
+    session,
+    online,
+    options,
+    socket,
+    client,
+    renderRow,
+    bodyRequests,
+    settle,
+    readBodies,
+    writes: () => writes,
+  };
+}
+
+async function shellDisclosureFixture(overrides: Partial<ThreadItem> = {}, itemsView: "full" | "outline" = "full") {
+  const command = "pwd";
+  const output = "/worktrees/inline-shell";
+  const shell: ThreadItem = {
+    type: "commandExecution",
+    id: "shell-1",
+    turnId: turn.id,
+    toolName: "shell",
+    status: "completed",
+    transcriptKey: "shell:1",
+    position: { entry: 1, item: 0 },
+    version: 1,
+    argumentsJson: JSON.stringify({ command }),
+    output,
+    ...overrides,
+  };
+  const fixture = await outlineDisclosureFixture({ ref: "local:inline-shell", key: "shell:1", row: shell }, itemsView);
+  return {
+    ...fixture,
+    command,
+    output,
+    shell,
+    renderShell: (model: ThreadModel, hydrator: BodyHydrator, config = toolsConfig) =>
+      fixture.renderRow(model, hydrator, config),
+  };
+}
+
+function shellBlocks() {
+  return Array.from(screen.getByTestId("tool-call-body").querySelectorAll("pre"), (pre) => pre.textContent);
+}
+
+test.each(["outline", "full"] as const)(
+  "a folded shell from a %s read keeps its command on a cold offline open",
+  async (itemsView) => {
+    const command = "git diff --stat";
+    const { ref, session, online, options, renderShell, readBodies, bodyRequests } = await shellDisclosureFixture(
+      {
+        argumentsJson: JSON.stringify({ command }),
+        outlineMeta: itemsView === "outline" ? { summaryTarget: command } : undefined,
+      },
+      itemsView,
+    );
+    const view = renderShell(online, session.hydrator);
+    const summary = screen.getByTestId("tool-row-summary").textContent;
+    expect(summary).toContain(command);
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    view.unmount();
+    closeOutlineSession(ref);
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
+    const reopened = await openCachedOutline(undefined, ref);
+    if (!reopened?.model || !reopened.session) throw new Error("missing offline outline");
+    expect((await readBodies()).size).toBe(0);
+    expect(reopened.model.turns[0]?.items[0]).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    renderShell(reopened.model, reopened.session.hydrator);
+    expect(bodyRequests()).toHaveLength(0);
+    expect(screen.getByTestId("tool-row-summary").textContent).toBe(summary);
+  },
+);
+
+test.each(["resident", "evicted", "stale"])(
+  "opening an inline shell preserves its detail offline when its body is %s",
+  async (residency) => {
+    const {
+      ref,
+      key,
+      command,
+      output,
+      shell,
+      online,
+      session,
+      options,
+      renderShell,
+      bodyRequests,
+      settle,
+      readBodies,
+      writes,
+    } = await shellDisclosureFixture();
+    if (residency !== "resident") session.hydrator.evictUnpinned();
+    if (residency === "stale") session.hydrator.remember([wireItemToModel({ ...shell, version: 0, output: "stale" })]);
+    expect(session.hydrator.bodyFor(shell) !== undefined).toBe(residency === "resident");
+    const view = renderShell(online, session.hydrator);
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    expect((await readBodies()).size).toBe(0);
+    expandRow();
+    expect(shellBlocks()).toEqual([command, output]);
+    await settle();
+    expandRow();
+    view.unmount();
+    // Remounting the same logical row may layer its resident body onto a fresh display item.
+    const next = renderShell(online, session.hydrator);
+    expandRow();
+    await settle();
+    expandRow();
+    next.unmount();
+    closeOutlineSession(ref);
+    const offline = new IndexedDBTranscriptCachePort(options);
+    setTranscriptCachePortForTests(offline);
+    const reopened = await openCachedOutline(undefined, ref);
+    if (!reopened?.model || !reopened.session) throw new Error("missing offline outline");
+    expect(reopened.model.turns[0]?.items[0]).toMatchObject({ bodyOmitted: true, argumentsJSON: "", output: "" });
+    expect(bodyRequests()).toHaveLength(0);
+    let offlineWrites = 0;
+    offline.subscribeWrites(() => {
+      offlineWrites++;
+    });
+    const first = renderShell(reopened.model, reopened.session.hydrator);
+    expandRow();
+    await waitFor(() => expect(shellBlocks()).toEqual([command, output]));
+    expect(writes()).toBe(1);
+    expandRow();
+    first.unmount();
+    // A cached body layered over the outline is already durable.
+    renderShell(reopened.model, reopened.session.hydrator);
+    expandRow();
+    expect(shellBlocks()).toEqual([command, output]);
+    await expect.poll(() => reopened.session?.hydrator.isPinned("liveWrite", key)).toBe(false);
+    expect(offlineWrites).toBe(0);
+  },
+);
+
+test.each([
+  ["empty", { argumentsJson: "", output: "" }],
+  ["live", { status: "inProgress" }],
+  ["ephemeral", { ephemeralFlush: true }],
+] as const)("opening a %s shell leaves no detail on disk and sends no body request", async (_kind, overrides) => {
+  const { online, session, renderShell, settle, readBodies, bodyRequests, writes } =
+    await shellDisclosureFixture(overrides);
+  renderShell(online, session.hydrator);
+  expandRow();
+  await settle();
+  expect((await readBodies()).size).toBe(0);
+  expect(bodyRequests()).toHaveLength(0);
+  expect(writes()).toBe(0);
+});
+
+test.each(["click", "held landing"])(
+  "opening a partial shell fetches and stores only the full detail on %s",
+  async (opening) => {
+    const { online, session, shell, socket, renderShell, settle, readBodies, bodyRequests } =
+      await shellDisclosureFixture({ bodyOmitted: true, output: "" });
+    if (opening === "held landing") {
+      session.hydrator.holdFetches();
+      renderShell(online, session.hydrator, makeTranscriptDisplayConfig({ kind: "preset", level: "full" }));
+      expect(session.hydrator.remainingPositions).toEqual([shell.position]);
+      expect(bodyRequests()).toHaveLength(0);
+      expect((await readBodies()).size).toBe(0);
+      session.hydrator.releaseFetchHold();
+    } else {
+      renderShell(online, session.hydrator);
+      expect(bodyRequests()).toHaveLength(0);
+      expandRow();
+    }
+    await waitFor(() => expect(bodyRequests()).toHaveLength(1));
+    const full = {
+      ...shell,
+      bodyOmitted: false,
+      argumentsJson: JSON.stringify({ command: "pwd -P" }),
+      output: "/worktrees/physical",
+    };
+    await act(async () => socket.receive({ id: bodyRequests()[0].id, result: { items: [full] } }));
+    await waitFor(() => expect(shellBlocks()).toEqual(["pwd -P", full.output]));
+    await settle();
+    expect((await readBodies()).get(shell.transcriptKey!)?.item).toMatchObject({
+      argumentsJSON: full.argumentsJson,
+      output: full.output,
+    });
+  },
+);
 
 // Intent level (toolCalls=false) collapses every intent-bearing row's summary
 // line, leaving only the stated rationale - the view in which an open
@@ -2452,3 +2716,104 @@ test("the job_watch clear row renders its cleared watch id whole and as an entit
   expect(summary.textContent).not.toContain("…");
   expect(within(summary).getByTestId("entity-trigger").textContent).toBe(SUMMARY_WATCH);
 });
+
+const foldedEvidenceCases = [
+  { name: "compact_context", fixture: callsFixture },
+  { name: "use_skill", fixture: callsFixture, target: (args: Record<string, string>) => args.skill_name! },
+  {
+    name: "memory_read",
+    fixture: memoryCalls,
+    target: (args: Record<string, string>) => `${args.scope}/${args.file_path}`,
+  },
+];
+
+// A durable outline row keeps only its folded label. The compaction row must
+// still offer a disclosure for the omitted result, and the skill and memory
+// rows must still name their target, on a fresh cache reopen - offline and
+// with a connected hub confirming the unchanged cut. The body stays out of
+// the cache until the reader opens the disclosure.
+test.each(
+  foldedEvidenceCases.flatMap((evidence) =>
+    (["full", "outline"] as const).map((itemsView) => ({ ...evidence, itemsView })),
+  ),
+)(
+  "a $itemsView read keeps folded evidence for $name across a cold cache reopen",
+  async ({ name, fixture, target, itemsView }) => {
+    onTestFinished(() => setTranscriptCachePortForTests(undefined));
+    const ref = `local:folded-${itemsView}-${name}`;
+    const rows = (JSON.parse(fixture) as { items: ThreadItem[] }).items.filter(
+      (entry) => entry.callId === `call_${name}`,
+    );
+    expect(rows).toHaveLength(2);
+    const output = rows[1]!.output ?? "";
+    // The Go outline thresholds keep a result under outlineCommandOutputLimit
+    // (512) inline; memory_read's larger result is dropped from its wire row,
+    // which records the original size.
+    const outputBytes = new TextEncoder().encode(output).length;
+    const row: ThreadItem = {
+      ...rows[0]!,
+      ...rows[1]!,
+      transcriptKey: name,
+      position: { entry: 1, item: 0 },
+      version: 1,
+      ...(itemsView === "outline"
+        ? {
+            // The Go outline producer's fallback label for an unhandled tool.
+            outlineMeta: { summaryTarget: name },
+            ...(outputBytes > 512 ? { output: "", bodyOmitted: true, bodyBytes: outputBytes } : {}),
+          }
+        : {}),
+    };
+    const { options, socket, client, renderRow, response, bodyRequests, readBodies } = await outlineDisclosureFixture(
+      { ref, key: name, row },
+      itemsView,
+    );
+    expect((await readBodies()).size).toBe(0);
+    closeOutlineSession(ref);
+    for (const cachedClient of [undefined, client] as const) {
+      setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort(options));
+      const cached = await openCachedOutline(cachedClient, ref);
+      if (!cached?.model || !cached.session) throw new Error("missing cached outline");
+      if (cachedClient) {
+        const confirmed = await commitOutlineRead({
+          client,
+          ref,
+          model: cached.model,
+          fence: cached.fence,
+          cachedKey: cached.session.cacheKey,
+          heldSnapshotLength: cached.heldSnapshot!.length,
+          response: {
+            ...response,
+            thread: wireThread(ref, { turns: [] }),
+            deltaOnly: true,
+            changes: { items: [], turns: [] },
+          },
+        });
+        expect(confirmed?.outcome).toBe("applied");
+      }
+      const view = renderRow(cached.model, cached.session.hydrator);
+      if (target) {
+        const args = JSON.parse(rows[0]!.argumentsJson!) as Record<string, string>;
+        expect(screen.getByTestId("tool-row-summary").textContent).toContain(target(args));
+      } else {
+        const trigger = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+        expect(trigger).not.toBeNull();
+        if (cachedClient) {
+          expect(bodyRequests()).toHaveLength(0);
+          fireEvent.click(trigger!);
+          await waitFor(() => expect(bodyRequests()).toHaveLength(1));
+          await act(async () =>
+            socket.receive({
+              id: bodyRequests()[0].id,
+              result: { items: [{ ...row, bodyOmitted: false, argumentsJson: rows[0]!.argumentsJson, output }] },
+            }),
+          );
+          await waitFor(() => expect(screen.getByTestId("tool-call-body").textContent).toContain(output));
+          expect(bodyRequests()).toHaveLength(1);
+        }
+      }
+      view.unmount();
+      closeOutlineSession(ref);
+    }
+  },
+);

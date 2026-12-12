@@ -168,6 +168,11 @@ func apiLog(ctx context.Context, stateBase, selector string, opts APILogOpts, mo
 	if err != nil {
 		return APILogResult{}, err
 	}
+	return apiLogForPaths(ctx, paths, opts, mode)
+}
+
+// apiLogForPaths decodes the API log of an already-resolved session.
+func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apilog.DecodeMode) (APILogResult, error) {
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
 		return APILogResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
@@ -287,7 +292,7 @@ const apiHealthRecordedEmptyCaveat = "recorded_empty reflects the compact counts
 //   - Coverage. Only an attempt the adapter reported as a provider rejection
 //     (an HTTP error status) has its typed error consulted at all. A quota
 //     condition that surfaces mid-stream on a 200, or under a status the
-//     transport does not map to a kind (402, say), records as
+//     transport does not map to a kind (509, say), records as
 //     error_class="unknown" and is counted under retryable. So the bucket
 //     counts quota-classified provider rejections, not quota events.
 //   - Age. Older logs recorded both 429 conditions as error_class="rate_limit",
@@ -296,7 +301,7 @@ const apiHealthRecordedEmptyCaveat = "recorded_empty reflects the compact counts
 //
 // Emitted unconditionally, like RecordedEmptyCaveat, so the caveat travels with
 // the count it qualifies rather than living only in source comments.
-const apiHealthErrorsByClassQuotaCaveat = "errors_by_class.quota counts attempts recorded with error_class=\"quota_exceeded\", which the transport layer emits when a provider rejects a call with an error its adapter typed as a spent allowance. A 0 therefore means \"no quota-classified provider rejections\", not \"no quota errors\": a quota condition that surfaces mid-stream on a 200, or under a status the transport does not map to a kind (e.g. 402), is recorded as error_class=\"unknown\" and counted under retryable. Logs written before that classification existed recorded a quota-exhausted 429 and an ordinary rate-limit 429 identically (status_code=429, error_class=\"rate_limit\"), so a 0 on an older session means \"cannot tell\". A runbook check on apilog.errors_by_class.quota is meaningful only against logs from a current build, and only for quota the provider surfaced as a rejection."
+const apiHealthErrorsByClassQuotaCaveat = "errors_by_class.quota counts attempts recorded with error_class=\"quota_exceeded\", which the transport layer emits when a provider rejects a call with an error its adapter typed as a spent allowance. A 0 therefore means \"no quota-classified provider rejections\", not \"no quota errors\": a quota condition that surfaces mid-stream on a 200, or under a status the transport does not map to a kind (e.g. 509), is recorded as error_class=\"unknown\" and counted under retryable. Logs written before that classification existed recorded a quota-exhausted 429 and an ordinary rate-limit 429 identically (status_code=429, error_class=\"rate_limit\"), so a 0 on an older session means \"cannot tell\". A runbook check on apilog.errors_by_class.quota is meaningful only against logs from a current build, and only for quota the provider surfaced as a rejection."
 
 // APIHealthResult is apilog --health's one-line verdict: every attempt group
 // in a session's whole API log (never truncated the way APILog's row/
@@ -371,6 +376,14 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 	if err != nil {
 		return APIHealthResult{}, err
 	}
+	return apiHealthForPaths(ctx, paths)
+}
+
+// apiHealthForPaths scans the API log of an already-resolved session. Like
+// APILog it decodes metadata-only: every health metric is a scalar recorded
+// field, and the refusal and model-fallback classifiers decode the specific
+// response bodies they need on demand.
+func apiHealthForPaths(ctx context.Context, paths Paths) (APIHealthResult, error) {
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -401,7 +414,7 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 	}
 
 	if f != nil {
-		decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes)
+		decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes, apilog.WithMetadataOnly())
 		for {
 			if err := ctx.Err(); err != nil {
 				return APIHealthResult{}, err

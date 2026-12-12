@@ -1,18 +1,8 @@
-// What the composer's one Send does right now (spec 8.5). It is the native
-// adapter over the shared send/queue gate (appwire-client/typescript/
-// sendQueueGate.ts), which owns the ordering, shut-down conversion,
-// capability application and action answer both clients used to duplicate:
-// - the package's send/queue table, with this client's own unreflected send
-//   as its tier 6;
-// - a recovery-fenced session sends, and so resumes, exactly as a shut-down
-//   one does: Send is the recovery action, never a separate Resume press;
-// - a shut-down session sends, and so resumes, when the hub says it can.
-//
-// This adapter supplies only the native client facts: the resume fence
-// (resumeRequired) and the live connection. The gate never re-derives either
-// from a status or a pending list.
+// The native adapter supplies the shared send/queue gate with pending sends,
+// connection state, and the recovery action allowed by the session owner.
 import {
 	NATIVE_SEND_QUEUE_POLICY,
+	needsHarnessReconnect,
 	sendQueueGate,
 	type SendQueueRecovery,
 	type ThreadModel,
@@ -21,16 +11,10 @@ import { ownPendingSend, type PendingTurnEntry } from "@evener/appwire-client/st
 
 export type SendAction = "send" | "queue" | "resume" | "none";
 
-export type SendSource = Pick<ThreadModel, "status" | "capabilities" | "resumeRequired">;
+export type SendSource = Pick<ThreadModel, "status" | "capabilities" | "resumeRequired" | "harness">;
 
-/** The native recovery fact: a fenced conversation asks for the explicit
- *  resume before it sends. Everything else leaves the gate's table.
- *
- *  The fence is the gate here, never the send capability:
- *  applyThreadResumeRequirement CLEARS send as it sets resumeRequired, so a
- *  capability check would refuse every fence the hub actually sends. Only a
- *  restartRequired daemon keeps no action, and the gate checks that first. */
 export function nativeSendQueueRecovery(conversation: SendSource): SendQueueRecovery {
+	if (needsHarnessReconnect(conversation)) return { kind: "blocked" };
 	return conversation.resumeRequired ? { kind: "explicit-resume" } : { kind: "none" };
 }
 

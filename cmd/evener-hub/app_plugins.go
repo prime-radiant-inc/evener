@@ -10,8 +10,8 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -350,6 +350,13 @@ func (c *hubPluginsController) Browse(ctx context.Context, params appwire.Market
 // ListPlugins returns every installed plugin (see ListMarketplaces).
 func (c *hubPluginsController) ListPlugins(ctx context.Context) (appwire.PluginListResponse, error) {
 	return c.listPlugins(ctx)
+}
+
+// RegistryStamp exposes the installed-plugin registry's stat identity for
+// the notices pulse, whose plugin leg re-reads the plugin world only when
+// it moves.
+func (c *hubPluginsController) RegistryStamp() plugins.RegistryStamp {
+	return c.mgr.RegistryStamp()
 }
 
 func (c *hubPluginsController) listPlugins(ctx context.Context) (appwire.PluginListResponse, error) {

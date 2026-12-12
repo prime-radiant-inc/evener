@@ -42,9 +42,7 @@ import type { ItemModel, TaskRow, TouchedRow } from "@evener/appwire-client";
 import {
   freshNotes,
   mutationRows,
-  parseArgs,
   parseTaskListData,
-  str,
   taskAggregateLabel,
   taskLabel,
   taskMutationRecap,
@@ -58,6 +56,7 @@ import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer, toolCallFailed } from "../toolRenderers";
 import { TaskCheck, TOUCH_WORD, taskStatusTouch, taskStatusWord } from "./taskCheck";
 import styles from "./taskcard.module.css";
+import { weakMemo } from "./toolFields";
 
 const CLASS = {
   card: requireClass(styles.card, "taskcard.module.css", "card"),
@@ -109,13 +108,21 @@ export function parseProgress(output: string | undefined): Progress | undefined 
   return { done: Number(legacy[1]), total: Number(legacy[2]) };
 }
 
-// isTaskMutation is the non-suppression predicate: a valid append/update that
-// actually changed at least one task status renders, and so does one that left
-// a fresh note on a status-less task (Jesse's ruling on #2257: the note must
-// not be lost, even when it is the call's only news).
-function isTaskMutation(item: ItemModel): boolean {
-  return (mutationRows(item) ?? []).length > 0 || statuslessNoteRows(item).length > 0;
+// A partial row keeps the label earned before it lost its request or task state.
+function taskCardIsPartial(item: ItemModel): boolean {
+  return item.bodyOmitted === true && (!item.argumentsJSON || item.raw === undefined);
 }
+
+const taskCardSummary = weakMemo((item: ItemModel) => {
+  const earned = item.outlineMeta?.summaryDetail;
+  return earned !== undefined && taskCardIsPartial(item) ? earned : taskMutationSummary(item, "statusless");
+});
+
+// The expanded recap needs both the request and the task state; until the body
+// supplies whichever is missing, the open row keeps the folded label.
+const taskCardExpandedSummary = weakMemo((item: ItemModel) =>
+  taskCardIsPartial(item) ? taskCardSummary(item) : taskMutationRecap(item) || taskCardSummary(item),
+);
 
 // A note THIS call added to a task without giving that task any status word.
 // A note riding a status word is already carried by that row (updateRows
@@ -129,36 +136,13 @@ interface NoteRow {
 
 const statuslessNoteRowsCache = new WeakMap<ItemModel, NoteRow[]>();
 
-// One derivation per item, like mutationRows: the folded summary, the recap,
-// suppress(), and the body all ask for the same rows from one
-// argumentsJSON/raw pair, and ItemModels are immutable snapshots.
+// Reuse the open body's note rows while its immutable item stays the same.
 function statuslessNoteRows(item: ItemModel): NoteRow[] {
   const cached = statuslessNoteRowsCache.get(item);
   if (cached) return cached;
-  const args = parseArgs(item.argumentsJSON);
-  const action = str(args, "action") ?? "";
-  const updates = action === "update" ? args.updates : action === "" ? args.update : undefined;
-  const statused = new Set<number>();
-  for (const update of Array.isArray(updates) ? updates : []) {
-    if (typeof update !== "object" || update === null || Array.isArray(update)) continue;
-    const record = update as Record<string, unknown>;
-    const id = typeof record.id === "number" ? record.id : undefined;
-    if (id !== undefined && str(record, "status")) statused.add(id);
-  }
-  const rows = [...freshNotes(item)].filter(([id]) => !statused.has(id)).map(([id, note]) => ({ id, note }));
+  const rows = [...freshNotes(item, "statusless")].map(([id, note]) => ({ id, note }));
   statuslessNoteRowsCache.set(item, rows);
   return rows;
-}
-
-// The folded line for a call whose only news is a status-less note: the
-// shared summary and recap are mutation-only, so name the noted task with the
-// same label its row uses. The note mark keeps the card's mark + label
-// grammar without inventing prose. Jesse's ruling on #2257.
-const NOTE_MARK = "✎";
-
-function taskNoteSummary(item: ItemModel): string {
-  const row = statuslessNoteRows(item).at(-1);
-  return row ? `${NOTE_MARK} ${taskLabel(parseTaskListData(item.raw), row.id)}` : "";
 }
 
 // ---- the window: settled, working, next -------------------------------
@@ -417,11 +401,9 @@ registerToolRenderer({
   match: "task_list",
   fold: "never", // the plan card stays visible
   icon: "tasks",
-  // The shared summary and recap name mutation rows only. A call whose only
-  // news is a status-less note falls back to the note's task label, so the
-  // folded line is never blank and the reader has a cue to open the row.
-  summary: (item) => taskMutationSummary(item) || taskNoteSummary(item),
-  summaryWhenExpanded: (item) => taskMutationRecap(item) || taskNoteSummary(item),
+  // Only the expanded line substitutes a recap when the body can provide one.
+  summary: taskCardSummary,
+  summaryWhenExpanded: taskCardExpandedSummary,
   body: TaskCardBody,
   // Settle folded at EVERY verbosity level (activity/full force-expand every
   // other body through the level default): the folded line already carries
@@ -434,5 +416,5 @@ registerToolRenderer({
   // suppressed so its failure still surfaces (ToolCallItem generic path) -
   // for every failure shape the shared predicate recognizes, not just error
   // text.
-  suppress: (item) => !toolCallFailed(item) && !isTaskMutation(item),
+  suppress: (item) => !toolCallFailed(item) && !taskCardSummary(item),
 });

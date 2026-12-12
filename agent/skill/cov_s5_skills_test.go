@@ -72,28 +72,3 @@ func TestScanSkillsDir_MissingDirIsNoop(t *testing.T) {
 		t.Errorf("missing dir should yield no skills, got %v", out)
 	}
 }
-
-// EmbeddedSkillsDir extracts the immutable bundled skills exactly once per
-// process and hands every caller the same shared, read-only directory. The
-// embedded content is identical for every session, so re-extracting it per
-// session is pure overhead.
-func TestEmbeddedSkillsDir_CachesAcrossCalls(t *testing.T) {
-	pointEmbeddedSkillsAtBase(t, t.TempDir())
-	first, err := EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir: %v", err)
-	}
-	second, err := EmbeddedSkillsDir()
-	if err != nil {
-		t.Fatalf("EmbeddedSkillsDir (second): %v", err)
-	}
-	if first != second {
-		t.Fatalf("expected the same cached dir, got %q then %q", first, second)
-	}
-
-	out := map[string]SkillMeta{}
-	ScanSkillsDir(first, out)
-	if len(out) == 0 {
-		t.Errorf("expected at least one embedded skill under cached dir %s", first)
-	}
-}

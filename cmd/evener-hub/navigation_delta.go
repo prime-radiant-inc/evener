@@ -2,11 +2,11 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
@@ -59,10 +59,10 @@ func diffNavigationSnapshots(key navigationResourceKey, baseVersion, currentVers
 	if string(base.Metadata) != string(current.Metadata) {
 		delta.Metadata = append(json.RawMessage(nil), current.Metadata...)
 	}
-	sort.Slice(delta.UpsertedEntities, func(i, j int) bool { return delta.UpsertedEntities[i].Key < delta.UpsertedEntities[j].Key })
-	sort.Strings(delta.RemovedEntityKeys)
-	sort.Slice(delta.UpsertedContainers, func(i, j int) bool { return delta.UpsertedContainers[i].Key < delta.UpsertedContainers[j].Key })
-	sort.Strings(delta.RemovedContainerKeys)
+	slices.SortFunc(delta.UpsertedEntities, func(a, b hubapi.NavigationEntityRecord) int { return cmp.Compare(a.Key, b.Key) })
+	slices.Sort(delta.RemovedEntityKeys)
+	slices.SortFunc(delta.UpsertedContainers, func(a, b hubapi.NavigationOrderContainer) int { return cmp.Compare(a.Key, b.Key) })
+	slices.Sort(delta.RemovedContainerKeys)
 	if err := delta.Validate(string(key.Kind)); err != nil {
 		return hubapi.NavigationDelta{}, err
 	}

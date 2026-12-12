@@ -21,8 +21,9 @@ export type JobLogWindows = {
 export type JobLogDemand = { direction: "backward" | "forward"; boundaryBytes: number; limitBytes: number };
 export type JobLogPageSelection = { beforeBytes: number; maxBytes: number };
 
-/** A rendered display row: output text, or a missing byte interval's marker. */
+/** Commands and empty captions carry no output bytes and never anchor paging. */
 export type JobLogDemandRow =
+  | { kind: "command" | "empty" }
   | { kind: "output"; row: { offsetBytes: number; endBytes: number } }
   | { kind: "unloaded" | "pruned"; startBytes: number; endBytes: number };
 

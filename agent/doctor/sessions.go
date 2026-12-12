@@ -1,12 +1,12 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -59,6 +59,10 @@ type UnreadableSession struct {
 	Error         string `json:"error"`
 }
 
+func compareUnreadableSessions(a, b UnreadableSession) int {
+	return cmp.Compare(a.SessionID, b.SessionID)
+}
+
 // SessionsResult is a session enumeration: every session ListSessions could
 // read, plus every one it couldn't.
 type SessionsResult struct {
@@ -97,6 +101,12 @@ func ListSessions(ctx context.Context, stateBase string, opts SessionsOpts) (Ses
 	if err != nil {
 		return SessionsResult{}, err
 	}
+	return listSessions(ctx, buckets, stateRoot, opts)
+}
+
+// listSessions enumerates sessions from an already-resolved bucket set, so a
+// command that also resolves session selectors pays for one enumeration.
+func listSessions(ctx context.Context, buckets []bucket, stateRoot string, opts SessionsOpts) (SessionsResult, error) {
 	if opts.Bucket != "" {
 		b, ok := bucketByProjectID(buckets, opts.Bucket)
 		if !ok {
@@ -161,8 +171,8 @@ func ListSessions(ctx context.Context, stateBase string, opts SessionsOpts) (Ses
 	if err := ctx.Err(); err != nil {
 		return SessionsResult{}, err
 	}
-	sort.Slice(res.Sessions, func(i, j int) bool { return res.Sessions[i].LastActivity.After(res.Sessions[j].LastActivity) })
-	sort.Slice(res.Unreadable, func(i, j int) bool { return res.Unreadable[i].SessionID < res.Unreadable[j].SessionID })
+	slices.SortFunc(res.Sessions, func(a, b SessionRow) int { return b.LastActivity.Compare(a.LastActivity) })
+	slices.SortFunc(res.Unreadable, compareUnreadableSessions)
 	return res, nil
 }
 
@@ -209,7 +219,7 @@ func sessionRow(ctx context.Context, b bucket, paths Paths, meta schema.SessionM
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("session %s: %w", meta.ID, err)
 	}
-	delegateCount := len(projectDoctorDelegates("", meta.ID, stable))
+	delegateCount := len(projectDoctorDelegates(nil, meta.ID, stable))
 
 	return SessionRow{
 		SessionID:       paths.SessionID,
@@ -340,6 +350,10 @@ type turnCallKey struct {
 	turnID, callID string
 }
 
+// pairToolResultsFor is the pair-construction seam tests swap to count how
+// many times a command builds the tool-call/result pairing.
+var pairToolResultsFor = pairToolResults
+
 // pairToolResults binds each result to the latest open call with its ID, and
 // resolves Stop-hook BoundaryPending results when their execution's
 // TurnCompletion records AcceptedCommunicateCallID.
@@ -397,6 +411,18 @@ func pairToolResults(entries []transcript.Entry) map[toolCallPosition]pairedTool
 	return results
 }
 
+// communicateResultAwaitsAnswer reports whether paired is an accepted
+// send_and_await_answer result. send_and_await_answer always persists typed
+// ToolState, so no legacy Content fallback is needed.
+func communicateResultAwaitsAnswer(paired pairedToolResult) bool {
+	result := paired.result
+	if result == nil || result.IsError {
+		return false
+	}
+	state, ok := schema.DecodeCommunicateToolState(result.ToolState)
+	return ok && (state.Accepted == nil || *state.Accepted) && state.IsAwaitAnswer()
+}
+
 // communicateResultEndTurn reports a visible reply's recorded end_turn. A
 // recorded verdict with no visible reply suppresses argument inference, as
 // does a pending Stop boundary until TurnCompletion or AcceptedReply settles it.
@@ -444,7 +470,7 @@ func communicateResultEndTurn(paired pairedToolResult) (endTurn *bool, recorded 
 		switch strings.TrimSpace(legacy.Next) {
 		case schema.CommunicateNextLogQuietlyAndEndTurn:
 			return nil, true
-		case schema.CommunicateNextSendAndEndTurn:
+		case schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndAwaitAnswer:
 			v := true
 			legacy.EndTurn = &v
 		case schema.CommunicateNextSendAndContinue:

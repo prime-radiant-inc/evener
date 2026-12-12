@@ -83,6 +83,7 @@ function NewSessionSheetBody({ route }: NativeStackScreenProps<Routes, "NewSessi
 		bindCreation(store, bindTo);
 		if (bindTo) {
 			void store.getState().loadMetadata();
+			void store.getState().loadHarnesses();
 			void store.getState().loadModels(true);
 		}
 	}, [store, bindTo]);

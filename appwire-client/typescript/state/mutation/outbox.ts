@@ -58,6 +58,14 @@ export type MutationDiscoveryReason =
   | "visibility"
   | "interval";
 
+export interface MutationTargetScan {
+  targetRefs: string[];
+  hasWaitingWork: boolean;
+  // A host may identify parked work from the same read. Equal keys let the
+  // consumer pace repeat recovery, never settle a row or authorize dispatch.
+  idleKeys?: ReadonlyMap<string, string>;
+}
+
 // The click-time half of a host's durable stop barrier: the ref's durable
 // stop epoch as the submitting click observed it. A host whose Stop cancels
 // rows durably bumps that epoch in the same transaction, and passes this
@@ -112,6 +120,10 @@ export interface MutationOutboxStorage<A extends MutationAttachmentRef = Mutatio
   enqueueInterruptAndCancel(intent: MutationIntent<A>): Promise<MutationOutboxRecord<A>>;
   // Every ref with a record still waiting, for a full scan.
   listTargetRefs(): Promise<string[]>;
+  // The same scan in one read, plus whether anything can still move on its
+  // own. A host that retains display-only rows (canceled, superseded) keeps
+  // their refs discoverable and answers false when they are all it holds.
+  scanTargetRefs?(reason?: MutationDiscoveryReason): Promise<MutationTargetScan>;
   // --- used by the dispatcher ---
   getOutbox(clientMutationId: string): Promise<MutationOutboxRecord<A> | undefined>;
   getOptimistic(clientMutationId: string): Promise<MutationOptimisticRecord<A> | undefined>;
@@ -238,7 +250,11 @@ export interface MutationOutboxOptions {
   // with the runtime's current client, and discovery announces nothing unless
   // that client is ready (a live connection, this runtime still current).
   getClient: MutationClientLookup;
-  onDiscover: (targetRefs: string[], reason: MutationDiscoveryReason) => void | Promise<void>;
+  onDiscover: (
+    targetRefs: string[],
+    reason: MutationDiscoveryReason,
+    idleKeys?: ReadonlyMap<string, string>,
+  ) => void | Promise<void>;
   createBroadcastChannel?: (name: string) => MutationOutboxChannel;
   lifecycleWindow?: MutationLifecycleTarget;
   lifecycleDocument?: MutationVisibilityTarget;
@@ -251,6 +267,11 @@ export interface MutationOutboxOptions {
 const CHANNEL_NAME = "evener-mutation-outbox-v1";
 // How often a host with a timer re-scans — the interval the web's oracle pins.
 const SCAN_INTERVAL_MS = 2000;
+// Idle scans double their spacing from SCAN_INTERVAL_MS to this many intervals
+// (2s, 4s, 8s, 16s, 32s, 60s) while storage reports no waiting work. Activity,
+// a committed intent, or a target ref found by the previous scan resets the
+// cadence, so a fresh mutation is never held behind an idle delay.
+const MAX_IDLE_SCAN_TICKS = 30;
 
 interface MutationOutboxWakeup {
   version: 1;
@@ -278,25 +299,36 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   #channel: MutationOutboxChannel | undefined;
   #intervalId: number | undefined;
   #started = false;
-  #pendingDiscovery: Promise<void> = Promise.resolve();
+  #pendingDiscovery: Promise<unknown> = Promise.resolve();
+  #discoveryFailed = false;
   readonly #scheduledReadyScans = new Set<MutationDiscoveryReason>();
+  // Bumped by every activity event; an interval scan that started before a
+  // reset must not re-impose its backed-off cadence over the reset.
+  #activityEpoch = 0;
+  #scanPeriodTicks = 1;
+  #ticksUntilScan = 0;
 
   readonly #handleBroadcast = (event: unknown) => {
     const message = (event as { data?: unknown } | null)?.data;
     if (!isMutationOutboxWakeup(message)) return;
+    this.#noteActivity();
     this.#scheduleDiscovery([message.targetRef], "broadcast");
   };
 
   readonly #handleOnline = () => {
+    this.#noteActivity();
     this.#scheduleReadyScan("online");
   };
 
   readonly #handleFocus = () => {
+    this.#noteActivity();
     this.#scheduleReadyScan("focus");
   };
 
   readonly #handleVisibility = () => {
-    if (this.#visibilityTarget?.visibilityState === "visible") this.#scheduleReadyScan("visibility");
+    if (this.#visibilityTarget?.visibilityState !== "visible") return;
+    this.#noteActivity();
+    this.#scheduleReadyScan("visibility");
   };
 
   constructor(storage: MutationOutboxStorage<A>, options: MutationOutboxOptions) {
@@ -325,19 +357,23 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
       this.#lifecycleTarget?.addEventListener("online", this.#handleOnline);
       this.#lifecycleTarget?.addEventListener("focus", this.#handleFocus);
       this.#visibilityTarget?.addEventListener("visibilitychange", this.#handleVisibility);
-      this.#intervalId = this.#setInterval?.(() => this.#scheduleReadyScan("interval"), SCAN_INTERVAL_MS);
+      this.#intervalId = this.#setInterval?.(this.#handleInterval, SCAN_INTERVAL_MS);
     } catch (error) {
       this.#releaseAcquired();
       throw error;
     }
     this.#started = true;
+    this.#noteActivity();
     // Submissions need the runtime's listeners, not a scan of earlier work.
     // Queue startup discovery so a stalled read cannot delay their own commit.
-    this.#schedule(() => this.#discoverAll("startup"));
+    this.#schedule(() => this.#discoverAll("startup", this.#activityEpoch));
   }
 
   async stop(): Promise<void> {
-    if (!this.#started) return this.#pendingDiscovery;
+    if (!this.#started) {
+      await this.#pendingDiscovery;
+      return;
+    }
     this.#started = false;
     this.#releaseAcquired();
     await this.#pendingDiscovery;
@@ -379,6 +415,8 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
 
   #announceCommit(record: MutationOutboxRecord<A>, onCommitted?: (record: MutationOutboxRecord<A>) => void): void {
     onCommitted?.(record);
+    // A committed intent must not wait out an idle backoff's remaining ticks.
+    this.#noteActivity();
     // The commit owns the message. Lifecycle scans also discover it if a
     // closing client cannot broadcast; that cannot turn acceptance into failure.
     tryOrUndefined(() =>
@@ -407,8 +445,9 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
 
   async connectionReady(): Promise<void> {
     if (!this.#mayDiscover("ready")) return;
+    this.#noteActivity();
     try {
-      await this.#queueDiscovery(() => this.#discoverAll("ready"));
+      await this.#queueDiscovery(() => this.#discoverAll("ready", this.#activityEpoch));
     } catch {
       // Readiness is a lifecycle notification, not a submission result.
       // Durable work remains available for the next discovery scan.
@@ -438,12 +477,45 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     return isClientReady(this.#getClient());
   }
 
+  readonly #handleInterval = () => {
+    if (this.#ticksUntilScan > 0) {
+      this.#ticksUntilScan -= 1;
+      return;
+    }
+    this.#scheduleReadyScan("interval");
+  };
+
+  // Activity is any signal that work or a reader may now exist: a broadcast,
+  // a focus/online/visibility wake, a connection becoming ready, or a commit.
+  // Resetting makes the next interval tick scan, so an idle cadence never
+  // delays a newly-enqueued mutation's discovery.
+  #noteActivity(): void {
+    this.#activityEpoch += 1;
+    this.#scanPeriodTicks = 1;
+    this.#ticksUntilScan = 0;
+  }
+
+  // A scan that found nothing doubles the spacing up to MAX_IDLE_SCAN_TICKS;
+  // one that found waiting work restores the base cadence. A reset that landed
+  // while this scan ran owns the cadence instead.
+  #noteIntervalScan(hasWaitingWork: boolean, epoch: number): void {
+    if (epoch !== this.#activityEpoch) return;
+    if (hasWaitingWork) {
+      this.#scanPeriodTicks = 1;
+      this.#ticksUntilScan = 0;
+      return;
+    }
+    this.#scanPeriodTicks = Math.min(this.#scanPeriodTicks * 2, MAX_IDLE_SCAN_TICKS);
+    this.#ticksUntilScan = this.#scanPeriodTicks - 1;
+  }
+
   #scheduleReadyScan(reason: MutationDiscoveryReason): void {
     if (!this.#mayDiscover(reason) || this.#scheduledReadyScans.has(reason)) return;
     this.#scheduledReadyScans.add(reason);
+    const epoch = this.#activityEpoch;
     this.#schedule(async () => {
       try {
-        await this.#discoverAll(reason);
+        await this.#discoverAll(reason, epoch);
       } finally {
         this.#scheduledReadyScans.delete(reason);
       }
@@ -455,31 +527,51 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     this.#schedule(() => this.#discover(targetRefs, reason));
   }
 
-  #schedule(discovery: () => Promise<void>): void {
+  #schedule(discovery: () => Promise<unknown>): void {
     void this.#queueDiscovery(discovery).catch(() => {
       // Durable work remains in storage and the next lifecycle scan retries discovery.
     });
   }
 
-  #queueDiscovery(discovery: () => Promise<void>): Promise<void> {
+  #queueDiscovery(discovery: () => Promise<unknown>): Promise<unknown> {
     const current = this.#pendingDiscovery.then(discovery);
-    this.#pendingDiscovery = current.catch(() => undefined);
+    this.#pendingDiscovery = current.catch(() => {
+      // A failed wake never reached the consumer to invalidate its idle keys.
+      this.#discoveryFailed = true;
+    });
     return current;
   }
 
-  async #discoverAll(reason: MutationDiscoveryReason): Promise<void> {
+  async #discoverAll(reason: MutationDiscoveryReason, epoch: number): Promise<void> {
     // Asked again here, at execution time: this call may have waited behind a
     // slower scan, and there is no point reading storage for an outbox that has
     // stopped or a connection that has dropped.
     if (!this.#mayDiscover(reason)) return;
-    await this.#discover(await this.#storage.listTargetRefs(), reason);
+    const scan = await this.#scanTargetRefs(reason);
+    await this.#discover(scan.targetRefs, reason, this.#discoveryFailed ? undefined : scan.idleKeys);
+    this.#discoveryFailed = false;
+    // Only an interval scan owns the cadence; every other reason is an event.
+    if (reason === "interval") this.#noteIntervalScan(scan.hasWaitingWork, epoch);
   }
 
-  async #discover(targetRefs: string[], reason: MutationDiscoveryReason): Promise<void> {
+  async #scanTargetRefs(reason: MutationDiscoveryReason): Promise<MutationTargetScan> {
+    const scan = await this.#storage.scanTargetRefs?.(reason);
+    if (scan !== undefined) return scan;
+    // A host that cannot tell display-only rows apart keeps counting every
+    // discovered ref as work.
+    const targetRefs = await this.#storage.listTargetRefs();
+    return { targetRefs, hasWaitingWork: targetRefs.length > 0 };
+  }
+
+  async #discover(
+    targetRefs: string[],
+    reason: MutationDiscoveryReason,
+    idleKeys?: ReadonlyMap<string, string>,
+  ): Promise<void> {
     // The one place onDiscover is called, so the one place the answer must hold:
     // the storage read above can itself take long enough for the outbox to stop.
     if (!this.#mayDiscover(reason)) return;
     // The consumer may still own failed reconciliation after its last durable record settled.
-    await this.#onDiscover(targetRefs, reason);
+    await this.#onDiscover(targetRefs, reason, idleKeys);
   }
 }

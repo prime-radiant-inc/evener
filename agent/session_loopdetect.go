@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // failureLoopExcerptRunes bounds the failure excerpt carried by the structural
@@ -116,4 +120,28 @@ func detectLoop(signatures []string, windowSize int) bool {
 		}
 	}
 	return false
+}
+
+// loopToolSignature hashes a tool call after stripping non-semantic top-level
+// intent and description prose and canonicalizing top-level JSON key order.
+func loopToolSignature(name string, rawArgs []byte) string {
+	return name + ":" + shorthash.Sum(canonicalLoopArgs(rawArgs))
+}
+
+func canonicalLoopArgs(rawArgs []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return rawArgs
+	}
+	if _, eof := dec.Token(); eof != io.EOF {
+		return rawArgs
+	}
+	delete(obj, "intent")
+	delete(obj, "description")
+	canonical, err := json.Marshal(obj)
+	if err != nil {
+		return rawArgs
+	}
+	return canonical
 }

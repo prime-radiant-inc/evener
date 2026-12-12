@@ -65,7 +65,7 @@ func pastJobsListResponse(ctx context.Context, cfg hubcore.WebConfig, params app
 	if !ok {
 		return appwire.JobsListResponse{}, false, nil
 	}
-	tree, err := agent.LoadSessionJobActivityTree(ctx, entry.StateDir, entry.Meta.ID, params)
+	tree, err := agent.LoadSessionJobActivityTree(ctx, entry.StateDir, entry.Row().ID, params)
 	if err != nil {
 		return appwire.JobsListResponse{}, true, err
 	}
@@ -104,7 +104,7 @@ func hubJobRead[T any](
 	if !ok {
 		return zero, err
 	}
-	out, found, pastErr := past(entry.StateDir, entry.Meta.ID, jobID)
+	out, found, pastErr := past(entry.StateDir, entry.Row().ID, jobID)
 	if pastErr != nil {
 		return zero, pastErr
 	}

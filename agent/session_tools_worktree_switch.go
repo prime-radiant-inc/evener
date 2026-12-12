@@ -157,15 +157,9 @@ func (s *Session) worktreeSwitchByName(ctx context.Context, name string) (Worktr
 	if err := worktree.ValidateName(name); err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
 	}
-	st := s.worktreeStateSnapshot()
-	if err := st.resolutionError("switch"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("switch", false)
+	if err != nil {
 		return WorktreeSwitchResult{}, err
-	}
-	if st.env == nil {
-		return WorktreeSwitchResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreeSwitchResult{}, errors.New("manage_worktree switch: not in a git repository")
 	}
 	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
@@ -182,15 +176,9 @@ func (s *Session) worktreeSwitchByName(ctx context.Context, name string) (Worktr
 // the managed directory, and otherwise swap the env with no lock mutation at
 // all (evener does not manage locks on worktrees it did not create).
 func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (WorktreeSwitchResult, error) {
-	st := s.worktreeStateSnapshot()
-	if err := st.resolutionError("switch"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("switch", false)
+	if err != nil {
 		return WorktreeSwitchResult{}, err
-	}
-	if st.env == nil {
-		return WorktreeSwitchResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreeSwitchResult{}, errors.New("manage_worktree switch: not in a git repository")
 	}
 
 	// Step 1: canonicalize the argument and require a match in `git worktree
@@ -275,15 +263,9 @@ func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (Wor
 // but this session is an occupied worktree, and claiming provenance over
 // someone else's occupancy is refused rather than raced.
 func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAdoptResult, error) {
-	st := s.worktreeStateSnapshot()
-	if err := st.resolutionError("adopt"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("adopt", false)
+	if err != nil {
 		return WorktreeAdoptResult{}, err
-	}
-	if st.env == nil {
-		return WorktreeAdoptResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreeAdoptResult{}, errors.New("manage_worktree adopt: not in a git repository")
 	}
 
 	// Canonicalize the argument and require a match in git's own registry, the

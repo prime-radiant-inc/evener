@@ -22,13 +22,14 @@ import (
 // sessionTaskEnvelopeSource: every facet but the ones this test drives reports
 // the zero value a daemon with nothing to say reports.
 type wireProbeEnvelopeSource struct {
-	askPending  bool
-	question    *appwire.PendingQuestion
-	failure     *appwire.ThreadFailure
-	escalations []appwire.SandboxEscalationRequested
-	detailed    server.DetailedStatus
-	tasks       *appwire.TaskAggregate
-	meta        schema.SessionMeta
+	askPending     bool
+	awaitingAnswer bool
+	question       *appwire.PendingQuestion
+	failure        *appwire.ThreadFailure
+	escalations    []appwire.SandboxEscalationRequested
+	detailed       server.DetailedStatus
+	tasks          *appwire.TaskAggregate
+	meta           schema.SessionMeta
 }
 
 // An entry that names no session yet has only the answer to go on, so the
@@ -148,6 +149,9 @@ func (s wireProbeEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion,
 		return &appwire.PendingQuestion{Count: 1}, nil
 	}
 	return nil, nil
+}
+func (s wireProbeEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.awaitingAnswer, ""
 }
 func (s wireProbeEnvelopeSource) RestingFailure() *appwire.ThreadFailure { return s.failure }
 func (s wireProbeEnvelopeSource) PendingEscalations() []appwire.SandboxEscalationRequested {

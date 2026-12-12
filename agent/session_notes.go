@@ -18,7 +18,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/identifier"
 )
 
 // Shared-notes store: note normalization/clamping and the session URL list.
@@ -395,14 +394,9 @@ func (s *Session) setAgentNote(note string) (stored string, changed bool) {
 // stageAgentNote is setAgentNote's live-store write alone: no publication, for
 // a mutator that owns the commit point and already holds notesUpdateMu.
 func (s *Session) stageAgentNote(note string) (stored string, changed bool) {
-	normalized := normalizeWhiteboard(note)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.agentNote == normalized {
-		return s.agentNote, false
-	}
-	s.agentNote = normalized
-	return normalized, true
+	return ApplyAgentNote(&s.agentNote, note)
 }
 
 // addSessionURL validates url plus label, canonicalizes the URL, appends it to
@@ -426,38 +420,9 @@ func (s *Session) addSessionURL(rawURL, label string) (schema.SessionURL, error)
 // (maybeAutoSave) and emits EventUrlsUpdated after a successful add.
 func (s *Session) stageSessionURLAdd(rawURL, label string) (schema.SessionURL, error) {
 	cwd := s.notesCWD()
-	canonical, err := canonicalSessionURL(rawURL, cwd)
-	if err != nil {
-		return schema.SessionURL{}, err
-	}
-	clampedLabel := normalizeLabel(label)
-	if utf8.RuneCountInString(clampedLabel) > sessionLabelMaxLen {
-		return schema.SessionURL{}, fmt.Errorf("urls/add: label exceeds %d characters", sessionLabelMaxLen)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.sessionURLs {
-		if s.sessionURLs[i].URL == canonical {
-			s.sessionURLs[i].Label = clampedLabel
-			return s.sessionURLs[i], nil
-		}
-	}
-	if len(s.sessionURLs) >= sessionURLMax {
-		return schema.SessionURL{}, fmt.Errorf("urls/add: session URL list is full (%d entries)", sessionURLMax)
-	}
-	id, err := identifier.NewClientMutationID()
-	if err != nil {
-		return schema.SessionURL{}, fmt.Errorf("urls/add: mint entry id: %w", err)
-	}
-	entry := schema.SessionURL{
-		ID:      id,
-		URL:     canonical,
-		Label:   clampedLabel,
-		AddedBy: "agent",
-		AddedAt: s.sclock().Now().UTC().Unix(),
-	}
-	s.sessionURLs = append(s.sessionURLs, entry)
-	return entry, nil
+	return ApplySessionURLAdd(&s.sessionURLs, rawURL, label, cwd, s.sclock().Now().UTC().Unix())
 }
 
 // removeSessionURL deletes the entry with id, reporting whether one was found,
@@ -478,13 +443,7 @@ func (s *Session) removeSessionURL(id string) bool {
 func (s *Session) stageSessionURLRemove(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.sessionURLs {
-		if s.sessionURLs[i].ID == id {
-			s.sessionURLs = append(s.sessionURLs[:i], s.sessionURLs[i+1:]...)
-			return true
-		}
-	}
-	return false
+	return ApplySessionURLRemove(&s.sessionURLs, id)
 }
 
 // publishStandaloneNotesCommit publishes the live store after a direct-commit

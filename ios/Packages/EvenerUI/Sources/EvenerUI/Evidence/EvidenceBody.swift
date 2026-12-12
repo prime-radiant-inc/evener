@@ -1,0 +1,612 @@
+import AppWireTypes
+import EvenerCore
+import EvenerDesign
+import EvenerMarkdown
+import SwiftUI
+
+/// The evidence itself, by kind. Each piece is its own child of the page's
+/// lazy stack, so a patch's files and a call's sections come on screen one
+/// at a time.
+struct EvidenceBody: View {
+    let scope: SessionScope
+    let activity: Activity
+    let evidence: ToolEvidence
+    let patchFiles: [DiffFile]
+    let jobs: RecordedJobList?
+    let agents: [InlineAgent]
+    @Environment(AppModel.self) private var app
+
+    var showsAssignmentRequest: Bool {
+        if case .raw = evidence { return activity.toolName == "delegate" }
+        return false
+    }
+
+    @ViewBuilder var agentRows: some View {
+        if jobs == nil, !agents.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                AgentTranscriptRows(agents: agents, area: "evidence") { agent in
+                    Task { await app.router.open(agent, from: scope) }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        switch evidence {
+        case .edit(let path, let diff, _):
+            openFile(path)
+            DiffView(diff)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.diff")
+            fileReceipt()
+        case .patch:
+            ForEach(patchFiles.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 8) {
+                    openFile(patchFiles[index].path)
+                    DiffFileView(patchFiles[index])
+                }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("evidence.diff.file.\(index)")
+                    .id(index)
+            }
+            fileReceipt()
+        case .written(let path, let content):
+            openFile(path)
+            if activity.state == .completed, let content {
+                EvidenceSection(Text("Submitted source")) {
+                    if content.isEmpty { Text("Empty file") }
+                    else {
+                        let preview = content.prefix(8_001)
+                        CodeBlockView(code: String(preview.prefix(8_000)), language: codeLanguage(of: path), surface: .plain)
+                        if preview.count > 8_000 { Text("Showing the first 8,000 characters. Copy the contents for the full source.").textStyle(.caption) }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.writeSource")
+            } else if activity.state == .completed && activity.item.bodyOmitted != true {
+                EvidenceNote(Text("The call carried no content", comment: "Evidence: a file write whose arguments held no text."))
+            }
+            fileReceipt(identifier: "evidence.writeReceipt")
+        case .command(let command):
+            CommandEvidenceView(command: command, running: activity.state == .running)
+        case .file(let path, let content, let images):
+            openFile(path)
+            if let content, !content.isEmpty {
+                CodeBlockView(code: content, language: codeLanguage(of: path), surface: .plain)
+                    .accessibilityIdentifier("evidence.code")
+            } else if images.isEmpty, activity.images.isEmpty, activity.state != .running {
+                EvidenceNote(Text("The file is empty", comment: "Evidence: a file read that returned nothing."))
+            }
+            EvidenceImages(scope: scope, images: Self.uniqueImages(images + activity.images.map(\.image)))
+        case .search(let search):
+            SearchEvidenceView(search: search)
+        case .fetch(let url, _, let text):
+            FetchEvidenceView(url: url, text: text)
+        case .skill(let skill):
+            SkillEvidenceView(skill: skill)
+        case .taskList(let touches, let tasks):
+            TaskListEvidenceView(touches: touches, tasks: tasks)
+        case .questions(let questions):
+            ForEach(questions.indices, id: \.self) { index in
+                QuestionEvidenceView(question: questions[index], position: index + 1)
+            }
+        case .watch(let operation, let state):
+            EvidenceSection(Text("Watches")) {
+                if let watches = WatchToolResult(operation: operation, state: state) {
+                    WatchToolRows(result: watches, scope: scope, area: "evidence")
+                    recordedResult(state)
+                } else {
+                    ToolValueContent(value: state)
+                }
+            }
+        case .raw:
+            if let job = scope.recordedJobStatus(for: activity.item), let destination = job.destination, case .log = destination {
+                Button {
+                    Task { await app.router.open(destination, from: scope) }
+                } label: {
+                    Label("Open job log", systemImage: "terminal")
+                }
+                .accessibilityIdentifier("evidence.job.\(job.id)")
+            }
+            recordedCall
+        case .housekeeping(let fields):
+            housekeeping(fields)
+        }
+    }
+
+    @ViewBuilder private func fileReceipt(identifier: String = "evidence.fileReceipt") -> some View {
+        if activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            let parts = ToolPayload(activity.item).result
+            if !parts.isEmpty {
+                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: parts, scope: scope) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
+    @ViewBuilder private var recordedCall: some View {
+        let payload = ToolPayload(activity.item)
+        let parts = payload.resultsFollowingAgentRows(in: scope, item: activity.item)
+        if let input = payload.input, input != .object([:]) {
+            if showsAssignmentRequest, case .object(let fields) = input,
+               let prompt = fields["prompt"]?.stringValue, !prompt.isEmpty {
+                EvidenceMarkdown(title: Text("Assignment"), source: prompt)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("evidence.assignment")
+                let names = agents.map(\.name)
+                let other = fields.filter { key, value in
+                    key != "prompt" && !(key == "name" && value.stringValue.map(names.contains) == true)
+                }
+                if !other.isEmpty { arguments(.object(other)) }
+            } else {
+                arguments(input)
+            }
+        }
+        if showsAssignmentRequest { agentRows }
+        if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+            EvidenceError(text: error, parts: payload.result, scope: scope)
+        } else if let jobs {
+            RecordedJobRows(list: jobs, scope: scope)
+            if let raw = activity.item.raw { recordedResult(raw) }
+        } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
+            EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
+                ToolResultContent(parts: parts, scope: scope)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.output")
+        } else if payload.result.isEmpty && activity.state != .running && activity.item.error?.isEmpty != false && activity.images.isEmpty {
+            EvidenceNote(Text("No output"))
+        }
+        EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
+        if jobs == nil, !payload.metadata.isEmpty {
+            DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
+        }
+    }
+
+    private func recordedResult(_ value: JSONValue) -> some View {
+        DisclosureGroup {
+            ToolValueContent(value: value)
+        } label: {
+            Text("Recorded result")
+                .accessibilityIdentifier("evidence.recordedResult")
+        }
+    }
+
+    private func arguments(_ input: JSONValue) -> some View {
+        EvidenceSection(Text("Arguments")) { ToolValueContent(value: input) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.arguments")
+    }
+
+    @ViewBuilder private func housekeeping(_ fields: HousekeepingEvidence) -> some View {
+        switch fields.change {
+        case .note(let note):
+            if let note {
+                EvidenceMarkdown(title: Text("Agent note"), source: note)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("evidence.agentNote")
+            }
+            else { EvidenceNote(Text("Agent note cleared")) }
+        case .addedURL(let destination, let label, let id):
+            EvidenceSection(Text("Added link")) {
+                if let label { Text(verbatim: label).textStyle(.rowTitle) }
+                if let url = URL(string: destination),
+                   (["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false)
+                    || (url.isFileURL && scope.thread.model.flatMap({ WorkingFile(url: url, model: $0) }) != nil) {
+                    Link(destination: url) { Text(verbatim: destination).textStyle(.message) }
+                } else { Text(verbatim: destination).textStyle(.message).textSelection(.enabled) }
+                if let id { EvidenceParameter(name: Text("Entry ID"), value: id) }
+            }
+        case .removedURL(let id):
+            EvidenceParameter(name: Text("Removed entry"), value: id)
+        case .compaction(let note, let instructions, let skills):
+            if let note { EvidenceMarkdown(title: Text("Note to self"), source: note) }
+            if let instructions { EvidenceMarkdown(title: Text("Compaction instructions"), source: instructions) }
+            if let skills {
+                EvidenceSection(Text("Skills to reload")) {
+                    if skills.isEmpty { EvidenceNote(Text("None")) }
+                    else { Text(verbatim: skills.joined(separator: ", ")).textStyle(.message).textSelection(.enabled) }
+                }
+            }
+        }
+        if let intent = fields.intent { EvidenceMarkdown(title: Text("Intent"), source: intent) }
+        if !fields.additionalArguments.isEmpty {
+            EvidenceSection(Text("Additional arguments")) {
+                ToolValueContent(value: .object(fields.additionalArguments))
+            }
+        }
+        if let raw = fields.rawArguments {
+            EvidenceSection(Text("Arguments")) { ToolProse(source: raw, compact: false) }
+        }
+        if fields.output != nil, activity.item.error?.isEmpty != false {
+            EvidenceSection(Text("Result")) { ToolResultContent(parts: ToolPayload(activity.item).result, scope: scope) }
+        }
+    }
+
+    /// Images in their first order, each once.
+    @ViewBuilder private func openFile(_ path: String?) -> some View {
+        if let path, let model = scope.thread.model, let file = WorkingFile(path: path, model: model) {
+            Button { app.router.push(.document(file)) } label: {
+                Label("Open working file", systemImage: "doc.text")
+            }
+            .frame(minHeight: Metrics.minimumTarget)
+            .accessibilityIdentifier("evidence.openFile")
+        }
+    }
+
+    private static func uniqueImages(_ images: [ItemImage]) -> [ItemImage] {
+        var seen: Set<String> = []
+        return images.filter { seen.insert($0.src).inserted }
+    }
+}
+
+private struct EvidenceMarkdown: View {
+    let title: Text
+    let source: String
+    @State private var content = MarkdownContent()
+    @State private var expanded = false
+
+    var body: some View {
+        let preview = HousekeepingEvidence.preview(source)
+        let shown = expanded ? source : preview
+        EvidenceSection(title) {
+            MarkdownView(content, compactHeadings: true)
+                .task(id: shown) { await content.update(shown, isStreaming: false).value }
+            if !expanded, preview != source { Button("Show full text") { expanded = true } }
+        }
+    }
+}
+
+// MARK: Parts
+
+/// A quiet line that says what there is not: no output, no matches.
+struct EvidenceNote: View {
+    let text: Text
+
+    init(_ text: Text) {
+        self.text = text
+    }
+
+    var body: some View {
+        text
+            .textStyle(.supporting)
+            .foregroundStyle(Theme.inkSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("evidence.note")
+    }
+}
+
+/// A labelled part of the evidence: Arguments, Output, Results.
+struct EvidenceSection<Content: View>: View {
+    let title: Text
+    @ViewBuilder let content: Content
+
+    init(_ title: Text, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            title
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityAddTraits(.isHeader)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// One parameter of a call: its name above its value, so a long value has
+/// the width it needs at every text size.
+struct EvidenceParameter: View {
+    let name: Text
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            name
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+            Text(verbatim: value)
+                .textStyle(.code)
+                .foregroundStyle(Theme.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .contextMenu {
+            CopyMenuItem(LocalizedStringResource("Copy", comment: "Menu item: copies the value it was opened on."), text: value)
+        }
+    }
+}
+
+// MARK: Command
+
+/// A command's output with its exit status, and what the shell tool said
+/// about it: that it timed out, kept running, or was cut to its two ends.
+private struct CommandEvidenceView: View {
+    let command: CommandEvidence
+    let running: Bool
+
+    var body: some View {
+        if command.output.text.isEmpty {
+            if !running {
+                EvidenceNote(Text("No output"))
+            }
+        } else {
+            CommandOutputView(TerminalOutput(parsing: command.output.text), title: "Output")
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.output")
+        }
+        if command.output.windowed {
+            EvidenceNote(Text("The output was long, so only its start and end were kept", comment: "Evidence: the shell tool kept only the two ends of a command's output."))
+        }
+        if command.output.stillRunning {
+            EvidenceNote(Text("The command kept running as a background job", comment: "Evidence: the command outlived the call and became a background job."))
+        }
+    }
+}
+
+// MARK: Search
+
+private struct SearchEvidenceView: View {
+    let search: SearchEvidence
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let pattern = search.pattern, !pattern.isEmpty {
+                EvidenceParameter(name: patternName, value: pattern)
+            }
+            if search.tool != .webSearch {
+                EvidenceParameter(name: Text("In", comment: "Evidence: where a search looked."), value: search.path.flatMap { $0.isEmpty ? nil : $0 } ?? ".")
+            }
+            if let glob = search.globFilter, !glob.isEmpty {
+                EvidenceParameter(name: Text("Files matching", comment: "Evidence: the file filter a search used."), value: glob)
+            }
+        }
+        .accessibilityIdentifier("evidence.parameters")
+        if search.lines.isEmpty {
+            EvidenceNote(Text("Nothing found", comment: "Evidence: a search that returned nothing."))
+        } else if search.tool == .webSearch {
+            EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
+                .accessibilityIdentifier("evidence.output")
+        } else {
+            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), title: "Results")
+                .accessibilityIdentifier("evidence.output")
+        }
+    }
+
+    private var patternName: Text {
+        switch search.tool {
+        case .grep: Text("Pattern", comment: "Evidence: the pattern a file search looked for.")
+        case .glob: Text("Glob", comment: "Evidence: the glob pattern a file search matched.")
+        case .listDir: Text("Pattern", comment: "Evidence: the pattern a folder listing filtered by.")
+        case .webSearch: Text("Query", comment: "Evidence: what a web search asked.")
+        }
+    }
+}
+
+// MARK: Fetch
+
+private struct FetchEvidenceView: View {
+    let url: String?
+    let text: String?
+
+    @State private var content = MarkdownContent()
+
+    var body: some View {
+        if let url, let link = URL(string: url), link.scheme?.hasPrefix("http") == true {
+            Link(destination: link) {
+                Label {
+                    Text("Open in Safari", comment: "Button on a fetch's evidence: opens the fetched page in the browser.")
+                } icon: {
+                    Image(systemName: "safari")
+                }
+                .textStyle(.control)
+            }
+            .buttonStyle(.quiet)
+            .accessibilityIdentifier("evidence.openPage")
+        }
+        if let text, !text.isEmpty {
+            EvidenceSection(Text("What it read", comment: "Evidence: heading over the text a web fetch returned.")) {
+                MarkdownView(content)
+                    .task(id: text) { await content.update(text, isStreaming: false).value }
+            }
+            .accessibilityIdentifier("evidence.page")
+        } else {
+            EvidenceNote(Text("The page returned nothing", comment: "Evidence: a web fetch with no text."))
+        }
+    }
+}
+
+// MARK: Skill
+
+private struct SkillEvidenceView: View {
+    let skill: SkillContext
+
+    @State private var content = MarkdownContent()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: skill.name)
+                .textStyle(.rowTitle)
+                .foregroundStyle(Theme.ink)
+            if let description = skill.description {
+                Text(verbatim: description)
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        MarkdownView(content)
+            .task(id: skill.instructions) { await content.update(skill.instructions, isStreaming: false).value }
+            .accessibilityIdentifier("evidence.page")
+    }
+}
+
+// MARK: Task list
+
+private struct TaskListEvidenceView: View {
+    let touches: [TaskTouch]
+    let tasks: [TaskSnapshotRow]?
+
+    var body: some View {
+        if !touches.isEmpty {
+            EvidenceSection(Text("Changes", comment: "Evidence: heading over what a task list call changed.")) {
+                ForEach(touches.indices, id: \.self) { index in
+                    TaskTouchRow(touch: touches[index])
+                }
+            }
+        }
+        if let tasks, !tasks.isEmpty {
+            EvidenceSection(Text("Plan", comment: "Evidence: heading over the task list a call returned.")) {
+                ForEach(tasks, id: \.id) { task in
+                    TaskRow(task: task)
+                }
+            }
+        }
+        if touches.isEmpty, tasks?.isEmpty ?? true {
+            EvidenceNote(Text("No tasks", comment: "Evidence: a task list call that touched and returned no tasks."))
+        }
+    }
+}
+
+private struct TaskTouchRow: View {
+    let touch: TaskTouch
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Text(verbatim: word).fontWeight(.semibold)) \(name)", comment: "Evidence: what a task list call did to a task, then the task. The variables are the change and the task.")
+                    .textStyle(.message)
+                    .foregroundStyle(Theme.ink)
+                if let note = touch.note, !note.isEmpty {
+                    Text(verbatim: note)
+                        .textStyle(.supporting)
+                        .foregroundStyle(Theme.inkSecondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var name: Text {
+        if let description = touch.description { return Text(verbatim: description) }
+        if let id = touch.id { return Text("Task \(id)", comment: "Evidence: a task named by its number.") }
+        return Text(verbatim: "")
+    }
+
+    private var word: String {
+        switch touch.change {
+        case .added: String(localized: "Added", comment: "Evidence: a task list call added this task.")
+        case .done: String(localized: "Done", comment: "Evidence: a task list call marked this task done.")
+        case .cancelled: String(localized: "Cancelled", comment: "Evidence: a task list call cancelled this task.")
+        case .started: String(localized: "Started", comment: "Evidence: a task list call started this task.")
+        }
+    }
+
+    private var symbol: String {
+        switch touch.change {
+        case .added: "plus"
+        case .done: "checkmark"
+        case .cancelled: "xmark"
+        case .started: "arrow.right"
+        }
+    }
+}
+
+private struct TaskRow: View {
+    let task: TaskSnapshotRow
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityHidden(true)
+            Text(verbatim: task.description)
+                .textStyle(.message)
+                .foregroundStyle(task.status == "done" || task.status == "cancelled" ? Theme.inkSecondary : Theme.ink)
+                .strikethrough(task.status == "cancelled")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: task.description))
+        .accessibilityValue(statusWord)
+    }
+
+    // Task statuses are an open set (agent/tasks): a status this build does
+    // not know shows as an open task.
+    private var symbol: String {
+        switch task.status {
+        case "done": "checkmark.circle.fill"
+        case "in_progress": "circle.lefthalf.filled"
+        case "cancelled": "xmark.circle"
+        default: "circle"
+        }
+    }
+
+    private var statusWord: Text {
+        switch task.status {
+        case "done": Text("Done", comment: "VoiceOver: a task's status.")
+        case "in_progress": Text("In progress", comment: "VoiceOver: a task's status.")
+        case "cancelled": Text("Cancelled", comment: "VoiceOver: a task's status.")
+        default: Text("Open", comment: "VoiceOver: a task's status.")
+        }
+    }
+}
+
+// MARK: Questions
+
+private struct QuestionEvidenceView: View {
+    let question: AskUserQuestion
+    let position: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Group {
+                if let header = question.header, !header.isEmpty {
+                    Text(verbatim: header)
+                } else {
+                    Text("Question \(position)", comment: "Evidence: a question the agent asked, named by its place.")
+                }
+            }
+            .textStyle(.state)
+            .foregroundStyle(Theme.inkSecondary)
+            .accessibilityAddTraits(.isHeader)
+            QuestionProse(question: question.question, why: question.why, fallback: question.ifUnanswered)
+            ForEach(question.options.indices, id: \.self) { index in
+                let option = question.options[index]
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: option.label)
+                            .textStyle(.rowTitle)
+                            .foregroundStyle(Theme.ink)
+                        if option.recommended {
+                            Text("Recommended", comment: "Evidence: the agent recommended this answer.")
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                        }
+                    }
+                    if !option.detail.isEmpty {
+                        Text(verbatim: option.detail)
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                    }
+                }
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Theme.hairline.frame(width: 2) }
+                .accessibilityElement(children: .combine)
+            }
+            if question.multiSelect {
+                EvidenceNote(Text("More than one answer allowed", comment: "Evidence: the question allowed several answers."))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

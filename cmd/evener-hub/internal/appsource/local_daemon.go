@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -77,15 +76,17 @@ type LocalDaemonEntry struct {
 	// appwire.EvenerThread.AskPending so the TUI's per-row ask marker (Task 29)
 	// sees it when attaching through the hub.
 	PendingAsk bool
+	// AwaitingAnswer mirrors hubcore.LiveEntry.AwaitingAnswer — true while the
+	// daemon reports a send_and_await_answer raise still awaiting the human's
+	// reply. threadFromEntry carries it into EvenerThread.AwaitingAnswer.
+	AwaitingAnswer bool
 	// Manager mirrors hubcore.LiveEntry.Manager — the session's own start-time
 	// Manager property as its daemon projects it. threadFromEntry carries it
 	// into EvenerThread.Manager so hub views read the session's own property,
 	// never a hub-side record.
 	Manager bool
-	// PendingEscalation mirrors hubcore.LiveEntry.PendingEscalation — true
-	// while the daemon reports a blocked sandbox-exemption escalation. The
-	// unprobed fallback folds it out of Clear, matching the daemon's own
-	// clear gate (clearBlockedReasonLocked's unresolved-approval-work branch).
+	// PendingEscalation marks a native or ACP approval. It also blocks Clear
+	// when the source must project capabilities without a probe.
 	PendingEscalation bool
 	// PendingEscalations mirrors hubcore.LiveEntry.PendingEscalations: the
 	// blocked escalation cards in raise order. threadFromEntry carries them into
@@ -610,9 +611,7 @@ func (s *LocalDaemonSource) ListThreads(ctx context.Context, _ appwire.ThreadLis
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err
 	}
-	sort.SliceStable(out.Data, func(i, j int) bool {
-		return localThreadLess(out.Data[i], out.Data[j])
-	})
+	slices.SortStableFunc(out.Data, localThreadCompare)
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err
 	}
@@ -2112,6 +2111,7 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 			Manager:             item.Manager,
 			Capabilities:        listRowCapabilities(item, status),
 			AskPending:          item.PendingAsk,
+			AwaitingAnswer:      item.AwaitingAnswer,
 			PendingQuestion:     appwire.ClonePendingQuestion(item.PendingQuestion),
 			PendingAsk:          appwire.ClonePendingAsk(item.PendingAskState),
 			Failure:             appwire.CloneThreadFailure(item.Failure),
@@ -2121,6 +2121,9 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 			Tasks:               appwire.CloneTaskAggregate(item.Tasks),
 		},
 		Status: appwire.ThreadStatus{Type: status},
+	}
+	if status == appwire.ThreadStatusActive && item.ProbeState == appwire.ThreadProbeStateFresh && item.PendingEscalation {
+		thread.Status.ActiveFlags = []string{appwire.ThreadActiveFlagWaitingOnApproval}
 	}
 	if tally := item.Subagents; tally != (appwire.SubagentTally{}) {
 		thread.Evener.Subagents = &tally
@@ -2344,6 +2347,18 @@ func localThreadLess(a, b appwire.Thread) bool {
 		return cmp < 0
 	}
 	return compareLocalOrderText(firstLocalNonEmpty(a.ID, a.SessionID), firstLocalNonEmpty(b.ID, b.SessionID)) < 0
+}
+
+// localThreadCompare is the three-way form of localThreadLess for
+// slices.SortFunc.
+func localThreadCompare(a, b appwire.Thread) int {
+	if localThreadLess(a, b) {
+		return -1
+	}
+	if localThreadLess(b, a) {
+		return 1
+	}
+	return 0
 }
 
 func localThreadUpdatedAt(thread appwire.Thread) int64 {

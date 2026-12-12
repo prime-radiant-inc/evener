@@ -6,25 +6,18 @@
 // best-effort: a private-browsing mode that throws on storage access must
 // never break the palette, mirroring stores/prefs.ts's own readRaw/writeRaw.
 
+import { readStorageJSON, writeStorageJSON } from "../../stores/localStoragePort";
+
 export const RECENT_COMMANDS_KEY = "evener.search.recentCommands";
 const RECENT_COMMANDS_LIMIT = 5;
 
 export function readRecentCommandIds(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_COMMANDS_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
+  const parsed: unknown = readStorageJSON(RECENT_COMMANDS_KEY);
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
 }
 
 export function rememberCommand(id: string): void {
   if (!id) return;
   const next = [id, ...readRecentCommandIds().filter((existing) => existing !== id)].slice(0, RECENT_COMMANDS_LIMIT);
-  try {
-    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(next));
-  } catch {
-    // Best-effort, same rationale as stores/prefs.ts writeRaw.
-  }
+  writeStorageJSON(RECENT_COMMANDS_KEY, next);
 }

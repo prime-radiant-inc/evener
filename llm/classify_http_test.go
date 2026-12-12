@@ -193,6 +193,21 @@ func TestClassifyHTTPErrorTable(t *testing.T) {
 			res:  chatRes(""), kind: KindRateLimit, retryable: true, code: "rate_limit_error",
 		},
 		{name: "401", status: 401, body: `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}`, res: chatRes(""), kind: KindAuthentication, code: "invalid_api_key"},
+		{
+			name: "402 minimal JSON without reset", status: 402,
+			body: `{"error":{"message":"You have exceeded your monthly quota"}}`,
+			res:  chatRes(""), kind: KindQuotaExceeded, noReset: true,
+		},
+		{
+			name: "402 with structured reset timestamp", status: 402,
+			body: `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1785258150}}`,
+			res:  chatRes(""), kind: KindQuotaExceeded, code: "usage_limit_reached", wantReset: true,
+		},
+		{
+			name: "402 with Retry-After header stays non-retryable", status: 402, headers: http.Header{"Retry-After": []string{"60"}},
+			body: `payment required`,
+			res:  chatRes(""), kind: KindQuotaExceeded, noReset: true,
+		},
 		{name: "404 model", status: 404, body: `{"error":{"message":"The model 'nope' does not exist","type":"invalid_request_error","code":"model_not_found"}}`, res: chatRes(""), kind: KindNotFound, code: "model_not_found"},
 		{name: "500", status: 500, body: `{"error":{"message":"boom","type":"server_error"}}`, res: chatRes(""), kind: KindServer, retryable: true, code: "server_error"},
 		{name: "non-JSON 502", status: 502, body: `<html>Bad Gateway</html>`, res: chatRes(""), kind: KindServer, retryable: true},

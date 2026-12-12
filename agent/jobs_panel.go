@@ -67,12 +67,31 @@ func clampJobPageBytes(maxBytes int64) int {
 
 // JobOutputPage reads lossless output from the live owner or its durable log.
 // found=false means the job does not exist; unreadable output is an error.
+// The response carries the job's owner-authoritative projection in Job, the
+// same shape evener/jobs/get returns, so a reader of the tail also holds
+// the status/settlement facts in one call. The record the page read already
+// resolved is the projection's source; a forwarded copy's launch facts
+// belong to another job's launch and never ride the projection.
 func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64) (JobOutputPage, bool, error) {
 	if s == nil || s.jobManager == nil {
 		return JobOutputPage{}, false, nil
 	}
-	page, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, clampJobPageBytes(maxBytes))
-	return jobOutputPageResult(page, found, err)
+	page, rec, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, clampJobPageBytes(maxBytes))
+	wirePage, found, err := jobOutputPageResult(page, found, err)
+	if err == nil && found {
+		// The same projection rule jobs/get applies: a record whose owner claim the
+		// job ID contradicts states another job's launch, so its facts never ride
+		// the wire. A live record also carries no terminal byte count yet (the
+		// manager sets OutputBytes at settlement), but the page this rider rides
+		// just measured the log, so the projection states that count — a card
+		// showing "N bytes" agrees with its own page.
+		job := projectActivityJob(jobRecordForProjection(rec), appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		if !rec.Status.IsTerminal() {
+			job.OutputBytes = wirePage.TotalBytes
+		}
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
 }
 
 func jobOutputPageResult(page jobstore.OutputWindowSnapshot, found bool, err error) (JobOutputPage, bool, error) {
@@ -839,7 +858,19 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 		recordForOutputCheck = nil
 	}
 	page, err := readJobOutputPageForRecord(outPath, recordForOutputCheck, beforeBytes, clampJobPageBytes(maxBytes))
-	return jobOutputPageResult(page, true, err)
+	wirePage, found, err := jobOutputPageResult(page, true, err)
+	// The rider is the get read's projection under the same two rules it applies:
+	// launch facts are withheld from a contradictory record, and the validated
+	// identifier — not the record's own claim — names the owner. A status the
+	// durable history left unestablished omits the rider entirely: the bytes
+	// that landed stay readable, and a fragment of a record is not a basis for
+	// asserting the job is running.
+	if err == nil && found && !statusUnreadable(read) {
+		job := projectActivityJob(jobRecordForProjection(read.record), appwire.Ref{SourceID: "local", ThreadID: sessionID}.String())
+		job.OwnerSessionID = retainedJobOwnerSession(jobID, read)
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
 }
 
 // JobGet resolves one job's record — the running record when the job is live,

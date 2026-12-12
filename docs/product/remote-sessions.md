@@ -29,6 +29,9 @@ controller has an implemented forwarder and the compatible peer serves the
 route. PageBefore stays masked: the controller cannot yet join a remote page to
 its paging window.
 
+The session sidebar offers Rename for live and saved remote rows when the
+owning hub is online and its `thread/list` row advertises Rename.
+
 The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/resume`, `thread/fork`, `thread/clear`, and the
 `thread/status/changed` notification, so a status frame cannot re-enable an
@@ -36,7 +39,7 @@ action the read path masked.
 
 ## Changing models
 
-The web composer's model chooser and `/model` command list the models on the
+The web and native iOS model choosers and their `/model` commands list the models on the
 hub that owns the session. Provider instance names are specific to that hub.
 The controller forwards `model/list` to the owning hub and addresses
 `thread/model/set` to the same session. Catalog updates invalidate only that
@@ -66,6 +69,11 @@ transfer. The controller asks the owning hub for the file's size and version,
 then streams the bytes the browser reads as bounded chunks of at most 512 KiB,
 so a file larger than the preview cap arrives whole and an explicit download
 never fetches it just to enable the action.
+
+On iPhone, Save and Share use that whole-file transfer. A refused download
+leaves the preview open. If the refusal identifies the paired hub or the
+session's host as needing an Evener update, the alert names it. An
+unrecognized HTTP 501 for a remote file prompts the person to check both for updates.
 
 Each chunk reports its offset, the file's size and a version built from the
 file object's identity, change time, size and nanosecond modification time.

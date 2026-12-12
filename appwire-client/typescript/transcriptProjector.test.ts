@@ -781,6 +781,7 @@ describe("transcript projector", () => {
       "notes-context",
       "warning",
       "interrupted",
+      "turn_uncertain",
     ] as const;
     const model = threadWith(
       ...eventKinds.map((eventKind, index) =>
@@ -819,6 +820,7 @@ describe("transcript projector", () => {
     const model = threadWith(
       item("warning", "systemMessage", { eventKind: "warning", text: "ordinary text" }),
       item("interrupted", "systemMessage", { eventKind: "interrupted", text: "ordinary text" }),
+      item("uncertain", "systemMessage", { eventKind: "turn_uncertain", text: "ordinary text" }),
     );
 
     expect(
@@ -826,7 +828,7 @@ describe("transcript projector", () => {
         model,
         preset("chat", { systemEvents: false, promptEvents: false, roundTimings: false, hookExits: "none" }),
       ).map((entry) => entry.kind),
-    ).toEqual(["critical", "critical"]);
+    ).toEqual(["critical", "critical", "critical"]);
   });
 
   test("uses turn and item status fields rather than message prose for active and failed work", () => {

@@ -20,7 +20,10 @@ func TestShapeRequestDropsToolResultMediaTheRowCannotSee(t *testing.T) {
 			ImageData: []byte("png-bytes"), ImageMediaType: "image/png",
 		},
 	}}}}}
-	blind := registry.Resolved{Protocol: registry.ProtocolOpenAIChat}
+	blind := registry.Resolved{
+		Protocol: registry.ProtocolOpenAIChat,
+		Caps:     registry.Caps{InputModalities: []string{"text"}},
+	}
 	out := ShapeRequest(req, blind)
 	if len(out.Messages[0].Content[0].ToolResult.ImageData) != 0 {
 		t.Fatal("a blind row's shaped request kept tool-result image bytes")
@@ -38,6 +41,14 @@ func TestShapeRequestDropsToolResultMediaTheRowCannotSee(t *testing.T) {
 	kept := ShapeRequest(req, seeing)
 	if len(kept.Messages[0].Content[0].ToolResult.ImageData) == 0 {
 		t.Fatal("an image-capable row lost its tool-result bytes")
+	}
+	for _, chatRow := range []registry.Resolved{
+		{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+		{Protocol: registry.ProtocolOpenAIChat},
+	} {
+		if got := ShapeRequest(req, chatRow); len(got.Messages[0].Content[0].ToolResult.ImageData) == 0 {
+			t.Fatalf("chat row %+v lost its tool-result image bytes", chatRow.Caps.InputModalities)
+		}
 	}
 }
 

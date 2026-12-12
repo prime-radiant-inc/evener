@@ -12,6 +12,7 @@ export type PaneTypeId =
   | "doc"
   | "sessionTasks"
   | "sessionDetails"
+  | "schedules"
   | "spawn"
   | "settings"
   | "welcome";

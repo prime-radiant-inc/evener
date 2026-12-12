@@ -96,7 +96,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		res.PrevalErr = errText
 		return res
 	}
-	if errText := retiredResultToolShapeError(t.Definition.Name, resultToolName, args); errText != "" {
+	if errText := retiredResultToolShapeError(t.Definition.Name, resultToolName, t.Definition.Parameters, args); errText != "" {
 		res.PrevalErr = errText
 		return res
 	}
@@ -314,8 +314,8 @@ func decodeDefaultCommunicateOutputString(encoded string) (map[string]any, error
 	if !utf8.ValidString(encoded) {
 		return nil, errors.New("is not valid UTF-8")
 	}
-	if err := withinJSONDepth(encoded, maxCommunicateOutputJSONDepth); err != nil {
-		return nil, err
+	if !llm.WithinJSONDepth([]byte(encoded), maxCommunicateOutputJSONDepth) {
+		return nil, fmt.Errorf("exceeds the maximum JSON depth of %d", maxCommunicateOutputJSONDepth)
 	}
 	decoder := json.NewDecoder(strings.NewReader(encoded))
 	decoder.UseNumber()
@@ -335,45 +335,6 @@ func decodeDefaultCommunicateOutputString(encoded string) (map[string]any, error
 		return nil, errors.New("does not decode to an object")
 	}
 	return output, nil
-}
-
-// withinJSONDepth counts object and array nesting without interpreting values.
-// json.Decoder remains the authority on JSON syntax; this pass only rejects an
-// otherwise bounded input that exceeds the named structural limit.
-func withinJSONDepth(s string, maxDepth int) error {
-	depth := 0
-	inString := false
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			if inString {
-				escaped = !escaped
-			}
-			continue
-		case '"':
-			if !escaped {
-				inString = !inString
-			}
-			escaped = false
-			continue
-		default:
-			escaped = false
-		}
-		if inString {
-			continue
-		}
-		switch s[i] {
-		case '{', '[':
-			depth++
-			if depth > maxDepth {
-				return fmt.Errorf("exceeds the maximum JSON depth of %d", maxDepth)
-			}
-		case '}', ']':
-			depth--
-		}
-	}
-	return nil
 }
 
 func communicateOutputStringObjectError(reason string) string {
@@ -610,15 +571,23 @@ func retiredTaskListShapeError(toolName string, args map[string]any) string {
 
 // retiredResultToolShapeError prevents argument repair from silently dropping
 // the retired end_turn field (which would turn end_turn=false into send_and_end_turn).
-func retiredResultToolShapeError(toolName, resultToolName string, args map[string]any) string {
+func retiredResultToolShapeError(toolName, resultToolName string, parameters, args map[string]any) string {
 	if toolName != resultToolName {
 		return ""
 	}
 	if _, supplied := args["end_turn"]; !supplied {
 		return ""
 	}
-	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
-		toolName, tool.CommunicateNextSendAndEndTurn, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
+	awaitClause := ""
+	if props, ok := parameters["properties"].(map[string]any); ok {
+		if nextProp, ok := props["next"].(map[string]any); ok {
+			if tool.SchemaEnumContains(nextProp["enum"], tool.CommunicateNextSendAndAwaitAnswer) {
+				awaitClause = fmt.Sprintf(", next=%q to stop and wait on your partner's answer", tool.CommunicateNextSendAndAwaitAnswer)
+			}
+		}
+	}
+	return fmt.Sprintf("invalid_request: %s no longer takes end_turn; the call was not applied. Pass next=%q (default) to deliver and finish%s, next=%q for an update while keeping working, or next=%q with a brief wait/ack note to yield quietly.",
+		toolName, tool.CommunicateNextSendAndEndTurn, awaitClause, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
 }
 
 // changeStrings encodes changes as "kind:field:detail" for the telemetry event.

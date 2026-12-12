@@ -397,6 +397,90 @@
       }
     },
     {
+      "name": "run_code phase and counts survive the strip",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_run_code",
+        "position": {
+          "entry": 13,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "run_code",
+        "argumentsJson": "{\"code\":\"return 1\"}",
+        "output": "42",
+        "status": "completed",
+        "raw": {
+          "code_call": {
+            "status": "completed",
+            "phases": [
+              {
+                "phase": "load",
+                "timestamp_ms": 1
+              },
+              {
+                "phase": "verify",
+                "timestamp_ms": 2
+              }
+            ],
+            "tool_calls": [
+              {
+                "tool": "read_file",
+                "ok": true
+              },
+              {
+                "tool": "shell",
+                "ok": false
+              },
+              {
+                "tool": "grep",
+                "ok": true
+              }
+            ],
+            "llm_calls": [
+              {
+                "actual_route": "openai/gpt-mini",
+                "status": "ok"
+              },
+              {
+                "intent": "Checking",
+                "status": "error"
+              }
+            ],
+            "agent_calls": [
+              {
+                "delegate_id": "dlg_1",
+                "status": "completed"
+              }
+            ],
+            "omitted_calls": 2
+          },
+          "padding": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+        },
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_run_code",
+        "position": {
+          "entry": 13,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "run_code",
+        "argumentsJson": "{\"code\":\"return 1\"}",
+        "output": "42",
+        "bodyOmitted": true,
+        "bodyBytes": 3411,
+        "outlineMeta": {
+          "summaryTarget": "verify",
+          "summaryDetail": "3 tools (1 failed), 2 sub-LM calls (1 failed), 1 agent, 2 records omitted"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
       "name": "agentMessage keeps its first substantive line",
       "full": {
         "type": "agentMessage",

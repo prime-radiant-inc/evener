@@ -128,10 +128,49 @@ type HarnessDescriptor struct {
 	// FileInput is true for harnesses whose start path accepts file
 	// attachments. Older servers omit it, which a client reads as false.
 	FileInput bool `json:"fileInput,omitempty"`
+	// ConfigOptions lists the config selectors an ACP harness advertised for
+	// new sessions. Older servers omit it; an empty list means the harness
+	// offers no selectors and the client shows none.
+	ConfigOptions []HarnessConfigOption `json:"configOptions,omitempty"`
 }
 
 type HarnessListResponse struct {
 	Data []HarnessDescriptor `json:"data"`
+}
+
+// HarnessOptionsParams names one external harness on the serving host.
+type HarnessOptionsParams struct {
+	Harness string `json:"harness"`
+}
+
+// HarnessConfigOption is one config selector an ACP harness advertised for
+// new sessions, with the values it offered and its own current default.
+type HarnessConfigOption struct {
+	ID           string               `json:"id"`
+	Label        string               `json:"label"`
+	Category     string               `json:"category,omitempty"`
+	CurrentValue string               `json:"currentValue,omitempty"`
+	Values       []HarnessConfigValue `json:"values,omitempty"`
+}
+
+// HarnessConfigValue is one selectable value of a HarnessConfigOption.
+type HarnessConfigValue struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// HarnessOptionsResponse carries a harness's advertised config selectors.
+// Options is never nil so clients can trust the array shape.
+type HarnessOptionsResponse struct {
+	Options []HarnessConfigOption `json:"options"`
+}
+
+// HarnessConfigOptionChoice is one config option value a client picked from
+// what a harness advertised, carried on thread/start. A harness ignores
+// choices for options it does not know.
+type HarnessConfigOptionChoice struct {
+	ConfigID string `json:"configId"`
+	Value    string `json:"value"`
 }
 
 type UpgradeParams struct {
@@ -434,6 +473,13 @@ type ThreadStatusChangedParams struct {
 	// waiting": a client that cleared the flag on absence would stop showing a
 	// question the hydrate legitimately gave it.
 	AskPending *bool `json:"askPending,omitempty"`
+	// AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
+	// turn awaiting the human's reply — for the same reason AskPending rides
+	// along: it is otherwise snapshot-only, and it clears at a turn boundary,
+	// which is exactly when a status change is announced.
+	//
+	// ABSENT MEANS "NO UPDATE" (an old daemon omits it), never "no wait".
+	AwaitingAnswer *bool `json:"awaitingAnswer,omitempty"`
 	// Capabilities carries the action set that goes WITH the status being
 	// announced (see EvenerThread.Capabilities), for the same reason the failure
 	// count rides along above: it is otherwise snapshot-only, and Send is the

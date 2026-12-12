@@ -17,9 +17,9 @@ type FavoriteStore struct {
 	fs     afero.Fs
 	openDB func(string, string) (*sql.DB, error)
 
-	// onChange, when set via SetOnChange, is fired after a successful Set or
-	// Delete. Nil is a safe no-op (existing tests construct stores without it).
-	onChange func()
+	// hook, armed via SetOnChange, is fired after a successful Set or
+	// Delete; a store constructed without one fires nothing.
+	hook onChangeHook
 
 	// handle is the store's process-lifetime connection, created by the first
 	// call and reused by every later one, so a call pays the connect, the DDL
@@ -35,12 +35,10 @@ func (s *FavoriteStore) SetFs(fs afero.Fs) *FavoriteStore { s.fs = fs; return s 
 
 // SetOnChange registers a callback fired after a successful Set or Delete.
 // Nil disables the hook.
-func (s *FavoriteStore) SetOnChange(fn func()) { s.onChange = fn }
+func (s *FavoriteStore) SetOnChange(fn func()) { s.hook.Set(fn) }
 
 func (s *FavoriteStore) fireChange() {
-	if s.onChange != nil {
-		s.onChange()
-	}
+	s.hook.Fire()
 }
 
 const createFavoriteTable = `

@@ -37,7 +37,7 @@ export function presentedPanes(panes: readonly OpenPaneRecord[]): OpenPaneRecord
   return panes.filter((pane) => pane.slot !== "parked");
 }
 
-type PrimaryPaneType = "settings" | "spawn" | "session" | "welcome";
+type PrimaryPaneType = "settings" | "spawn" | "schedules" | "session" | "welcome";
 
 export interface OpenPaneRecord {
   id: string;

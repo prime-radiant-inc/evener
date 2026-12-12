@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -36,7 +35,7 @@ func TestSessionLogStrategy_AfterAction_SurfacesForkSummarizeFailure(t *testing.
 
 	profile := testOpenAIProfileWithContextWindow(1000)
 	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, cheapmodel.New(client)),
+		cm:      NewManager(profile, client, newAuxCaller(client)),
 		log:     mustNewSessionLog(t, filepath.Join(t.TempDir(), "test.log.jsonl")),
 		session: &fakeStrategyHost{profile: profile},
 	}

@@ -3,6 +3,7 @@ import type {
   NavigationManifest,
   NavigationProjectSummary,
   NavigationSessionSummary,
+  SessionActivity,
 } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
@@ -12,7 +13,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import "../../panes/session";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
-import { resetConnectionStoreForTests } from "../../stores/connection";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetPrefsStoreForTests } from "../../stores/prefs";
 import { sessionReadProgress } from "../../stores/readProgress";
@@ -83,6 +84,10 @@ async function mountRail(
     sources?: NavigationManifest["sources"];
     project?: ProjectFixture;
     pinSection?: PinSectionFixture;
+    /** The hub's evener/activity/read answer for the refs its working rows
+     * ask about: absent means the hub answers with no entry for any ref it
+     * is asked about, the way a hub answers for a ref it no longer holds. */
+    activity?: SessionActivity[];
   },
   props: RailProps = {},
   // The phone renders the rail inside the Sessions drawer, itself a modal.
@@ -146,6 +151,10 @@ async function mountRail(
     return wireSnapshot(params, data, `"bands-${revision}"`, revision);
   });
   await client.connect();
+  // The rail's rows read the hub through the connection store, wired the
+  // way the shell and the repo's own test utilities wire a client into it.
+  connectionStore.getState().connect(client);
+  client.on("evener/activity/read", () => ({ sessions: initial.activity ?? [] }));
   await act(async () => initNavigation(client, capability()));
   const view = render(
     <ClientProvider client={client}>
@@ -221,13 +230,13 @@ async function mountRail(
   return { hub, announce, dropConnection, view };
 }
 
-function band(name: "needsYou" | "working" | "idle"): HTMLElement | null {
+function band(name: "needsYou" | "working" | "waiting" | "idle"): HTMLElement | null {
   const header = document.querySelector<HTMLElement>(`[data-testid="rail-row-band"][data-band="${name}"]`);
   return header?.closest<HTMLElement>('[role="treeitem"]') ?? null;
 }
 // The Tree widget renders a branch's rows in a group that follows its
 // treeitem, so a band's rows are the refs inside that group.
-function rowsOf(name: "needsYou" | "working" | "idle"): string[] {
+function rowsOf(name: "needsYou" | "working" | "waiting" | "idle"): string[] {
   const group = band(name)?.nextElementSibling;
   return group?.getAttribute("role") === "group" ? refsIn(group) : [];
 }
@@ -259,12 +268,12 @@ function bandNames(): string[] {
 // The overflow row a band holds stands for rows beyond it, not for one of
 // them, so it sits inside the band's own group: folding the band hides it
 // with the rows it speaks for.
-function overflowInBand(name: "needsYou" | "working" | "idle"): HTMLElement | null {
+function overflowInBand(name: "needsYou" | "working" | "waiting" | "idle"): HTMLElement | null {
   const group = band(name)?.nextElementSibling;
   if (group?.getAttribute("role") !== "group") return null;
   return group.querySelector<HTMLElement>('[data-testid="rail-row-overflow"]');
 }
-function bandCount(name: "needsYou" | "working" | "idle"): string | null {
+function bandCount(name: "needsYou" | "working" | "waiting" | "idle"): string | null {
   const header = band(name);
   return header ? within(header).getByTestId("rail-row-band-count").textContent : null;
 }
@@ -275,6 +284,7 @@ const fleet = () => ({
     session("asking", { state: "awaiting", ask_pending: true }),
     session("working", { state: "active" }),
     session("building", { state: "active", running_job_command: "make test" }),
+    session("waking", { state: "idle", wake_pending: true }),
     session("idle"),
   ],
   // The hub's needs-you section also holds a session Live's loaded page
@@ -282,20 +292,25 @@ const fleet = () => ({
   needsYou: [session("approving", { state: "active", approval_pending: true })],
 });
 
-test("Live reads top to bottom as who needs you, who is working, and who is resting", async () => {
+test("Live reads top to bottom as who needs you, who is working, who is waiting, and who is resting", async () => {
   const { hub } = await mountRail(fleet());
-  expect(bandNames()).toEqual(["needsYou", "working", "idle"]);
+  expect(bandNames()).toEqual(["needsYou", "working", "waiting", "idle"]);
   expect([...rowsOf("needsYou")].sort()).toEqual(["local:approving", "local:asking", "local:failed"]);
   expect(rowsOf("needsYou")[0]).toBe("local:failed");
   expect(rowsOf("working")).toEqual(["local:working", "local:building"]);
+  expect(rowsOf("waiting")).toEqual(["local:waking"]);
   expect(rowsOf("idle")).toEqual(["local:idle"]);
   // The keyboard's Live order is the order on screen.
   expect(liveBandRefs(railLiveBands(hub.live, hub.needsYou))).toEqual(refsIn(document));
 });
 
-test("a row says why it is in its band only where the band and its dot have not already said it", async () => {
+test("every Live row keeps its status second line, naming its attention or work where it has one", async () => {
   await mountRail(fleet());
   const why = (ref: string) => within(rowFor(ref)).queryByTestId("rail-row-why-text");
+  // The band reads at a steady two-line rhythm: no Live row collapses to one line.
+  for (const ref of refsIn(document)) {
+    expect(why(ref)?.textContent).toBeTruthy();
+  }
   // Needs you: which kind of attention, in the hue of the row's own dot.
   expect(why("local:failed")?.dataset.hue).toBe("danger");
   expect(why("local:asking")?.dataset.hue).toBe("attention");
@@ -303,8 +318,77 @@ test("a row says why it is in its band only where the band and its dot have not 
   expect(why("local:asking")?.textContent).not.toBe(why("local:approving")?.textContent);
   // Working: what it is running, when it is running something nameable.
   expect(why("local:building")?.dataset.whyKind).toBe("job");
-  expect(why("local:working")).toBeNull();
-  expect(why("local:idle")).toBeNull();
+  // A row with nothing more to say still says its state word.
+  expect(why("local:working")?.dataset.whyKind).toBe("state");
+  expect(why("local:idle")?.dataset.whyKind).toBe("state");
+});
+
+test("a working row's second line names the intent the hub's activity read reports", async () => {
+  const intent = "Reading the board's row tests.";
+  await mountRail({
+    ...fleet(),
+    activity: [{ ref: "local:working", minutes: [0], runningSubagents: 0, latestIntent: intent }],
+  });
+  await waitFor(() => expect(whyFor("local:working").dataset.whyKind).toBe("intent"));
+  expect(whyText("local:working")).toBe(intent);
+});
+
+test("a rest that will wake waits in its own band after the running turn, saying what will wake it", async () => {
+  await mountRail({
+    live: [
+      session("building", { state: "idle", running_job_count: 1, running_job_command: "make test" }),
+      session("turn", { state: "active" }),
+      session("agents", { state: "idle", subagents: { running: 2, failed: 0, done: 0 } }),
+      session("watched", { state: "idle", armed_watch_count: 2, watch_count: 2 }),
+      session("flagged", { state: "idle", wake_pending: true }),
+      session("dead", { state: "idle" }),
+    ],
+  });
+  // The mid-turn row leads Working; the waking rests follow it in their own
+  // band, each with the line that says what stands ready to wake it. Idle
+  // keeps only the dead rest.
+  expect(rowsOf("working")).toEqual(["local:turn"]);
+  expect(rowsOf("waiting")).toEqual(["local:agents", "local:building", "local:flagged", "local:watched"]);
+  expect(rowsOf("idle")).toEqual(["local:dead"]);
+  expect(whyFor("local:agents").dataset.whyKind).toBe("subagents");
+  expect(whyFor("local:building").dataset.whyKind).toBe("job");
+  expect(whyFor("local:watched").dataset.whyKind).toBe("watches");
+  expect(whyFor("local:flagged").dataset.whyKind).toBe("state");
+  expect(whyFor("local:dead").dataset.whyKind).toBe("state");
+  expect(whyFor("local:dead").textContent).not.toBe(whyFor("local:flagged").textContent);
+  // Running children are work in flight on the row's behalf: it draws the
+  // working signal. A rest only a job or a watch will wake draws none.
+  const signal = (ref: string) =>
+    within(rowFor(ref)).queryByTestId("rail-row-signal")?.querySelector("[data-state]")?.getAttribute("data-state");
+  expect(signal("local:agents")).toBe("working");
+  expect(signal("local:building")).toBeUndefined();
+  expect(signal("local:watched")).toBeUndefined();
+});
+
+test("a waiting rest renders in its own band between Working and Idle, counted", async () => {
+  await mountRail({
+    live: [
+      session("turn", { state: "active" }),
+      session("watch", { state: "idle", wake_pending: true }),
+      session("dead", { state: "idle" }),
+    ],
+  });
+  expect(bandNames()).toEqual(["working", "waiting", "idle"]);
+  expect(rowsOf("waiting")).toEqual(["local:watch"]);
+  expect(rowsOf("idle")).toEqual(["local:dead"]);
+  expect(bandCount("waiting")).toBe("1");
+});
+
+test("a Live population with no waiting rows renders no Waiting band", async () => {
+  await mountRail({ live: [session("turn", { state: "active" }), session("dead", { state: "idle" })] });
+  expect(bandNames()).toEqual(["working", "idle"]);
+});
+
+test("a Live population with only waiting rows renders its Waiting band and count", async () => {
+  await mountRail({ live: [session("watch", { state: "idle", wake_pending: true })] });
+  expect(bandNames()).toEqual(["waiting"]);
+  expect(rowsOf("waiting")).toEqual(["local:watch"]);
+  expect(bandCount("waiting")).toBe("1");
 });
 
 // The same Live rows at either width: a question with usable words, one whose
@@ -369,22 +453,34 @@ test.each([
       updated_at,
     });
     const quiet = session("quiet", { updated_at });
+    // A finished session outside Live: the flat drawer reserves the same
+    // status line for it, so it keeps the same steady rhythm too.
+    const resting = session("resting", { project: "Maintenance", live: false, updated_at });
     await mountRail({
       live: [asked, quiet],
       sources: [{ id: "local", label: "This host", kind: "local", online: true }, remote],
+      project: {
+        summary: { key: "maintenance", name: "Maintenance", session_count: 1, default_expanded: true },
+        sessions: [resting],
+      },
     });
-    for (const entry of [asked, quiet]) {
+    for (const entry of [asked, quiet, resting]) {
       const row = within(rowFor(entry.ref));
       const target = within(row.getByTestId("rail-row-title"));
+      // Live rows always use the three-line reading target, even where the
+      // rest of the rail is compact; only a non-Live row stays compact.
+      const threeLine = flat || entry !== resting;
       expect(row.getAllByTestId("rail-row-time")).toHaveLength(1);
-      expect(target.queryByTestId("rail-row-time") !== null).toBe(flat);
-      expect(target.queryByText(project) !== null).toBe(flat && entry === asked);
+      expect(target.queryByTestId("rail-row-time") !== null).toBe(threeLine);
+      expect(target.queryByText(project) !== null).toBe(threeLine && entry === asked);
       expect(target.queryByText(ASKED) !== null).toBe((flat || layout !== "desktop") && entry === asked);
-      if (flat) {
+      if (threeLine) {
         const status = target.getByTestId("rail-row-status");
-        if (entry === quiet) expect(status.textContent).toBe("");
-        else {
-          expect(within(status).queryByTestId("rail-row-why-host")).toBeNull();
+        const inStatus = within(status);
+        // Every three-line session row keeps a status word rather than a blank line.
+        expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
+        if (entry === asked) {
+          expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
           expect(target.getByTestId("rail-row-why-host").textContent).toBe(remote.label);
         }
       }
@@ -450,9 +546,11 @@ test("folding a band hides its rows, leaves the others alone, and survives a rem
 
 test("revealing a session inside a folded band opens the band", async () => {
   const first = await mountRail(fleet());
-  const header = document.querySelector<HTMLElement>('[data-testid="rail-row-band"][data-band="idle"]');
-  if (!header) throw new Error("no Idle band");
-  fireEvent.click(within(header).getByTestId("rail-chevron"));
+  for (const name of ["idle", "waiting"] as const) {
+    const header = document.querySelector<HTMLElement>(`[data-testid="rail-row-band"][data-band="${name}"]`);
+    if (!header) throw new Error(`no ${name} band`);
+    fireEvent.click(within(header).getByTestId("rail-chevron"));
+  }
   first.view.unmount();
 
   const scrolled = vi.fn();
@@ -463,12 +561,19 @@ test("revealing a session inside a folded band opens the band", async () => {
     value: scrolled,
   });
   try {
-    const consumed = vi.fn();
-    await mountRail(fleet(), { revealTarget: "local:idle", onRevealConsumed: consumed });
-    await waitFor(() => expect(consumed).toHaveBeenCalled());
-    expect(band("idle")?.getAttribute("aria-expanded")).toBe("true");
-    expect(rowFor("local:idle")).toBeTruthy();
-    expect(scrolled).toHaveBeenCalled();
+    for (const [ref, name] of [
+      ["local:idle", "idle"],
+      ["local:waking", "waiting"],
+    ] as const) {
+      scrolled.mockClear();
+      const consumed = vi.fn();
+      const mounted = await mountRail(fleet(), { revealTarget: ref, onRevealConsumed: consumed });
+      await waitFor(() => expect(consumed).toHaveBeenCalled());
+      expect(band(name)?.getAttribute("aria-expanded")).toBe("true");
+      expect(rowFor(ref)).toBeTruthy();
+      expect(scrolled).toHaveBeenCalled();
+      mounted.view.unmount();
+    }
   } finally {
     if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
     else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
@@ -507,19 +612,33 @@ test("inside the phone's Sessions drawer, itself a modal, a session that starts 
   await waitFor(() => expect(rowsOf("needsYou")).toEqual(["local:a"]));
 });
 
-test("a rename survives its session being the only row and leaving the sections mid-edit", async () => {
-  const asking = session("only", { state: "awaiting", ask_pending: true, rename: true });
-  const { hub, announce } = await mountRail({ live: [], needsYou: [asking] });
+test.each([
+  {
+    label: "needs-you",
+    band: "needsYou" as const,
+    live: [] as NavigationSessionSummary[],
+    needsYou: [session("only", { state: "awaiting", ask_pending: true, rename: true })],
+  },
+  {
+    label: "waiting",
+    band: "waiting" as const,
+    live: [session("only", { state: "idle", wake_pending: true, rename: true })],
+    needsYou: [] as NavigationSessionSummary[],
+  },
+])("a rename survives its only $label row leaving the sections mid-edit", async ({ band, live, needsYou }) => {
+  const { hub, announce } = await mountRail({ live, needsYou });
+  expect(rowsOf(band)).toEqual(["local:only"]);
   fireEvent.click(within(rowFor("local:only")).getByRole("button", { name: /Actions for/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
   const draft = () => screen.getByRole("textbox") as HTMLInputElement;
   fireEvent.change(draft(), { target: { value: "Half-typed name" } });
 
   // Answered elsewhere: the section empties before anything else has loaded.
+  hub.live = [];
   hub.needsYou = [];
   await announce();
   expect(draft().value).toBe("Half-typed name");
-  expect(rowFor("local:only")).toBeTruthy();
+  expect(rowsOf(band)).toEqual(["local:only"]);
 });
 
 // The hub caps a section's page at 50 rows and reports the rest as

@@ -46,12 +46,6 @@ func TestS5Cov_ToolDefinitionHelpers(t *testing.T) {
 	if !set["a"] || !set["b"] || set[""] {
 		t.Errorf("toolNameSetFromDefinitions = %v", set)
 	}
-	if got := formatToolNamesForPrompt(nil); got != "none" {
-		t.Errorf("empty names → %q, want none", got)
-	}
-	if got := formatToolNamesForPrompt([]string{"a", "b"}); got != "`a`, `b`" {
-		t.Errorf("formatToolNamesForPrompt = %q", got)
-	}
 }
 
 func TestS5Cov_LiveModelFor(t *testing.T) {

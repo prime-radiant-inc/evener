@@ -1,6 +1,9 @@
 package appserver
 
-import "sort"
+import (
+	"cmp"
+	"slices"
+)
 
 // SubscriptionDebugSnapshot is a point-in-time view of the live AppWire
 // connection, subscription, and hydration-capture registry. It deliberately
@@ -66,8 +69,8 @@ func (s *Server) DebugSubscriptions() SubscriptionDebugSnapshot {
 	for _, conn := range connections {
 		out.Connections = append(out.Connections, conn.debugSnapshot())
 	}
-	sort.Slice(out.Connections, func(i, j int) bool {
-		return out.Connections[i].ConnectionID < out.Connections[j].ConnectionID
+	slices.SortFunc(out.Connections, func(a, b ConnectionDebugSnapshot) int {
+		return cmp.Compare(a.ConnectionID, b.ConnectionID)
 	})
 	return out
 }
@@ -89,11 +92,11 @@ func (s *Subscriptions) debugSnapshot() []SubscriptionDebugSnapshotRow {
 		}
 	}
 	s.mu.RUnlock()
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].ConnectionID != rows[j].ConnectionID {
-			return rows[i].ConnectionID < rows[j].ConnectionID
+	slices.SortFunc(rows, func(a, b SubscriptionDebugSnapshotRow) int {
+		if c := cmp.Compare(a.ConnectionID, b.ConnectionID); c != 0 {
+			return c
 		}
-		return rows[i].ThreadID < rows[j].ThreadID
+		return cmp.Compare(a.ThreadID, b.ThreadID)
 	})
 	return rows
 }
@@ -116,11 +119,11 @@ func (c *Connection) debugSnapshot() ConnectionDebugSnapshot {
 		})
 	}
 	c.responseMu.Unlock()
-	sort.Slice(pending, func(i, j int) bool {
-		if pending[i].Generation != pending[j].Generation {
-			return pending[i].Generation < pending[j].Generation
+	slices.SortFunc(pending, func(a, b HydrationDebugSnapshot) int {
+		if c := cmp.Compare(a.Generation, b.Generation); c != 0 {
+			return c
 		}
-		return pending[i].ResponseID < pending[j].ResponseID
+		return cmp.Compare(a.ResponseID, b.ResponseID)
 	})
 	return ConnectionDebugSnapshot{
 		ConnectionID:      c.id,

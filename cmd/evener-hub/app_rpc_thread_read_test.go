@@ -4668,7 +4668,7 @@ func TestHubRPCRemoteSparseItemPositions(t *testing.T) {
 			t.Cleanup(hubA.Close)
 			clientA := dialHubRPCInitialized(t, hubA)
 
-			ref := "host-b:" + entry.ID
+			ref := "host-b:" + entry.Row().ID
 			initial, err := clientA.ThreadRead(t.Context(), appwire.ThreadReadParams{
 				Ref:          ref,
 				IncludeTurns: true,

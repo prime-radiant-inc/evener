@@ -6,7 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/singlecall"
 )
 
 // summaryRejectionError identifies a local validation failure without retaining the
@@ -70,7 +70,7 @@ func summaryFailure(err error, route summarizationRoute, role string) *summaryFa
 		return nil
 	}
 	failure := &summaryFailureError{cause: err}
-	if resolution, ok := errors.AsType[*cheapmodel.ResolutionError](err); ok {
+	if resolution, ok := errors.AsType[*singlecall.ResolutionError](err); ok {
 		route = summarizationRoute{provider: resolution.Terminal.Provider, model: resolution.Terminal.Model}
 		failure.detail.Terminal = summaryAttempt(route, role, resolution.Terminal.Err)
 		appendPreviousAttempts(failure, resolution.Previous)
@@ -83,7 +83,7 @@ func summaryFailure(err error, route summarizationRoute, role string) *summaryFa
 // appendPreviousAttempts adds bounded resolution provenance as cheap-route
 // evidence, at most two entries. AttemptFailure.Err can contain private
 // provider text, so summaryAttempt extracts only safe metadata from it.
-func appendPreviousAttempts(failure *summaryFailureError, previous []cheapmodel.AttemptFailure) {
+func appendPreviousAttempts(failure *summaryFailureError, previous []singlecall.AttemptFailure) {
 	for _, attempt := range previous[:min(len(previous), 2)] {
 		failure.detail.Previous = append(failure.detail.Previous, summaryAttempt(
 			summarizationRoute{provider: attempt.Provider, model: attempt.Model}, "cheap", attempt.Err))

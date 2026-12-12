@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -213,14 +212,30 @@ func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecRe
 		call.ID = callID
 		input := s.batchToolInput(call)
 		response := ""
+		var nestedCalls []hooks.BatchNestedToolCall
 		if i < len(results) {
 			response = results[i].Output
+			if ev := results[i].CodeCallEvidence; ev != nil && len(ev.ToolCalls) > 0 {
+				nestedCalls = make([]hooks.BatchNestedToolCall, 0, len(ev.ToolCalls))
+				for _, tc := range ev.ToolCalls {
+					nestedCalls = append(nestedCalls, hooks.BatchNestedToolCall{
+						ToolName:       toolname.EvenerToClaude(tc.Tool),
+						ToolUseID:      tc.CallID,
+						ArgsPreview:    tc.ArgsPreview,
+						OK:             tc.OK,
+						DurationMS:     tc.DurationMS,
+						ErrorCode:      tc.ErrorCode,
+						LaunchedHandle: tc.LaunchedHandle,
+					})
+				}
+			}
 		}
 		out[i] = hooks.BatchToolCall{
 			ToolName:     toolname.EvenerToClaude(call.Name),
 			ToolInput:    input,
 			ToolUseID:    callID,
 			ToolResponse: response,
+			NestedCalls:  nestedCalls,
 		}
 	}
 	return out
@@ -233,6 +248,10 @@ func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecRe
 // records canceled results for the outstanding calls — keeping history well-formed —
 // and returns the abort error alongside the partial results.
 func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string) ([]tool.ExecResult, error) {
+	return s.execToolBatchWithAdmitted(ctx, calls, profile, finishReason, nil)
+}
+
+func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *admittedDirectTools) ([]tool.ExecResult, error) {
 	results := make([]tool.ExecResult, len(calls))
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
@@ -245,7 +264,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 				if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 					return abortErr
 				}
-				results[batch[0]] = s.execTool(ctx, calls[batch[0]], finishReason)
+				results[batch[0]] = s.execToolWithAdmitted(ctx, calls[batch[0]], finishReason, admitted)
 			default:
 				var wg sync.WaitGroup
 				var panicValue any
@@ -266,7 +285,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 						if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 							panic(abortErr)
 						}
-						results[i] = s.execTool(ctx, calls[i], finishReason)
+						results[i] = s.execToolWithAdmitted(ctx, calls[i], finishReason, admitted)
 					}()
 				}
 				wg.Wait()
@@ -280,6 +299,9 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 		var readBatch []int
 		for i, call := range calls {
 			t := s.reg.Get(call.Name)
+			if admitted != nil && !admitted.allowsCanonical(call.Name) {
+				t = nil
+			}
 			if t != nil && t.ReadOnly {
 				readBatch = append(readBatch, i)
 			} else {
@@ -296,7 +318,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 					}
 					return results, abortErr
 				}
-				results[i] = s.execTool(ctx, call, finishReason)
+				results[i] = s.execToolWithAdmitted(ctx, call, finishReason, admitted)
 			}
 		}
 		if err := flushReadBatch(readBatch); err != nil {
@@ -313,7 +335,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 				}
 				return results, abortErr
 			}
-			results[i] = s.execTool(ctx, calls[i], finishReason)
+			results[i] = s.execToolWithAdmitted(ctx, calls[i], finishReason, admitted)
 		}
 	}
 
@@ -345,11 +367,13 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 			s.removeAllTurnOwnedSteering()
 		}
 	}()
+	s.resolveToolRoundSchemas(calls, results)
 	// Aggregate all tool results into a single TurnToolResults turn.
 	var parts []llm.ContentPart
 	for _, r := range results {
 		parts = append(parts, llm.ContentPart{
-			Kind: llm.ContentToolResult,
+			Kind:                 llm.ContentToolResult,
+			SchemaDisclosureKeys: schemaKeysForPart(r.SchemaDisclosureKeys),
 			ToolResult: &llm.ToolResultData{
 				ToolCallID:     r.CallID,
 				Name:           r.ToolName,
@@ -373,48 +397,15 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 
 	for i, r := range results {
 		if len(r.ImageData) > 0 {
-			vision := s.describeImageCall(ctx, r)
-			path := ""
-			if i < len(calls) {
+			path := r.ImageSourcePath
+			if path == "" && i < len(calls) {
 				var args map[string]any
 				if json.Unmarshal(calls[i].Arguments, &args) == nil {
 					path, _ = args["file_path"].(string)
 				}
 			}
-			if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
-				vision.outcome == visionSideChannelUndeliverableDocument {
-				owner := &struct{ _ byte }{}
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			} else if vision.outcome == visionSideChannelParentCanceled {
-				return ctx.Err()
-			} else if vision.description != "" {
-				desc := vision.description + "\n" + formatVisionSideChannelStats(vision)
-				// Include the file path so the agent can correlate descriptions to
-				// specific files when multiple images/documents are read in one round.
-				label := "Image description (from vision)"
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.ImageMediaType)), "application/pdf") {
-					label = "Document description (from content analysis)"
-				}
-				if path != "" {
-					label += " for " + path
-				}
-				var steerErr error
-				if abortErr := s.withResponseSideEffects(ctx, func() {
-					steerErr = s.steerKind(label+": "+desc+"\n"+systemReminder(visionConsumerReminder),
-						events.SteeringKindImageDescription)
-				}); abortErr != nil {
-					return abortErr
-				}
-				if steerErr != nil {
-					return steerErr
-				}
+			if err := s.runVisionSideChannelForResult(ctx, path, r, false); err != nil {
+				return err
 			}
 		}
 	}
@@ -430,7 +421,7 @@ func hasTerminalJobResult(calls []llm.ToolCallData, results []tool.ExecResult) b
 		return false
 	}
 	for i, call := range calls {
-		if _, ok := terminalJobResult(call, results[i]); ok {
+		if len(terminalJobResults(call, results[i])) > 0 {
 			return true
 		}
 	}
@@ -462,6 +453,16 @@ func terminalJobResult(call llm.ToolCallData, result tool.ExecResult) (string, b
 	return reply.JobID, true
 }
 
+func terminalJobResults(call llm.ToolCallData, result tool.ExecResult) []string {
+	if jobID, ok := terminalJobResult(call, result); ok {
+		return []string{jobID}
+	}
+	if call.Name == "run_code" {
+		return runCodeSettledJobIDs(result)
+	}
+	return nil
+}
+
 // consumePersistedTerminalJobNotifications settles the notification of every
 // job a just-persisted tool reply told the caller had ended. Settling only
 // after the reply is durable keeps the crash case right: a reply that never
@@ -487,15 +488,13 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 		if i >= len(results) {
 			continue
 		}
-		jobID, ok := terminalJobResult(call, results[i])
-		if !ok {
-			continue
+		for _, jobID := range terminalJobResults(call, results[i]) {
+			jm, rec, err := s.nestedOrLocalJobManager(jobID)
+			if err != nil {
+				continue
+			}
+			consumeTerminalJobNotification(s, jm, rec)
 		}
-		jm, rec, err := s.nestedOrLocalJobManager(jobID)
-		if err != nil {
-			continue
-		}
-		consumeTerminalJobNotification(s, jm, rec)
 	}
 }
 
@@ -520,6 +519,12 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Lock()
 	hist := append([]schema.Turn(nil), s.history...)
 	s.mu.Unlock()
+	// The strategy reasons over the turns themselves, so the stubs are read back
+	// first: it must see the payloads every other reader of these turns sees.
+	hist, err := s.decodeCapturedTurns(ctx, hist)
+	if err != nil {
+		return err
+	}
 	// The strategy reasons over the same projection the next request will
 	// expand, so it obeys the same withholding rule: a still-pending watch row
 	// must not reach the strategy any more than it may reach an unleased
@@ -562,7 +567,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	for i, call := range calls {
 		// RawArguments is always empty here: calls come from resp.ToolCalls()
 		// (value copies), before assistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, call.Name+":"+shortHash(call.Arguments))
+		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
 		failed := haveResults && results[i].IsError
 		*toolSigFailed = append(*toolSigFailed, failed)
 		if failed {
@@ -685,6 +690,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 	s.mu.Lock()
 	quiet := s.quietBoundaryLocked()
 	delivered := s.comm.hasAccepted() && !quiet
+	awaitAnswer := delivered && s.comm.awaitAnswer
 	if delivered {
 		text = s.comm.reply
 	}
@@ -698,9 +704,9 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 		return false, "", nil
 	}
 	boundaryState := SessionIdle
-	if askedThisRound {
+	if askedThisRound || awaitAnswer {
 		boundaryState = SessionAwaiting
-	} else if !quiet && s.hookRunner != nil {
+	} else if !quiet && !awaitAnswer && s.hookRunner != nil {
 		// Stop hooks (communicate-only boundary; not consulted at an ask
 		// boundary — spec §5.1/§5.5).
 		stopResult := s.runReplyStopHook(ctx, text)
@@ -725,7 +731,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			s.mu.Lock()
 			s.stopHookReplacedReply = true
 			s.mu.Unlock()
-			return s.finishReplyBoundary(ctx, boundaryState, delivered, text, &text)
+			return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, &text, awaitAnswer)
 		}
 		if stopResult.Blocked {
 			// Don't finish — keep looping. The next Stop dispatch in this turn
@@ -735,10 +741,14 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			return false, "", nil
 		}
 	}
-	return s.finishReplyBoundary(ctx, boundaryState, delivered, text, nil)
+	return s.finishReplyBoundaryAwait(ctx, boundaryState, delivered, text, nil, awaitAnswer)
 }
 
 func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, delivered bool, text string, replacement *string) (bool, string, error) {
+	return s.finishReplyBoundaryAwait(ctx, state, delivered, text, replacement, false)
+}
+
+func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionState, delivered bool, text string, replacement *string, awaitAnswer bool) (bool, string, error) {
 	var settlePending bool
 	var quiet bool
 	if delivered {
@@ -746,6 +756,14 @@ func (s *Session) finishReplyBoundary(ctx context.Context, state SessionState, d
 	} else {
 		s.mu.Lock()
 		quiet = s.quietBoundaryLocked()
+		s.mu.Unlock()
+	}
+	if delivered {
+		// Mark or clear the answer pause before the state transition publishes
+		// it, so a boundary observer never sees SessionAwaiting without the
+		// marker (or the reverse).
+		s.mu.Lock()
+		s.applyAwaitingAnswerLocked(awaitAnswer, s.execution.turnID)
 		s.mu.Unlock()
 	}
 	if settlePending {

@@ -165,6 +165,10 @@ func touchedDelegates(state State, event Event) []string {
 			ids = append(ids, id)
 		}
 		return ids
+	case EventDelegateAdmissionRecorded:
+		// An admission receipt describes state outside the aggregate, so it
+		// touches no delegate and bumps no projection revision.
+		return nil
 	default:
 		return []string{event.DelegateID}
 	}
@@ -314,6 +318,18 @@ var eventKindSpecs = []eventKindSpec{
 		clone:   func(dst, src *Event) { clonePointee(&dst.AttentionHeld, &src.AttentionHeld) },
 		apply:   applyAttentionHeld,
 	},
+	{
+		kind:    EventDelegateAdmissionRecorded,
+		present: func(event *Event) bool { return event.AdmissionRecorded != nil },
+		clone: func(dst, src *Event) {
+			if src.AdmissionRecorded != nil {
+				payload := *src.AdmissionRecorded
+				payload.Receipt = append([]byte(nil), src.AdmissionRecorded.Receipt...)
+				dst.AdmissionRecorded = &payload
+			}
+		},
+		apply: applyAdmissionRecorded,
+	},
 }
 
 func eventKindSpecFor(kind EventKind) (eventKindSpec, bool) {
@@ -385,6 +401,9 @@ func applyRunStarted(state State, event Event) error {
 	aggregate.Trigger = payload.Trigger
 	aggregate.Phase = PhaseRunning
 	aggregate.CurrentRunOpen = true
+	aggregate.InlineOnly = payload.InlineOnly
+	aggregate.OwnerCellID = payload.OwnerCellID
+	aggregate.OwnerCallID = payload.OwnerCallID
 	aggregate.PreparedTerminal = nil
 	aggregate.RunStartedAt = payload.StartedAt
 	aggregate.LatestActivityAt = payload.StartedAt
@@ -462,7 +481,7 @@ func applyRunFinished(state State, event Event) error {
 		outcome := payload.Outcome
 		outcome.Status = OutcomeStopped
 		outcome.Reason = ReasonStoppedByParent
-		if !ownerCoveredByStop(state, aggregate) {
+		if !ownerCoveredByStop(state, aggregate) && !aggregate.InlineOnly {
 			if payload.Packet == nil || payload.Packet.Kind != PacketTerminalError {
 				// Bare, with no stopped outcome: changing it changes what old events fold to (#3114).
 				packet = &TerminalPacket{Kind: PacketTerminalError, Message: json.RawMessage(`"stopped by parent"`)}
@@ -538,8 +557,11 @@ func applySubtreeStopRequested(state State, event Event) error {
 	if _, err := requireAggregate(state, payload.TargetDelegateID); err != nil {
 		return err
 	}
-	for _, aggregate := range state {
-		if aggregate.PendingStopSeq != 0 {
+	for id, aggregate := range state {
+		if aggregate == nil {
+			continue
+		}
+		if aggregate.PendingStopSeq != 0 && isDelegateOrDescendant(state, id, payload.TargetDelegateID) {
 			return fmt.Errorf("pending subtree stop %d already exists", aggregate.PendingStopSeq)
 		}
 	}
@@ -719,6 +741,22 @@ func applyAttentionHeld(state State, event Event) error {
 		row.HeldThrough = payload.Generation
 	}
 	recomputeNeedsAttention(state, event.DelegateID)
+	return nil
+}
+
+// applyAdmissionRecorded validates an ACP admission receipt. The receipt is a
+// durable record of an admission the aggregate does not model, so it needs no
+// delegate aggregate and writes no state.
+func applyAdmissionRecorded(_ State, event Event) error {
+	payload := event.AdmissionRecorded
+	switch {
+	case payload.Operation == "":
+		return fmt.Errorf("delegate %q admission operation is empty", event.DelegateID)
+	case payload.Key == "":
+		return fmt.Errorf("delegate %q admission key is empty", event.DelegateID)
+	case payload.Digest == "":
+		return fmt.Errorf("delegate %q admission digest is empty", event.DelegateID)
+	}
 	return nil
 }
 
@@ -954,6 +992,11 @@ func validateDescriptor(descriptor Descriptor) error {
 	if err := validateSandboxConfigProjection(descriptor); err != nil {
 		return err
 	}
+	// An ACP harness owns its child's tool surface, so the native ceiling and
+	// its result tool do not apply.
+	if descriptor.ACPHarness != "" {
+		return nil
+	}
 	return validateToolNameCeiling(descriptor)
 }
 
@@ -1086,6 +1129,7 @@ func queueDelivery(aggregate *Aggregate, deliveryID string, generation uint64, p
 		DeliveryID:      deliveryID,
 		Generation:      generation,
 		OwnerDelegateID: aggregate.Descriptor.ParentDelegateID,
+		InlineOnly:      aggregate.InlineOnly,
 		Packet:          *cloneTerminalPacket(packet),
 	})
 	return nil

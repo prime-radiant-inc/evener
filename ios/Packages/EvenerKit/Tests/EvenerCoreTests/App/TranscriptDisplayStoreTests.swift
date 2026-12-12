@@ -1,0 +1,108 @@
+import AppWire
+import AppWireTypes
+import Foundation
+import Testing
+@testable import EvenerCore
+
+@MainActor @Suite struct TranscriptDisplayStoreTests {
+    @Test func refreshingDefaultsPreservesAnUnreadableLocalEditUntilExplicitReplacement() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let storage = InMemoryPersistence()
+        let key = "transcriptDisplay.\(hub.hub.id.uuidString.lowercased())"
+        let sentinel = UUID()
+        try storage.save(sentinel, forKey: key)
+        let store = TranscriptDisplayStore(session: hub.session, settings: harness.app.settings, persistence: storage)
+        store.start()
+        try await settled("canonical default loads alongside unreadable edits") { store.online }
+        store.setLocal(.full)
+        #expect(store.unreadable && store.storageFailed && store.effective == .full)
+        #expect(try storage.load(UUID.self, forKey: key) == sentinel)
+        store.replaceUnreadableSettings()
+        let restored = TranscriptDisplayStore(session: hub.session, settings: harness.app.settings, persistence: storage)
+        #expect(!restored.unreadable && restored.effective == .full)
+        store.close()
+    }
+
+    @Test func twoClientsKeepTheirOwnViewAndReviewCompetingHubEdits() async throws {
+        let demo = DemoHub()
+        let client = ClientInfo(name: "transcript-settings-test", version: "1")
+        let harness = try AppHarness(saved: [.standard]) { hub, client in
+            try HubSession(hub: hub, client: client, dial: demo.dialer, http: demo.http)
+        }
+        await harness.app.start()
+        let hub = try #require(harness.app.hub)
+        let phone = hub.transcriptDisplay
+        let connection = try HubSession(hub: hub.hub, client: client, dial: demo.dialer, http: demo.http)
+        let storage = InMemoryPersistence()
+        let other = TranscriptDisplayStore(session: connection, settings: AppSettings(persistence: storage), persistence: storage)
+        other.start()
+        await connection.start()
+        try await settled("both clients have confirmed defaults") { phone.online && other.online }
+        #expect(phone.effective == .intent)
+        #expect(phone.confirmed(.desktop).config == .tools)
+        phone.setLocal(.full)
+        phone.edit(.mobile, .activity)
+        let restored = TranscriptDisplayStore(session: hub.session, settings: harness.app.settings, persistence: harness.persistence)
+        #expect(restored.effective == .full && restored.draft(.mobile) == .activity)
+        other.edit(.mobile, .chat)
+        other.save(.mobile)
+        try await settled("both clients have received the committed mobile default") {
+            phone.confirmed(.mobile).config == .chat && other.confirmed(.mobile).config == .chat
+        }
+        #expect(phone.effective == .full && other.effective == .chat)
+        #expect(phone.draft(.mobile) == .activity && phone.conflicted(.mobile))
+        phone.save(.mobile)
+        #expect(!phone.saving.contains(.mobile))
+        phone.setLocal(nil)
+        #expect(phone.effective == .chat)
+        phone.save(.mobile, replacingConflict: true)
+        try await settled("reviewed edit is confirmed on both clients") {
+            phone.draft(.mobile) == nil && other.effective == .activity
+        }
+        #expect(phone.confirmed(.mobile).revision == 2)
+        #expect(other.confirmed(.desktop).config == .tools)
+
+        await harness.app.sceneChanged(to: .background)
+        try await settled("the phone is disconnected") { !hub.session.isConnectionReady }
+        phone.edit(.desktop, .full)
+        phone.save(.desktop)
+        #expect(phone.waitingToSave(.desktop))
+        #expect(other.confirmed(.desktop).config == .tools)
+        #expect(phone.draft(.desktop) == .full)
+        await harness.app.sceneChanged(to: .active)
+        try await settled("the phone's requested save reconciles after reconnect") {
+            other.confirmed(.desktop).config == .full && phone.draft(.desktop) == nil
+        }
+        #expect(phone.effective == .activity)
+        other.close()
+        await connection.close()
+    }
+
+    @Test func aDelayedPatchReplyDoesNotRewindANewerRemoteChange() async throws {
+        let harness = try BoardHarness(features: #"{"transcriptDisplaySettings":true}"#)
+        let disk = InMemoryPersistence()
+        let store = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        store.start()
+        try await harness.connect()
+        harness.reply(await harness.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                      TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent)))
+        try await settled("initial defaults reached the writer") { store.online }
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(try request.params(as: TranscriptDisplayDefaultsPatchParams.self).expectedRevision == 0)
+        #expect(store.effective == .intent && store.draft(.mobile) == .chat)
+
+        harness.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the writer observed its commit before its reply") { store.draft(.mobile) == nil }
+        #expect(store.effective == .chat && store.saving.contains(.mobile))
+        harness.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 2, config: .full))
+        try await settled("another client's write reached the writer") { store.effective == .full }
+        harness.reply(request, TranscriptDisplayPatchResponse(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the delayed patch reply finished") { store.saving.isEmpty }
+        #expect(store.confirmed(.mobile) == .init(revision: 2, config: .full))
+        #expect(store.draft(.mobile) == nil && !store.failed.contains(.mobile))
+        store.close()
+        await harness.close()
+    }
+}

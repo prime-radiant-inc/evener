@@ -25,6 +25,8 @@ func TestCovNewEventPayloads(t *testing.T) {
 		{"RoundEnded", RoundEndedData{RoundID: "r_1"}, EventRoundEnded},
 		{"ExecutionStarted", ExecutionStartedData{TurnID: "t_1"}, EventExecutionStarted},
 		{"ExecutionEnded", ExecutionEndedData{TurnID: "t_1", Status: "completed"}, EventExecutionEnded},
+		{"SubLMUsage", SubLMUsageData{QueryID: "q_1", RequestedRoute: "fast", ActualRoute: "openai/gpt-mini", Status: "ok"}, EventSubLMUsage},
+		{"CodeCallActivity", CodeCallActivityData{OuterCallID: "c_1", CellID: "cell_1", Kind: "phase", Name: "load", Intent: "load", Phase: "load", Status: "started"}, EventCodeCallActivity},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

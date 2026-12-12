@@ -90,7 +90,7 @@ func TestKeybindingsStoreOnCommittedFollowsThePublishedState(t *testing.T) {
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
 	}}
-	beforeRename, err := newKeybindingsStoreFS(afero.NewOsFs(), t.TempDir(), keybindingsStoreFaults{
+	beforeRename, err := newKeybindingsStoreFS(afero.NewOsFs(), t.TempDir(), storeFaults{
 		BeforeRename: func() error { return errors.New("before rename failed") },
 	})
 	if err != nil {

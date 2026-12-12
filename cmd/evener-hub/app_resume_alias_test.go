@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -791,13 +792,29 @@ type aliasRecoveryDaemon struct {
 	server  *httptest.Server
 	session atomic.Value
 	entry   rendezvous.Entry
+
+	connsMu sync.Mutex
+	conns   map[net.Conn]struct{}
 }
 
 func (d *aliasRecoveryDaemon) Kill() error {
-	d.server.Close()
+	d.CloseEndpoint()
 	return d.fixtureExitProcess.Kill()
 }
 
+// CloseEndpoint closes the listener and every served connection, so the
+// daemon's endpoint stops answering the way a crashed daemon's does —
+// httptest.Server.Close alone leaves hijacked connections open.
+func (d *aliasRecoveryDaemon) CloseEndpoint() {
+	d.connsMu.Lock()
+	for conn := range d.conns {
+		_ = conn.Close()
+	}
+	d.connsMu.Unlock()
+	d.server.Close()
+}
+
+// startAliasRecoveryDaemon
 func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *aliasRecoveryDaemon {
 	t.Helper()
 	command := exec.CommandContext(t.Context(), "cat")
@@ -827,8 +844,26 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{Thread: thread()}, nil
 	})
-	fixture.server = httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	fixture.conns = make(map[net.Conn]struct{})
+	// The server records its hijacked connections (ConnState sees every
+	// hijack) so Kill and CloseEndpoint can close them the way a real
+	// daemon's death does — httptest.Server.Close leaves hijacked
+	// connections open.
+	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(daemon.ServeWebSocket))
+	fixture.server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateHijacked {
+			fixture.connsMu.Lock()
+			fixture.conns[conn] = struct{}{}
+			fixture.connsMu.Unlock()
+		}
+	}
+	fixture.server.Start()
 	t.Cleanup(fixture.server.Close)
+	// Close the fixture's served connections at cleanup even when the test
+	// never kills the daemon: httptest.Server.Close leaves hijacked
+	// connections open, so without this the upgraded sockets outlive the
+	// test.
+	t.Cleanup(fixture.CloseEndpoint)
 	fixture.entry = rendezvous.Entry{PID: command.Process.Pid, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + workspaceID, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(fixture.server.URL, "http"), SourceID: "local", StartedAt: time.Now()}
 	return fixture
 }

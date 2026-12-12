@@ -17,7 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 )
 
 var keep = []string{
@@ -48,7 +48,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "parse:", err)
 		os.Exit(1)
 	}
-	sort.Strings(keep)
+	slices.Sort(keep)
 	subset := map[string]json.RawMessage{}
 	for _, id := range keep {
 		v, ok := all[id]

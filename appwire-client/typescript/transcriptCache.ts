@@ -48,7 +48,7 @@ export interface CachedSessionRecord {
 
 export type CurrentTranscriptAdmission = Pick<
   ThreadModel,
-  "capabilities" | "capabilitySource" | "instanceId" | "resumeRequired" | "resumeOnlyFoldable"
+  "capabilities" | "capabilitySource" | "instanceId" | "harness" | "resumeRequired" | "resumeOnlyFoldable"
 >;
 
 const CURRENT_TRANSCRIPT_FIELD_KEYS = [
@@ -66,6 +66,7 @@ const CURRENT_TRANSCRIPT_FIELD_KEYS = [
   "defaultReasoningEffort",
   "visionModel",
   "askPending",
+  "awaitingAnswer",
   "pendingEscalations",
   "activeTurnId",
   "runningTurnId",
@@ -221,6 +222,9 @@ export function threadModelFromCurrentState(
   };
   const model: ThreadModel = {
     ...state.fields,
+    // A cache written before the awaited answer existed has no wait to
+    // replay; absent means not waiting, never "no update".
+    awaitingAnswer: state.fields.awaitingAnswer ?? false,
     turns: [],
     capabilities: { ...EMPTY_CAPABILITIES },
     // The cached field set does not carry the context-assumption flag, and an
@@ -279,6 +283,7 @@ export function threadModelFromCache(
     model: record.model,
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [],
     queue: null,

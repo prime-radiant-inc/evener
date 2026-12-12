@@ -3,7 +3,7 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -69,7 +69,7 @@ func (m *Manager) UpdateAutoUpgrade(ctx context.Context) ([]UpgradedPlugin, erro
 	for key := range reg.Plugins {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	var updated []UpgradedPlugin
 	var errs []string

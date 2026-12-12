@@ -66,10 +66,13 @@ function contextCompactedText(pass: Record<string, unknown>): string {
  *   still said something in its text, which is kept.
  * - A human's Allow or Deny reads its decision from raw.approvalDecision.
  * - A compaction's summary or checkpoint folds under "Context summary".
+ * - A quiet yield never folds: the note is the line, and any companion
+ *   commentary rides beside it as a second flat message.
  * - Every other event's text is its words. */
 export function systemEventWords(item: Pick<ItemModel, "eventKind" | "text" | "raw">): {
   text: string;
   label?: string;
+  commentary?: string;
   rendersMarkdown?: boolean;
 } {
   switch (item.eventKind) {
@@ -89,10 +92,10 @@ export function systemEventWords(item: Pick<ItemModel, "eventKind" | "text" | "r
       return { text: decision ? approvalDecisionText(decision) : item.text };
     }
     case QUIET_YIELD_EVENT_KIND: {
-      const label = item.text.trim() || "Ended turn quietly";
+      const note = item.text.trim() || "Ended turn quietly";
       const commentary = quietYieldCommentaryOf(item);
-      if (commentary !== undefined) return { text: commentary, label, rendersMarkdown: true };
-      return { text: label };
+      if (commentary !== undefined) return { text: note, commentary };
+      return { text: note };
     }
     case "compaction":
       return { text: item.text, label: CONTEXT_SUMMARY_LABEL, rendersMarkdown: true };

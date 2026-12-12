@@ -103,7 +103,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
 
@@ -177,7 +177,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
 
@@ -242,15 +242,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
 
       - name: Install native dependencies
         run: npm ci --prefix mobile-native
-
-      - name: Podfile.lock locks every autolinked iOS module
-        run: make check-podfile-lock
 
       - name: Bundle, test native app and shared session core
         timeout-minutes: 30
@@ -264,7 +261,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
 

@@ -539,8 +539,12 @@ func requireSingleEnvelope(t *testing.T, req llm.Request, name, body, source str
 	if env.Doc.Source != source {
 		t.Fatalf("envelope source = %q, want %q", env.Doc.Source, source)
 	}
-	if env.Doc.BaseDirectory != filepath.Dir(source) {
-		t.Fatalf("envelope base directory = %q, want %q", env.Doc.BaseDirectory, filepath.Dir(source))
+	wantBase := filepath.Dir(source)
+	if strings.HasPrefix(source, "bundled://") {
+		wantBase = strings.TrimSuffix(source, "/SKILL.md")
+	}
+	if env.Doc.BaseDirectory != wantBase {
+		t.Fatalf("envelope base directory = %q, want %q", env.Doc.BaseDirectory, wantBase)
 	}
 	return env
 }

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2098,7 +2098,7 @@ func seedAbsentJournalActivityRoot(t *testing.T, stateDir, rootID string, delega
 	if _, err := os.Stat(rootJobsPath); !os.IsNotExist(err) {
 		t.Fatalf("stat %s: %v, want the journal absent", rootJobsPath, err)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return rootJobsPath, ids
 }
 

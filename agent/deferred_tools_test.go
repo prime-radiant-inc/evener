@@ -93,9 +93,11 @@ func assertReactiveDisclosureRequiresIntent(t *testing.T, label, text, wantTool 
 	jsonLine, _, _ := strings.Cut(rest, "</system-notification>")
 	jsonLine = strings.TrimSpace(jsonLine)
 	var items []struct {
-		Name       string         `json:"name"`
-		Required   []string       `json:"required"`
-		Properties map[string]any `json:"properties"`
+		Name       string `json:"name"`
+		Parameters struct {
+			Required   []string       `json:"required"`
+			Properties map[string]any `json:"properties"`
+		} `json:"parameters"`
 	}
 	if err := json.Unmarshal([]byte(jsonLine), &items); err != nil {
 		t.Fatalf("%s: invalid reactive disclosure JSON (%v):\n%s", label, err, jsonLine)
@@ -104,11 +106,11 @@ func assertReactiveDisclosureRequiresIntent(t *testing.T, label, text, wantTool 
 		if item.Name != wantTool {
 			continue
 		}
-		if _, hasIntent := item.Properties["intent"]; !hasIntent {
-			t.Fatalf("%s: reactive schema for %q missing intent property: %#v", label, wantTool, item.Properties)
+		if _, hasIntent := item.Parameters.Properties["intent"]; !hasIntent {
+			t.Fatalf("%s: reactive schema for %q missing intent property: %#v", label, wantTool, item.Parameters.Properties)
 		}
-		if !slices.Contains(item.Required, "intent") {
-			t.Fatalf("%s: reactive schema for %q missing intent in required %v", label, wantTool, item.Required)
+		if !slices.Contains(item.Parameters.Required, "intent") {
+			t.Fatalf("%s: reactive schema for %q missing intent in required %v", label, wantTool, item.Parameters.Required)
 		}
 		return
 	}
@@ -125,6 +127,17 @@ func execToolRoundForTest(t *testing.T, s *Session, call llm.ToolCallData) tool.
 		t.Fatalf("maybeDiscloseGuidesForToolRound(%s): %v", call.Name, err)
 	}
 	return res
+}
+
+// recordDrainedSteering puts inspected daemon steering into model history so
+// later automatic triggers see the definitions it delivered.
+func recordDrainedSteering(t *testing.T, s *Session, msgs []steeringMessage) {
+	t.Helper()
+	for _, msg := range msgs {
+		if got := s.consumeSteeringMessage(msg); got != steeringDelivered {
+			t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
+		}
+	}
 }
 
 func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
@@ -161,8 +174,8 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range captured.Tools {
 		byName[td.Name] = td
 	}
-	// Default preloaded tools include web_fetch, task_list, delegate, delegate_send, and tool_search upfront with full schemas.
-	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	// Default preloaded tools include web_fetch, task_list, delegate, and tool_search upfront with full schemas (delegate_send is deferred until delegate runs).
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "task_list"} {
 		td, ok := byName[preloaded]
 		if !ok {
 			t.Errorf("Turn 1 req.Tools missing preloaded tool %q", preloaded)
@@ -199,7 +212,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			t.Errorf("promptData.HasTool(%q) = false for advertised deferred stub, want true", deferred)
 		}
 	}
-	for _, preloaded := range []string{"web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	for _, preloaded := range []string{"web_fetch", "tool_search", "delegate", "task_list"} {
 		if !data.HasTool(preloaded) {
 			t.Errorf("promptData.HasTool(%q) = false, want true for preloaded tool", preloaded)
 		}
@@ -213,7 +226,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 	// Turn-1 system prompt renders delegate guidance when delegate is preloaded without mentioning tool_search indirection.
-	promptBody, _, _ := strings.Cut(sess.cachedSystemPrompt, "\n<environment>\n")
+	promptBody := basePromptInstructions(t, sess.cachedSystemPrompt)
 	if strings.Contains(promptBody, "`tool_search`") {
 		t.Errorf("Turn 1 prompt body must not tell the model to load preloaded delegate via tool_search:\n%s", promptBody)
 	}
@@ -232,7 +245,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 
-	// Headless OpenAI session keeps 14 preloaded tools upfront (including web_fetch, task_list, delegate, delegate_send, tool_search) plus minimal stubs.
+	// Headless OpenAI session keeps 13 preloaded tools upfront (including web_fetch, task_list, delegate, tool_search) plus minimal stubs (including delegate_send).
 	var headlessReq llm.Request
 	hc := llm.NewClient()
 	hc.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -261,7 +274,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range headlessReq.Tools {
 		headlessByName[td.Name] = td
 	}
-	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "task_list"} {
 		td, ok := headlessByName[preloaded]
 		if !ok {
 			t.Errorf("headless Turn 1 req.Tools missing preloaded tool %q", preloaded)
@@ -276,11 +289,11 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			headlessStubs++
 		}
 	}
-	if got, want := len(headlessReq.Tools), 14+headlessStubs; got != want {
-		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(headlessReq.Tools), 13+headlessStubs; got != want {
+		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(headlessReq.Tools), want, headlessStubs)
 	}
-	t.Logf("openai headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("openai headless Turn 1: tools=%d (preloaded=13 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(headlessReq.Tools), headlessStubs, llm.ToolsJSONBytes(headlessReq.Tools), len(headless.cachedSystemPrompt),
 		llm.ToolsJSONBytes(headlessReq.Tools)+len(headless.cachedSystemPrompt), toolNamesFromDefinitions(headlessReq.Tools))
 
@@ -311,11 +324,11 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			dsStubs++
 		}
 	}
-	if got, want := len(dsReq.Tools), 14+dsStubs; got != want {
-		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(dsReq.Tools), 13+dsStubs; got != want {
+		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(dsReq.Tools), want, dsStubs)
 	}
-	t.Logf("deepseek headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("deepseek headless Turn 1: tools=%d (preloaded=13 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(dsReq.Tools), dsStubs, llm.ToolsJSONBytes(dsReq.Tools), len(dsSess.cachedSystemPrompt),
 		llm.ToolsJSONBytes(dsReq.Tools)+len(dsSess.cachedSystemPrompt), toolNamesFromDefinitions(dsReq.Tools))
 
@@ -346,8 +359,8 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			antStubs++
 		}
 	}
-	if got, want := len(antReq.Tools), 14+antStubs; got != want {
-		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
+	if got, want := len(antReq.Tools), 13+antStubs; got != want {
+		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (13 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(antReq.Tools), want, antStubs)
 	}
 	t.Logf("anthropic headless Turn 1: tools=%d (preloaded=%d stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
@@ -404,6 +417,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 
 		wantDeferred := []string{
 			"compact_context",
+			"delegate_send",
 			"doctor_evener",
 			"find_session_transcripts",
 			"job_list",
@@ -432,7 +446,6 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			"communicate",
 			"custom_probe",
 			"delegate",
-			"delegate_send",
 			"glob",
 			"grep",
 			"list_dir",
@@ -560,7 +573,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				t.Errorf("tool_search(%s) missing %q:\n%s", args, want, listRes.Output)
 			}
 		}
-		for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
+		for _, upfront := range []string{"read_file", "web_fetch", "delegate", "task_list"} {
 			if strings.Contains(listRes.Output, "- "+upfront+":") {
 				t.Errorf("tool_search(%s) listed preloaded %q as deferred:\n%s", args, upfront, listRes.Output)
 			}
@@ -586,9 +599,9 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		ID:        "ts-preloaded",
 		Name:      "tool_search",
 		Type:      "function",
-		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","delegate_send","task_list"],"intent":"Checking preloaded tools"}`),
+		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","task_list"],"intent":"Checking preloaded tools"}`),
 	}, "")
-	for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
+	for _, upfront := range []string{"read_file", "web_fetch", "delegate", "task_list"} {
 		if preloadedRes.IsError || !strings.Contains(preloadedRes.Output, upfront) {
 			t.Fatalf("tool_search(names=[preloaded]) = isErr:%v out:%q, want non-error naming %s", preloadedRes.IsError, preloadedRes.Output, upfront)
 		}
@@ -681,8 +694,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 	if noDefData, _ := noDefSess.buildPromptData(noDefSess.currentEnv()); slices.Contains(noDefData.CallableToolNames, "job_watch") {
 		t.Errorf("promptData.CallableToolNames contains unregistered job_watch: %v", noDefData.CallableToolNames)
 	}
-	noDefBody, _, _ := strings.Cut(noDefSess.cachedSystemPrompt, "\nCurrent role/session:\n")
-	noDefBody, _, _ = strings.Cut(noDefBody, "\n<environment>\n")
+	noDefBody, _, _ := strings.Cut(basePromptInstructions(t, noDefSess.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(noDefBody, "job_watch") {
 		t.Errorf("operational prompt mentions unavailable job_watch:\n%s", noDefSess.cachedSystemPrompt)
 	}
@@ -1106,8 +1118,11 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		if tinyRes.Truncated || !strings.Contains(tinyRes.Output, "job_watch") {
 			t.Fatalf("tiny cap result = truncated:%v out:%q, want non-truncated omitted message naming job_watch", tinyRes.Truncated, tinyRes.Output)
 		}
-		if tinySess.disclosedToolSchemas["job_watch"] {
-			t.Fatal("oversize single schema job_watch must not be marked disclosed")
+		tinySess.mu.Lock()
+		tinyKeys := tinySess.schemaKeysInRenderedTextLocked(tinyRes.Output)
+		tinySess.mu.Unlock()
+		if len(tinyKeys) != 0 {
+			t.Fatalf("oversize single schema job_watch produced %d disclosure keys, want 0", len(tinyKeys))
 		}
 	})
 
@@ -1149,10 +1164,10 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		}
 		assertParamsRequireIntent(t, "MaxLines=1 job_watch", got1[0].Parameters)
 		s1.mu.Lock()
-		disclosedJW := s1.disclosedToolSchemas["job_watch"]
+		deliveredKeys := s1.schemaKeysInRenderedTextLocked(res1.Output)
 		s1.mu.Unlock()
-		if !disclosedJW {
-			t.Fatal("delivered job_watch schema under MaxLines=1 was not marked disclosed")
+		if len(deliveredKeys) != 1 || schemaKeyName(deliveredKeys[0]) != "job_watch" {
+			t.Fatalf("delivered job_watch schema under MaxLines=1 was not recorded: %v", deliveredKeys)
 		}
 
 		// 2. MaxLines=1 combined with partial MaxChars: keeps 1-line JSON of fitting
@@ -1371,8 +1386,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	if noDel.reg.Get("delegate") != nil || hasToolDef(noDel.ToolDefinitions(), "delegate") {
 		t.Fatal("delegate must not be registered or advertised when DisableSubagents=true")
 	}
-	noDelBody, _, _ := strings.Cut(noDel.cachedSystemPrompt, "\nCurrent role/session:\n")
-	noDelBody, _, _ = strings.Cut(noDelBody, "\n<environment>\n")
+	noDelBody, _, _ := strings.Cut(basePromptInstructions(t, noDel.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(noDelBody, "## Delegating") || strings.Contains(noDelBody, "`delegate`") {
 		t.Errorf("prompt body named `delegate` when delegate is unregistered:\n%s", noDelBody)
 	}
@@ -1398,8 +1412,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	if leaf.reg.Get("delegate") != nil || hasToolDef(leaf.ToolDefinitions(), "delegate") {
 		t.Fatal("leaf subagent must not have delegate registered or advertised")
 	}
-	leafBody, _, _ := strings.Cut(leaf.cachedSystemPrompt, "\nCurrent role/session:\n")
-	leafBody, _, _ = strings.Cut(leafBody, "\n<environment>\n")
+	leafBody, _, _ := strings.Cut(basePromptInstructions(t, leaf.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(leafBody, "## Delegating") || strings.Contains(leafBody, "`delegate`") {
 		t.Errorf("leaf subagent prompt body named `delegate`:\n%s", leafBody)
 	}
@@ -1461,7 +1474,7 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 
 	// Preloading ALL registered deferred tools omits tool_search completely.
 	allSecondaryBuiltins := []string{
-		"job_list", "job_status", "job_stop", "job_watch",
+		"delegate_send", "job_list", "job_status", "job_stop", "job_watch",
 		"manage_worktree", "read_transcript", "find_session_transcripts",
 		"doctor_evener", "compact_context", "model_list",
 		"notes_agent_set", "notes_read", "urls_add", "urls_remove",
@@ -1627,6 +1640,16 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
+	runTool := func(call llm.ToolCallData) tool.ExecResult {
+		t.Helper()
+		sess.beginToolRound()
+		results := []tool.ExecResult{sess.execTool(tripwireCtx(t), call, "")}
+		if err := sess.persistToolResults(tripwireCtx(t), []llm.ToolCallData{call}, results); err != nil {
+			t.Fatalf("persistToolResults(%s): %v", call.Name, err)
+		}
+		return results[0]
+	}
+
 	// Direct native invocation of a deferred stub dispatches through prepareToolCall + hooks + ExecutePreparedCall (no intent required at validation).
 	okCall := llm.ToolCallData{
 		ID:        "stub-1",
@@ -1647,12 +1670,12 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 
 	// Unknown parameter on a succeeded deferred JSON tool preserves valid JSON output
 	// and discloses its schema once via steering.
-	rtBad := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	rtBad := runTool(llm.ToolCallData{
 		ID:        "stub-rt-bad",
 		Name:      "read_transcript",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"bogus_param":true}`),
-	}, "")
+	})
 	if rtBad.IsError || !json.Valid([]byte(rtBad.Output)) {
 		t.Fatalf("succeeded read_transcript output must stay valid JSON, got isErr=%v out=%s", rtBad.IsError, rtBad.Output)
 	}
@@ -1660,23 +1683,24 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	if len(rtMsgs) != 1 || !strings.Contains(rtMsgs[0].Text, "<system-notification>") || !strings.Contains(rtMsgs[0].Text, `"name":"read_transcript"`) {
 		t.Fatalf("succeeded read_transcript with unknown param should disclose schema via steering once, got: %+v", rtMsgs)
 	}
-	rtBad2 := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	recordDrainedSteering(t, sess, rtMsgs)
+	rtBad2 := runTool(llm.ToolCallData{
 		ID:        "stub-rt-bad-2",
 		Name:      "read_transcript",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"bogus_param":true}`),
-	}, "")
+	})
 	if rtMsgs2 := sess.drainSteeringForCommunicate(); len(rtMsgs2) != 0 || strings.Contains(rtBad2.Output, `"name":"read_transcript"`) {
 		t.Fatalf("repeat read_transcript with unknown param re-disclosed schema: steer=%+v out=%s", rtMsgs2, rtBad2.Output)
 	}
 
 	// Invalid args on an undisclosed deferred tool disclose its compact schema once and succeed on retry.
-	badRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	badRes := runTool(llm.ToolCallData{
 		ID:        "stub-2",
 		Name:      "manage_worktree",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"operation":"bogus"}`),
-	}, "")
+	})
 	if !badRes.IsError {
 		t.Fatalf("invalid manage_worktree unexpectedly succeeded: %s", badRes.Output)
 	}
@@ -1692,23 +1716,23 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	if strings.Contains(badRes.Output, "call_tool") {
 		t.Fatalf("deferred schema disclosure must not mention call_tool: %s", badRes.Output)
 	}
-	retryRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	retryRes := runTool(llm.ToolCallData{
 		ID:        "stub-2-retry",
 		Name:      "manage_worktree",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"operation":"list"}`),
-	}, "")
+	})
 	if retryRes.IsError {
 		t.Fatalf("manage_worktree retry with valid args failed: %s", retryRes.Output)
 	}
 
 	// Calling deferred job_status with empty args fails validation and discloses its schema cleanly.
-	inspectRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	inspectRes := runTool(llm.ToolCallData{
 		ID:        "stub-inspect-jobstatus",
 		Name:      "job_status",
 		Type:      "function",
 		Arguments: json.RawMessage(`{}`),
-	}, "")
+	})
 	if !inspectRes.IsError {
 		t.Fatalf("job_status({}) unexpectedly succeeded: %s", inspectRes.Output)
 	}
@@ -1772,6 +1796,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 	if strings.Contains(msgs1[0].Text, "call_tool") || !strings.Contains(msgs1[0].Text, "call these tools directly by name") {
 		t.Fatalf("use_skill disclosure should direct native calls without call_tool: %s", msgs1[0].Text)
 	}
+	recordDrainedSteering(t, sess, msgs1)
 	// Second invocation is idempotent: schema is not injected again.
 	res2 := execToolRoundForTest(t, sess, useSkillCall("s2", "using-worktrees"))
 	if res2.IsError {
@@ -1892,11 +1917,9 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 		if msgs := lsess.drainSteeringForCommunicate(); len(msgs) != 0 {
 			t.Fatalf("rejected use_skill queued steering: %+v", msgs)
 		}
-		lsess.mu.Lock()
-		disclosed := lsess.disclosedToolSchemas["job_watch"]
-		lsess.mu.Unlock()
-		if disclosed {
-			t.Fatal("rejected use_skill marked job_watch disclosed")
+		defs, _ := lsess.automaticDeferredSchemaDisclosures([]string{"job_watch"}, map[string]bool{})
+		if len(defs) != 1 {
+			t.Fatal("rejected use_skill suppressed job_watch disclosure")
 		}
 	})
 }
@@ -1942,6 +1965,7 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	if strings.Contains(msgs[0].Text, "call_tool") {
 		t.Errorf("background shell steering must not mention call_tool:\n%s", msgs[0].Text)
 	}
+	recordDrainedSteering(t, sess, msgs)
 
 	bg2 := execToolRoundForTest(t, sess, llm.ToolCallData{
 		ID:        "sh-2",
@@ -2129,7 +2153,7 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 	for _, td := range obsFirstReq.Tools {
 		obsReqByName[td.Name] = td
 	}
-	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "delegate_send", "task_list", "read_transcript"} {
+	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "task_list", "read_transcript"} {
 		if !obsTools[want] {
 			t.Errorf("watch_parent observer missing upfront tool %q", want)
 			continue
@@ -2220,8 +2244,21 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		if !reflect.DeepEqual(reqs[0].Tools, reqs[1].Tools) || !reflect.DeepEqual(reqs[1].Tools, reqs[2].Tools) {
 			t.Fatal("req.Tools mutated across delegate rounds")
 		}
+		for roundIdx, req := range reqs[:3] {
+			var foundDS *llm.ToolDefinition
+			for i := range req.Tools {
+				if req.Tools[i].Name == "delegate_send" {
+					foundDS = &req.Tools[i]
+					break
+				}
+			}
+			if foundDS == nil {
+				t.Fatalf("req[%d].Tools missing delegate_send stub", roundIdx)
+			}
+			assertDeferredStubDef(t, *foundDS, "")
+		}
 		d1Out := toolResultTextForCall(reqs[1], "d1")
-		if !json.Valid([]byte(d1Out)) || strings.Contains(d1Out, `"name":"job_status"`) {
+		if !json.Valid([]byte(d1Out)) || strings.Contains(d1Out, `"name":"job_status"`) || strings.Contains(d1Out, `"name":"delegate_send"`) {
 			t.Fatalf("delegate tool_result must remain clean JSON without embedded schema: %s", d1Out)
 		}
 
@@ -2234,7 +2271,8 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			}
 			return n
 		}
-		for _, want := range wantJobAndTranscript {
+		wantDelegateDisclosed := append(slices.Clone(wantJobAndTranscript), `"name":"delegate_send"`, `"max_wait_ms"`)
+		for _, want := range wantDelegateDisclosed {
 			if got := countMatches(reqs[1].Messages, want); got != 1 {
 				t.Errorf("after first delegate: steering messages matching %q = %d, want 1", want, got)
 			}
@@ -2292,7 +2330,7 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		if len(msgs) != 1 {
 			t.Fatalf("steering messages after valid delegate = %d, want 1 (%+v)", len(msgs), msgs)
 		}
-		for _, want := range wantJobAndTranscript {
+		for _, want := range append(slices.Clone(wantJobAndTranscript), `"name":"delegate_send"`, `"max_wait_ms"`) {
 			if !strings.Contains(msgs[0].Text, want) {
 				t.Errorf("valid delegate steering missing %q:\n%s", want, msgs[0].Text)
 			}
@@ -2434,19 +2472,41 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	ctx := tripwireCtx(t)
 	seedNumberedSessionHistory(t, sess, 12)
 
+	// Drive each call through result assembly so complete schema items are
+	// recorded on their tool-result turns exactly as they are in a live round.
+	runTool := func(call llm.ToolCallData) tool.ExecResult {
+		t.Helper()
+		sess.beginToolRound()
+		results := []tool.ExecResult{sess.execTool(ctx, call, "")}
+		if err := sess.persistToolResults(ctx, []llm.ToolCallData{call}, results); err != nil {
+			t.Fatalf("persistToolResults(%s): %v", call.Name, err)
+		}
+		return results[0]
+	}
+	recordSteering := func() []steeringMessage {
+		t.Helper()
+		msgs := sess.drainSteeringForCommunicate()
+		for _, msg := range msgs {
+			if got := sess.consumeSteeringMessage(msg); got != steeringDelivered {
+				t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
+			}
+		}
+		return msgs
+	}
+
 	badWorktree := llm.ToolCallData{ID: "mw-bad-1", Name: "manage_worktree", Type: "function", Arguments: json.RawMessage(`{}`)}
-	firstBad := sess.execTool(ctx, badWorktree, "")
+	firstBad := runTool(badWorktree)
 	if !firstBad.IsError || !strings.Contains(firstBad.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("first invalid manage_worktree missing schema disclosure: isErr=%v out=%q", firstBad.IsError, firstBad.Output)
 	}
-	secondBad := sess.execTool(ctx, badWorktree, "")
+	secondBad := runTool(badWorktree)
 	if strings.Contains(secondBad.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("pre-compaction repeat invalid manage_worktree unexpectedly re-disclosed schema: %q", secondBad.Output)
 	}
 
 	startBG := func(id string) {
 		t.Helper()
-		res := execToolRoundForTest(t, sess, llm.ToolCallData{
+		res := runTool(llm.ToolCallData{
 			ID:        id,
 			Name:      "shell",
 			Type:      "function",
@@ -2466,14 +2526,17 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	}
 
 	startBG("sh-pre-1")
-	if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"job_watch"`) {
+	if msgs := recordSteering(); len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"job_watch"`) {
 		t.Fatalf("first background shell steering = %+v, want job_watch disclosure", msgs)
 	}
 	startBG("sh-pre-2")
-	if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 0 {
+	if msgs := recordSteering(); len(msgs) != 0 {
 		t.Fatalf("pre-compaction repeat background shell emitted steering = %+v, want none", msgs)
 	}
 
+	// Push the disclosure turns out of the retained tail so the fold drops
+	// them and the next trigger must supply them again.
+	seedNumberedSessionHistory(t, sess, 12)
 	if err := sess.Compact(ctx); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
@@ -2481,30 +2544,30 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	// reactive tool disclosures.
 	_ = sess.drainSteeringForCommunicate()
 
-	postBad := sess.execTool(ctx, badWorktree, "")
+	postBad := runTool(badWorktree)
 	if !postBad.IsError || !strings.Contains(postBad.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("post-compaction invalid manage_worktree did not re-disclose schema: isErr=%v out=%q", postBad.IsError, postBad.Output)
 	}
-	if repeat := sess.execTool(ctx, badWorktree, ""); strings.Contains(repeat.Output, `"name":"manage_worktree"`) {
+	if repeat := runTool(badWorktree); strings.Contains(repeat.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("post-compaction repeat invalid manage_worktree unexpectedly re-disclosed schema: %q", repeat.Output)
 	}
 	startBG("sh-post-1")
-	if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"job_watch"`) {
+	if msgs := recordSteering(); len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"job_watch"`) {
 		t.Fatalf("post-compaction background shell steering = %+v, want re-disclosed job_watch schema", msgs)
 	}
 	startBG("sh-post-2")
-	if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 0 {
+	if msgs := recordSteering(); len(msgs) != 0 {
 		t.Fatalf("post-compaction repeat background shell emitted steering = %+v, want none", msgs)
 	}
 
 	// An ordinary non-compacting ProcessInput turn runs request-time ManageContext
-	// with actualCompaction=false and must preserve disclosedToolSchemas.
+	// with actualCompaction=false and must preserve the recorded keys.
 	if _, err := sess.ProcessInput(ctx, "quick follow-up", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
-	repeatPostBad := sess.execTool(ctx, badWorktree, "")
+	repeatPostBad := runTool(badWorktree)
 	if strings.Contains(repeatPostBad.Output, `"name":"manage_worktree"`) {
-		t.Fatalf("non-compacting turn unexpectedly cleared disclosedToolSchemas: %q", repeatPostBad.Output)
+		t.Fatalf("non-compacting turn unexpectedly cleared recorded schema keys: %q", repeatPostBad.Output)
 	}
 }
 
@@ -2589,10 +2652,10 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		}
 		sess.mu.Lock()
 		obligations := len(sess.skillLifecycle.Obligations)
-		disclosed := len(sess.disclosedToolSchemas)
 		sess.mu.Unlock()
-		if obligations != 0 || disclosed != 0 {
-			t.Fatalf("failed shell / non-creating delegate triggered obligations=%d disclosed=%d, want 0/0", obligations, disclosed)
+		defs, _ := sess.automaticDeferredSchemaDisclosures([]string{"job_watch"}, map[string]bool{})
+		if obligations != 0 || len(defs) != 1 {
+			t.Fatalf("failed shell / non-creating delegate triggered obligations=%d job_watch disclosures=%d, want 0/1", obligations, len(defs))
 		}
 		if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 0 {
 			t.Fatalf("failed shell / non-creating delegate queued steering: %+v", msgs)

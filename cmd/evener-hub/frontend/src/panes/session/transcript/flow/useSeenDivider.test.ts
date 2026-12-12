@@ -63,6 +63,7 @@ function model(turns: TurnModel[], runningTurnId?: string): ThreadModel {
     model: "anthropic/claude",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     turns,
     queue: null,
     tasks: null,

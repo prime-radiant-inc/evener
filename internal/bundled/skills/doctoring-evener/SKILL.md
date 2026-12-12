@@ -19,7 +19,7 @@ zero findings.**
 
 Two coupled rules, both mandatory:
 
-1. **Before reading any artifact, read `references/data-model.md`.** It is the
+1. **Before reading any artifact, load `use_skill(skill_name="doctoring-evener", doc="references/data-model.md")`.** It is the
    conceptual map an ad-hoc parser lacks — what is on disk, what each field
    means, and which Go type is the source of truth. Hand-written parsers guessed
    the JSONL shape wrong and returned confident zeros (`0 communicate calls`,
@@ -35,7 +35,7 @@ transcript tools, do not read raw transcript files directly.
 
 ## The diagnose → findings loop
 
-1. **Pick / load a runbook** (a markdown audit definition in `runbooks/`).
+1. **Pick / load a runbook** (a markdown audit definition under `runbooks/`; load it with `use_skill(skill_name="doctoring-evener", doc="runbooks/<name>.md")`).
 2. **INSPECT** by calling `doctor_evener` with the command and selector. Pull live
    state first — never hardcode session ids or thresholds.
 3. **CLASSIFY** each result: PASS-with-a-note, or a confirmed, actionable
@@ -99,7 +99,7 @@ crossed the provider gateway, resume the real session ON A COPY and ask it:
 with a three-part question (recite the schema, quote the affordance, explain
 the choice). The verbatim recitation proves delivery; the account is belief
 evidence; the new api.jsonl is wire truth. Full procedure and the proven
-Action-Fusion example: `references/session-interrogation.md`.
+Action-Fusion example: `use_skill(skill_name="doctoring-evener", doc="references/session-interrogation.md")`.
 
 ## The Finding contract (in brief)
 
@@ -108,16 +108,16 @@ A Finding is structured JSON with: `signature` (a stable dedup key), `severity`,
 call that surfaces it), and `suggestedFix` routing (`diagnosis` /
 `runbook` / `skill`). **Every finding is actionable or it is not emitted** — no
 FYI/PASS noise. **Healthy ⇒ zero findings.** Full schema:
-`references/finding-contract.md` (read it before you emit).
+`use_skill(skill_name="doctoring-evener", doc="references/finding-contract.md")` (read it before you emit).
 
 ## When to pull each reference
 
-- "What is on disk / what does this field mean?" → **`references/data-model.md`** (ALWAYS, before reading any artifact)
-- "I see weird behavior X — what is it?" → `references/failure-modes.md`
-- "I'm about to emit a finding" → `references/finding-contract.md`
-- "I'm writing or registering a runbook" → `references/writing-runbooks.md`
-- "I want to repair a runbook, a doctor tool, or a core skill" → **`references/repair-guardrails.md`** (ALWAYS, before any repair)
-- "The transcript shows WHAT the model chose, but not WHY — or whether an affordance ever reached it through the provider gateway" → **`references/session-interrogation.md`** (copy the state dir first; one live call)
+- "What is on disk / what does this field mean?" → **`use_skill(skill_name="doctoring-evener", doc="references/data-model.md")`** (ALWAYS, before reading any artifact)
+- "I see weird behavior X — what is it?" → `use_skill(skill_name="doctoring-evener", doc="references/failure-modes.md")`
+- "I'm about to emit a finding" → `use_skill(skill_name="doctoring-evener", doc="references/finding-contract.md")`
+- "I'm writing or registering a runbook" → `use_skill(skill_name="doctoring-evener", doc="references/writing-runbooks.md")`
+- "I want to repair a runbook, a doctor tool, or a core skill" → **`use_skill(skill_name="doctoring-evener", doc="references/repair-guardrails.md")`** (ALWAYS, before any repair)
+- "The transcript shows WHAT the model chose, but not WHY — or whether an affordance ever reached it through the provider gateway" → **`use_skill(skill_name="doctoring-evener", doc="references/session-interrogation.md")`** (copy the state dir first; one live call)
 
 ## Anti-patterns
 

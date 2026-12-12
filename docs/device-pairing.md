@@ -22,11 +22,13 @@ with an editable address when the phone needs a different destination. If
 discovery fails, **Enter Hub address** opens the same recovery flow. QR
 invitations use the same comparison and approval flow as sound. The Web UI
 requires no camera, microphone, or secure-context browser API, so both choices
-work on HTTP over a tailnet.
+work on HTTP over a tailnet. In the Swift iPhone app, **Settings → Pair another
+client** issues the same invitation as a QR code, shareable text or setup sound.
+Open **Direct sign-in link** for the reusable credential QR or system share sheet.
 
 After receiving the invitation, the client generates an ephemeral X25519 key.
 It independently computes and displays the comparison code below, then claims
-the invitation at the advertised Hub. The authenticated Web UI lists claims and
+the invitation at the advertised Hub. The authenticated web and Swift clients list claims and
 requires the operator to choose the one whose code matches the device. **No
 credential is released before approval.** Approval selects one public key for
 the invitation and cannot be moved to another key. A different device needs a
@@ -34,7 +36,7 @@ new invitation. A party hearing the sound can submit a competing claim, but
 cannot decrypt the selected device's result or silently replace that claim.
 
 Closing setup cancels an untouched pending invitation. Once the operator submits
-approval, closing the browser leaves the invitation retrievable until expiry:
+approval, closing the pairing screen leaves the invitation retrievable until expiry:
 an acknowledgement lost on the way back must not revoke a committed approval.
 The explicit cancel method still revokes the named invitation.
 

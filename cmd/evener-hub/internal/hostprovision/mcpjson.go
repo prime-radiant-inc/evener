@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/mcpconfig"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // UserFileOutcome records what an apply call did with one user-file item.

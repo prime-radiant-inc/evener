@@ -20,6 +20,7 @@ import {
   slashCommandInvocation,
   visibleCatalogCommands,
 } from "@evener/appwire-client";
+import { openSchedules } from "../../panes/schedules/openSchedules";
 import { requestFindInSession } from "../../panes/session/find/findRequest";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { connectionStore } from "../../stores/connection";
@@ -288,6 +289,16 @@ export function buildCommands(): Command[] {
       scope: "global",
       run: () => {
         navigate("/settings");
+      },
+    },
+    {
+      id: "schedules",
+      title: "Open schedules",
+      hint: "hub scheduled jobs",
+      keywords: ["cron", "jobs", "scheduled"],
+      scope: "global",
+      run: () => {
+        openSchedules();
       },
     },
     {

@@ -29,6 +29,11 @@ func isReasoningControlKey(k string) bool {
 // toChatMessages converts messages to the Chat Completions wire array (spec
 // §8.4). Every per-model quirk it applies reads off caps.
 func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDetails bool) ([]map[string]any, error) {
+	out, _, err := toChatMessagesWithDurableSplit(messages, len(messages), caps, useReasoningDetails)
+	return out, err
+}
+
+func toChatMessagesWithDurableSplit(messages []llm.Message, split int, caps registry.Caps, useReasoningDetails bool) ([]map[string]any, int, error) {
 	reasoningOff := caps.Reasoning != nil && !*caps.Reasoning
 	systemRole := "system"
 	if caps.Fields[registry.FieldDeveloperRole] {
@@ -49,7 +54,36 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 	}
 
 	out := make([]map[string]any, 0, len(messages))
-	for _, m := range messages {
+	var pendingToolImages []llm.ContentPart
+	flushToolImages := func() {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		parts := make([]map[string]any, 0, len(pendingToolImages))
+		for _, imgPart := range pendingToolImages {
+			encoded, err := buildMultimodalParts([]llm.ContentPart{imgPart}, caps)
+			if err != nil {
+				parts = append(parts, map[string]any{
+					"type": "text",
+					"text": "[tool image omitted: unable to encode image for chat request]",
+				})
+				continue
+			}
+			parts = append(parts, encoded...)
+		}
+		pendingToolImages = pendingToolImages[:0]
+		if len(parts) > 0 {
+			out = append(out, map[string]any{"role": "user", "content": parts})
+		}
+	}
+	durableWireEnd := -1
+	for i, m := range messages {
+		if m.Role != llm.RoleTool {
+			flushToolImages()
+		}
+		if i == split {
+			durableWireEnd = len(out)
+		}
 		content := m.Content
 		if registry.BoolValue(caps.StripEmptyContent) {
 			filtered := make([]llm.ContentPart, 0, len(content))
@@ -72,7 +106,7 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 			if hasImageOrDocumentContent(content) {
 				parts, err := buildMultimodalParts(content, caps)
 				if err != nil {
-					return nil, err
+					return nil, 0, err
 				}
 				out = append(out, map[string]any{
 					"role":    "user",
@@ -184,28 +218,42 @@ func toChatMessages(messages []llm.Message, caps registry.Caps, useReasoningDeta
 						}
 					}
 					out = append(out, toolMsg)
+					if len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+						pendingToolImages = append(pendingToolImages, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{
+							Data:      p.ToolResult.ImageData,
+							MediaType: p.ToolResult.ImageMediaType,
+						}})
+					}
 				}
 			}
 		}
 	}
-	if registry.BoolValue(caps.AssistantAfterToolResult) {
-		out = insertAssistantAfterToolResults(out)
+	flushToolImages()
+	if durableWireEnd < 0 {
+		durableWireEnd = len(out)
 	}
-	return out, nil
+	if registry.BoolValue(caps.AssistantAfterToolResult) {
+		out, durableWireEnd = insertAssistantAfterToolResults(out, durableWireEnd)
+	}
+	return out, durableWireEnd, nil
 }
 
 // insertAssistantAfterToolResults places an empty assistant message between a
 // tool result and a following user message, for providers whose templates
 // reject the tool→user transition.
-func insertAssistantAfterToolResults(msgs []map[string]any) []map[string]any {
+func insertAssistantAfterToolResults(msgs []map[string]any, durableWireEnd int) ([]map[string]any, int) {
 	out := make([]map[string]any, 0, len(msgs))
+	mappedEnd := durableWireEnd
 	for i, m := range msgs {
 		out = append(out, m)
 		if m["role"] == "tool" && i+1 < len(msgs) && msgs[i+1]["role"] == "user" {
 			out = append(out, map[string]any{"role": "assistant", "content": ""})
+			if i+1 < durableWireEnd {
+				mappedEnd++
+			}
 		}
 	}
-	return out
+	return out, mappedEnd
 }
 
 func textFromParts(parts []llm.ContentPart) string {
@@ -354,12 +402,22 @@ func buildMultimodalParts(parts []llm.ContentPart, caps registry.Caps) ([]map[st
 				continue
 			}
 			imgURL := p.Image.URL
-			if imgURL == "" && len(p.Image.Data) > 0 {
+			if len(p.Image.Data) > 0 {
 				data, normalizedType, err := chatImageBytes(p.Image.Data, p.Image.MediaType)
 				if err != nil {
 					return nil, err
 				}
 				imgURL = llm.CachedDataURI(normalizedType, data)
+			}
+			if llm.ChatRendersImageAsMarker(p.Image) {
+				// The chat route reads no local files to inline them, and a bare
+				// path is not a URL the endpoint could fetch: the image names
+				// itself to the model instead, so a prompt about an image the
+				// model cannot see stays answerable. The "[image: " prefix is
+				// the same naming family the file-read tool renders image
+				// results under.
+				out = append(out, map[string]any{"type": "text", "text": llm.LocalImagePathMarker(imgURL)})
+				continue
 			}
 			if imgURL == "" {
 				continue
@@ -400,10 +458,9 @@ func chatImageBytes(data []byte, claimedMediaType string) ([]byte, string, error
 }
 
 // requestWithoutToolResultImages returns a request whose tool-result image
-// fields have been removed from a private copy. Chat Completions has no
-// portable image-bearing tool-message representation, so buildBody uses this
-// whenever the row's MultimodalToolResults cap is off. The original request
-// remains suitable for a Responses attempt and for transcript/API logging.
+// fields have been removed from a private copy. buildBody uses this whenever
+// the row positively rules out image input. The original request remains
+// suitable for another protocol attempt and for transcript/API logging.
 func requestWithoutToolResultImages(req llm.Request) llm.Request {
 	needsCopy := false
 	for _, m := range req.Messages {
@@ -467,17 +524,18 @@ func toolCallsFromParts(parts []llm.ContentPart) []map[string]any {
 }
 
 func toChatToolChoice(tc llm.ToolChoice) (any, error) {
-	switch strings.ToLower(strings.TrimSpace(tc.Mode)) {
-	case "", "auto":
+	mode, err := llm.NormalizeToolChoice(tc)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "auto":
 		return "auto", nil
 	case "none":
 		return "none", nil
 	case "required":
 		return "required", nil
 	case "named":
-		if strings.TrimSpace(tc.Name) == "" {
-			return nil, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-		}
 		return map[string]any{
 			"type":     "function",
 			"function": map[string]any{"name": tc.Name},

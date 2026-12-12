@@ -1,10 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -156,18 +157,23 @@ func (c *delegateTreeController) ClaimRuntimeReclamation(required int) (*delegat
 			candidates = append(candidates, candidate)
 		}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		left, right := candidates[i], candidates[j]
+	slices.SortFunc(candidates, func(left, right delegateRuntimeReclamationCandidate) int {
 		if left.closed != right.closed {
-			return left.closed
+			if left.closed {
+				return -1
+			}
+			return 1
 		}
 		if left.acknowledged != right.acknowledged {
-			return left.acknowledged
+			if left.acknowledged {
+				return -1
+			}
+			return 1
 		}
-		if !left.endedAt.Equal(right.endedAt) {
-			return left.endedAt.Before(right.endedAt)
+		if c := left.endedAt.Compare(right.endedAt); c != 0 {
+			return c
 		}
-		return left.root.delegateID < right.root.delegateID
+		return cmp.Compare(left.root.delegateID, right.root.delegateID)
 	})
 
 	selected := make([]delegateRuntimeReclamationCandidate, 0, len(candidates))
@@ -824,13 +830,9 @@ func (s *Session) idleTeardownConcurrency() int {
 // member start before a descendant settles: every descendant lives in a
 // deeper wave, which the caller drains to completion first.
 func reclamationTeardownWaves(entries []delegateRuntimeReclamationEntry) [][]delegateRuntimeReclamationEntry {
-	sorted := make([]delegateRuntimeReclamationEntry, len(entries))
-	copy(sorted, entries)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].depth != sorted[j].depth {
-			return sorted[i].depth > sorted[j].depth
-		}
-		return sorted[i].delegateID < sorted[j].delegateID
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b delegateRuntimeReclamationEntry) int {
+		return compareDelegateLeafFirst(a.depth, a.delegateID, b.depth, b.delegateID)
 	})
 	var waves [][]delegateRuntimeReclamationEntry
 	for start := 0; start < len(sorted); {

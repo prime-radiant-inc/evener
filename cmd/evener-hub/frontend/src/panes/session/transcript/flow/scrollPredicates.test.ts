@@ -2,10 +2,11 @@ import type { ThreadModel } from "@evener/appwire-client";
 import { expect, test } from "vitest";
 import { isAttentionWorthy, verticalInputCanMovePort } from "./scrollPredicates";
 
-function model(status: string, askPending = false): ThreadModel {
+function model(status: string, askPending = false, awaitingAnswer = false): ThreadModel {
   return {
     status: { type: status },
     askPending,
+    awaitingAnswer,
     pendingEscalations: [],
     turns: [],
   } as unknown as ThreadModel;
@@ -17,6 +18,10 @@ test("a finished awaiting turn is not attention-worthy", () => {
 
 test("an awaiting turn with a pending question is attention-worthy", () => {
   expect(isAttentionWorthy(model("awaiting", true))).toBe(true);
+});
+
+test("an awaiting turn waiting for a free-form answer is attention-worthy", () => {
+  expect(isAttentionWorthy(model("awaiting", false, true))).toBe(true);
 });
 
 test("a pending question is attention-worthy independently of the status", () => {

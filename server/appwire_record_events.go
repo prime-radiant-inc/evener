@@ -18,6 +18,53 @@ func (s *Server) AppSubscriberCount(threadID string) int {
 	return s.appServer.SubscriberCount(s.appNotificationTarget(threadID))
 }
 
+// AppResumeSeed is the persisted state a resumed root seeds into the
+// materialized envelope before it serves. Tasks carries the task-list
+// aggregate; TaskStoreOwnerSessionID with the epoch and revision name the
+// shared TaskStore incarnation whose later updates the event stream accepts.
+type AppResumeSeed struct {
+	HumanNote               string
+	AgentNote               string
+	URLs                    []appwire.SessionURL
+	Tasks                   *appwire.TaskAggregate
+	TaskStoreOwnerSessionID string
+	TaskPublicationEpoch    uint64
+	TaskPublicationRevision uint64
+}
+
+// SeedAppResumeState publishes the persisted whiteboards and installs the task
+// carrier and its publication cursor. It runs after ReplaceAppIdentity and
+// before the root serves, so the first read carries the saved state and later
+// task updates pass the publication fence. A resume is not a new turn, so it
+// publishes no synthetic conversation start.
+func (s *Server) SeedAppResumeState(seed AppResumeSeed) {
+	s.RecordAppEvent(events.New(events.NotesUpdatedData{HumanNote: seed.HumanNote, AgentNote: seed.AgentNote}))
+	if len(seed.URLs) > 0 {
+		urls := make([]events.SessionURLData, 0, len(seed.URLs))
+		for _, entry := range seed.URLs {
+			urls = append(urls, events.SessionURLData{
+				ID:      entry.ID,
+				URL:     entry.URL,
+				Label:   entry.Label,
+				AddedBy: entry.AddedBy,
+				AddedAt: entry.AddedAt,
+			})
+		}
+		s.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: urls}))
+	}
+	if seed.Tasks == nil || seed.TaskStoreOwnerSessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.acceptTaskStartPublicationLocked(seed.TaskStoreOwnerSessionID, seed.TaskPublicationEpoch, seed.TaskPublicationRevision) {
+		return
+	}
+	s.appEnvelope.TaskStoreOwnerSessionID = seed.TaskStoreOwnerSessionID
+	s.appEnvelope.Tasks = appwire.CloneTaskAggregate(seed.Tasks)
+	s.appEnvelope.taskCarrierGeneration++
+}
+
 func (s *Server) appNotificationTarget(threadID string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -261,6 +308,7 @@ func (s *Server) recordAppNotifications(rootThreadID string, pending []pendingAp
 			params = s.stampFailureCountOnStatusChange(item.method, params)
 			params = s.stampCapabilitiesOnStatusChange(item.method, params)
 			params = s.stampAskPendingOnStatusChange(item.method, params)
+			params = s.stampAwaitingAnswerOnStatusChange(item.method, params)
 			params = s.stampActiveTurnOnStatusChange(item.method, params)
 			notificationTarget = rootNotificationTarget
 		}

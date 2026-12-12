@@ -10,10 +10,12 @@ import (
 	"image/jpeg"
 	pngenc "image/png"
 	"mime"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/image/bmp"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestRasterMediaTypeDecodesFullyAndRejectsTruncatedImages(t *testing.T) {
@@ -196,6 +198,51 @@ func TestDocumentFileData(t *testing.T) {
 	}
 }
 
+func TestReadLocalImageSource(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opaque := []byte("opaque image bytes")
+	photoPNG := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(photoPNG, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extensionless := filepath.Join(dir, "shot")
+	if err := os.WriteFile(extensionless, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		url      string
+		claim    string
+		wantType string
+	}{
+		{"media type inferred from the path", photoPNG, "", "image/png"},
+		{"a claimed type is trimmed and wins over the path", photoPNG, " image/jpeg ", "image/jpeg"},
+		{"an unknown extension with no claim stays blank", extensionless, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, mediaType, err := ReadLocalImageSource(tc.url, tc.claim)
+			if err != nil {
+				t.Fatalf("ReadLocalImageSource: %v", err)
+			}
+			if !bytes.Equal(data, opaque) {
+				t.Errorf("data = %q, want the file's bytes", data)
+			}
+			if mediaType != tc.wantType {
+				t.Errorf("mediaType = %q, want %q", mediaType, tc.wantType)
+			}
+		})
+	}
+
+	t.Run("a missing file surfaces the read error", func(t *testing.T) {
+		_, _, err := ReadLocalImageSource(filepath.Join(dir, "missing.png"), "")
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("err = %v, want the raw read failure (os.ErrNotExist)", err)
+		}
+	})
+}
+
 // Each decodable raster format reports the media type its bytes establish.
 func TestRasterMediaTypeOfEachDecodedFormat(t *testing.T) {
 	t.Parallel()
@@ -320,5 +367,30 @@ func TestDataURI(t *testing.T) {
 				t.Errorf("DataURI = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestToolResultImageEncodable_ResponsesMultiframeGIFAbove16MP(t *testing.T) {
+	t.Parallel()
+	pal := color.Palette{color.Black, color.White}
+	frame := image.NewPaletted(image.Rect(0, 0, 4096, 4096), pal)
+
+	var anim bytes.Buffer
+	if err := gif.EncodeAll(&anim, &gif.GIF{
+		Image: []*image.Paletted{frame, frame},
+		Delay: []int{10, 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !ToolResultImageEncodable(registry.ProtocolOpenAIResponses, anim.Bytes(), "image/gif") {
+		t.Fatal("ToolResultImageEncodable rejected valid 4096x4096 animated GIF that Responses flattens to PNG")
+	}
+
+	var single bytes.Buffer
+	if err := gif.Encode(&single, frame, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, single.Bytes(), "image/gif") {
+		t.Fatal("ToolResultImageEncodable accepted single-frame >16MP GIF that Responses rejects")
 	}
 }

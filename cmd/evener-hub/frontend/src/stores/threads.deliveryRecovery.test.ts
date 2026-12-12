@@ -5,9 +5,13 @@ import "fake-indexeddb/auto";
 import "../testing/cloneableBlob";
 import { RequestTimeoutError, type ThreadReadResponse, WireError } from "@evener/appwire-client";
 import { cleanup, waitFor } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
+import {
+  refreshPendingTurnsProjection,
+  resetPendingTurnsStoreForTests,
+} from "../panes/session/composer/queue/pendingTurnsStore";
+import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { resetConnectionStoreForTests } from "./connection";
@@ -765,6 +769,139 @@ test("periodic discovery recovers reconciliation after the final durable record 
   }
 });
 
+// A pending receipt retires the outbox row but leaves an accepted display copy.
+async function leaveWaitingCopy(storage: MutationOutboxIndexedDB, queueEntryIds?: string[]) {
+  const { clientMutationId } = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "waiting" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "waiting" }] },
+  });
+  await storage.markAttempted(clientMutationId);
+  await storage.settleReceipt(clientMutationId, "pending", queueEntryIds);
+  return clientMutationId;
+}
+
+test.each(["focus", "interval", "peer", "authority", "storage", "failed focus"])(
+  "idle discovery parks unchanged work until %s",
+  async (wake) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    const databaseName = "idle-recovery";
+    const indexedDB = new IDBFactory();
+    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
+    const peer = new MutationOutboxIndexedDB({ indexedDB, databaseName });
+    try {
+      const enqueue = (targetRef: string) =>
+        peer.enqueueIntent({
+          targetRef,
+          method: "turn/queue",
+          payload: { ref: targetRef, input: [{ type: "text", text: "sentinel" }] },
+          attachments: [],
+          optimisticDisplay: null,
+        });
+      for (const ref of ["ref_b", "ref_c"]) {
+        await enqueue(ref);
+        await peer.cancelUnattempted(ref);
+      }
+      setMutationStorageForTests(storage);
+      const fake = connectMutationClient();
+      await threadsStore.getState().ensureThread("ref_a");
+      await flushPendingTurnsProjectionForTests();
+      const tick = async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        await flushPendingTurnsProjectionForTests();
+      };
+      const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
+      const before = reads();
+      if (wake === "focus") {
+        const queued = await leaveWaitingCopy(peer, ["q1"]);
+        fake.on("thread/read", ({ ref }) => {
+          const response = readResponse(ref ?? "ref_a");
+          if (ref === "ref_a") response.thread.evener.queue = { revision: 1, ids: ["q1"], clientMutationIds: [queued] };
+          return response;
+        });
+      }
+      // A Stop or a saved session without authority leaves the attempted send
+      // parked. In the latter case, even a submitting follower cannot move.
+      const { clientMutationId } = await enqueue("ref_a");
+      await peer.markAttempted(clientMutationId);
+      await peer.markUnknown(clientMutationId, "blockedUnknown");
+      const follower = wake === "authority" || wake === "failed focus" ? await enqueue("ref_a") : undefined;
+      if (follower) {
+        fake.on("thread/read", ({ ref }) => {
+          const response = readResponse(ref ?? "ref_a");
+          response.thread.evener.mutationStateAuthoritative = false;
+          return response;
+        });
+        fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      } else await peer.cancelUnattempted("ref_a");
+      const slowRead = wake === "peer" ? deferred<ThreadReadResponse>() : undefined;
+      if (slowRead) fake.on("thread/read", () => slowRead.promise);
+      await tick();
+      expect(reads()).toBe(before + 1);
+      if (slowRead) {
+        // A successful history read can span the next discovery tick.
+        await tick();
+        await vi.advanceTimersByTimeAsync(1000);
+        slowRead.resolve(readResponse("ref_a"));
+        await flushPendingTurnsProjectionForTests();
+      }
+      expect((await peer.getOutbox(clientMutationId))?.state).toBe("blockedUnknown");
+      if (!follower) expect((await peer.getOutbox(clientMutationId))?.stopFenced).toBe(true);
+      const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
+      for (let i = 0; i < 4; i++) await tick();
+      const transactions = tx.mock.contexts.filter((db) => (db as IDBDatabase).name === databaseName).length;
+      expect({ reads: reads() - before - 1, transactions }).toEqual({ reads: 0, transactions: 4 });
+      expect((await peer.getOutbox(clientMutationId))?.state).toBe("blockedUnknown");
+      expect(fake.calls.filter((call) => call.method === "turn/queue")).toHaveLength(0);
+      // The next real wake or bounded recheck must still pick up late proof.
+      const accepted = [clientMutationId];
+      fake.on("thread/read", ({ ref }) => {
+        const response = readResponse(ref ?? "ref_a");
+        if (ref === "ref_a") response.thread.evener.queue = { revision: 2, clientMutationIds: accepted };
+        return response;
+      });
+      if (wake === "focus" || wake === "failed focus") {
+        if (wake === "failed focus")
+          vi.spyOn(storage, "scanTargetRefs").mockRejectedValueOnce(new MutationStorageTimeoutError());
+        window.dispatchEvent(new Event("focus"));
+        await flushPendingTurnsProjectionForTests();
+        if (wake === "failed focus") {
+          expect(reads()).toBe(before + 1);
+          await tick();
+        }
+      } else if (wake === "peer" || wake === "storage") {
+        const later = await enqueue("ref_a");
+        await peer.markAttempted(later.clientMutationId);
+        await peer.markUnknown(later.clientMutationId, "blockedUnknown");
+        accepted.push(later.clientMutationId);
+        if (wake === "storage") {
+          const fault = wedgeOutboxReads(storage);
+          fault.arm();
+          await tick();
+          expect(reads()).toBe(before + 1);
+          fault.lift();
+          // A composer read after storage returns supplies no delivery evidence.
+          await refreshPendingTurnsProjection("ref_a");
+          await flushPendingTurnsProjectionForTests();
+        }
+        await tick();
+      } else {
+        for (let i = 4; i < 30; i++) await tick();
+      }
+      expect(await peer.listOutbox("ref_a")).toEqual([]);
+      expect(fake.calls.filter((call) => call.method === "turn/queue").map((call) => call.params)).toEqual(
+        follower ? [expect.objectContaining({ clientMutationId: follower.clientMutationId })] : [],
+      );
+      expect(reads()).toBe(before + 2);
+    } finally {
+      peer.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
 // A waiting message leaves an accepted display copy as its only durable
 // record, so listTargetRefs keeps naming the ref for as long as it waits.
 // Discovery must not re-transfer the transcript every two seconds for state
@@ -805,29 +942,17 @@ test("periodic discovery stops re-reading a hydrated waiting ref until a durable
     await vi.advanceTimersByTimeAsync(2000);
     await drain();
     expect(reads()).toBe(hydratedReads);
-    // A message accepted behind the running turn: its pending receipt retains
-    // an accepted display copy and retires the outbox row, so the ref stays
-    // discoverable with no live work.
-    const leaveWaitingCopy = async (): Promise<void> => {
-      const record = await storage.enqueueIntent({
-        targetRef: "ref_a",
-        method: "turn/queue",
-        payload: { ref: "ref_a", input: [{ type: "text", text: "waiting" }] },
-        attachments: [],
-        optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "waiting" }] },
-      });
-      await storage.markAttempted(record.clientMutationId);
-      await storage.settleReceipt(record.clientMutationId, "pending");
-    };
-    await leaveWaitingCopy();
+    await leaveWaitingCopy(storage);
     expect(await storage.listOutbox("ref_a")).toEqual([]);
     expect(await storage.listTargetRefs()).toEqual(["ref_a"]);
 
     // The acceptance advanced the ref's mutation generation. The next pass is
     // the one read that carries any reply or settlement, then the snapshot is
-    // current and further passes have nothing to recover.
+    // current and further passes have nothing to recover. The idle pass above
+    // found no durable work, so the interval is partway through its backoff:
+    // this unannounced write lands on the second tick, not the next one.
     const readsBefore = reads();
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(4000);
     await flushIndexedDBUntil(() => reads() > readsBefore);
     expect(reads()).toBe(readsBefore + 1);
     await drain();
@@ -837,7 +962,7 @@ test("periodic discovery stops re-reading a hydrated waiting ref until a durable
 
     // A real invalidation - another accepted copy landing - reopens the gate
     // for exactly one read, and the poll stops again.
-    await leaveWaitingCopy();
+    await leaveWaitingCopy(storage);
     await vi.advanceTimersByTimeAsync(2000);
     await flushIndexedDBUntil(() => reads() > readsBefore + 1);
     expect(reads()).toBe(readsBefore + 2);

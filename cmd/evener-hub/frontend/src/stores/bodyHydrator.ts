@@ -21,7 +21,15 @@ import type {
 import {
   copyItemTextPresence,
   itemIsIdentityOnly,
+  liveCodeCallRaw,
   markItemIdentityOnly,
+  memoryFileTarget,
+  parseArgs,
+  shellCommand,
+  skillDocPath,
+  skillName,
+  taskMutationSummary,
+  toolFamily,
   wireItemToModel,
 } from "@evener/appwire-client";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
@@ -48,6 +56,8 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
+const SUMMARY_TARGET_LIMIT = 120;
+const TASK_SUMMARY_LIMIT = 160;
 // The classifier fields a stripped systemMessage raw must keep so clients can
 // still tell what kind of event it was.
 const ESSENTIAL_RAW_FIELDS = ["warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"] as const;
@@ -239,11 +249,11 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
 }
 
 /**
- * Applies the wire's outline-stripping thresholds to one full live item.
+ * Applies the wire's display thresholds or omits tool payloads for storage.
  * The result is a shallow copy; nested values are replaced rather than
  * mutated, so a caller can keep rendering the full item.
  */
-export function normalizeItemToOutline(item: ItemModel): ItemModel {
+export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "on-demand" = "inline"): ItemModel {
   // The clone must keep the omitted-text and identity-only markers: without
   // them a bodyless background item would read as an authoritative empty
   // settle and block the page that later brings its text. The markers are
@@ -307,16 +317,47 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         const promoted = legacyExitCode(item.output);
         if (promoted !== undefined) outline.exitCode = promoted;
       }
+      // The task summary reads the request and the task rows; earn it in the
+      // pass that strips either input, unless a slim row already earned one.
+      const taskSummarySource =
+        item.toolName === "task_list" &&
+        (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit) ||
+          rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) &&
+        (meta.summaryDetail === undefined || (argsBytes > 0 && item.raw !== undefined));
+      if (taskSummarySource) {
+        meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+        metaChanged = true;
+      }
       let stripped = false;
-      if (argsBytes > argsLimit) {
+      if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
+        // A legacy outline's tool-name fallback is not the value the row names.
+        const targetMissing = !meta.summaryTarget;
+        const placeholderTarget = meta.summaryTarget === item.toolName;
+        if (targetMissing && toolFamily(item.toolName ?? "") === "shell") {
+          const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
+          meta.summaryTarget = truncateUTF8(line.trim(), SUMMARY_TARGET_LIMIT);
+          metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "use_skill") {
+          const name = skillName(item);
+          const doc = skillDocPath(item);
+          if (name !== "") meta.summaryTarget = truncateUTF8(name, SUMMARY_TARGET_LIMIT);
+          if (doc !== "") meta.summaryDetail = truncateUTF8(doc, SUMMARY_TARGET_LIMIT);
+          if (name !== "" || doc !== "") metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "memory_read") {
+          const target = memoryFileTarget(parseArgs(item.argumentsJSON));
+          if (target !== undefined) {
+            meta.summaryTarget = truncateUTF8(target, SUMMARY_TARGET_LIMIT);
+            metaChanged = true;
+          }
+        }
         outline.argumentsJSON = "";
         stripped = true;
       }
-      if (outputBytes > COMMAND_OUTPUT_LIMIT) {
+      if (outputBytes > (toolDetail === "on-demand" ? 0 : COMMAND_OUTPUT_LIMIT)) {
         outline.output = "";
         stripped = true;
       }
-      if (rawBytes > COMMAND_RAW_LIMIT) {
+      if (rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) {
         outline.raw = undefined;
         stripped = true;
       }
@@ -324,7 +365,7 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
       // re-normalizing it must not turn that absence into an authoritative
       // inline body.
       outline.bodyOmitted = stripped || item.bodyOmitted === true;
-      if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
+      if (stripped) outline.bodyBytes = Math.max(item.bodyBytes ?? 0, argsBytes, outputBytes, rawBytes);
       outline.argumentsJSON = outline.argumentsJSON ?? "";
       // The hub owns outlineMeta. Only a live row that has not been through
       // the Go stripper needs the delegate fallback from its own output.
@@ -366,7 +407,8 @@ const SCAFFOLD_EVENT_KINDS = new Set([
 
 /** Layers a full body over its outline item without mutating either. The
  * outline's identity and position stay authoritative; a running tool overlay
- * keeps its live output, status, and images instead of the recorded snapshot. */
+ * keeps its live output, status, images, and a running code cell's live phase
+ * raw instead of the recorded snapshot. */
 export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemModel {
   const layered: ItemModel = {
     ...body,
@@ -383,6 +425,8 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
   // fields instead of reverting them to the recorded snapshot.
   if (item.overlayKey !== undefined) {
     layered.overlayKey = item.overlayKey;
+    const liveRaw = liveCodeCallRaw({ toolName: item.toolName ?? body.toolName, raw: item.raw });
+    if (liveRaw !== undefined) layered.raw = liveRaw;
     if (item.output !== undefined) layered.output = item.output;
     if (item.status !== undefined) layered.status = item.status;
     if (item.outputImages !== undefined) layered.outputImages = item.outputImages;
@@ -440,6 +484,7 @@ export class BodyHydrator {
   readonly #bodies = new Map<string, ResidentBody>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
+  readonly #offered = new WeakSet<ItemModel>();
   readonly #listeners = new Set<() => void>();
   // While a Find typing landing owns the view, every automatic body read stays
   // local. Only an explicit step, gesture, or Find close releases them. See
@@ -555,7 +600,9 @@ export class BodyHydrator {
         if ((request.version ?? 0) > (existing.version ?? 0)) existing.version = request.version;
         continue;
       }
-      if (this.#residentCovers(request.transcriptKey, request.version)) continue;
+      const resident = priority === "disclosure" ? this.bodyFor(request) : undefined;
+      if (resident !== undefined) this.offerToCache([resident]);
+      if (this.residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
         transcriptKey: request.transcriptKey,
@@ -626,7 +673,7 @@ export class BodyHydrator {
   /** Writes scanned bodies to the shared cache without adopting them, so a
    * caller does not build its own encoding, fence, and write-admission path. */
   offerToCache(items: readonly ItemModel[]): void {
-    this.#persist(items);
+    this.#persist(items.filter((item) => !this.#offered.has(item)));
   }
 
   /** Reclaims resident bodies not pinned by an active write or disclosure. */
@@ -656,7 +703,8 @@ export class BodyHydrator {
     this.#listeners.clear();
   }
 
-  #residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
+  /** Checks coverage without counting an unchanged history row as a reader access. */
+  residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
     if (transcriptKey === undefined) return false;
     const resident = this.#bodies.get(transcriptKey);
     return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);
@@ -720,6 +768,7 @@ export class BodyHydrator {
             if (cached === undefined) continue;
             if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
+            this.#offered.add(cached.item);
             resolved.add(positionKey(pending.position));
             this.#resolve(pending, cached.item);
           }
@@ -850,6 +899,7 @@ export class BodyHydrator {
     const persistable = items.filter((item) => item.transcriptKey !== undefined && item.ephemeralFlush !== true);
     if (persistable.length === 0) return;
     for (const item of persistable) {
+      this.#offered.add(item);
       if (item.transcriptKey !== undefined) this.pin("liveWrite", item.transcriptKey);
     }
     void this.#writeBodies(persistable);

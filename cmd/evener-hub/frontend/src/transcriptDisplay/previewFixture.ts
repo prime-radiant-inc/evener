@@ -94,6 +94,7 @@ export function makeTranscriptPreviewModel(): ThreadModel {
     reasoningEffort: "medium",
     visionModel: "",
     askPending: false,
+    awaitingAnswer: false,
     pendingEscalations: [],
     turns: [previewTurn()],
     queue: null,

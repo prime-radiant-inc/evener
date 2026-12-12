@@ -24,7 +24,7 @@ import {
 import { resetPrefsStoreForTests } from "../stores/prefs";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
-import { holdNextWriteTransaction } from "../stores/testing/stalledIndexedDB";
+import { holdNextTranscriptWrite } from "../stores/testing/stalledIndexedDB";
 import * as threadsModule from "../stores/threads";
 import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
@@ -388,7 +388,7 @@ function armReleaseWriteHold(
   cache: IndexedDBTranscriptCachePort,
   lifetime: ReturnType<typeof instrumentBackgroundLifetime>,
 ) {
-  let held: ReturnType<typeof holdNextWriteTransaction> | undefined;
+  let held: ReturnType<typeof holdNextTranscriptWrite> | undefined;
   let consumed = false;
   let disarmed = false;
   let cleanupBegan = false;
@@ -404,15 +404,7 @@ function armReleaseWriteHold(
     // teardown cannot leave an unreleased gate behind.
     if (!disarmed && !consumed && lifetime.releaseEntered()) {
       consumed = true;
-      held = holdNextWriteTransaction([
-        "cacheState",
-        "refGenerations",
-        "sessionMeta",
-        "sessionRefs",
-        "outlineItems",
-        "turns",
-        "itemBodies",
-      ]);
+      held = holdNextTranscriptWrite();
       writeEntered.resolve();
       if (cleanupBegan) signalArmedDuringCleanup?.();
     }

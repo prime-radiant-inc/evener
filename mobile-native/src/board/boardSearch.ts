@@ -158,5 +158,9 @@ export function projectResults(
  * carries no timestamp and no seen state, so it shows no unread dot: without
  * a mark that fits, it has none. */
 export function searchResultMark(result: SearchResult): BoardState {
-	return attentionState(result.state, { askPending: result.askPending, approvalPending: result.approvalPending });
+	return attentionState(result.state, {
+		askPending: result.askPending,
+		approvalPending: result.approvalPending,
+		awaitingAnswer: result.awaitingAnswer,
+	});
 }

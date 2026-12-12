@@ -1,12 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -633,7 +633,7 @@ func (c *delegateTreeController) stableWorktreeSnapshots() []delegateWorktreeSna
 		}
 		rows = append(rows, c.stableWorktreeSnapshotLocked(id, aggregate))
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].delegateID < rows[j].delegateID })
+	slices.SortFunc(rows, func(a, b delegateWorktreeSnapshot) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return rows
 }
 
@@ -699,7 +699,7 @@ func (c *delegateTreeController) ownedStableSnapshots(owner *Session) []delegate
 		}
 		rows = append(rows, c.stableWorktreeSnapshotLocked(id, aggregate))
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].delegateID < rows[j].delegateID })
+	slices.SortFunc(rows, func(a, b delegateWorktreeSnapshot) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return rows
 }
 
@@ -1044,7 +1044,7 @@ func (c *delegateTreeController) changedDrainHoldAncestorsLocked(rows []delegate
 	if len(changed) == 0 {
 		return nil
 	}
-	sort.Strings(changed)
+	slices.Sort(changed)
 	return c.captureDelegateSnapshotsLocked(changed)
 }
 
@@ -1275,11 +1275,18 @@ func (c *delegateTreeController) delegateOwnerCanInstructTool(reporter *Session,
 // delegates the session can see — but without Snapshot()'s full-tree JSON
 // clones and row sort.
 func (c *delegateTreeController) hasWakePendingDelegateFor(owner *Session) bool {
+	return c.wakePendingDelegateCountFor(owner, 1) > 0
+}
+
+// wakePendingDelegateCountFor counts visible running/settling/stopping
+// delegates owned by owner, stopping early once limit > 0 matches are found.
+func (c *delegateTreeController) wakePendingDelegateCountFor(owner *Session, limit int) int {
 	if c == nil || owner == nil || owner.delegateController != c {
-		return false
+		return 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	count := 0
 	for _, aggregate := range c.durable {
 		if aggregate.Phase != delegatestore.PhaseRunning && aggregate.Phase != delegatestore.PhaseSettling && aggregate.Phase != delegatestore.PhaseStopping {
 			continue
@@ -1287,9 +1294,12 @@ func (c *delegateTreeController) hasWakePendingDelegateFor(owner *Session) bool 
 		if !delegateRowVisibleTo(owner, aggregate.Descriptor.ParentDelegateID, aggregate.Descriptor.OwnerSessionID, aggregate.Descriptor.VisibleSessionID) {
 			continue
 		}
-		return true
+		count++
+		if limit > 0 && count >= limit {
+			return count
+		}
 	}
-	return false
+	return count
 }
 
 // delegateRowVisibleTo is the base-row visibility filter the session's stable
@@ -1556,7 +1566,7 @@ func (c *delegateTreeController) Snapshot() delegateUpdatePlan {
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}
 }
 
@@ -1581,7 +1591,7 @@ func (c *delegateTreeController) snapshotsForChildSession(childSessionID string)
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return c.captureDelegateSnapshotsLocked(ids)
 }
 
@@ -1615,7 +1625,7 @@ func (c *delegateTreeController) blockingDelegateIDs(rootSessionID, parentDelega
 			}
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -1717,7 +1727,7 @@ func (c *delegateTreeController) appendResumabilityClosureLocked(delegateID stri
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}, nil
 }
 

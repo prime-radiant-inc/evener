@@ -799,7 +799,7 @@ func TestHubForceStopCancelsStartupWithoutReplayingInput(t *testing.T) {
 			spawn := spawner.resume
 			past, _ := cfg.Past.Find(sessionID)
 			spawner.spawn = func(ctx context.Context, _ hubcore.SpawnRequest) (rendezvous.Entry, error) {
-				req := hubcore.ResumeRequest{SessionID: sessionID, StateDir: past.StateDir, WorkingDir: past.Meta.EnvInfo.WorkingDir}
+				req := hubcore.ResumeRequest{SessionID: sessionID, StateDir: past.StateDir, WorkingDir: past.Row().WorkingDir}
 				entry, err := spawn(ctx, req)
 				entry.StartedAt = time.Now()
 				entry.StateDir = req.StateDir
@@ -822,7 +822,7 @@ func TestHubForceStopCancelsStartupWithoutReplayingInput(t *testing.T) {
 			ref := "local:" + sessionID
 			startResult := make(chan error, 1)
 			go func() {
-				_, err := appwiretest.ThreadStart(t.Context(), client, appwire.ThreadStartParams{Model: "openai/gpt-5", CWD: past.Meta.EnvInfo.WorkingDir, Input: []appwire.InputItem{{Type: "text", Text: "must not reach stopped daemon"}}})
+				_, err := appwiretest.ThreadStart(t.Context(), client, appwire.ThreadStartParams{Model: "openai/gpt-5", CWD: past.Row().WorkingDir, Input: []appwire.InputItem{{Type: "text", Text: "must not reach stopped daemon"}}})
 				startResult <- err
 			}()
 			select {

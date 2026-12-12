@@ -107,6 +107,29 @@ func TestNavigationRootSignal_SubagentAutosaveDoesNotRebuild(t *testing.T) {
 	}
 }
 
+// An unchanged rebuild reuses the decoded rows, so it produces the same root
+// fingerprint and must leave navigation's retained snapshot alone. This is the
+// payoff the identity cache exists to protect: the sweep can run every tick
+// without invalidating readers when nothing on disk moved.
+func TestNavigationRootSignal_UnchangedRebuildDoesNotRebuild(t *testing.T) {
+	h := newRootSignalHub(t)
+	builds, inputs := h.builds(), h.inputs.Load()
+
+	if fired, err := h.past.Rebuild(); err != nil {
+		t.Fatal(err)
+	} else if fired {
+		t.Fatal("an unchanged rebuild reported a root change")
+	}
+	h.read()
+
+	if got := h.builds(); got != builds {
+		t.Fatalf("navigation core builds = %d after an unchanged rebuild, want %d", got, builds)
+	}
+	if got := h.inputs.Load(); got != inputs {
+		t.Fatalf("inputs version moved from %d to %d on an unchanged rebuild", inputs, got)
+	}
+}
+
 func TestNavigationRootSignal_RootRenameRebuilds(t *testing.T) {
 	h := newRootSignalHub(t)
 	builds, inputs := h.builds(), h.inputs.Load()

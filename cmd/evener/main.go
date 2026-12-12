@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/codemodewire"
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/buildinfo"
 	doctorcmd "primeradiant.com/evener/cmd/evener-doctor"
 	hubcmd "primeradiant.com/evener/cmd/evener-hub"
@@ -24,6 +26,7 @@ import (
 	"primeradiant.com/evener/cmd/evener/internal/launchcheck"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/codeworker"
 )
 
 // Alias for brevity within flag definitions.
@@ -144,10 +147,30 @@ func mainWithDeps(deps mainDeps) {
 		return
 	}
 
+	if len(deps.args) > 0 && deps.args[0] == "_code-worker" {
+		exePath, _ := os.Executable()
+		buildID := codemodewire.BuildIdentity(buildinfo.VersionLong(), exePath)
+		if err := codeworker.Run(deps.stdin, deps.stdout, buildID); err != nil {
+			_, _ = fmt.Fprintf(deps.stderr, "evener _code-worker: %v\n", err)
+			deps.exit(1)
+		}
+		return
+	}
+
 	// An inherited TMPDIR can name a session temp container that has already
 	// been deleted. Nothing below may inherit it. Placed after the version
 	// query, which needs no temp dir.
-	if !cmdutil.TempDirExists(envvars.TmpDir.Getenv()) {
+	tmpdir := envvars.TmpDir.Getenv()
+	if !cmdutil.TempDirExists(tmpdir) {
+		_ = envvars.TmpDir.Unsetenv()
+	}
+
+	// A hub or serve daemon outlives the session that launched it. Its TMPDIR
+	// can name a live session temp container or scratch tree that the
+	// session's teardown reclaims, so the daemon must not keep one even
+	// though it exists right now.
+	if len(deps.args) > 0 && (deps.args[0] == "hub" || deps.args[0] == "serve") &&
+		agentsandbox.IsSessionScopedPath(tmpdir) {
 		_ = envvars.TmpDir.Unsetenv()
 	}
 
@@ -287,6 +310,10 @@ func mainWithDeps(deps mainDeps) {
 		commitProvenance:            *flags.commitProvenance,
 		apiLog:                      *flags.apiLog,
 		preloadTools:                []string(flags.preloadTools),
+		codeMode:                    *flags.codeMode,
+		codeModeExplicit:            explicitBoolFlag(fs, "code-mode", *flags.codeMode),
+		toolMode:                    *flags.toolMode,
+		codeLLMModel:                *flags.codeLLMModel,
 		runTimeout:                  *flags.runTimeout,
 		askResponder:                *flags.askResponder,
 		stdout:                      deps.stdout,
@@ -380,8 +407,7 @@ func printLongFlagDefaults(w io.Writer, fs *flag.FlagSet) {
 }
 
 func printRunEnvVars(w io.Writer) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, v := range []envvars.Var{
+	envvars.PrintHelpTable(w, append([]envvars.Var{
 		envvars.EVENERModel,
 		envvars.EVENEROpenAIResponsesContinuation,
 		envvars.EVENERReasoningEffort,
@@ -393,13 +419,7 @@ func printRunEnvVars(w io.Writer) {
 		envvars.GeminiAPIKey,
 		envvars.GoogleAPIKey,
 		envvars.OpenRouterAPIKey,
-	} {
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", v.Name, v.Summary)
-	}
-	// Every implicit provider the registry knows reads its own key and base
-	// URL; naming them all here would be a second, drifting roster.
-	_, _ = fmt.Fprintf(tw, "  %s\t%s\n", "<ID>_API_KEY / <ID>_BASE_URL", "any implicit provider's key or base URL (evener providers list)")
-	_ = tw.Flush()
+	}, envvars.ImplicitProviderVars))
 }
 
 // subcommandExitError carries a non-zero exit code from a library-style
@@ -462,25 +482,27 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			}
 			return nil
 		},
-		models:    runModels,
-		providers: runProviders,
-		copilot:   runGitHubCopilot,
+		models:       runModels,
+		providers:    runProviders,
+		copilot:      runGitHubCopilot,
+		acpMCPHelper: runACPMCPHelper,
 	})
 }
 
 type cliCommandRunners struct {
-	serve       func([]string) error
-	launchCheck func([]string, io.Reader, io.Writer, io.Writer) error
-	openAI      func([]string, io.Reader, io.Writer, io.Writer) error
-	copilot     func([]string, io.Reader, io.Writer, io.Writer) error
-	upgrade     func([]string, io.Reader, io.Writer, io.Writer) error
-	install     func([]string, io.Reader, io.Writer, io.Writer) error
-	plugin      func([]string, io.Reader, io.Writer, io.Writer) error
-	hub         func([]string, io.Reader, io.Writer, io.Writer) error
-	doctor      func([]string, io.Reader, io.Writer, io.Writer) error
-	migrate     func([]string, io.Reader, io.Writer, io.Writer) error
-	models      func([]string, io.Reader, io.Writer, io.Writer) error
-	providers   func([]string, io.Reader, io.Writer, io.Writer) error
+	serve        func([]string) error
+	launchCheck  func([]string, io.Reader, io.Writer, io.Writer) error
+	openAI       func([]string, io.Reader, io.Writer, io.Writer) error
+	copilot      func([]string, io.Reader, io.Writer, io.Writer) error
+	upgrade      func([]string, io.Reader, io.Writer, io.Writer) error
+	install      func([]string, io.Reader, io.Writer, io.Writer) error
+	plugin       func([]string, io.Reader, io.Writer, io.Writer) error
+	hub          func([]string, io.Reader, io.Writer, io.Writer) error
+	doctor       func([]string, io.Reader, io.Writer, io.Writer) error
+	migrate      func([]string, io.Reader, io.Writer, io.Writer) error
+	models       func([]string, io.Reader, io.Writer, io.Writer) error
+	providers    func([]string, io.Reader, io.Writer, io.Writer) error
+	acpMCPHelper func([]string, io.Reader, io.Writer, io.Writer) error
 }
 
 func dispatchCLICommandWith(args []string, stdin io.Reader, stdout, stderr io.Writer, runners cliCommandRunners) (bool, string, error) {
@@ -513,6 +535,8 @@ func dispatchCLICommandWith(args []string, stdin io.Reader, stdout, stderr io.Wr
 		return true, "evener models", runners.models(args[1:], stdin, stdout, stderr)
 	case "providers":
 		return true, "evener providers", runners.providers(args[1:], stdin, stdout, stderr)
+	case "acp-mcp-helper":
+		return true, "evener acp-mcp-helper", runners.acpMCPHelper(args[1:], stdin, stdout, stderr)
 	default:
 		return false, "", nil
 	}

@@ -1,14 +1,16 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/lineend"
 )
 
 // PatchEffect records one file mutation committed by ApplyPatch.
@@ -157,7 +159,7 @@ func loadPatchFileState(ctx context.Context, fm execenv.FileMutator, path string
 	if err != nil {
 		return patchFileState{}, err
 	}
-	return patchStateFromText(strings.ReplaceAll(string(origBytes), "\r\n", "\n")), nil
+	return patchStateFromText(lineend.NormalizeCRLF(string(origBytes))), nil
 }
 
 // patchStateFromText is the state a read of CRLF-normalized text yields.
@@ -356,7 +358,7 @@ func (o updateFileOp) update(state patchFileState) (patchFileState, error) {
 }
 
 func parseV4APatch(patch string) ([]patchOp, error) {
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	lines := strings.Split(lineend.NormalizeCRLF(patch), "\n")
 	return parseV4APatchLines(lines)
 }
 
@@ -681,11 +683,11 @@ func nearestIndexes(indexes []int, failedLine int, limit int) []int {
 		}
 		candidates = append(candidates, candidate{index: idx, dist: dist})
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].dist == candidates[j].dist {
-			return candidates[i].index < candidates[j].index
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
 		}
-		return candidates[i].dist < candidates[j].dist
+		return cmp.Compare(a.index, b.index)
 	})
 	out := make([]int, 0, limit)
 	for i := 0; i < limit && i < len(candidates); i++ {

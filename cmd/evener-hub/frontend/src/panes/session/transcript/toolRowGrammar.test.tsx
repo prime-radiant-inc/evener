@@ -1120,28 +1120,16 @@ test("the complete prefix anchors correctly even when the bare target text recur
   expect(after).toBe(" · lines 1-25");
 });
 
-// Associativity rhythm (Jesse's review call): the gap between a rationale
-// and the call it executes must read TIGHTER than the gap between separate
-// calls - 16px plus a divider outside (.call padding), and inside NO row gap plus
-// the title line-height on both lines, so the inter-line gap is only the two
-// tightened half-leadings. Before this the inside gap was a 4px row-gap over
-// the body's 1.5 line-height, which read nearly as loose as a separate call.
+// Only line-leading separates a rationale from its call. Padding and a
+// divider separate it from the next call.
 test("the rationale-to-call gap is tightened to line-leading only, still tighter than the gap between calls", () => {
   const css = rowCss();
   expect(css).toMatch(/\.row\s*\{[^}]*row-gap:\s*0/);
-  expect(css).toMatch(/\.intent\s*\{[^}]*line-height:\s*var\(--line-height-title\)/);
   expect(css).toMatch(/\.demoted\s*\{[^}]*line-height:\s*var\(--line-height-title\)/);
   const call = /\.call\s*\{([^}]*)\}/.exec(css);
   expect(call).not.toBeNull();
   expect(call![1]).toContain('composes: toolRowInsets from "../../../styles/surface.module.css"');
   expect(call![1]).toContain("padding: var(--tool-card-row-pad) 0");
-});
-
-// The intent is the agent's stated rationale for the call - commentary on
-// the machine text, set off in italics rather than a colour or size of its
-// own (Jesse's review call on the tiered-density follow-up).
-test("the stated intent renders in italics", () => {
-  expect(rowCss()).toMatch(/\.intent\s*\{[^}]*font-style:\s*italic/);
 });
 
 // kata rdry: the demoted line is a tool-RESULT ("Wrote fizzbuzz.py"), not a

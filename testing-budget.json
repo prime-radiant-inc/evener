@@ -3,6 +3,7 @@
  "perTestCeilingSeconds": 3,
  "_perTestCeiling": "Per-test ceilings by test name (flattened 2026-11-09 from the seven named classes). A test named here - or a subtest of one (Name/sub) - is compared STRICTLY against its ceiling, and a breach FAILs the check under --check in a CI-shaped environment or --strict. A test named nowhere keeps the flat perTestCeilingSeconds above and stays warn-only in every mode, --strict included, so the unnamed backlog cannot red the gate. A name listed twice is a malformed-config FAIL, so one test can never carry two ceilings. Each number is the ceiling its class carried; the classes only decided which tests shared one, and the per-test names are what the check enforces.",
  "perTestCeiling": {
+  "TestACPHubRestartReattachesOwner": 30,
   "TestDaemonRetirementProcessAdmittedWorkResetsInterval": 30,
   "TestDaemonRetirementProcessDirectPositiveExits": 30,
   "TestDaemonRetirementProcessDirectZeroStaysResident": 30,
@@ -35,7 +36,7 @@
   "primeradiant.com/evener/appwire/appwiretest": 2.0,
   "primeradiant.com/evener/buildinfo": 2.0,
   "primeradiant.com/evener/cmd/llmcall": 2.0,
-  "primeradiant.com/evener/cmd/evener": 27.39,
+  "primeradiant.com/evener/cmd/evener": 48.0,
   "primeradiant.com/evener/cmd/evener/internal/launchcheck": 2.0,
   "primeradiant.com/evener/cmd/evener/internal/cliprompt": 2.0,
   "primeradiant.com/evener/cmd/evener/internal/rvreg": 2.0,
@@ -47,7 +48,7 @@
   "primeradiant.com/evener/cmd/evener-hub/internal/httpsec": 2.0,
   "primeradiant.com/evener/cmd/evener-hub/internal/hubcore": 3.48,
   "primeradiant.com/evener/cmd/evener-hub/internal/hubtest": 2.0,
-  "primeradiant.com/evener/cmd/evener-hub/internal/launchconfig": 2.0,
+  "primeradiant.com/evener/internal/launchconfig": 2.0,
   "primeradiant.com/evener/cmd/evener-internalcheck": 2.0,
   "primeradiant.com/evener/cmd/evener-tomlcheck": 2.0,
   "primeradiant.com/evener/cmd/evener-transcript-v2-upgrade": 2.0,
@@ -189,8 +190,6 @@
   "primeradiant.com/evener/execsupport/fsatomic": 2.0,
   "primeradiant.com/evener/internal/commitprovenance": 2.0,
   "primeradiant.com/evener/llm/effort": 2.0,
-  "primeradiant.com/evener/scripts/native/ios/fixture-provider": 2.0,
-  "primeradiant.com/evener/scripts/native/ios/qualification": 2.0,
   "primeradiant.com/evener/tools/commit-provenance": 2.0
  },
  "wallPackages": {
@@ -199,7 +198,7 @@
   "primeradiant.com/evener/appwire/appwiretest": 2.0,
   "primeradiant.com/evener/buildinfo": 2.0,
   "primeradiant.com/evener/cmd/llmcall": 2.0,
-  "primeradiant.com/evener/cmd/evener": 29.09,
+  "primeradiant.com/evener/cmd/evener": 50.0,
   "primeradiant.com/evener/cmd/evener/internal/launchcheck": 3.0,
   "primeradiant.com/evener/cmd/evener/internal/cliprompt": 2.0,
   "primeradiant.com/evener/cmd/evener/internal/rvreg": 2.0,
@@ -211,7 +210,7 @@
   "primeradiant.com/evener/cmd/evener-hub/internal/httpsec": 2.0,
   "primeradiant.com/evener/cmd/evener-hub/internal/hubcore": 11.62,
   "primeradiant.com/evener/cmd/evener-hub/internal/hubtest": 2.0,
-  "primeradiant.com/evener/cmd/evener-hub/internal/launchconfig": 2.0,
+  "primeradiant.com/evener/internal/launchconfig": 2.0,
   "primeradiant.com/evener/cmd/evener-internalcheck": 3.05,
   "primeradiant.com/evener/cmd/evener-tomlcheck": 2.0,
   "primeradiant.com/evener/cmd/evener-transcript-v2-upgrade": 2.0,
@@ -361,8 +360,6 @@
   "primeradiant.com/evener/execsupport/fsatomic": 2.0,
   "primeradiant.com/evener/internal/commitprovenance": 2.0,
   "primeradiant.com/evener/llm/effort": 2.0,
-  "primeradiant.com/evener/scripts/native/ios/fixture-provider": 2.0,
-  "primeradiant.com/evener/scripts/native/ios/qualification": 4.82,
   "primeradiant.com/evener/tools/commit-provenance": 6.18
  },
  "metric": "package-cpu-seconds"

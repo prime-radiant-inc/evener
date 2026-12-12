@@ -52,6 +52,9 @@ type delegateStartRecord struct {
 	// transcript still carries the old consumed marker.
 	queueAttentionOnCommit bool
 	waiter                 *delegateInlineWaiter
+	inlineOnly             bool
+	ownerCellID            string
+	ownerCallID            string
 	done                   chan struct{}
 }
 
@@ -195,6 +198,25 @@ func (c *delegateTreeController) ReserveCreate(actor delegateActor, descriptor d
 	c.reservations[record.token] = record
 	c.evidenceVersion++
 	return reservation, nil
+}
+
+// markReservationInlineOnly stamps generation-scoped inline ownership metadata
+// onto an uncommitted start reservation so CommitStart persists it on the
+// generation's RunStarted event without tainting the durable Descriptor.
+func (c *delegateTreeController) markReservationInlineOnly(reservation *delegateStartReservation, cellID, outerCallID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return errDelegateTargetBusy
+	}
+	record, err := c.reservationRecordLocked(reservation)
+	if err != nil {
+		return err
+	}
+	record.inlineOnly = true
+	record.ownerCellID = cellID
+	record.ownerCallID = outerCallID
+	return nil
 }
 
 // ReserveAttention trusts attentionID only after its caller has folded the
@@ -752,12 +774,18 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 	}
 	startedAt := c.now()
 	events := make([]delegatestore.Event, 0, 2)
-	events = append(events, delegateControllerRunStartedEvent(
+	runStartedEv := delegateControllerRunStartedEvent(
 		record.delegateID,
 		record.generation,
 		record.trigger,
 		startedAt,
-	))
+	)
+	if record.inlineOnly {
+		runStartedEv.RunStarted.InlineOnly = true
+		runStartedEv.RunStarted.OwnerCellID = record.ownerCellID
+		runStartedEv.RunStarted.OwnerCallID = record.ownerCallID
+	}
+	events = append(events, runStartedEv)
 	if record.queueAttentionOnCommit && record.attentionID != "" {
 		events = append(events, attentionQueuedEvent(record.delegateID, record.attentionID, true))
 	}
@@ -900,14 +928,15 @@ func normalizeDelegateStartFailure(failure delegateFinish, fallbackReason, fallb
 }
 
 func terminalFinishBatch(lease delegateLease, status delegatestore.OutcomeStatus, reason string, endedAt time.Time, packet delegatestore.TerminalPacket) (delegatestore.Event, delegatestore.Event) {
-	return delegatestore.Event{
+	prepared := delegatestore.Event{
 		Kind:       delegatestore.EventDelegateTerminalPrepared,
 		DelegateID: lease.delegateID,
 		TerminalPrepared: &delegatestore.TerminalPrepared{
 			Generation: lease.generation,
 			Packet:     packet,
 		},
-	}, delegatestore.Event{
+	}
+	finished := delegatestore.Event{
 		Kind:       delegatestore.EventDelegateRunFinished,
 		DelegateID: lease.delegateID,
 		RunFinished: &delegatestore.RunFinished{
@@ -921,6 +950,7 @@ func terminalFinishBatch(lease delegateLease, status delegatestore.OutcomeStatus
 			DeliveryID:  delegateDeliveryID(lease.delegateID, lease.generation),
 		},
 	}
+	return prepared, finished
 }
 
 func (c *delegateTreeController) reserveCapacityLocked(kind delegateCapacityKind) bool {

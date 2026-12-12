@@ -2,6 +2,7 @@ import {
   configFingerprint,
   createTranscriptProjector,
   formatQuoteBlock,
+  needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
   type ThreadHistoryItemsFetchResponse,
@@ -38,9 +39,18 @@ import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import { getWiredClient } from "../../stores/wiredClient";
-import { Button, Cadence, EmptyState, InlineNotice, type VirtualListHandle, VisuallyHidden } from "../../widgets";
+import {
+  Button,
+  Cadence,
+  EmptyState,
+  InlineNotice,
+  useToasts,
+  type VirtualListHandle,
+  VisuallyHidden,
+} from "../../widgets";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
+import { ACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
 import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
@@ -334,6 +344,7 @@ function LiveConversationBody({
   // transcript's trailing row below (scrollable content, not the footer).
   const askPending = useAskDockPending(ref);
   const askEpoch = useAskDockActivationEpoch(ref);
+  const acpPermission = model?.pendingAcpPermissions?.[0];
   const approvalPending = (model?.pendingEscalations.length ?? 0) > 0;
   // Editing is an in-progress IME composition, reported by the composer.
   // Editor focus never hides the floating control: a session open autofocuses
@@ -379,7 +390,7 @@ function LiveConversationBody({
   useEffect(() => {
     if (!attentionOwner) setOverlayHeight(0);
   }, [attentionOwner]);
-  const attentionHidden = editing || askPending || approvalPending;
+  const attentionHidden = editing || askPending || approvalPending || !!acpPermission;
   // Production panes borrow the shell's shared owner; a bare conversation
   // fixture outside AppShell has no floating control. The mount flag is one
   // subscribed boolean (see useNextNeedsYouMount), so queue churn re-renders
@@ -719,6 +730,7 @@ function LiveConversationBody({
       state={cadenceStateFor(model.status.type, {
         askPending: model.askPending,
         approvalPending,
+        awaitingAnswer: model.awaitingAnswer,
       })}
       frameTimes={frameTimes}
       now={now}
@@ -859,6 +871,9 @@ function LiveConversationBody({
           primaryModel={model.model}
         />
         <ConversationRecoveryNotices sessionRef={ref} />
+        {acpPermission && (
+          <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
+        )}
         {/* Recovery keeps the composer and its menu mounted. Retain the
             fallback for other local snapshots with no Send surface, and for
             remote ones on a phone: the composer never mounts for a
@@ -911,12 +926,43 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   return (
     <>
       {showRestartNotice && <RestartRequiredNotice sessionRef={sessionRef} ownerRef={ownerRef} />}
+      {needsHarnessReconnect(model) && <HarnessReconnect key={sessionRef} sessionRef={sessionRef} />}
+      {/* An owner whose harness generation failed serves a read-only transcript
+          and names the reason in the envelope's failure title: the restore
+          failure or vendor exit no transcript row explains. Nothing in this
+          conversation can restart that generation, so the notice carries the
+          title's own way out ("start a new thread") rather than an action. */}
+      {model.status.type === "systemError" && model.failureTitle && (
+        <InlineNotice live="alert" data-testid="harness-failure-notice">
+          {model.failureTitle}
+        </InlineNotice>
+      )}
       {reconciliationFailed && (
         <InlineNotice live="alert" data-testid="message-recovery-pending">
           Message recovery has not completed. Sending will resume after recovery succeeds.
         </InlineNotice>
       )}
     </>
+  );
+}
+
+function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
+  const [pending, setPending] = useState(false);
+  const toasts = useToasts();
+  const reconnect = async () => {
+    setPending(true);
+    try {
+      await threadsStore.getState().reconnectHarness(sessionRef);
+    } catch (error) {
+      toasts.push("error", sessionActionError("Could not resume harness", error));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
+      Resume harness
+    </Button>
   );
 }
 

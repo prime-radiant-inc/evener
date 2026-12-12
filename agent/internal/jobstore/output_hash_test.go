@@ -39,8 +39,10 @@ func TestOutputAppendHashesOnlyTheBytesItWrites(t *testing.T) {
 	}
 }
 
-// The running checksum stays the checksum of the retained file across appends,
-// compactions and a reopen, so durable readers still validate it.
+// The published checksum always describes the prefix the sidecar names, across
+// appends, compactions and a reopen, so durable readers still validate it. An
+// append inside the publish interval leaves the sidecar behind the log; its
+// checksum must still match the prefix that sidecar describes.
 func TestOutputRunningChecksumMatchesTheRetainedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job_K.log")
 	store, err := CreateOutput(path, 64)
@@ -58,13 +60,7 @@ func TestOutputRunningChecksumMatchesTheRetainedFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		meta, ok, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
-		if err != nil || !ok {
-			t.Fatalf("read metadata: ok=%v err=%v", ok, err)
-		}
-		if meta.RetainedSHA256 != outputBytesSHA256(raw) {
-			t.Fatalf("after %d bytes the metadata checksum does not match the %d-byte retained file", all.Len(), len(raw))
-		}
+		assertPublishedChecksumMatchesPrefix(t, path, raw)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -80,11 +76,26 @@ func TestOutputRunningChecksumMatchesTheRetainedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta, _, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
-	if err != nil || meta.RetainedSHA256 != outputBytesSHA256(raw) {
-		t.Fatalf("checksum after reopen and append does not match the file: %v", err)
-	}
+	assertPublishedChecksumMatchesPrefix(t, path, raw)
 	_ = reopened.Close()
+}
+
+// assertPublishedChecksumMatchesPrefix checks the durable readers' contract:
+// the sidecar's checksum covers exactly the retained prefix it describes, and
+// never more bytes than the log holds.
+func assertPublishedChecksumMatchesPrefix(t *testing.T, path string, raw []byte) {
+	t.Helper()
+	meta, ok, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
+	if err != nil || !ok {
+		t.Fatalf("read metadata: ok=%v err=%v", ok, err)
+	}
+	described := meta.TotalBytes - meta.RetainedStart
+	if described < 0 || described > int64(len(raw)) {
+		t.Fatalf("sidecar describes %d retained bytes, but the log holds %d", described, len(raw))
+	}
+	if meta.RetainedSHA256 != outputBytesSHA256(raw[:described]) {
+		t.Fatalf("sidecar checksum does not match the %d-byte retained prefix it describes", described)
+	}
 }
 
 // shortWriteFile writes only the first half of the next Write and fails it,
@@ -117,6 +128,9 @@ func TestOutputRunningChecksumFollowsAShortWrite(t *testing.T) {
 		t.Fatalf("short Append = %d, %v; want 3 and an error", n, err)
 	}
 	if _, err := store.Append([]byte("ghi\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)

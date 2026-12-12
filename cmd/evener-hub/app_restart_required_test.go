@@ -363,7 +363,7 @@ func TestNavigationDisablesRenameForRestartRequiredDaemon(t *testing.T) {
 	live := []hubcore.LiveEntry{{SessionID: "02wMz5Txv1C3Hut0M8GCeB", Status: appwire.ThreadStatusRestartRequired}, {SessionID: "02wMz5Txv1C3Hut0M8GCeC", Status: appwire.ThreadStatusIdle}}
 	live[0].WorkspaceRef = "local:02wMz5Txv1C3Hut0M8GCeD"
 	tree.Live = append(tree.Live, hubcore.TreeNode{ID: "02wMz5Txv1C3Hut0M8GCeD"}, hubcore.TreeNode{ID: "local:02wMz5Txv1C3Hut0M8GCeD"})
-	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, live, nil, nil, nil, nil)
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, live, nil, nil, nil, nil, nil)
 	if inputs.Renameable["02wMz5Txv1C3Hut0M8GCeB"] || inputs.Renameable["local:02wMz5Txv1C3Hut0M8GCeB"] || inputs.Renameable["02wMz5Txv1C3Hut0M8GCeD"] || inputs.Renameable["local:02wMz5Txv1C3Hut0M8GCeD"] {
 		t.Fatal("navigation advertises rename for incompatible owner")
 	}
@@ -380,7 +380,7 @@ func TestNavigationCrashRecordCannotEnableRenameForIncompatibleReplacement(t *te
 		hubcore.LiveEntry{PID: 1, StartedAt: time.Unix(1, 0), WorkspaceRef: "local:" + workspaceID, SessionID: "02wMz5Txv1C3Hut0M8GCeD", Status: "errored", Crashed: true},
 	)
 	tree := hubcore.Tree{Live: []hubcore.TreeNode{{ID: workspaceID, State: appwire.ThreadStatusRestartRequired}}}
-	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, roster.List(), nil, nil, nil, nil)
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, roster.List(), nil, nil, nil, nil, nil)
 	projection, err := buildNavigationProjection(t.Context(), inputs)
 	if err != nil {
 		t.Fatal(err)
@@ -503,7 +503,7 @@ func TestHubUpgradeRestrictsPersistedDelegate(t *testing.T) {
 			web := &WebServer{cfg: hubcore.WebConfig{Past: past, Roster: roster}}
 			snapshot := web.navigationSnapshotInputs(t.Context())
 			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
-			inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, snapshot.live, nil, nil, nil, nil)
+			inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, snapshot.live, nil, nil, nil, nil, nil)
 			if delegated && inputs.Renameable[childID] {
 				t.Error("navigation advertises delegate rename")
 			}
@@ -1656,12 +1656,12 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnly := func(t *testing.T, thread appwire.Thread) {
+	assertReadOnly := func(t *testing.T, thread appwire.Thread, caps appwire.ThreadCapabilities) {
 		t.Helper()
 		if incompatible && thread.Status.Type != appwire.ThreadStatusRestartRequired {
 			t.Fatalf("confirmed incompatible daemon lost restart status: %+v", thread.Status)
 		}
-		if thread.ID != sessionID || thread.Evener.MutationStateAuthoritative || thread.Evener.Capabilities != readablePastCapabilities() {
+		if thread.ID != sessionID || thread.Evener.MutationStateAuthoritative || thread.Evener.Capabilities != caps {
 			t.Fatalf("saved snapshot grants authority or changes identity: %+v", thread)
 		}
 	}
@@ -1670,7 +1670,9 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertReadOnly(t, read.Thread)
+		caps := readablePastCapabilities()
+		caps.WindowRead = true
+		assertReadOnly(t, read.Thread, caps)
 		if len(read.Thread.Turns) != 2 {
 			t.Fatalf("saved turns=%d", len(read.Thread.Turns))
 		}
@@ -1683,7 +1685,7 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 		if len(listed.Data) != 1 {
 			t.Fatalf("saved rows=%d", len(listed.Data))
 		}
-		assertReadOnly(t, listed.Data[0])
+		assertReadOnly(t, listed.Data[0], readablePastCapabilities())
 	})
 	t.Run("mutation remains blocked", func(t *testing.T) {
 		var response any

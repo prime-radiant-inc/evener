@@ -4,8 +4,11 @@
 // one compact line: an outdented status indicator when action or work is
 // present, the title, a trailing disclosure chevron, and the age/actions
 // slot. Session context that used to make rows taller lives in the title's
-// HoverCard; a row in one of Live's bands may add one second line saying why
-// it is there (RailWhy). Pure presentation: every
+// HoverCard; a row in one of Live's bands always takes the three-line
+// reading target - title, the reason it is there (RailWhy), then quiet
+// metadata with its age, project, and host - even where other session rows
+// stay compact.
+// Pure presentation: every
 // mutation goes back out through the `actions` prop, which Rail.tsx
 // implements against actions.ts + the tree store's refresh().
 //
@@ -14,7 +17,7 @@
 // (a question or an approval) outrank work; an awaiting frame from an older
 // daemon with no pending question is a finished turn and reads idle. A warning
 // yields to work already in flight. Idle and ended rows have no indicator. The
-// stable one-line rhythm keeps the
+// steady per-kind rhythm keeps the
 // title list scannable while the HoverCard composes the same About summary the
 // Overview pane shows - project, host, branch, jobs, subagents, watches, model,
 // tier, and age - without permanent visual noise.
@@ -23,9 +26,10 @@
 // project row's "+") quiet: transparent and borderless by default, and
 // revealed by row hover or focus so the rail reads as the dense, quiet
 // Linear/VS Code-quality sidebar the design bar asks for instead of every
-// row showing a permanently-loud bordered button. A flat (Three-lines)
-// session row is the exception: its menu stays visible at rest, matching
-// the phone drawer, while staying quiet. The action lives in the shared
+// row showing a permanently-loud bordered button. A three-line session row
+// - every Live row, plus every session row in the flat layout - is the
+// exception: its menu stays visible at rest, matching the phone drawer,
+// while staying quiet. The action lives in the shared
 // .rightSlot grid cell with the row's right-slot occupant (timestamp /
 // "Not started", where the row has one), so revealing it covers the
 // occupant instead of narrowing the title column with a reserved slot of
@@ -51,12 +55,13 @@ import {
   watchGloss,
 } from "@evener/appwire-client";
 import {
-  type Band,
   type BoardState,
   boardState,
   passedQuotaResetText,
   quotaWaitState,
+  stateWord,
   waitingForQuotaText,
+  wakeFacts,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
 import {
@@ -118,7 +123,7 @@ import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
-import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
+import { HostGlyph, MoreIcon, PlusIcon } from "./railIcons";
 import {
   activeWatchCount,
   type BandRailNode,
@@ -126,6 +131,7 @@ import {
   type HostRailNode,
   type OverflowRailNode,
   type ProjectRailNode,
+  type RailBand,
   type RailNode,
   type RailProject,
   type RailSession,
@@ -146,6 +152,8 @@ const CLASS = {
   belowRow: requireClass(styles.belowRow, "RailRow.module.css", "belowRow"),
   flatSession: requireClass(styles.flatSession, "RailRow.module.css", "flatSession"),
   flatStatus: requireClass(styles.flatStatus, "RailRow.module.css", "flatStatus"),
+  statusLine: requireClass(styles.statusLine, "RailRow.module.css", "statusLine"),
+  statusContent: requireClass(styles.statusContent, "RailRow.module.css", "statusContent"),
   flatMeta: requireClass(styles.flatMeta, "RailRow.module.css", "flatMeta"),
   metaText: requireClass(styles.metaText, "RailRow.module.css", "metaText"),
   rightSlot: requireClass(styles.rightSlot, "RailRow.module.css", "rightSlot"),
@@ -167,6 +175,8 @@ const CLASS = {
   notStarted: requireClass(styles.notStarted, "RailRow.module.css", "notStarted"),
   host: requireClass(styles.host, "RailRow.module.css", "host"),
   hostOffline: requireClass(styles.hostOffline, "RailRow.module.css", "hostOffline"),
+  hostCueName: requireClass(styles.hostCueName, "RailRow.module.css", "hostCueName"),
+  hostCueSuffix: requireClass(styles.hostCueSuffix, "RailRow.module.css", "hostCueSuffix"),
   hostGlyph: requireClass(styles.hostGlyph, "RailRow.module.css", "hostGlyph"),
   star: requireClass(styles.star, "RailRow.module.css", "star"),
   loadingRow: requireClass(styles.loadingRow, "RailRow.module.css", "loadingRow"),
@@ -521,25 +531,33 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
   );
 }
 
-// RailWhy is a Live row's second line: why the row sits in its band, then its
-// host where the band has to name it (liveBandNodes). It prints only what the
-// band header and the dot do not already say: which kind of attention a
-// Needs-you row wants, and what a working row is waiting on or running. A row
-// that is simply working or idle keeps its one line. Only a row waiting out a
-// usage limit counts down, so only that row reads the rail's clock
-// (RailWhyTicking): every other line is a function of the summary alone and
-// stays asleep through a tick.
+// RailWhy is a session row's status line: why a Live row sits in its band,
+// printed as the second of the Live row's three lines. It prints what the
+// band header and the dot do not already say - which kind of attention a
+// Needs-you row wants, and what a working row is waiting on or running - and
+// falls back to the row's state word when there is nothing more specific.
+// The fallback lives here, not in the shared whyLine, whose null is the
+// native Board's cue to keep its idle rows one line.
+// While a row works it reads the hub's pulse (useSessionActivityRead, the
+// same read its title card asks for while it is open), so its line names
+// the session's latest tool intent over the job it is running, the way the
+// phone Board's row does.
+// Only a row waiting out a usage limit counts down, so only that row reads the
+// rail's clock (RailWhyTicking): every other line stays asleep through a
+// tick, and a working row's pulse read refreshes its line on its own cadence.
 
-// A host's plain name, plus the rail's one "(offline)" suffix where the
-// manifest says the host is unreachable.
-function offlineHostLabel(name: string, online: boolean): string {
-  return online ? name : `${name} (offline)`;
-}
-
+// The host name truncates first, so a narrow row keeps the "(offline)"
+// suffix that says the host is unreachable.
 function RailHostCue({ label, online }: NonNullable<SessionRailNode["liveHost"]>) {
   return (
     <span data-testid="rail-row-why-host" data-host-online={String(online)}>
-      {offlineHostLabel(label, online)}
+      <span className={CLASS.hostCueName}>{label}</span>
+      {!online && (
+        <>
+          {" "}
+          <span className={CLASS.hostCueSuffix}>(offline)</span>
+        </>
+      )}
     </span>
   );
 }
@@ -547,7 +565,6 @@ function RailHostCue({ label, online }: NonNullable<SessionRailNode["liveHost"]>
 interface RailWhyProps {
   session: RailSession;
   state: BoardState;
-  host?: { label: string; online: boolean };
   showQuestionText: boolean;
 }
 
@@ -559,37 +576,38 @@ function RailWhyTicking(props: RailWhyProps): ReactNode {
   return <RailWhyLine {...props} now={useRailNow()} />;
 }
 
-function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyProps & { now: number }): ReactNode {
-  const line = whyLine({ row: session, state }, undefined, 0, now);
-  // A pending question's own words are the row's useful second line on the
-  // flat layout and the compact phone/tablet rail. The question reads in
-  // ordinary ink; the dot names the state. With no usable text, the shared
-  // state word is the available attention cue.
-  const asked = showQuestionText && state === "question" ? session.question?.text.trim() || undefined : undefined;
+function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & { now: number }): ReactNode {
+  const read = useSessionActivityRead(session.ref, state === "working");
+  const line = whyLine({ row: session, state }, read?.activity, read?.msSinceRead ?? 0, now);
+  // A pending question's own words, or the last message an awaited answer
+  // stopped on, are the row's useful second line on the flat layout and the
+  // compact phone/tablet rail. They read in ordinary ink; the dot names the
+  // state. With no usable text, the shared state word is the available
+  // attention cue.
+  const ownWords =
+    state === "question"
+      ? session.question?.text.trim()
+      : state === "awaitingAnswer"
+        ? session.last_message?.trim()
+        : undefined;
+  const asked = showQuestionText && ownWords ? ownWords : undefined;
   // A reason line's word names the attention; the sentence after it only
-  // tells the reader to open the session, which the row already invites. The
-  // bare state word repeats the band's own name.
+  // tells the reader to open the session, which the row already invites.
+  const norm = line ?? { kind: "state", text: stateWord(state) };
   const said =
-    line === null || line.kind === "state"
-      ? undefined
-      : line.kind === "reason"
-        ? { text: asked ?? line.word, hue: asked === undefined ? line.hue : undefined, kind: line.kind }
-        : { text: line.text, hue: undefined, kind: line.kind };
-  if (said === undefined && host === undefined) return null;
+    norm.kind === "reason"
+      ? { text: asked ?? norm.word, hue: asked === undefined ? norm.hue : undefined, kind: norm.kind }
+      : { text: norm.text, hue: undefined, kind: norm.kind };
   return (
     <span data-testid="rail-row-why" className={CLASS.why}>
-      {said !== undefined && (
-        <span
-          data-testid="rail-row-why-text"
-          data-why-kind={said.kind}
-          data-hue={said.hue}
-          className={said.hue === undefined ? undefined : CLASS.whyReason}
-        >
-          {said.text}
-        </span>
-      )}
-      {said !== undefined && host !== undefined && " · "}
-      {host && <RailHostCue {...host} />}
+      <span
+        data-testid="rail-row-why-text"
+        data-why-kind={said.kind}
+        data-hue={said.hue}
+        className={said.hue === undefined ? undefined : CLASS.whyReason}
+      >
+        {said.text}
+      </span>
     </span>
   );
 }
@@ -613,7 +631,12 @@ function sessionStatusLabel(
   }
   if (state === "failed") return { kind: "failed", text: STATE_LABELS.failed };
   if (state === "working") return workingStatus(session, read);
-  const label = humanizeState(session.state, session.ask_pending === true, session.approval_pending === true);
+  const label = humanizeState(
+    session.state,
+    session.ask_pending === true,
+    session.approval_pending === true,
+    session.awaiting_answer === true,
+  );
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
@@ -682,9 +705,13 @@ function SessionContextCard({
   const jobs = session.running_job_count ?? 0;
   const watches = session.watch_count ?? 0;
   const armedWatches = activeWatchCount(session);
+  // The wake facts let a rest read waiting and a nonblocking warning keep its
+  // yield to live work, the way the row's band and why line already do.
   const state = cadenceStateFor(effectiveState, {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
+    awaitingAnswer: session.awaiting_answer === true,
+    ...wakeFacts(session),
   });
   // Only a working row asks the hub what the session is doing: every other
   // state word is already settled by the row's own fields.
@@ -953,24 +980,38 @@ function RailRowShell({
 function SessionRow({ node, info, actions }: { node: SessionRailNode; info: TreeRowInfo; actions: RailRowActions }) {
   const { session } = node;
   const effectiveState = effectiveSessionState(session);
-  const signalState = cadenceStateFor(effectiveState, {
+  // The wake facts the dot reads: the same ones the row's band and why line
+  // derive, so all three agree about one row.
+  const attentionFacts = {
     askPending: session.ask_pending === true,
     approvalPending: session.approval_pending === true,
-  });
+    awaitingAnswer: session.awaiting_answer === true,
+    ...wakeFacts(session),
+  };
+  const signalState = cadenceStateFor(effectiveState, attentionFacts);
   const hasSignal = SIGNAL_STATES.has(signalState);
   const notStarted = saysNotStarted(session, hasSignal);
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
   const unread = !notStarted && node.unseen === true;
-  const stacked = flat || isMobile;
+  // Live rows are the rail's triage surface, so they always take the
+  // three-line reading target - title, status, then age and project -
+  // even where the rest of the rail uses compact rows. Other session rows
+  // follow the layout's own style.
+  const threeLine = flat || node.live !== undefined;
+  const stacked = threeLine || isMobile;
+  // Desktop compact rows deliberately keep the state word on a pending
+  // question, where the phone and flat layouts show the question's own
+  // words; the three-line reading target does not change that.
+  const showQuestionText = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
   const host = node.liveHost;
   const state = node.live ?? (flat ? boardState({ ...session, state: effectiveState }, false) : undefined);
   const detail =
     state !== undefined ? (
-      <RailWhy session={session} state={state} host={flat ? undefined : host} showQuestionText={stacked} />
-    ) : cadenceStateFor(effectiveState) === "working" ? (
+      <RailWhy session={session} state={state} showQuestionText={showQuestionText} />
+    ) : cadenceStateFor(effectiveState, attentionFacts) === "working" ? (
       <RailQuotaWait session={session} />
     ) : null;
   // A newly created session has no elapsed work to report.
@@ -979,14 +1020,35 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
-  const metadata = flat ? (
-    <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
-      <span className={CLASS.metaText}>
-        <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={session.project?.trim()} />
+  const managerBadge =
+    session.manager === true ? (
+      <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
+        Manager
+      </Chip>
+    ) : null;
+  const project = session.project?.trim();
+  const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
+  const hasPrimaryMetadata = hasAge || Boolean(project);
+  const hasMetadata = hasPrimaryMetadata || host !== undefined;
+  const metadata =
+    threeLine && hasMetadata ? (
+      <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
+        <VisuallyHidden>{","}</VisuallyHidden>{" "}
+        <span className={CLASS.metaText}>
+          <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={project} />
+        </span>
+        {host && (
+          <>
+            {hasPrimaryMetadata && (
+              <>
+                <VisuallyHidden>{","}</VisuallyHidden>{" "}
+              </>
+            )}
+            <RailHostCue {...host} />
+          </>
+        )}
       </span>
-      {host && <RailHostCue {...host} />}
-    </span>
-  ) : null;
+    ) : null;
   return (
     // data-session-ref is the scroll target Rail's reveal effect (the palette's
     // /project command via railController) queries to bring a session's row
@@ -996,7 +1058,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
     <RailRowShell
       info={info}
       rowRef={rowRef}
-      rowClassName={flat ? CLASS.flatSession : undefined}
+      rowClassName={threeLine ? CLASS.flatSession : undefined}
       rowProps={{
         "data-session-ref": session.ref,
         "data-row-focused": info.focused ? "true" : undefined,
@@ -1012,9 +1074,13 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           focusTarget={focusTarget}
           stacked={stacked}
           detail={
-            flat ? (
+            threeLine ? (
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
-                {dormant ?? detail}
+                <VisuallyHidden>{","}</VisuallyHidden>{" "}
+                <span className={CLASS.statusLine}>
+                  <span className={CLASS.statusContent}>{dormant ?? detail}</span>
+                  {managerBadge && <> {managerBadge}</>}
+                </span>
               </span>
             ) : isMobile ? (
               detail
@@ -1025,21 +1091,21 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       }
       below={stacked ? null : detail}
       afterLabel={
-        session.manager === true && (
+        !threeLine &&
+        managerBadge && (
           <>
             {/* The space is a text node, not layout: it keeps the treeitem's
                 accessible name from running the title and the role together. */}{" "}
-            <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
-              Manager
-            </Chip>
+            {managerBadge}
           </>
         )
       }
-      // The timestamp shares its slot with the actions menu; a flat row
-      // renders no timestamp here and keeps the menu visible.
+      // The timestamp shares its slot with the actions menu; a three-line
+      // row renders its age in the metadata line instead and keeps the
+      // menu visible.
       right={
         <span className={CLASS.rightSlot}>
-          {!flat && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}
+          {!threeLine && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}
           <span className={CLASS.actions}>
             <SessionMenuRow session={session} actions={actions} />
           </span>
@@ -1204,9 +1270,11 @@ function RailCount({ count, testId }: { count: number; testId?: string }) {
   );
 }
 
-// A collapsed band still says how many loaded sessions it hides.
-// The rail's band words are the cadence state words, so they read one table.
-const bandLabel = (band: Band): string => STATE_LABELS[band === "needsYou" ? "needs-you" : band];
+// A collapsed band still says how many loaded sessions it hides. The band
+// words read the same tables the rows do: the cadence table's, except
+// Waiting, which names the shared attention class its rows carry.
+const bandLabel = (band: RailBand): string =>
+  band === "waiting" ? stateWord("waiting") : STATE_LABELS[band === "needsYou" ? "needs-you" : band];
 
 function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
   return (
@@ -1224,24 +1292,6 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
         />
       }
     />
-  );
-}
-
-// The clock a watch row leads with, DRAWN rather than typed: the app's font
-// ranges stop at U+2215, so a "◷" (or any other clock code point) falls back
-// to a system font - and the rail's accessible name is name-from-content, so a
-// typed glyph would be announced as a stray character rather than as "watch"
-// aria-hidden because the visually-hidden "Watch:"
-// beside it is the word assistive tech should read.
-//
-// Exported for the activity sidebar's watch rows: the geometry lives here
-// once, and each caller passes its own module's class and its own test id.
-export function WatchGlyph({ className, testId }: { className: string; testId: string }) {
-  return (
-    <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="6.25" {...STROKE} />
-      <path d="M8 4.5V8l2.5 1.5" {...STROKE} />
-    </svg>
   );
 }
 

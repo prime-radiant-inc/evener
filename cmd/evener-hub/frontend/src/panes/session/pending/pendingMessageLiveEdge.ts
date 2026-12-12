@@ -1,21 +1,4 @@
-import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { useEffect, useRef, useState } from "react";
-
-// The steer-family membership the announcements region maintains. The visible
-// pending stack itself now covers every method; this predicate stays only for
-// the departure announcements that predate the one-stack merge.
-export function heldSteerEntries(
-  entries: readonly PendingTurnEntry[],
-  editableIds?: ReadonlySet<string>,
-): PendingTurnEntry[] {
-  return entries.filter(
-    (entry) =>
-      (entry.method === "steer" || entry.method === "drain" || entry.method === "promote") &&
-      !editableIds?.has(entry.id) &&
-      entry.state !== "blockedUnknown" &&
-      entry.state !== "canceled",
-  );
-}
 
 type PendingRowIdentity = {
   id: string;

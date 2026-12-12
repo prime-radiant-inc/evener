@@ -531,6 +531,10 @@ const remoteThreadListBudget = 15 * time.Second
 // local-daemon default. See remoteThreadListBudget.
 func (s *RemoteHubSource) ThreadListBudget() time.Duration { return remoteThreadListBudget }
 
+// ThreadListSearches reports that ListThreads forwards SearchTerm and lets the
+// owning hub apply it against the full prompt.
+func (*RemoteHubSource) ThreadListSearches() bool { return true }
+
 func (s *RemoteHubSource) ListThreads(ctx context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
 	// The controller selected only other sources. remapRemoteSourceIDs would
 	// drop every entry and forward a request with no filter at all, so an
@@ -568,7 +572,14 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	}
 	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
-	remote.Ref = ref.String()
+	if strings.TrimSpace(params.Ref) == "" && strings.TrimSpace(params.ThreadID) != "" {
+		// Bare-session lookup: omit Ref so the remote hub resolves the exact
+		// session/past ID instead of matching a post-thread/clear replacement
+		// daemon via its stable workspace Ref.
+		remote.Ref = ""
+	} else {
+		remote.Ref = ref.String()
+	}
 	// Preserve the caller's ThreadID, empty included: the remote hub resolves a
 	// bare non-empty ThreadID in preference to Ref, so sending the translated
 	// ref's suffix here would address the thread by its stable identity and be
@@ -681,7 +692,14 @@ func (s *RemoteHubSource) ListTurns(ctx context.Context, params appwire.ThreadTu
 	}
 	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
-	remote.Ref = ref.String()
+	if strings.TrimSpace(params.Ref) == "" && strings.TrimSpace(params.ThreadID) != "" {
+		// Bare-session lookup: omit Ref so the remote hub resolves the exact
+		// session/past ID instead of matching a post-thread/clear replacement
+		// daemon via its stable workspace Ref.
+		remote.Ref = ""
+	} else {
+		remote.Ref = ref.String()
+	}
 	// Preserve the caller's ThreadID for the same reason ReadThread does: a bare
 	// threadId the remote cannot resolve is rejected, while an empty one lets
 	// the remote resolve the (stable-aware) ref.

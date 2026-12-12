@@ -1,0 +1,20 @@
+/* The backgrounded shell row's own styles: the live tail's mono lines and
+ * the standalone status strip. */
+
+/* One parsed tail line: mono like the command block beside it, wrapping
+ * rather than scrolling. The code block's own caption size, so an expanded
+ * tool body never reads larger than the transcript rows around it. */
+.tailLine {
+  display: block;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+/* The strip's one line: the low ink of a status word, with tabular numbers
+ * so the elapsed does not twitch as it ticks. */
+.statusLine {
+  color: var(--ink-low);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}

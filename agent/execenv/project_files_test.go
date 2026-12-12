@@ -127,6 +127,56 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 		}
 	})
 
+	t.Run("double-bang and bang-hash lines re-include through the project walk", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n!!keep.log\n!#keep2.log\n")
+		mustWriteProjectFile(t, filepath.Join(root, "keep.log"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "keep2.log"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "debug.log"), "x\n")
+
+		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
+		if err != nil {
+			t.Fatalf("WalkProjectFiles: %v", err)
+		}
+		got := projectEntryMap(res.Entries)
+		for _, want := range []string{"keep.log", "keep2.log"} {
+			if _, ok := got[want]; !ok {
+				t.Fatalf("expected re-included %q in walk results, got %v", want, res.Entries)
+			}
+		}
+		if _, ok := got["debug.log"]; ok {
+			t.Fatalf("expected *.log to keep excluding debug.log, found it in %v", res.Entries)
+		}
+	})
+
+	t.Run("indented comments and space-after-bang lines stay inert in the project walk", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n*.txt\n  # *.md\n  #*.json\n! *.txt\n")
+		mustWriteProjectFile(t, filepath.Join(root, "debug.log"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "a.txt"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "notes.md"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "data.json"), "x\n")
+
+		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
+		if err != nil {
+			t.Fatalf("WalkProjectFiles: %v", err)
+		}
+		got := projectEntryMap(res.Entries)
+		for _, want := range []string{"notes.md", "data.json"} {
+			if _, ok := got[want]; !ok {
+				t.Fatalf("expected the indented comment to exclude nothing, missing %s in %v", want, res.Entries)
+			}
+		}
+		if _, ok := got["a.txt"]; ok {
+			t.Fatalf("expected the space-after-bang line to stay inert, a.txt re-included in %v", res.Entries)
+		}
+		if _, ok := got["debug.log"]; ok {
+			t.Fatalf("expected *.log to keep excluding debug.log, found it in %v", res.Entries)
+		}
+	})
+
 	t.Run("skips DefaultDenylist descendants and masked root even with dotfiles enabled", func(t *testing.T) {
 		t.Parallel()
 		home := t.TempDir()

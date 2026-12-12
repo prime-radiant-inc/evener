@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -67,7 +68,7 @@ func FuzzToolRegistryProgram(f *testing.F) {
 		for mode := range 6 {
 			callID := "mode-id"
 			if mode == 0 {
-				callID = "" // synthesized shortHash branch
+				callID = "" // forces the synthesized-call-id branch
 			}
 			result := toolProgramCall(t, reg, deny, "echo_program", payload, mode, callID)
 			if result.ToolName != "echo_program" || result.CallID == "" {
@@ -310,8 +311,8 @@ func toolProgramHelpers(t *testing.T, payload string) {
 	if got, _ := truncateLines("a\nb\nc\nd", 2); !strings.Contains(got, "lines omitted") {
 		t.Fatalf("line truncation = %q", got)
 	}
-	if got := shortHash([]byte(payload)); len(got) != 16 {
-		t.Fatalf("shortHash length = %d, want 16", len(got))
+	if got := shorthash.Sum([]byte(payload)); len(got) != 16 {
+		t.Fatalf("shorthash.Sum length = %d, want 16", len(got))
 	}
 	if got := toolValueToString([]byte(payload)); got != payload {
 		t.Fatalf("toolValueToString bytes = %q, want %q", got, payload)

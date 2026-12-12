@@ -15,6 +15,8 @@
 // that does not match stays undecoded: the renderer falls back to the complete
 // original Text rather than manufacturing index data.
 
+import { isRecord } from "./transcriptValidators";
+
 /** The systemMessage event kind of an automatic memory refresh. */
 export const MEMORY_CONTEXT_EVENT_KIND = "memory-context";
 
@@ -32,10 +34,6 @@ export interface MemoryContextObservation {
   readonly state: MemoryContextState;
   readonly truncated: boolean;
   readonly content: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isScope(value: unknown): value is MemoryContextScope {

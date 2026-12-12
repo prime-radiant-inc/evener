@@ -29,9 +29,8 @@ interface DisclosureCommonProps {
   /** "quiet" drops the hover fill, the open-state wash, and the summary's
    * inline inset: chevron and summary text in the content column, the body
    * below. For rows inside a reading surface such as the transcript.
-   * "rule" centres the summary as a caption between two hairlines, with no
-   * chevron and no washes: a quiet divider that folds a run of transcript
-   * actions. */
+   * "rule" centres an italic action count between two hairlines, with no
+   * chevron or wash, to fold a run of transcript actions. */
   variant?: "default" | "quiet" | "rule";
   disabled?: boolean;
   "data-testid"?: string;

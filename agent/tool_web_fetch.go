@@ -15,9 +15,10 @@ import (
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"golang.org/x/net/html"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,7 +35,7 @@ const (
 
 // webFetchCacheKey returns a deterministic 16-char hex key for a URL.
 func webFetchCacheKey(rawURL string) string {
-	return nonProjectHash(rawURL)
+	return shorthash.Sum([]byte(rawURL))
 }
 
 // htmlToMarkdown converts an HTML string to markdown, prepending a non-empty
@@ -382,43 +383,55 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		readableContent = string(body)
 	}
 
-	// Truncate content for the cheap model, retaining the complete converted
+	// Truncate content for the fast model, retaining the complete converted
 	// content for the bounded raw fallback below.
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
 
-	// Call cheap model to answer the question.
+	// Call the fast model to answer the question.
 	p := s.currentProfile()
-	cheapReq := llm.Request{
+	auxReq := llm.Request{
 		Messages: []llm.Message{
 			llm.System("You are a web content analyst. Read the provided content and answer the user's question concisely."),
 			llm.User(fmt.Sprintf("URL: %s\n\nQuestion: %s\n\nContent:\n%s", rawURL, question, modelContent)),
 		},
 	}
 
-	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
+	budget := s.effectiveRootCodeBudget(ctx)
+	if budget != nil {
+		if budgetErr := budget.CheckTokens(); budgetErr != nil {
+			return webFetchRawFallbackResult(webFetchFallback{
+				reason:      "root_code_budget_exceeded",
+				content:     readableContent,
+				contentType: contentType,
+				sizeBytes:   sizeBytes,
+				rawPath:     rawPath,
+				mdPath:      mdPath,
+				rawURL:      rawURL,
+				question:    question,
+			}), nil
+		}
+	}
+	completion, err := s.auxLLM.Complete(ctx, p, singlecall.CompleteRequest{Request: auxReq})
+	cheapResp := completion.Response
+	if budget != nil {
+		budget.RecordUsage(cheapResp.Usage)
+	}
 	if err != nil {
-		if errors.Is(err, cheapmodel.ErrAllModelsRefused) {
-			fallbackContent, truncated := truncateWebFetchContent(readableContent, webFetchRawFallbackMaxContent)
-			result := map[string]any{
-				"fallback":          "raw",
-				"fallback_reason":   "both_models_refused",
-				"content":           fallbackContent,
-				"content_source":    "raw",
-				"content_truncated": truncated,
-				"content_limit":     webFetchRawFallbackMaxContent,
-				"content_untrusted": true,
-				"raw_file":          rawPath,
-				"url":               rawURL,
-				"source_url":        rawURL,
-				"question":          question,
-				"content_type":      contentType,
-				"size_bytes":        sizeBytes,
+		if errors.Is(err, singlecall.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
+			fallbackReason := "both_models_refused"
+			if errors.Is(err, llm.ErrToolsForbidden) {
+				fallbackReason = "tools_forbidden"
 			}
-			if mdPath != "" {
-				result["content_source"] = "converted_markdown"
-				result["markdown_file"] = mdPath
-			}
-			return result, nil
+			return webFetchRawFallbackResult(webFetchFallback{
+				reason:      fallbackReason,
+				content:     readableContent,
+				contentType: contentType,
+				sizeBytes:   sizeBytes,
+				rawPath:     rawPath,
+				mdPath:      mdPath,
+				rawURL:      rawURL,
+				question:    question,
+			}), nil
 		}
 		return nil, fmt.Errorf("cheap model call failed: %w", err)
 	}
@@ -435,6 +448,47 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	}
 
 	return result, nil
+}
+
+// webFetchFallback describes the bounded raw-content result returned when the
+// fast summarizer cannot produce an answer.
+type webFetchFallback struct {
+	reason      string
+	content     string
+	contentType string
+	sizeBytes   int
+	rawPath     string
+	mdPath      string
+	rawURL      string
+	question    string
+}
+
+// webFetchRawFallbackResult emits the converted page itself, bounded for the
+// model context, whenever summarization is refused or skipped: both models
+// refused, the request forbade tools, or RootCodeBudget refused the auxiliary
+// call before dispatch. mdPath is included when the page was converted.
+func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
+	fallbackContent, truncated := truncateWebFetchContent(f.content, webFetchRawFallbackMaxContent)
+	result := map[string]any{
+		"fallback":          "raw",
+		"fallback_reason":   f.reason,
+		"content":           fallbackContent,
+		"content_source":    "raw",
+		"content_truncated": truncated,
+		"content_limit":     webFetchRawFallbackMaxContent,
+		"content_untrusted": true,
+		"raw_file":          f.rawPath,
+		"url":               f.rawURL,
+		"source_url":        f.rawURL,
+		"question":          f.question,
+		"content_type":      f.contentType,
+		"size_bytes":        f.sizeBytes,
+	}
+	if f.mdPath != "" {
+		result["content_source"] = "converted_markdown"
+		result["markdown_file"] = f.mdPath
+	}
+	return result
 }
 
 // truncateWebFetchContent bounds fallback content by Unicode characters so the

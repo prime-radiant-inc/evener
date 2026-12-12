@@ -61,7 +61,7 @@ func managerParametersSchema(t reflect.Type) map[string]any {
 		for f := range t.Fields() {
 			tag := strings.Split(f.Tag.Get("json"), ",")
 			key := tag[0]
-			if !f.IsExported() || key == "" || key == "-" || key == "managerProof" || key == "threadId" {
+			if !f.IsExported() || key == "" || key == "-" || key == "managerProof" || key == "threadId" || key == "includeChildren" && t == reflect.TypeFor[appwire.SessionDeleteParams]() {
 				continue
 			}
 			property := managerParametersSchema(f.Type)

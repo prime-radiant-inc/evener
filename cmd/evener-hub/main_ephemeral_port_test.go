@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // kata 68fm: hub ports were handed out in prose (a dispatch prompt listing
@@ -54,8 +55,12 @@ func TestRunMainAddrZeroReportsAndBindsTheRealPort(t *testing.T) {
 	defer cancel()
 
 	var gotSrv hubHTTPServer
+	done := make(chan error, 1)
 	t.Cleanup(func() {
 		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("runMain: %v", err)
+		}
 		if gotSrv != nil {
 			_ = gotSrv.Shutdown(context.Background())
 		}
@@ -91,12 +96,11 @@ func TestRunMainAddrZeroReportsAndBindsTheRealPort(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	done := make(chan error, 1)
 	go func() { done <- runMain(nil, &stderr, deps) }()
 
 	select {
 	case <-served:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("deps.serve was never reached")
 	}
 	if gotSrv == nil {
@@ -165,14 +169,4 @@ func TestRunMainAddrZeroReportsAndBindsTheRealPort(t *testing.T) {
 		t.Fatalf("dial reported address %s: %v", reportedAddr, reqErr)
 	}
 	_ = resp.Body.Close()
-
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runMain: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runMain did not return after ctx cancel")
-	}
 }

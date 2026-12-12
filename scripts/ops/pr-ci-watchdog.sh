@@ -19,33 +19,16 @@
 # cancels the in-flight older one; the watchdog then reports whatever run
 # actually covers the head.
 #
-# The default workflow, ios-qualification.yml, is the native lane's macOS
-# simulator qualification: its workflow_dispatch trigger takes no inputs, it
-# builds and qualifies without publishing anything, and a dispatch run
-# shares no concurrency group with a pull_request run, so a watchdog
-# dispatch cannot cancel one. It fires on pull_request only when the push
-# touches its trigger paths (mobile-native/, appwire-client/typescript/,
-# scripts/native/ and friends): run the watchdog after a push you expect to
-# trigger it, since on other pushes no run is expected and the watchdog
-# would dispatch one needlessly. Pass --workflow (repeatable) to check
-# different workflows instead of the default; only workflows with a
-# workflow_dispatch trigger can be re-dispatched. ci.yml has one, so
-# --workflow ci.yml replaces a CI run GitHub dropped for the PR's head. A
-# workflow without the trigger is reported with reason=dispatch-refused, not
-# replaced, though every run found on the head is listed, so it stays
-# visible. A workflow whose file is on neither the PR's branch nor the base
-# branch gets reason=workflow-absent and is neither waited on nor
-# dispatched. The base branch can also hold the workflow file while the PR
-# branch does not, so GitHub can still deliver a pull_request run from the
-# merge ref. The watchdog waits for that run, but no dispatch can cover the
-# push, and a run that never appears is reported as reason=undispatchable.
+# The default checks the Swift iPhone build and simulator qualification.
+# Pass --workflow for other workflows expected to run on this change.
+# A missing run can be dispatched only if the workflow supports dispatch.
 #
 #   scripts/ops/pr-ci-watchdog.sh --pr N [--workflow FILE]... [--wait SECONDS]
 #                                 [--sha SHA] [--dry-run] [--repo OWNER/NAME]
 #
 # --pr is the pull request just pushed. --workflow repeats; each is a file
 # under .github/workflows/, and together they replace the default list
-# (ios-qualification.yml). --wait is how long to poll for the run before
+# (ios-swift.yml). --wait is how long to poll for the run before
 # concluding the event was dropped (default 300 seconds, checked every 20;
 # --wait 0 checks once). --sha checks a specific head commit instead of the
 # PR's current head, once, without polling, and never dispatches: a
@@ -117,7 +100,7 @@ fi
 if [ -n "$sha" ]; then
   wait=0  # a supplied head is history to GitHub; waiting cannot add a run
 fi
-if [ "${#workflows[@]}" -eq 0 ]; then workflows=("ios-qualification.yml"); fi
+if [ "${#workflows[@]}" -eq 0 ]; then workflows=("ios-swift.yml"); fi
 for w in "${workflows[@]}"; do
   case "$w" in '') echo "--workflow takes a workflow file name" >&2; usage ;; esac
 done

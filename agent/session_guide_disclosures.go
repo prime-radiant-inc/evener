@@ -7,32 +7,45 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
 
-var autoDisclosedGuideSkills = [3]string{
+var autoDisclosedGuideSkills = [5]string{
 	skill.RunningJobsSkillName,
 	skill.ReadingTranscriptsSkillName,
 	skill.UsingWorktreesSkillName,
+	skill.UsingCodeModeSkillName,
+	skill.WritingCodeWorkflowsSkillName,
 }
 
 type toolRoundDisclosures struct {
-	guideWants         [3]bool
+	guideWants         [5]bool
 	skillNames         []string
 	jobLeadNote        string
 	needReadTranscript bool
+	needDelegateSend   bool
+}
+
+func (d *toolRoundDisclosures) wantDelegateGuide(note string, overwriteNote bool) {
+	d.guideWants[0] = true
+	d.needReadTranscript = true
+	if overwriteNote || d.jobLeadNote == "" {
+		d.jobLeadNote = note
+	}
 }
 
 func (d toolRoundDisclosures) hasSchemaTriggers() bool {
-	return len(d.skillNames) > 0 || d.guideWants[0] || d.needReadTranscript
+	return len(d.skillNames) > 0 || d.guideWants[0] || d.needReadTranscript || d.needDelegateSend
 }
 
 func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results []tool.ExecResult) toolRoundDisclosures {
 	var out toolRoundDisclosures
 	for i := range min(len(calls), len(results)) {
 		res := results[i]
-		if res.Truncated && strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:`) {
+		if (res.Truncated && strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:`)) ||
+			strings.Contains(res.EphemeralPostFold, `read_transcript(transcript_ref="artifact:`) {
 			out.guideWants[1] = true
 			out.needReadTranscript = true
 		}
@@ -70,48 +83,103 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 					DelegateID string `json:"delegate_id"`
 				}
 				if json.Unmarshal([]byte(cmp.Or(res.FullOutput, res.Output)), &created) == nil && created.DelegateID != "" {
-					out.guideWants[0] = true
-					out.needReadTranscript = true
-					out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
+					out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", true)
+					out.needDelegateSend = true
 				}
 			}
 		case "manage_worktree":
 			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
+		case "run_code":
+			if res.IsError && !res.Rejected && !res.PrevalOnly {
+				out.guideWants[3] = true
+			}
+			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
+				out.guideWants[1] = true
+				out.needReadTranscript = true
+			}
+			if res.CodeCallEvidence != nil && !res.Rejected && !res.PrevalOnly {
+				if len(res.CodeCallEvidence.AgentCalls) > 0 {
+					out.needReadTranscript = true
+					out.guideWants[4] = true
+				}
+				for _, tc := range res.CodeCallEvidence.ToolCalls {
+					if !tc.OK {
+						continue
+					}
+					switch tc.Tool {
+					case "delegate":
+						out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", false)
+					case "shell":
+						if tc.LaunchedHandle != "" {
+							out.wantDelegateGuide("Background job started. Manage or inspect jobs directly:", false)
+						}
+					case "manage_worktree":
+						out.guideWants[2] = true
+					}
+				}
+			}
 		}
 	}
 	out.guideWants[1] = out.guideWants[1] && s.canInstructTool("read_transcript")
 	return out
 }
 
-// skillAlreadyDisclosedInLiveHistoryLocked reports whether name is already
-// active in live context via a frozen preload, a live history carrier matching
-// its recorded ordinary activation, or an in-flight delivery obligation.
-// Caller holds s.mu.
-func (s *Session) skillAlreadyDisclosedInLiveHistoryLocked(name string) bool {
+// skillAlreadyDisclosedInLiveHistory reports whether name is already active in
+// live context via a frozen preload, a live history carrier matching its
+// recorded ordinary activation, or an in-flight delivery obligation. The
+// history is hydrated for the carrier check: it reads skill content, which a
+// stub drops.
+func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
+	s.mu.Lock()
 	entry := s.skillLifecycle.Inventory[name]
 	if entry.Preload != nil {
+		s.mu.Unlock()
 		return true
 	}
-	if entry.Ordinary != nil && completeSkillContentInTurns(s.history, entry.Ordinary.Identity) {
-		return true
+	var ordinary *schema.SkillContentIdentity
+	if entry.Ordinary != nil {
+		identity := entry.Ordinary.Identity
+		ordinary = &identity
 	}
+	obligated := false
 	for _, obligation := range s.skillLifecycle.Obligations {
 		if obligation.Identity.Name == name {
-			return true
+			obligated = true
+			break
 		}
 	}
-	return false
+	s.mu.Unlock()
+	if obligated {
+		return true
+	}
+	if ordinary == nil {
+		return false
+	}
+	return completeSkillContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
 }
 
-func (s *Session) pendingAutoDisclosedGuides(wants [3]bool) []string {
-	if !wants[0] && !wants[1] && !wants[2] {
+func (s *Session) pendingAutoDisclosedGuides(wants [5]bool) []string {
+	anyWant := false
+	for _, w := range wants {
+		if w {
+			anyWant = true
+			break
+		}
+	}
+	if !anyWant {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var names []string
+	var candidates []string
 	for i, name := range autoDisclosedGuideSkills {
-		if wants[i] && s.isAutoDisclosedGuideLocked(name) && !s.skillAlreadyDisclosedInLiveHistoryLocked(name) {
+		if wants[i] && s.isAutoDisclosedGuideLocked(name) {
+			candidates = append(candidates, name)
+		}
+	}
+	s.mu.Unlock()
+	var names []string
+	for _, name := range candidates {
+		if !s.skillAlreadyDisclosedInLiveHistory(name) {
 			names = append(names, name)
 		}
 	}

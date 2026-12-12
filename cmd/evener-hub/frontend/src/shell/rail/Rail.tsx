@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { LIVE_BAND_ORDER, type ProjectSortKey } from "@evener/appwire-client/state/navigation";
+import type { ProjectSortKey } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -22,9 +22,15 @@ import {
   useArchivedLists,
 } from "../../stores/archivedList";
 import { useConnectionStore } from "../../stores/connection";
-import { selectDisplaySources, selectProjectResource } from "../../stores/navigation/selectors";
+import {
+  selectDisplaySources,
+  selectProjectResource,
+  selectProjectSessionRefs,
+  selectSessionArchived,
+} from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
+import { syncOutlineCacheArchived, syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
   defaultSessionListStyle,
   type ProjectSessionOrderPref,
@@ -73,7 +79,7 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-import { holdLiveBands, liveBandNodes, railLiveBands, railUnreadClassifier } from "./liveBands";
+import { holdLiveBands, liveBandNodes, RAIL_BAND_ORDER, railLiveBands, railUnreadClassifier } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
@@ -979,12 +985,13 @@ function NavigationRail({
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
+          () => void syncOutlineCacheArchived(session.ref, archiving),
         );
       },
       onDeleteSession: async (session) => {
         const optimistic: PendingOp = { kind: "hideSession", ref: session.ref };
         await runAction(
-          () => deleteSession(client, session.ref),
+          () => deleteSession(client, session.ref, { includeChildren: Boolean(session.deletes_children) }),
           `Couldn't delete "${session.title}"`,
           optimistic,
           true,
@@ -1023,6 +1030,7 @@ function NavigationRail({
       },
       onToggleArchiveProject: (project) => {
         const value = !(project.is_archived ?? false);
+        const beforeRefs = selectProjectSessionRefs(project.key, navigationStore.getState());
         void runAction(
           async () => {
             const result = await setArchived("project", project.key, value, project.working_dir, project.sources);
@@ -1032,6 +1040,16 @@ function NavigationRail({
           },
           "Couldn't update archive state",
           value ? { kind: "hideProject", key: project.key } : undefined,
+          false,
+          (result) => {
+            const state = navigationStore.getState();
+            for (const ref of new Set([...beforeRefs, ...selectProjectSessionRefs(project.key, state)])) {
+              // Confirmed settled state wins; an unconfirmed unarchive or partial archive never guesses.
+              const effective =
+                selectSessionArchived(ref, state) ?? (value && result.failedSources.length === 0 ? true : undefined);
+              if (effective !== undefined) void syncOutlineCacheArchivedValue(ref, effective);
+            }
+          },
         );
       },
       onDeleteProjectRequest: (project) => {
@@ -1216,7 +1234,7 @@ function NavigationRail({
     (navigationMode === "error" ? "Navigation resources are unavailable" : null);
   // A row the bands are holding for its open dialog keeps the tree mounted
   // even when it was the last thing the sections supplied.
-  const displayed = nonEmpty(resources) || LIVE_BAND_ORDER.some((band) => liveBands[band].length > 0);
+  const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;

@@ -10,6 +10,7 @@ import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
 import { parseArgs, str } from "./toolCallText";
+import { liveCodeCallRaw } from "./toolEvidence";
 
 export { comparePositions } from "./model";
 export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
@@ -197,21 +198,17 @@ export function mergeTranscriptItemVersioned(
   incomingVersion: number,
   fullBodyView = true,
 ): ItemModel {
-  // A full-body view may replace a held row whose body a previous outline
-  // view stripped: both projections share the item version, so the version
-  // rule alone would keep the preview. An outline fragment never upgrades a
-  // held row, and a newer held version still wins.
-  if (
+  // An identity-only placeholder carries no body at all, so any real row of
+  // the same version is strictly richer and replaces it whatever view
+  // delivered it. A real outline row otherwise only gains a full body from a
+  // full-body view: both projections share the item version, so the version
+  // rule alone would keep the preview. A newer held version still wins.
+  const incomingFillsHeld =
     held !== undefined &&
-    !supersedes(heldVersion, incomingVersion) &&
-    !(
-      fullBodyView &&
-      heldVersion === incomingVersion &&
-      !itemIsIdentityOnly(incoming) &&
-      incoming.bodyOmitted !== true &&
-      (itemIsIdentityOnly(held) || held.bodyOmitted === true)
-    )
-  ) {
+    heldVersion === incomingVersion &&
+    !itemIsIdentityOnly(incoming) &&
+    (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true));
+  if (held !== undefined && !supersedes(heldVersion, incomingVersion) && !incomingFillsHeld) {
     if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
       return withAskEvidence(held, incoming);
     }
@@ -660,12 +657,15 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
 }
 
 // A tool's execution state laid over its in-progress history item: running
-// output, status and held images. The item keeps its id and version.
+// output, status, held images, and a running code cell's live phase raw. The
+// item keeps its id and version.
 function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemModel {
   const source = settledWriteArguments(overlayItem);
+  const liveRaw = liveCodeCallRaw({ toolName: item.toolName, raw: overlayItem.item.raw });
   return copyItemTextPresence(item, {
     ...item,
     ...(source === undefined ? {} : { argumentsJSON: source }),
+    ...(liveRaw === undefined ? {} : { raw: liveRaw }),
     output: overlayItem.item.output ?? item.output,
     status: overlayItem.item.status ?? item.status,
     outputImages: outputImagesToItemImages(overlayItem.item.outputImages) ?? item.outputImages,
@@ -786,12 +786,21 @@ export function buildDisplayTurn(
       return overlayItem && !item.completedAtEntry ? layOverHistoryItem(item, overlayItem) : item;
     });
   }
+  // Identity-only rows are versioned placeholders whose bodies a background
+  // pass reclaimed; they exist for history merging, never for the screen.
+  // Filtering here, before the turn is registered, keeps displayTurnSources
+  // pointing at the exact object a reader renders.
+  items = withoutIdentityOnly(items);
   const turn: TurnModel = {
     ...(source.recorded ?? { id, status: "inProgress" }),
     items: trailing.length > 0 ? [...items, ...trailing] : items,
   };
   displayTurnSources.set(turn, source);
   return turn;
+}
+
+function withoutIdentityOnly(items: ItemModel[]): ItemModel[] {
+  return items.some(itemIsIdentityOnly) ? items.filter((item) => !itemIsIdentityOnly(item)) : items;
 }
 
 // The display turns for recorded turns and an overlay: recorded turns in
@@ -806,6 +815,10 @@ function displayTurns(
   runningTurnId: string | undefined,
   transcriptStartLoaded: boolean,
 ): TurnModel[] {
+  const visible = (turn: TurnModel): TurnModel => {
+    const items = withoutIdentityOnly(turn.items);
+    return items === turn.items ? turn : { ...turn, items };
+  };
   const byTurn = new Map<string, OverlayItem[]>();
   for (const overlayItem of Object.values(overlay)) {
     const id = overlayTurnId(overlayItem, recorded, runningTurnId, transcriptStartLoaded);
@@ -814,11 +827,11 @@ function displayTurns(
     if (list) list.push(overlayItem);
     else byTurn.set(id, [overlayItem]);
   }
-  if (byTurn.size === 0) return recorded;
+  if (byTurn.size === 0) return visibleTurns(recorded, visible);
   const previousById = new Map(previous.map((turn) => [turn.id, turn]));
   const display = (id: string, recordedTurn: TurnModel | undefined): TurnModel => {
     const overlayItems = byTurn.get(id);
-    if (!overlayItems && recordedTurn) return recordedTurn;
+    if (!overlayItems && recordedTurn) return visible(recordedTurn);
     const source: DisplayTurnSource = { recorded: recordedTurn, overlay: overlayItems ?? [] };
     const prior = previousById.get(id);
     const priorSource = prior && displayTurnSources.get(prior);
@@ -838,6 +851,18 @@ function displayTurns(
     if (!held.has(id)) turns.push(display(id, undefined));
   }
   return turns;
+}
+
+// Applies the display filter while keeping the array's identity when nothing
+// was dropped, so unchanged turns stay referentially stable for readers.
+function visibleTurns(turns: TurnModel[], visible: (turn: TurnModel) => TurnModel): TurnModel[] {
+  let changed = false;
+  const shown = turns.map((turn) => {
+    const next = visible(turn);
+    if (next !== turn) changed = true;
+    return next;
+  });
+  return changed ? shown : turns;
 }
 
 export function modelImageSessionRoute(model: ThreadModel): string | undefined {
@@ -910,14 +935,7 @@ export function pruneBackgroundHistoryBodies<M extends ThreadModel>(model: M): T
       ),
     })),
   };
-  const projected = withDisplay(model, history, model.overlay ?? {});
-  return publicModel<M>({
-    ...projected,
-    turns: projected.turns.map((turn) => ({
-      ...turn,
-      items: turn.items.filter((item) => !itemIsIdentityOnly(item)),
-    })),
-  });
+  return publicModel<M>(withDisplay(model, history, model.overlay ?? {}));
 }
 
 // The read identity a history update, resync push or page names. A resync the
@@ -1215,7 +1233,16 @@ export function applyReadResponse<M extends ThreadModel>(
       : {}),
     turns,
   };
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
+    ...base
+  } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
   // advertises a served root (artifacts, scratch) must clear the previous
   // one, or link actions stay aimed at a directory the hub no longer serves.
@@ -1790,7 +1817,16 @@ export function applyReadModel<M extends ThreadModel>(
     runningTurnId: freshRunningTurnId,
     ...fields
   } = fresh;
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
+    ...base
+  } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
   // served root (artifacts, scratch) must clear the previous one, or the
   // spread keeps it and link actions stay aimed at a directory the snapshot

@@ -27,14 +27,12 @@ refresh replies with `changed: false` and an empty `name`.
 
 The system prompt asks for the session's overarching goal in 2–6 words, at most
 60 characters, Title Case, with no ending punctuation and no quotes or markdown.
-The first-naming schema enforces `{name: string, minLength: 1, maxLength: 60}`
-and forbids additional properties, so a malformed reply is rejected rather than
-persisted. The compaction-refresh schema requires both `changed` (boolean) and
-`name` (`maxLength: 60`, empty allowed) and forbids additional properties; both
-properties are required because strict structured-output modes reject optional
-ones. The generated title is then sanitized (`sanitizeSessionName`, same file):
-trimmed, collapsed to one line, stripped of wrapping quotes and trailing
-punctuation, and truncated at the 60-character cap.
+Both schemas require a string `name` and forbid additional properties. A
+compaction refresh also requires a boolean `changed`. Some providers reject
+string length constraints, so `sanitizeSessionName` enforces the 60-character
+cap locally after collapsing whitespace and stripping wrapping quotes and
+trailing punctuation. An empty result fails initial naming and leaves an
+existing title unchanged on refresh.
 
 ## When naming runs
 
@@ -81,9 +79,8 @@ to survive models that reason:
   request. This matters because a reasoning model that spends a small
   output-token budget on chain-of-thought emits **no content at all**, which is
   indistinguishable from a provider failure.
-- **No artificial output-token cap.** The title's length is bounded by the prompt
-  and by the schema's `maxLength`, not by a token budget. A cap starves any model
-  that cannot disable reasoning; a model that can disable it does not need one.
+- **No artificial output-token cap.** Models that cannot disable reasoning
+  need enough tokens to finish thinking and return the title.
 - **Temperature 0 when the catalog vouches for it** (`sessionNamerTemperature`).
   Temperature is omitted when the resolved row cannot confirm support, because a
   rejected parameter costs one dead request per session (issue #834). If a row
@@ -113,6 +110,10 @@ Names are stored in session metadata as `name`, `name_source`, and
 1. `name` (generated or user-chosen),
 2. `original_prompt`,
 3. session ID.
+
+The namer runs metadata autosave before notifying the transcript. If the name
+arrives after the turn ends, the next hub roster probe picks up the change and
+refreshes that session's sidebar row without waiting for a full history scan.
 
 A delegate's `original_prompt` is its task brief, so an unnamed subagent row falls
 back to that brief. UI code should use the helper rather than re-deriving the

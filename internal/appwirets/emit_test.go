@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/internal/appwiregen"
 	"primeradiant.com/evener/llm"
 )
 
@@ -46,6 +46,46 @@ func TestEmitStruct(t *testing.T) {
   raw: unknown;
 }
 `
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The interface reflects exactly the members encoding/json writes: the
+// outer field hides the embedded one of the same name, a tagged field beats
+// an untagged one at the same depth, and names the two sides spell
+// differently survive as separate keys. The marshal beside the emission is
+// the oracle for the member list, so the want cannot drift from what Go
+// actually writes.
+func TestEmitInterface_ResolvesEmbeddedConflicts(t *testing.T) {
+	type embedBase struct {
+		Shared string `json:"shared"`
+	}
+	type embedTagged struct {
+		Conflict string `json:"Conflict"` //nolint:tagliatelle // must byte-equal the untagged field's name to build the conflict.
+	}
+	type embedUntagged struct {
+		Conflict int
+	}
+	type flattening struct {
+		embedBase
+		embedTagged
+		embedUntagged
+		Shared string `json:"shared"`
+	}
+	data, err := json.Marshal(flattening{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("encoding/json writes %v, want the two resolved members", members)
+	}
+	got := emitInterface("Flattening", reflect.TypeFor[flattening]())
+	want := "export interface Flattening {\n  Conflict: string;\n  shared: string;\n}\n"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -199,7 +239,11 @@ func TestEmitInterface_NilType(t *testing.T) {
 	}
 }
 
-func TestEmitInterface_EmbeddedPointerStructFlattens(t *testing.T) {
+// A field reached through an embedded pointer is refused at generation
+// time: encoding/json drops every such field while the pointer is nil, so no
+// static interface can state it. The old emitter walker silently flattened
+// it, which mistyped every nil case.
+func TestEmitInterface_RejectsEmbeddedPointerStruct(t *testing.T) {
 	type Inner struct {
 		A string `json:"a"`
 	}
@@ -207,11 +251,12 @@ func TestEmitInterface_EmbeddedPointerStructFlattens(t *testing.T) {
 		*Inner
 		B string `json:"b"`
 	}
-	got := emitInterface("Sample", reflect.TypeFor[Sample]())
-	want := "export interface Sample {\n  a: string;\n  b: string;\n}\n"
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
-	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("an embedded pointer field must fail the emission")
+		}
+	}()
+	emitInterface("Sample", reflect.TypeFor[Sample]())
 }
 
 // An anonymous field with an EXPLICIT json tag name is a regular named
@@ -281,26 +326,6 @@ func TestTypeExprNavigationArrayRendersAsSlice(t *testing.T) {
 	}
 }
 
-func TestDeriveName(t *testing.T) {
-	cases := []struct{ wire, suffix, want string }{
-		{"thread/started", "Payload", "ThreadStartedPayload"},
-		{"evener/steering/injected", "Payload", "EvenerSteeringInjectedPayload"},
-		{"warning", "Payload", "WarningPayload"},
-		{"ping", "Params", "PingParams"},
-		{"/leading/slash", "Payload", "LeadingSlashPayload"},
-		// A hyphen is a word boundary too, matching the catalog's own
-		// convention (thread/reasoning-effort/set -> ThreadReasoningEffortSetParams):
-		// left unsplit, it would leak into the identifier as "Reasoning-effort".
-		{"thread/reasoning-effort/reset", "Payload", "ThreadReasoningEffortResetPayload"},
-		{"thread/reasoning-effort/changed", "Payload", "ThreadReasoningEffortChangedPayload"},
-	}
-	for _, c := range cases {
-		if got := deriveName(c.wire, c.suffix); got != c.want {
-			t.Errorf("deriveName(%q, %q) = %q, want %q", c.wire, c.suffix, got, c.want)
-		}
-	}
-}
-
 // A type reachable from two different top-level catalog entries must be
 // discovered and registered exactly once, and the registry's final order
 // must sort alphabetically once EmitCatalog is done walking.
@@ -333,7 +358,7 @@ func TestRegistryDiscoversSharedNestedTypesOnce(t *testing.T) {
 	}
 
 	gotNames := append([]string(nil), reg.order...)
-	sort.Strings(gotNames)
+	slices.Sort(gotNames)
 	wantNames := []string{"A", "Branch", "C", "Leaf"}
 	if !reflect.DeepEqual(gotNames, wantNames) {
 		t.Fatalf("registered names = %v, want %v", gotNames, wantNames)
@@ -727,12 +752,12 @@ func TestEmitCatalogEmitsRuntimeNotificationNames(t *testing.T) {
 // name instead of widening to string.
 func TestEmitCatalogEmitsStringEnums(t *testing.T) {
 	out := EmitCatalog()
-	for _, e := range stringEnums {
-		if got := runtimeNameList(t, out, e.constName); !slices.Equal(got, e.values) {
-			t.Errorf("%s = %v, want %v", e.constName, got, e.values)
+	for _, e := range appwiregen.StringEnums {
+		if got := runtimeNameList(t, out, e.ConstName); !slices.Equal(got, e.Values) {
+			t.Errorf("%s = %v, want %v", e.ConstName, got, e.Values)
 		}
-		if got := typeExpr(e.goType); got != e.typeName {
-			t.Errorf("typeExpr(%s) = %q, want %q", e.goType, got, e.typeName)
+		if got := typeExpr(e.GoType); got != e.TypeName {
+			t.Errorf("typeExpr(%s) = %q, want %q", e.GoType, got, e.TypeName)
 		}
 	}
 	if !strings.Contains(out, "  status: TaskStatus;\n") {
@@ -996,55 +1021,6 @@ func TestWriteFieldDoc(t *testing.T) {
 	writeFieldDoc(&empty, "")
 	if empty.String() != "" {
 		t.Fatalf("writeFieldDoc wrote %q for an empty comment, want nothing", empty.String())
-	}
-}
-
-// commentText drops the comment markers from both doc-comment spellings, so a
-// field documented with // or /* */ renders the same JSDoc.
-func TestCommentText(t *testing.T) {
-	line := &ast.CommentGroup{List: []*ast.Comment{
-		{Text: "// first line"},
-		{Text: "// second line"},
-	}}
-	if got, want := commentText(line), "first line\nsecond line"; got != want {
-		t.Fatalf("commentText(line comments) = %q, want %q", got, want)
-	}
-
-	block := &ast.CommentGroup{List: []*ast.Comment{
-		{Text: "/* first line\n * second line */"},
-	}}
-	if got, want := commentText(block), "first line\nsecond line"; got != want {
-		t.Fatalf("commentText(block comment) = %q, want %q", got, want)
-	}
-}
-
-// Source resolution must not depend on the compiled-in file path: under
-// -trimpath runtime.Caller returns a module-relative path that is not a real
-// directory, and a resolver trusting it finds no sources at all — which
-// silently strips every JSDoc comment instead of failing. Pin the
-// working-directory resolution that keeps that from happening.
-func TestFindModuleRootFromWorkingDirectory(t *testing.T) {
-	root, ok := findModuleRoot(".")
-	if !ok {
-		t.Fatal("findModuleRoot did not locate this module's go.mod from the test working directory")
-	}
-	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatalf("findModuleRoot returned %q with no readable go.mod: %v", root, err)
-	}
-	if !declaresModule(data) {
-		t.Fatalf("findModuleRoot returned %q whose go.mod does not declare %s", root, modulePath)
-	}
-}
-
-// A nested module on the way up (agent/ declares primeradiant.com/evener/agent)
-// must not be mistaken for this module just because its path shares the prefix.
-func TestDeclaresModuleRequiresExactModulePath(t *testing.T) {
-	if declaresModule([]byte("module primeradiant.com/evener/agent\n\ngo 1.27\n")) {
-		t.Fatal("declaresModule accepted a nested module whose path merely shares the prefix")
-	}
-	if !declaresModule([]byte("module primeradiant.com/evener\n\ngo 1.27\n")) {
-		t.Fatal("declaresModule rejected this module's own go.mod")
 	}
 }
 

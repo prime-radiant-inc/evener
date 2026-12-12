@@ -12,6 +12,10 @@ export interface PropertyListRow {
   value: ReactNode;
   /** Set the value in mono: versions, sources, paths, identifiers. */
   mono?: boolean;
+  /** Align the value's figures on the sans face (tabular figures): for an
+   * operational figure a reader compares - a timestamp, an age, a count -
+   * which the faces law keeps out of the mono face. */
+  tabular?: boolean;
   /** Wrap the value in full instead of truncating it: for a value the reader
    * is confirming before acting on it (a deploy plan's target, a session's
    * context card), where an ellipsis would hide the part that matters. */
@@ -39,6 +43,10 @@ export interface StackedPropertyListRow {
   value: ReactNode;
   /** Set the value in mono: versions, sources, paths, identifiers. */
   mono?: boolean;
+  /** Align the value's figures on the sans face (tabular figures): for an
+   * operational figure a reader compares - a timestamp, an age, a count -
+   * which the faces law keeps out of the mono face. */
+  tabular?: boolean;
   /** A sentence under the value explaining what the fact is or how to change
    * it. */
   help?: ReactNode;
@@ -58,7 +66,8 @@ export type PropertyListProps =
   | {
       /** Label over value, each value wrapping on a line of its own, with
        * optional help under it: for a narrow sheet or a settings page whose
-       * values are long and need explaining. */
+       * values are long and need explaining, or a hover card whose wide
+       * multi-line facts read better with the full card width. */
       layout: "stacked";
       rows: StackedPropertyListRow[];
     }
@@ -78,6 +87,7 @@ const BASE_CLASS = {
   value: requireClass(styles.value, "propertylist.module.css", "value"),
   mono: requireClass(styles.mono, "propertylist.module.css", "mono"),
   muted: requireClass(styles.muted, "propertylist.module.css", "muted"),
+  tabular: requireClass(styles.tabular, "propertylist.module.css", "tabular"),
   wrap: requireClass(styles.wrap, "propertylist.module.css", "wrap"),
   stackedList: requireClass(styles.stackedList, "propertylist.module.css", "stackedList"),
   stackedRow: requireClass(styles.stackedRow, "propertylist.module.css", "stackedRow"),
@@ -117,7 +127,14 @@ export function PropertyList(props: PropertyListProps) {
         {props.rows.map((row) => (
           <div {...row.rowProps} className={classes(BASE_CLASS.row, BASE_CLASS.stackedRow)} key={row.label}>
             <dt className={classes(BASE_CLASS.label, BASE_CLASS.stackedLabel)}>{row.label}</dt>
-            <dd className={classes(BASE_CLASS.value, BASE_CLASS.stackedValue, row.mono && BASE_CLASS.mono)}>
+            <dd
+              className={classes(
+                BASE_CLASS.value,
+                BASE_CLASS.stackedValue,
+                row.mono && BASE_CLASS.mono,
+                row.tabular && BASE_CLASS.tabular,
+              )}
+            >
               {row.value}
             </dd>
             {row.help !== undefined && <dd className={BASE_CLASS.help}>{row.help}</dd>}
@@ -185,6 +202,7 @@ export function PropertyList(props: PropertyListProps) {
                 BASE_CLASS.value,
                 row.mono && BASE_CLASS.mono,
                 row.muted && BASE_CLASS.muted,
+                row.tabular && BASE_CLASS.tabular,
                 (row.wrap || controlRow) && BASE_CLASS.wrap,
                 controlRow && BASE_CLASS.controlValue,
               )}

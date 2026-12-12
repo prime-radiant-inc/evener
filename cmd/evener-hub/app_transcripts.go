@@ -80,12 +80,32 @@ func hubThreadTranscriptList(ctx context.Context, cfg hubcore.WebConfig, sources
 	}
 	if cfg.Past != nil {
 		_, _ = cfg.Past.Rebuild()
-		for _, entry := range cfg.Past.All() {
-			thread, err := pastEntryThread(ctx, cfg, entry, false)
-			if err != nil {
+		for _, row := range cfg.Past.Rows() {
+			// A saved target is a subagent of the requested root; everything it
+			// carries (ref, title, status, turn count) is a row fact, so the row
+			// answers it without projecting the thread.
+			if !row.IsSubagent || localAppRef(row.ParentSessionID) != rootRef {
+				continue
+			}
+			ref := localAppRef(row.ID)
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			status, _, err := pastRowThreadStatus(ctx, cfg, row)
+			if err != nil && !isDaemonDiscoveryError(err) {
 				return appwire.ThreadTranscriptListResponse{}, err
 			}
-			addTarget(thread, entry.Meta.TurnCount)
+			_, name := pastRowThreadTitle(row)
+			seen[ref] = struct{}{}
+			targets = append(targets, appwire.ThreadTranscriptTarget{
+				Ref:       ref,
+				ThreadID:  row.ID,
+				Title:     name,
+				Kind:      "subagent",
+				Status:    status,
+				Source:    appwire.LocalSourceID,
+				TurnsUsed: row.TurnCount,
+			})
 		}
 	}
 
@@ -105,7 +125,14 @@ func hubTranscriptRoot(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	if !ok {
 		return appwire.Thread{}, err
 	}
-	thread, pastErr := pastEntryThread(ctx, cfg, entry, false)
+	meta, metaErr := entry.MetaFor()
+	if metaErr != nil {
+		// The picker's root is a resident row fact, so an unreadable metadata
+		// file must not drop the session's targets; only the metadata-derived
+		// fields the skeleton lacks are omitted.
+		return pastEntryThreadSkeleton(ctx, cfg, entry)
+	}
+	thread, pastErr := pastEntryThread(ctx, cfg, entry, meta, false)
 	if pastErr != nil {
 		return appwire.Thread{}, pastErr
 	}

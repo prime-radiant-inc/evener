@@ -1,0 +1,11 @@
+// Identity and signing for the Evener iOS app.
+//
+// Config/Local.xcconfig supplies a developer's team for device builds.
+// The project owns separate Debug and distribution identities.
+
+MARKETING_VERSION = 0.3.37
+CURRENT_PROJECT_VERSION = 16
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

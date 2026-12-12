@@ -1,13 +1,14 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -18,7 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // hubSettingsOverview answers evener/settings/overview: the field bag behind
@@ -50,7 +51,7 @@ func settingsHubOverview(cfg hubcore.WebConfig) *appwire.SettingsHubOverview {
 			Path:    tildeHome(cfg.PastIndexPath),
 			Size:    fileSizeHuman(cfg.PastIndexPath),
 			PerPage: cfg.PastPerPage,
-			Count:   len(cfg.Past.AllMetas()),
+			Count:   cfg.Past.Len(),
 		}
 	}
 
@@ -154,7 +155,7 @@ func settingsMCPOverview(ctx context.Context, cfg hubcore.WebConfig) *appwire.Se
 			Error:     results[i].Error,
 		})
 	}
-	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
+	slices.SortFunc(servers, func(a, b appwire.SettingsMCPServerEntry) int { return cmp.Compare(a.Name, b.Name) })
 	return &appwire.SettingsMCPOverview{Servers: servers, Error: strings.Join(diagnostics, "\n")}
 }
 

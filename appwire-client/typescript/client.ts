@@ -165,6 +165,7 @@ interface MethodTimeoutPolicy {
 const METHOD_TIMEOUT_POLICIES: Partial<Record<MethodName, MethodTimeoutPolicy>> = {
   "thread/resume": { timeoutMs: RESUME_REQUEST_TIMEOUT_MS, retireSocketOnDefaultTimeout: true },
   "thread/start": { timeoutMs: START_REQUEST_TIMEOUT_MS, retireSocketOnDefaultTimeout: false },
+  "evener/hub/schedule/run_now": { timeoutMs: START_REQUEST_TIMEOUT_MS, retireSocketOnDefaultTimeout: false },
 };
 
 // Uploading staged bytes takes longer than an ordinary RPC. A request that

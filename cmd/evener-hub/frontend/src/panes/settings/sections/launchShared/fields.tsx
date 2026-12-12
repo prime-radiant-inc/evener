@@ -30,20 +30,22 @@ import {
   emptyChoiceLabel,
   type LaunchConfigLayer,
   type LaunchConfigLayerName,
-  type LaunchConfigStore,
   type LaunchOption,
   PROMPT_COMPOSITE_SPECS,
   resolvedDefaultLabel,
   resolvedEmptyChoice,
 } from "@evener/appwire-client";
-import { directoryActions, extensionsStore } from "../../../../stores/extensions";
 import {
-  type DirectoryActions,
+  browsablePathKind,
+  controllerLaunchFormPaths,
+  type LaunchFormPaths,
+  launchFormPaths,
+  PathFieldWithPaths,
+} from "../../../../launchconfig/paths";
+import {
   FormRow,
   Input,
-  PathField,
   type PathFieldKind,
-  type PathFieldProps,
   RadioGroup,
   type RadioGroupOption,
   Select,
@@ -53,6 +55,11 @@ import {
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./fields.module.css";
 import { SettingsModelCatalog } from "./SettingsModelCatalog";
+
+// The path machinery (browsablePathKind, LaunchFormPaths and its bindings,
+// PathFieldWithPaths) lives in the cross-pane launchconfig home; re-exported
+// so this section's consumers keep their import paths.
+export { browsablePathKind, controllerLaunchFormPaths, type LaunchFormPaths, launchFormPaths, PathFieldWithPaths };
 
 const CLASS = {
   defaultHint: requireClass(styles.defaultHint, "fields.module.css", "defaultHint"),
@@ -71,63 +78,11 @@ function DefaultHint({ text }: { text?: string }) {
   return <span className={CLASS.defaultHint}>{text}</span>;
 }
 
-// The schema's pathKind vocabulary (cmd/evener-hub/internal/launchconfig/
-// schema.go's LaunchPathKind) is wider than PathField's: "command" names an
-// executable off PATH and "" names nothing browsable, so only the three
-// filesystem kinds get a picker. undefined here means "render a plain input".
-const BROWSABLE_PATH_KINDS: Record<string, PathFieldKind> = {
-  dir: "dir",
-  file: "file",
-  outputFile: "outputFile",
-};
-
-export function browsablePathKind(pathKind: string | undefined): PathFieldKind | undefined {
-  return BROWSABLE_PATH_KINDS[pathKind ?? ""];
-}
-
-/** LaunchFormPaths is the path picker's helper pair (component 07b): the
- * directory validate/create actions AND the completion loader. A host-scoped
- * pane passes the gateway bound to ITS selected host, so browsing lists that
- * host's own filesystem; omitted, the controller's helpers are used - today's
- * behavior for a caller that is not host-scoped. */
-export interface LaunchFormPaths {
-  directory: DirectoryActions;
-  complete: (prefix: string, includeFiles: boolean) => Promise<string[]>;
-}
-
-/** controllerLaunchFormPaths is the default binding: the controller's own
- * extensions store (whose path helpers are the launch-config gateway's own).
- * It is what an unscoped caller - a direct LaunchConfigForm render, or a pane
- * that has not been host-scoped - still gets, byte-for-byte. */
-export const controllerLaunchFormPaths: LaunchFormPaths = {
-  directory: directoryActions,
-  complete: (prefix, includeFiles) => extensionsStore.getState().completePaths(prefix, includeFiles),
-};
-
-/** Binds the form's path picker to the selected host's launch-config gateway (component 07b). */
-export const launchFormPaths = (store: LaunchConfigStore): LaunchFormPaths => ({
-  directory: {
-    validatePath: (path, kind) => store.getState().validatePath(path, kind),
-    createDirectory: (path) => store.getState().createDirectory(path),
-  },
-  complete: (prefix, includeFiles) => store.getState().completePaths(prefix, includeFiles),
-});
-
 /** Both launch-config panes narrow on this; project adds its read-only globalDefaults. */
 export type LoadState =
   | { phase: "loading" }
   | { phase: "error"; message: string }
   | { phase: "ready"; options: LaunchOption[]; current: LaunchConfigLayer; globalDefaults?: LaunchConfigLayer };
-
-/** A PathField whose two filesystem helpers come from one LaunchFormPaths pair,
- * which every launch, collection, marketplace, and directory-list form already
- * holds. The kind still decides whether the directory actions are consulted. */
-export function PathFieldWithPaths({
-  paths,
-  ...props
-}: Omit<PathFieldProps, "directory" | "complete"> & { paths: LaunchFormPaths }) {
-  return <PathField directory={paths.directory} complete={paths.complete} {...props} />;
-}
 
 /** A path field: PathField in a FormRow, so the row's label, help, error, and
  * default hint all behave exactly as the plain-Input rows around it do. The
@@ -200,7 +155,13 @@ export interface ScalarFieldProps {
   host?: string;
 }
 
-/** Renders one non-collection LaunchOption per its `kind`. */
+/** Renders one non-collection LaunchOption per its `kind`. Deliberately NOT
+ * unified with the spawn pane's Control switch: this side's empty-value
+ * options with resolved markers, its true/false boolean labels, and its
+ * radios' resolved empty choices are surface conventions the spawn side
+ * differs on - the machinery both surfaces genuinely share (the path-kind
+ * map, the picker's helper pair, the string-list add ceremony) lives in the
+ * launchconfig home and renders through this component's imports. */
 export function ScalarField({
   option,
   layer,

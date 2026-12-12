@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-native-bundle.sh — bundle the native iPhone app with Metro, so a
+# test-native-bundle.sh — bundle the native Android app with Metro, so a
 # resolver regression fails here instead of on a device.
 #
 # The app has three resolvers and only one of them ships. Vitest resolves
@@ -11,7 +11,7 @@
 #
 # `expo export` drives Metro over the real entry point with no device,
 # simulator or packager, and exits non-zero naming the specifier it could not
-# resolve. --clear so the verdict never comes from a warm Metro cache, and iOS
+# resolve. --clear so the verdict never comes from a warm Metro cache, and Android
 # only because that is the platform the app ships on.
 set -uo pipefail
 
@@ -39,11 +39,11 @@ mkdir -p "$dir/home" "$dir/tmp" "$dir/xdg-config" "$dir/xdg-cache" "$dir/xdg-sta
 cd "$script_dir/../../mobile-native" || exit 1
 HOME="$dir/home" TMPDIR="$dir/tmp" XDG_CONFIG_HOME="$dir/xdg-config" XDG_CACHE_HOME="$dir/xdg-cache" XDG_STATE_HOME="$dir/xdg-state" NODE_DISABLE_COMPILE_CACHE=1 \
 	${bound[@]+"${bound[@]}"} \
-	npx expo export --platform ios --output-dir "$dir/export" --clear || exit 1
+	npx expo export --platform android --output-dir "$dir/export" --clear || exit 1
 
 # The bundle is the thing this gate is about, so its absence is a failure even
 # when the exporter was happy.
-if ! compgen -G "$dir/export/_expo/static/js/ios/*" >/dev/null; then
-	printf 'test-native-bundle.sh: export wrote no iOS bundle under %s\n' "$dir/export" >&2
+if ! compgen -G "$dir/export/_expo/static/js/android/*" >/dev/null; then
+	printf 'test-native-bundle.sh: export wrote no Android bundle under %s\n' "$dir/export" >&2
 	exit 1
 fi

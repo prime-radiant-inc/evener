@@ -32,6 +32,7 @@ const session = (over: Partial<SendSource> = {}): SendSource => ({
 describe("native send recovery mapping", () => {
 	it("maps resumeRequired to explicit-resume", () => {
 		expect(nativeSendQueueRecovery(session({ resumeRequired: true }))).toEqual({ kind: "explicit-resume" });
+		expect(sendAction(session({ resumeRequired: true, harness: "evener" }), [], true)).toBe("resume");
 	});
 
 	it("maps an absent or false resumeRequired to none", () => {
@@ -43,4 +44,9 @@ describe("native send recovery mapping", () => {
 		expect(sendAction(session({ resumeRequired: true }), [], true)).toBe("resume");
 		expect(sendAction(session(), [], true)).toBe("send");
 	});
+});
+
+it("never offers a cold harness draft to the online or offline outbox", () => {
+	const saved = session({ harness: "pi", resumeRequired: true, capabilities: caps({ send: false }) });
+	for (const connected of [true, false]) expect(sendAction(saved, [], connected)).toBe("none");
 });

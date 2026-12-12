@@ -4,6 +4,7 @@
 // sheet is ready: a client that isn't would only produce a failure to show.
 import {
 	type AppwireClient,
+	harnessSupportsPluginSelection,
 	type LaunchConfigLayer,
 	type PluginPreviewLoadState,
 	type PluginPreviewResponse,
@@ -33,6 +34,7 @@ export function useSheetPlugins(
 	ready: boolean,
 ): PluginPreviewLoadState {
 	const source = useStore(store, (form) => form.source);
+	const supportsPlugins = useStore(store, (form) => harnessSupportsPluginSelection(form.harness, form.harnesses));
 	const cwd = useStore(store, (form) => form.cwd.trim());
 	const launchOverrides = useStore(store, (form) => form.launchOverrides);
 	const revision = useHubRevision(client, PLUGIN_CHANGES);
@@ -43,7 +45,7 @@ export function useSheetPlugins(
 			host: source,
 			launchOverrides,
 			pluginRevision: revision,
-			enabled: ready && !!client && !!cwd,
+			enabled: ready && !!client && !!cwd && supportsPlugins,
 		}),
 	).state;
 }

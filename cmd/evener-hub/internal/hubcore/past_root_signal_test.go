@@ -48,8 +48,8 @@ func TestPastRootSignal_SubagentWritesDoNotFire(t *testing.T) {
 	writeMeta(t, project, schema.SessionMeta{ID: rootSignalSubID, Name: "sub renamed", UpdatedAt: later.Add(time.Second), IsSubagent: true, ParentSessionID: rootSignalRootID})
 	idx.RefreshOne(rootSignalSubID)
 
-	if got, ok := idx.findCached(rootSignalSubID); !ok || got.Meta.Name != "sub renamed" {
-		t.Fatalf("subagent write did not update index: ok=%v name=%q", ok, got.Meta.Name)
+	if got, ok := idx.findCached(rootSignalSubID); !ok || got.Row().Name != "sub renamed" {
+		t.Fatalf("subagent write did not update index: ok=%v name=%q", ok, got.Row().Name)
 	}
 	if root := fires(); root != 0 {
 		t.Fatalf("root signal fired %d times for subagent-only writes, want 0", root)
@@ -130,11 +130,11 @@ func TestPastRootSignal_StalePublisherDoesNotFireOrRegress(t *testing.T) {
 		t.Fatalf("root signal after rename = %d, want 1", root)
 	}
 
-	if idx.publishAndSignal(staleAll, staleGen) {
+	if idx.publishAndSignal(staleAll, nil, staleGen) {
 		t.Fatal("a superseded publisher reported a change")
 	}
 	current, gen := idx.snapshot()
-	if idx.publishAndSignal(current, gen) {
+	if idx.publishAndSignal(current, nil, gen) {
 		t.Fatal("republishing the current snapshot reported a change: the stale publisher regressed the fingerprint")
 	}
 	if root := fires(); root != 1 {
@@ -154,14 +154,16 @@ func TestPastRootSignal_ReturnCoversRootHookOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("subagent not indexed")
 	}
-	sub.Meta.UpdatedAt = base.Add(time.Minute)
-	if idx.UpdateMeta(rootSignalSubID, sub.Meta) {
+	subRow := sub.Row()
+	subRow.UpdatedAt = base.Add(time.Minute)
+	if idx.UpdateMeta(rootSignalSubID, subRow.Meta()) {
 		t.Fatal("subagent autosave reported a hook fire")
 	}
 	root, _ := idx.findCached(rootSignalRootID)
-	root.Meta.Name = "renamed"
-	root.Meta.UpdatedAt = base.Add(time.Minute)
-	if !idx.UpdateMeta(rootSignalRootID, root.Meta) {
+	rootRow := root.Row()
+	rootRow.Name = "renamed"
+	rootRow.UpdatedAt = base.Add(time.Minute)
+	if !idx.UpdateMeta(rootSignalRootID, rootRow.Meta()) {
 		t.Fatal("root rename did not report a hook fire")
 	}
 }
@@ -171,8 +173,9 @@ func TestPastRootSignal_ReturnCoversRootHookOnly(t *testing.T) {
 func TestPastRootSignal_ShownModelChangeFires(t *testing.T) {
 	idx, _, fires := rootSignalIndex(t)
 	root, _ := idx.findCached(rootSignalRootID)
-	root.Meta.Model = "other-model"
-	if !idx.UpdateMeta(rootSignalRootID, root.Meta) {
+	rootRow := root.Row()
+	rootRow.Model = "other-model"
+	if !idx.UpdateMeta(rootSignalRootID, rootRow.Meta()) {
 		t.Fatal("a Model change did not report a hook fire")
 	}
 	if rootFires := fires(); rootFires != 1 {

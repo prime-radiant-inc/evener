@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -218,7 +217,7 @@ func TestCheckpointFoldOfCarriedSummaryEscapesModelProse(t *testing.T) {
 	client.Register(newFakeAdapter("openai", []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(summaryReply)} },
 	}))
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, cheapmodel.New(client))
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
 	cm.PreserveRecentTurns = 1
 	folded, err := cm.summarizeFold(context.Background(), []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User(personReply)),

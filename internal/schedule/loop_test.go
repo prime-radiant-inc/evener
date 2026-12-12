@@ -1,0 +1,799 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/appwire"
+)
+
+var baseNow = time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+
+type fakeAdapter struct {
+	mu         sync.Mutex
+	now        time.Time
+	targets    map[string]Target
+	readErr    error
+	createFn   func(LaunchInput) (LaunchResult, error)
+	startFn    func(TurnInput) (TurnResult, error)
+	pollFn     func(ref, sessionID, turnID string) (RunStatus, error)
+	pollCtxFn  func(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
+	creates    []LaunchInput
+	starts     []TurnInput
+	interrupts []string
+	polls      int
+}
+
+func (a *fakeAdapter) Now() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.now
+}
+
+func (a *fakeAdapter) ReadTarget(_ context.Context, ref string) (Target, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readErr != nil {
+		return Target{}, a.readErr
+	}
+	target, ok := a.targets[ref]
+	if !ok {
+		return Target{}, ErrTargetMissing
+	}
+	return target, nil
+}
+
+func (a *fakeAdapter) CreateSession(_ context.Context, in LaunchInput) (LaunchResult, error) {
+	a.mu.Lock()
+	a.creates = append(a.creates, in)
+	fn := a.createFn
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(in)
+	}
+	return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+}
+
+func (a *fakeAdapter) StartTurn(_ context.Context, in TurnInput) (TurnResult, error) {
+	a.mu.Lock()
+	a.starts = append(a.starts, in)
+	fn := a.startFn
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(in)
+	}
+	return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+}
+
+func (a *fakeAdapter) PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error) {
+	a.mu.Lock()
+	a.polls++
+	ctxFn := a.pollCtxFn
+	fn := a.pollFn
+	a.mu.Unlock()
+	if ctxFn != nil {
+		return ctxFn(ctx, ref, sessionID, turnID)
+	}
+	if fn != nil {
+		return fn(ref, sessionID, turnID)
+	}
+	return RunStatus{Status: appwire.TurnStatusCompleted}, nil
+}
+
+func (a *fakeAdapter) Interrupt(_ context.Context, ref, instanceID, mutationID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.interrupts = append(a.interrupts, mutationID)
+	return nil
+}
+
+func (a *fakeAdapter) setNow(now time.Time) {
+	a.mu.Lock()
+	a.now = now
+	a.mu.Unlock()
+}
+
+func testDef(id string) Definition {
+	return Definition{
+		ID: id, Name: id, Enabled: true, Cron: "0 * * * *", Timezone: "UTC",
+		Session: SessionSticky, Model: "model", CWD: "/tmp", Prompt: "run",
+		Grace: time.Hour, MaxRun: 45 * time.Minute, KeepRuns: 20,
+		CreatedBy: "user", CreatedAt: baseNow.Add(-48 * time.Hour),
+	}
+}
+
+func runningRun(slot, startedAt time.Time) *Run {
+	return &Run{
+		RunID: "run_running", Slot: slot, Status: StatusRunning,
+		Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1",
+		StartedAt: startedAt,
+	}
+}
+
+type harness struct {
+	loop  *Loop
+	ad    *fakeAdapter
+	store *Store
+	dir   string
+	id    string
+	ctx   context.Context
+}
+
+func newHarness(t *testing.T, def Definition, js *JobState) *harness {
+	t.Helper()
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	ad := &fakeAdapter{now: baseNow, targets: map[string]Target{}}
+	defPath := filepath.Join(dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, def); err != nil {
+		t.Fatalf("write definition: %v", err)
+	}
+	mtime := def.CreatedAt
+	if mtime.IsZero() {
+		mtime = baseNow.Add(-48 * time.Hour)
+	}
+	_ = os.Chtimes(defPath, mtime, mtime)
+	if js != nil {
+		st := emptyState()
+		st.Jobs[def.ID] = js
+		if err := store.Save(st); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+	}
+	return &harness{loop: NewLoop(dir, store, ad), ad: ad, store: store, dir: dir, id: def.ID, ctx: context.Background()}
+}
+
+func (h *harness) state(t *testing.T) *JobState {
+	t.Helper()
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	return st.Jobs[h.id]
+}
+
+func mustTick(t *testing.T, h *harness) {
+	t.Helper()
+	if err := h.loop.Tick(h.ctx); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+}
+
+func TestTickFirstFireCreatesSessionAndRuns(t *testing.T) {
+	slot := baseNow
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: slot.Add(-time.Hour)})
+	mustTick(t, h)
+	if len(h.ad.creates) != 1 {
+		t.Fatalf("create calls = %d, want 1", len(h.ad.creates))
+	}
+	if got := h.ad.creates[0].Input; got != "run" {
+		t.Fatalf("launch input = %q", got)
+	}
+	js := h.state(t)
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("active run = %+v, want running", js.ActiveRun)
+	}
+	if js.ActiveRun.Ref != "local:s1" || js.ActiveRun.TurnID != "t1" {
+		t.Fatalf("adopted run = %+v", js.ActiveRun)
+	}
+	if !js.LastSlot.Equal(slot) {
+		t.Fatalf("last slot = %v, want %v", js.LastSlot, slot)
+	}
+	if js.TargetSession != "local:s1" {
+		t.Fatalf("target session = %q", js.TargetSession)
+	}
+	if len(js.Runs) != 0 {
+		t.Fatalf("runs = %d, want none before settlement", len(js.Runs))
+	}
+}
+
+func TestTickBusyTargetSkipsSlot(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil {
+		t.Fatalf("active run = %+v, want nil", js.ActiveRun)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
+		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+	}
+	if len(h.ad.starts)+len(h.ad.creates) != 0 {
+		t.Fatalf("busy target must not be started")
+	}
+}
+
+func TestTickTargetBusyRefusalSkipsSlot(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetBusy }
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
+		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+	}
+}
+
+func TestTickOverlapSkipsNewSlot(t *testing.T) {
+	def := testDef("job")
+	def.MaxRun = 10 * time.Hour
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	mustTick(t, h)
+	h.ad.pollFn = func(string, string, string) (RunStatus, error) {
+		return RunStatus{Status: appwire.TurnStatusInProgress}, nil
+	}
+	h.ad.setNow(baseNow.Add(time.Hour))
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("active run = %+v, want still running", js.ActiveRun)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip {
+		t.Fatalf("runs = %+v, want one overlap_skip", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow.Add(time.Hour)) {
+		t.Fatalf("last slot = %v", js.LastSlot)
+	}
+}
+
+func TestTickMissesPastGrace(t *testing.T) {
+	def := testDef("job")
+	def.Cron = "0 9 * * *"
+	def.Grace = 30 * time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-25 * time.Hour)})
+	mustTick(t, h)
+	js := h.state(t)
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+		t.Fatalf("runs = %+v, want one grace_expired miss", js.Runs)
+	}
+	if len(h.ad.creates)+len(h.ad.starts) != 0 {
+		t.Fatalf("dispatch should not happen outside grace")
+	}
+	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
+		t.Fatalf("last slot = %v, want last due slot", js.LastSlot)
+	}
+}
+
+func TestTickSettlesCompletedRun(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil {
+		t.Fatalf("active run = %+v, want nil", js.ActiveRun)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+	if js.FailStreak != 0 {
+		t.Fatalf("fail streak = %d", js.FailStreak)
+	}
+}
+
+func TestTickInterruptsPastMaxRun(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-46*time.Minute))})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	h.ad.pollFn = func(string, string, string) (RunStatus, error) {
+		return RunStatus{Status: appwire.TurnStatusInProgress}, nil
+	}
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts = %v, want 1", h.ad.interrupts)
+	}
+	js := h.state(t)
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+}
+
+func TestTickInterruptsWhenDaemonDead(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
+	h.ad.pollFn = func(string, string, string) (RunStatus, error) {
+		return RunStatus{Status: appwire.TurnStatusInProgress, DaemonDead: true, Error: "gone"}, nil
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+}
+
+func TestTickPollTargetMissingInterrupts(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute))})
+	h.ad.pollFn = func(string, string, string) (RunStatus, error) { return RunStatus{}, ErrTargetMissing }
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+}
+
+func TestTickStickyTargetGoneCreatesSession(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:gone"})
+	mustTick(t, h)
+	if len(h.ad.creates) != 1 {
+		t.Fatalf("create calls = %d, want 1", len(h.ad.creates))
+	}
+	js := h.state(t)
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("active run = %+v", js.ActiveRun)
+	}
+}
+
+func TestTickExplicitTargetMissingInterrupts(t *testing.T) {
+	def := testDef("job")
+	def.Session = "local:gone"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+}
+
+func TestTickResumeRequiredFails(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, ResumeRequired: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Runs[0].Status != StatusFailed {
+		t.Fatalf("runs = %+v, want failed", js.Runs)
+	}
+}
+
+func TestRunNowDispatchesWithoutMovingLastSlot(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	run, err := h.loop.RunNow(h.ctx, def)
+	if err != nil {
+		t.Fatalf("run now: %v", err)
+	}
+	if run.Status != StatusRunning || !run.Manual {
+		t.Fatalf("run = %+v", run)
+	}
+	js := h.state(t)
+	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
+		t.Fatalf("last slot moved to %v", js.LastSlot)
+	}
+}
+
+func TestRunNowRefusals(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrTargetBusy) {
+		t.Fatalf("busy err = %v", err)
+	}
+	h.ad.targets["local:s1"] = Target{Exists: true, ResumeRequired: true}
+	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrLaunchRejected) {
+		t.Fatalf("resume err = %v", err)
+	}
+	live := emptyState()
+	live.Jobs["job"] = &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow)}
+	if err := h.store.Save(live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("active run err = %v", err)
+	}
+}
+
+func TestCancelInterruptsSameActiveTurn(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	if err := h.loop.Cancel(h.ctx, "job"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts = %v", h.ad.interrupts)
+	}
+	js := h.state(t)
+	if js.ActiveRun != nil || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("runs = %+v", js.Runs)
+	}
+}
+
+func TestFailStreakAutoPauses(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{
+		FailStreak: 4, ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute)),
+	})
+	h.ad.pollFn = func(string, string, string) (RunStatus, error) { return RunStatus{}, ErrTargetMissing }
+	mustTick(t, h)
+	js := h.state(t)
+	if js.FailStreak != 5 || js.PausedBy != PausedByFailStreak {
+		t.Fatalf("fail streak = %d paused_by = %q", js.FailStreak, js.PausedBy)
+	}
+}
+
+func TestTickSkipsBrokenDefinition(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	if err := os.WriteFile(filepath.Join(h.dir, "broken.toml"), []byte("not = [valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, h)
+	if len(h.ad.creates) != 1 {
+		t.Fatalf("valid job not dispatched")
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "broken.toml")); err != nil {
+		t.Fatalf("broken file removed: %v", err)
+	}
+}
+
+func TestTickCancelsRunWhenFileRemoved(t *testing.T) {
+	def := testDef("job")
+	def.KeepRuns = 50
+	existingRuns := make([]Run, 25)
+	for i := range existingRuns {
+		existingRuns[i] = Run{RunID: fmt.Sprintf("r%02d", i), Status: StatusSucceeded, EndedAt: baseNow.Add(-time.Duration(i+2) * time.Minute)}
+	}
+	h := newHarness(t, def, &JobState{
+		ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute)),
+		Runs:      existingRuns,
+	})
+	if err := os.Remove(filepath.Join(h.dir, "job.toml")); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil || len(js.Runs) != 26 || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("after missing-file cancel: ActiveRun=%v len(Runs)=%d first=%+v, want nil ActiveRun and 26 runs preserved", js.ActiveRun, len(js.Runs), js.Runs[0])
+	}
+}
+
+func TestOnChangeFiresForStateTransitions(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	var mu sync.Mutex
+	count := 0
+	h.loop.SetOnChange(func() {
+		mu.Lock()
+		count++
+		mu.Unlock()
+	})
+	mustTick(t, h)
+	mu.Lock()
+	defer mu.Unlock()
+	if count == 0 {
+		t.Fatal("onChange never fired")
+	}
+}
+
+func TestStartTicksImmediately(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	dispatched := make(chan struct{}, 1)
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) {
+		select {
+		case dispatched <- struct{}{}:
+		default:
+		}
+		return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+	}
+	h.loop.Start(h.ctx)
+	defer h.loop.Stop()
+	select {
+	case <-dispatched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("loop did not tick on start")
+	}
+}
+
+func (h *harness) stateFor(t *testing.T, id string) *JobState {
+	t.Helper()
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	return st.Jobs[id]
+}
+
+func TestPreDispatchTargetMissingCountsTowardFailStreakAndAutoPauses(t *testing.T) {
+	def := testDef("missing-explicit")
+	def.Session = "local:01J00000000000000000000000"
+	def.Cron = "* * * * *"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Minute), FailStreak: failStreakLimit - 1})
+
+	if err := h.loop.Tick(h.ctx); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	js := h.stateFor(t, "missing-explicit")
+	if js.FailStreak != failStreakLimit || js.PausedBy != PausedByFailStreak {
+		t.Fatalf("state after 5th pre-dispatch target_missing = %+v, want FailStreak=%d PausedBy=%q", js, failStreakLimit, PausedByFailStreak)
+	}
+}
+
+func TestStartedAtUsesPostDispatchClock(t *testing.T) {
+	def := testDef("fresh-slow-launch")
+	def.Session = SessionFresh
+	def.MaxRun = time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) {
+		// Simulate 25s daemon startup before the turn is admitted.
+		h.ad.now = h.ad.now.Add(25 * time.Second)
+		return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+	}
+
+	run, err := h.loop.RunNow(h.ctx, def)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	wantStart := baseNow.Add(25 * time.Second)
+	if !run.StartedAt.Equal(wantStart) {
+		t.Fatalf("StartedAt = %v, want post-dispatch %v", run.StartedAt, wantStart)
+	}
+
+	// At pre-dispatch + 1m (only 35s after admission), max_run must not interrupt.
+	h.ad.now = baseNow.Add(time.Minute)
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("interrupted early before full max_run elapsed: %+v", h.ad.interrupts)
+	}
+
+	// At post-dispatch + 1m, max_run must interrupt.
+	h.ad.now = wantStart.Add(time.Minute)
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts at post-dispatch+max_run = %d, want 1", len(h.ad.interrupts))
+	}
+}
+
+func TestCancelPreservesActiveRunOnTransientReadError(t *testing.T) {
+	def := testDef("remote-job")
+	js := &JobState{
+		LastSlot: baseNow.Add(-time.Hour),
+		ActiveRun: &Run{
+			RunID: "run_remote", Slot: baseNow.Add(-time.Minute), Ref: "box-a:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	}
+	h := newHarness(t, def, js)
+	svc := NewService(h.dir, h.store, h.loop)
+
+	h.ad.targets["box-a:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "t1"}
+	h.ad.readErr = errors.New("remote host box-a disconnected")
+
+	// Delete while remote host is unreachable must return the error and keep ActiveRun for orphan cleanup.
+	if err := svc.Delete(h.ctx, "remote-job"); err == nil {
+		t.Fatal("Delete succeeded while remote ReadTarget failed transiently, want error")
+	}
+	cur := h.stateFor(t, "remote-job")
+	if cur == nil || cur.ActiveRun == nil || cur.ActiveRun.RunID != "run_remote" {
+		t.Fatalf("state after transient Delete failure = %+v, want ActiveRun preserved", cur)
+	}
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("interrupts while offline = %d, want 0", len(h.ad.interrupts))
+	}
+
+	// Once remote host reconnects, Tick's orphan cleanup retries and interrupts the active run.
+	h.ad.readErr = nil
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts after reconnect = %d, want 1", len(h.ad.interrupts))
+	}
+	cur = h.stateFor(t, "remote-job")
+	if cur == nil || cur.ActiveRun != nil || len(cur.Runs) != 1 || cur.Runs[0].Status != StatusCancelled {
+		t.Fatalf("state after orphan cleanup = %+v, want settled cancelled run", cur)
+	}
+}
+
+type capturingLogHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (*capturingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *capturingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *capturingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capturingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *capturingLogHandler) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.records)
+}
+
+func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	handler := &capturingLogHandler{}
+	h.loop.SetLogger(slog.New(handler))
+
+	// Corrupt state.json so the initial background tick returns a non-cancel error.
+	if err := os.WriteFile(filepath.Join(h.dir, "state.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.loop.Start(context.Background())
+
+	deadline := time.Now().Add(2 * time.Second)
+	for handler.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if handler.count() == 0 {
+		h.loop.Stop()
+		t.Fatal("expected background tick error to be logged")
+	}
+
+	// Stopping the loop cancels its context; shutdown cancellation must not emit another warning.
+	beforeStop := handler.count()
+	h.loop.Stop()
+	if got := handler.count(); got != beforeStop {
+		t.Fatalf("log records after Stop = %d, want %d (shutdown cancellation should be suppressed)", got, beforeStop)
+	}
+}
+
+func TestTickSettlesActiveRunWhenDefinitionIsBroken(t *testing.T) {
+	t.Run("records_completion_without_pruning_history", func(t *testing.T) {
+		def := testDef("broken-active")
+		def.KeepRuns = 50
+		existingRuns := make([]Run, 25)
+		for i := range existingRuns {
+			existingRuns[i] = Run{RunID: fmt.Sprintf("r%02d", i), Status: StatusSucceeded, EndedAt: baseNow.Add(-time.Duration(i+2) * time.Minute)}
+		}
+		js := &JobState{
+			LastSlot: baseNow,
+			Runs:     existingRuns,
+			ActiveRun: &Run{
+				RunID: "run_1", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+				SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+			},
+		}
+		h := newHarness(t, def, js)
+		if err := os.WriteFile(filepath.Join(h.dir, "broken-active.toml"), []byte("not = [valid"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: appwire.TurnStatusCompleted}, nil }
+
+		mustTick(t, h)
+		got := h.stateFor(t, "broken-active")
+		if got == nil || got.ActiveRun != nil || len(got.Runs) != 26 || got.Runs[0].RunID != "run_1" || got.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("state after tick with broken TOML = len(Runs)=%d ActiveRun=%v, want 26 runs preserved and run_1 succeeded", len(got.Runs), got.ActiveRun)
+		}
+	})
+
+	t.Run("interrupts_after_default_max_run", func(t *testing.T) {
+		def := testDef("broken-timeout")
+		js := &JobState{
+			LastSlot: baseNow,
+			ActiveRun: &Run{
+				RunID: "run_2", Slot: baseNow.Add(-DefaultMaxRun - time.Minute), Ref: "local:s2",
+				SessionID: "s2", InstanceID: "i2", TurnID: "t2", Status: StatusRunning, StartedAt: baseNow.Add(-DefaultMaxRun - time.Minute),
+			},
+		}
+		h := newHarness(t, def, js)
+		if err := os.WriteFile(filepath.Join(h.dir, "broken-timeout.toml"), []byte("not = [valid"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2", ActiveTurnID: "t2"}
+		h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+
+		mustTick(t, h)
+		if len(h.ad.interrupts) != 1 {
+			t.Fatalf("interrupts for broken-TOML timed-out run = %d, want 1", len(h.ad.interrupts))
+		}
+		got := h.stateFor(t, "broken-timeout")
+		if got == nil || got.ActiveRun != nil || len(got.Runs) != 1 || got.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("state after broken-TOML timeout = %+v, want interrupted", got)
+		}
+	})
+}
+
+func TestHandEditedReenableDoesNotBackfillDisabledSlot(t *testing.T) {
+	def := testDef("reenabled")
+	def.Cron = "0 9 * * *"
+	def.Grace = 6 * time.Hour
+	// Previous run was yesterday; 09:00 today elapsed while disabled.
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-24 * time.Hour)})
+	// Operator hand-edited the TOML to enabled = true at 09:30 (30m before baseNow=10:00).
+	editTime := baseNow.Add(-30 * time.Minute)
+	if err := os.Chtimes(filepath.Join(h.dir, "reenabled.toml"), editTime, editTime); err != nil {
+		t.Fatal(err)
+	}
+
+	mustTick(t, h)
+	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("hand-edited re-enable backfilled disabled 09:00 slot: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
+}
+
+func TestTickBoundsAdapterCallDeadlineAndContinuesToOtherJobs(t *testing.T) {
+	stuckDef := testDef("a-stuck")
+	stuckDef.Session = SessionFresh
+	h := newHarness(t, stuckDef, &JobState{
+		LastSlot: baseNow,
+		ActiveRun: &Run{
+			RunID: "run_stuck", Slot: baseNow.Add(-time.Minute), Ref: "box-a:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	})
+	healthyDef := testDef("b-healthy")
+	healthyDef.Session = SessionFresh
+	healthyPath := filepath.Join(h.dir, "b-healthy.toml")
+	if err := writeDefinitionFile(healthyPath, healthyDef); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(healthyPath, healthyDef.CreatedAt, healthyDef.CreatedAt)
+
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Jobs["b-healthy"] = &JobState{LastSlot: baseNow.Add(-time.Hour)}
+	if err := h.store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	h.loop.callTimeout = 30 * time.Millisecond
+	var sawDeadline bool
+	h.ad.pollCtxFn = func(ctx context.Context, _, _, _ string) (RunStatus, error) {
+		_, sawDeadline = ctx.Deadline()
+		if !sawDeadline {
+			return RunStatus{}, errors.New("missing per-call adapter deadline")
+		}
+		<-ctx.Done()
+		return RunStatus{}, ctx.Err()
+	}
+
+	mustTick(t, h)
+	if !sawDeadline {
+		t.Fatal("PollTurn called with unbounded context (no deadline)")
+	}
+	if stuck := h.stateFor(t, "a-stuck"); stuck == nil || stuck.ActiveRun == nil || stuck.ActiveRun.RunID != "run_stuck" {
+		t.Fatalf("a-stuck state after poll timeout = %+v, want ActiveRun retained", stuck)
+	}
+	if len(h.ad.creates) != 1 || h.ad.creates[0].JobID != "b-healthy" {
+		t.Fatalf("healthy job creates = %+v, want b-healthy dispatched in same pass", h.ad.creates)
+	}
+}
+
+func TestCancelPreservesLiveRunWhenPollReportsRunning(t *testing.T) {
+	def := testDef("pending-start")
+	js := &JobState{
+		LastSlot: baseNow,
+		ActiveRun: &Run{
+			RunID: "run_pending", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+	}
+	h := newHarness(t, def, js)
+	svc := NewService(h.dir, h.store, h.loop)
+
+	// Target has not yet published ActiveTurnID (e.g. pending start or conflict),
+	// while PollTurn confirms the turn is still live.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurnID: ""}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+
+	if err := svc.Delete(h.ctx, "pending-start"); !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("Delete while PollTurn still reports live run = %v, want ErrActiveRun", err)
+	}
+	if cur := h.stateFor(t, "pending-start"); cur == nil || cur.ActiveRun == nil || cur.ActiveRun.RunID != "run_pending" {
+		t.Fatalf("state after unconfirmed cancel = %+v, want ActiveRun retained", cur)
+	}
+
+	// Once the target projects the pending start turn ID (with no other active turn),
+	// orphan cleanup interrupts and settles the run cleanly.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, PendingTurnIDs: []string{"t1"}}
+	mustTick(t, h)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts for pending-start turn = %d, want 1", len(h.ad.interrupts))
+	}
+	if cur := h.stateFor(t, "pending-start"); cur == nil || cur.ActiveRun != nil || len(cur.Runs) != 1 || cur.Runs[0].Status != StatusCancelled {
+		t.Fatalf("state after pending-start cancel = %+v, want settled cancelled run", cur)
+	}
+}

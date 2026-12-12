@@ -359,6 +359,42 @@ func TestRemoteHubSourceReadThread(t *testing.T) {
 	}
 }
 
+func TestRemoteHubSourceReadThreadBareThreadIDOmitsRef(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadRead {
+			t.Errorf("method = %q, want %q", method, appwire.MethodThreadRead)
+		}
+		return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID:        "orig-session",
+			SessionID: "orig-session",
+			Source:    "local",
+			Evener:    appwire.EvenerThread{Ref: "local:orig-session"},
+		}}}
+	})
+
+	resp, err := source.ReadThread(context.Background(), appwire.ThreadReadParams{
+		ThreadID:     "orig-session",
+		IncludeTurns: true,
+	})
+	if err != nil {
+		t.Fatalf("ReadThread(bare ThreadID): %v", err)
+	}
+
+	var remote appwire.ThreadReadParams
+	if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodThreadRead), &remote); err != nil {
+		t.Fatalf("decode remote params: %v", err)
+	}
+	if remote.Ref != "" {
+		t.Fatalf("remote Ref = %q, want empty when caller omitted Ref for bare ThreadID lookup", remote.Ref)
+	}
+	if remote.ThreadID != "orig-session" {
+		t.Fatalf("remote ThreadID = %q, want orig-session", remote.ThreadID)
+	}
+	if resp.Thread.Evener.Ref != "host:orig-session" {
+		t.Fatalf("translated Ref = %q, want host:orig-session", resp.Thread.Evener.Ref)
+	}
+}
+
 // A controller read's subscribe intent must not reach the remote hub as a read:
 // forwarding it would register a remote subscription nothing on this side owns
 // or can retire. The controller relay is what owns a remote subscription, and it
@@ -801,5 +837,36 @@ func TestRemoteHubSourceReadThreadTranslatesPendingEscalationRefs(t *testing.T) 
 	}
 	if got := escalations[1].Ref; got != "job:job_abc" {
 		t.Fatalf("opaque escalation ref = %q, want job:job_abc untouched", got)
+	}
+}
+
+func TestRemoteHubSourceListTurnsBareThreadIDOmitsRef(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadTurnsList {
+			t.Errorf("method = %q, want %q", method, appwire.MethodThreadTurnsList)
+		}
+		return scriptedReply{result: appwire.ThreadTurnsListResponse{NextCursor: "cur-2"}}
+	})
+
+	resp, err := source.ListTurns(context.Background(), appwire.ThreadTurnsListParams{
+		ThreadID: "pre-clear-sess",
+		Cursor:   "cur-1",
+	})
+	if err != nil {
+		t.Fatalf("ListTurns: %v", err)
+	}
+
+	var remote appwire.ThreadTurnsListParams
+	if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodThreadTurnsList), &remote); err != nil {
+		t.Fatalf("decode remote params: %v", err)
+	}
+	if remote.Ref != "" {
+		t.Fatalf("remote Ref = %q, want empty for bare ThreadID lookup", remote.Ref)
+	}
+	if remote.ThreadID != "pre-clear-sess" {
+		t.Fatalf("remote ThreadID = %q, want pre-clear-sess", remote.ThreadID)
+	}
+	if resp.NextCursor != "cur-2" {
+		t.Fatalf("NextCursor = %q, want cur-2", resp.NextCursor)
 	}
 }

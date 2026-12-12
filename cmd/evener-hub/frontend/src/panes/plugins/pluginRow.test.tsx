@@ -56,7 +56,7 @@ test("an installed row with a broken entry shows the failed dot and its status c
   expect(chipKinds()).toEqual(["broken", "disabled", "auto-upgrade"]);
 });
 
-test("a loaded components cache appends the plugin's counts to its identity meta", () => {
+test("a loaded components cache appends the plugin's counts to its version meta", () => {
   render(
     <InstalledPluginRow
       entry={INSTALLED}
@@ -65,8 +65,8 @@ test("a loaded components cache appends the plugin's counts to its identity meta
     />,
   );
   const meta = screen.getByRole("button", { name: /superpowers/ }).textContent ?? "";
-  expect(meta).toContain(`@ ${INSTALLED.marketplace}`);
   expect(meta).toContain(`v${INSTALLED.version}`);
+  expect(meta).not.toContain("@");
   expect(document.querySelector('[data-kind="plugin-counts"]')?.textContent?.match(/\d+/g)).toEqual([
     "3",
     "1",
@@ -75,13 +75,13 @@ test("a loaded components cache appends the plugin's counts to its identity meta
   ]);
 });
 
-test("an absent, loading, or error cache entry keeps today's identity-only meta", () => {
-  const identity = `@ ${INSTALLED.marketplace} · v${INSTALLED.version}`;
+test("an absent, loading, or error cache entry keeps the version-only meta", () => {
+  const identity = `v${INSTALLED.version}`;
   const { rerender } = render(<InstalledPluginRow entry={INSTALLED} onOpen={() => {}} />);
   const row = () => screen.getByRole("button", { name: /superpowers/ });
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
   rerender(<InstalledPluginRow entry={INSTALLED} components={{ status: "loading" }} onOpen={() => {}} />);
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
   rerender(
     <InstalledPluginRow
       entry={INSTALLED}
@@ -89,92 +89,64 @@ test("an absent, loading, or error cache entry keeps today's identity-only meta"
       onOpen={() => {}}
     />,
   );
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
 });
 
-test("a catalog row that is not installed carries Install in its trailing slot beside the chevron", () => {
-  render(
-    <CatalogPluginRow
-      plugin={CATALOG}
-      installed={false}
-      installDisabled={false}
-      onOpen={() => {}}
-      onInstall={() => {}}
-    />,
-  );
-  const main = screen.getByRole("button", { name: /deskol/ });
-  const install = screen.getByRole("button", { name: "Install" });
-  // No nested buttons: each control's closest button is itself.
-  expect(main.closest("button")).toBe(main);
-  expect(install.closest("button")).toBe(install);
-  // The control rides the trailing slot; the drill-in chevron follows it.
-  const slot = install.parentElement;
-  expect(slot?.contains(main)).toBe(false);
-  expect(slot?.children[0]).toBe(install);
-  expect(slot?.children[1]?.getAttribute("aria-hidden")).toBe("true");
-  // The meta line is the catalog description with its category.
-  expect(main.textContent).toContain(CATALOG.description ?? "");
-  expect(main.textContent).toContain(CATALOG.category ?? "");
-  expect(main.closest('[data-kind="plugin-row"]')?.getAttribute("data-mode")).toBe("catalog");
+test("an installed row's accessible name carries its marketplace", () => {
+  render(<InstalledPluginRow entry={INSTALLED} onOpen={() => {}} />);
+  // A screen reader's buttons list drops the group header, so the name must
+  // still tell two same-named plugins from different marketplaces apart -
+  // the pair is the protocol's address for an installed plugin.
+  expect(screen.getByRole("button", { name: /superpowers.*obra-plugins/ })).toBeTruthy();
 });
 
-test("Install installs without opening; the main area opens; both are keyboard targets", async () => {
+test("an installed row carries aria-current when its sheet is open and no disclosure attributes", () => {
+  const { rerender } = render(<InstalledPluginRow entry={INSTALLED} onOpen={() => {}} />);
+  const row = screen.getByRole("button", { name: /superpowers/ });
+  expect(row.getAttribute("aria-current")).toBeNull();
+  expect(row.getAttribute("aria-expanded")).toBeNull();
+  expect(row.getAttribute("aria-controls")).toBeNull();
+  rerender(<InstalledPluginRow entry={INSTALLED} selected onOpen={() => {}} />);
+  expect(row.getAttribute("aria-current")).toBe("true");
+  expect(row.getAttribute("aria-expanded")).toBeNull();
+  expect(row.getAttribute("aria-controls")).toBeNull();
+});
+
+test("a catalog row is one whole-button target with no Install of its own and category-only meta", async () => {
   const user = userEvent.setup();
   const onOpen = vi.fn();
-  const onInstall = vi.fn();
-  render(
-    <CatalogPluginRow
-      plugin={CATALOG}
-      installed={false}
-      installDisabled={false}
-      onOpen={onOpen}
-      onInstall={onInstall}
-    />,
-  );
-  const main = screen.getByRole("button", { name: /deskol/ });
-  const install = screen.getByRole("button", { name: "Install" });
-  // Two tab stops, main first: the split row's accepted keyboard shape.
-  await user.tab();
-  expect(document.activeElement).toBe(main);
-  await user.tab();
-  expect(document.activeElement).toBe(install);
-  // Each control's click is its own: Install installs, the main area opens.
-  await user.click(install);
-  expect(onInstall).toHaveBeenCalledOnce();
-  expect(onOpen).not.toHaveBeenCalled();
-  await user.click(main);
+  const { rerender } = render(<CatalogPluginRow plugin={CATALOG} installed={false} onOpen={onOpen} />);
+  const row = screen.getByRole("button", { name: /deskol/ });
+  expect(row.tagName).toBe("BUTTON");
+  expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+  expect(document.querySelectorAll("button")).toHaveLength(1);
+  expect(document.querySelector('[data-kind="plugin-meta"]')?.textContent).toBe(CATALOG.category);
+  expect(row.textContent).not.toContain(CATALOG.description ?? "");
+  await user.click(row);
   expect(onOpen).toHaveBeenCalledOnce();
-  expect(onInstall).toHaveBeenCalledOnce();
+  expect(row.getAttribute("aria-current")).toBeNull();
+  rerender(<CatalogPluginRow plugin={CATALOG} installed={false} selected onOpen={onOpen} />);
+  expect(row.getAttribute("aria-current")).toBe("true");
+  expect(row.getAttribute("aria-expanded")).toBeNull();
+  expect(row.getAttribute("aria-controls")).toBeNull();
 });
 
-test("a catalog row for an installed plugin shows the installed chip and no Install control", () => {
-  render(
-    <CatalogPluginRow plugin={CATALOG} installed installDisabled={false} onOpen={() => {}} onInstall={() => {}} />,
-  );
+test("a catalog row for an installed plugin shows the installed chip and stays one whole-row button", () => {
+  render(<CatalogPluginRow plugin={CATALOG} installed onOpen={() => {}} />);
   expect(chipKinds()).toEqual(["installed"]);
   expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
-  // No trailing control: the whole row is one button.
   expect(screen.getAllByRole("button")).toHaveLength(1);
 });
 
-test("the Install control carries installDisabled", () => {
-  render(
-    <CatalogPluginRow plugin={CATALOG} installed={false} installDisabled onOpen={() => {}} onInstall={() => {}} />,
-  );
-  expect((screen.getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
-});
-
-test("a category without a description has no leading metadata separator", () => {
+test("a catalog row without a category keeps its meta empty rather than falling back to the description", () => {
   render(
     <CatalogPluginRow
-      plugin={{ name: CATALOG.name, category: CATALOG.category }}
+      plugin={{ name: CATALOG.name, description: CATALOG.description }}
       installed={false}
-      installDisabled={false}
       onOpen={() => {}}
-      onInstall={() => {}}
     />,
   );
-  expect(document.querySelector('[data-kind="plugin-meta"]')?.textContent).toBe(CATALOG.category);
+  expect(document.querySelector('[data-kind="plugin-meta"]')?.textContent).toBe("");
 });
 
 const LAUNCHER_COMPONENTS: PluginComponents = {

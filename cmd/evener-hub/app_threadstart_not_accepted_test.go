@@ -14,8 +14,8 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -226,7 +226,7 @@ func TestEveryThreadStartRefusalBeforeTheSpawnIsMarkedNotAccepted(t *testing.T) 
 			ctx: func(*testing.T) context.Context {
 				return withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
 			},
-			params: appwire.ThreadStartParams{Harness: "not-a-host", CWD: "/tmp"},
+			params: appwire.ThreadStartParams{Source: "not-a-host", CWD: "/tmp"},
 		},
 		{
 			name: "a model the launch harness doesn't report",

@@ -122,6 +122,15 @@ test("codec refuses a non-boolean approval flag on a session row", () => {
   expectContentFreeRejection(key, snapshot);
 });
 
+// awaiting_answer is an optional boolean like ask_pending: a true survives
+// into the rendered rows and a non-boolean is a schema error.
+test("codec keeps the awaited-answer flag on a session row and refuses a non-boolean", () => {
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField("awaiting_answer", true)))
+    .sessions as Array<Record<string, unknown>>;
+  expect(rows[0]?.awaiting_answer).toBe(true);
+  expectContentFreeRejection(key, snapshotWithSessionField("awaiting_answer", "private-body-value"));
+});
+
 // The Manager role is an optional boolean row fact: a valid one survives into
 // the rendered rows and a non-boolean value is a schema error.
 test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {
@@ -131,6 +140,41 @@ test("codec keeps the Manager role marker on a session row and refuses a non-boo
   >;
   expect(rows[0]?.manager).toBe(true);
   expectContentFreeRejection(key, withManager("private-body-value"));
+});
+
+// The hub's wake facts ride the shared waiting classification: a session row
+// carries the hub's own wake_pending flag, and the manifest's attention
+// summary may count waiting rests. The codec keeps a valid boolean and count,
+// refuses a malformed one, and an older hub that sends neither key still
+// decodes.
+test("codec keeps a row's wake flag and the manifest's waiting attention count and decodes payloads without either", () => {
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField("wake_pending", true)))
+    .sessions as Array<Record<string, unknown>>;
+  expect(rows[0]?.wake_pending).toBe(true);
+  expectContentFreeRejection(key, snapshotWithSessionField("wake_pending", "yes"));
+
+  const { key: resource, snapshot } = schemaFixture("manifest");
+  const withWaiting = (waiting: unknown) => {
+    const copy = cloneSnapshot(snapshot);
+    copy.metadata = {
+      ...(copy.metadata as object),
+      attentionSummary: {
+        ...((copy.metadata as Record<string, unknown>).attentionSummary as object),
+        waiting,
+      },
+    };
+    return copy;
+  };
+  const summary = (decodedSnapshot(resource, withWaiting(2)).snapshot.metadata as Record<string, unknown>)
+    .attentionSummary as Record<string, unknown>;
+  expect(summary).toEqual({ needsYou: 0, error: 0, working: 0, waiting: 2 });
+  expectContentFreeRejection(resource, withWaiting(-1));
+  expectContentFreeRejection(resource, withWaiting("private-body-value"));
+  // An older hub sends neither key: both payloads decode as before.
+  expect(
+    decodeNavigationResponse(resource, undefined, snapshotResponse(resource, cloneSnapshot(snapshot))).status,
+  ).toBe("snapshot");
+  expect(decodeNavigationResponse(key, undefined, snapshotResponse(key, liveSnapshot())).status).toBe("snapshot");
 });
 
 // approval_tool is an identity (at most 1024 UTF-8 bytes) and approval_target a

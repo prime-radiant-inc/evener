@@ -281,7 +281,7 @@ func stceRegistryAndHelpers(t *testing.T) {
 	s.appendCanceledToolResults(nil, nil, nil)
 	s.appendCanceledToolResults([]llm.ToolCallData{{ID: "c", Name: "x"}}, nil, nil)
 	s.delegationAllowance = 0
-	_ = s.defaultToolSummaryForAgent(plugin.Agent{AllTools: true})
+	_ = s.defaultToolNamesForAgent(plugin.Agent{AllTools: true})
 	if !isResultToolDefinition("communicate", "renamed", "") || !isResultToolDefinition("other", "result", "result") {
 		t.Fatal("result tool classification")
 	}

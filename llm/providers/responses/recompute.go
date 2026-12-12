@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
 )
 
 // ExtractRecordedResponse offline re-extracts the canonical llm.Response
@@ -94,38 +95,39 @@ func extractResponsesFromSSE(body []byte, requestedModel string) (llm.Response, 
 		if len(ev.Data) == 0 {
 			return nil
 		}
-		payload, ok := decodeSSEPayload(ev.Data)
-		if !ok {
-			return nil
+		var event responsesEvent
+		rawClean, err := protocolhttp.DecodeEvent(ev.Data, &event)
+		if err != nil {
+			return nil //nolint:nilerr // an undecodable stored event is skipped, matching the live raw-passthrough path
 		}
-		typ, _ := payload["type"].(string)
+		typ := protocolhttp.RawString(event.Type)
 		if typ == "" {
 			typ = ev.Event
 		}
 		switch typ {
 		case "response.output_item.added":
-			if item, ok := payload["item"].(map[string]any); ok {
-				acc.HandleOutputItemAdded(payload, item)
+			if item := protocolhttp.DecodeObject(event.Item); item != nil {
+				acc.HandleOutputItemAdded(&event, item)
 			}
 		case "response.output_text.delta":
-			acc.HandleDelta(payload, "message", false)
+			acc.HandleDelta(&event, "message", false)
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-			acc.HandleDelta(payload, "reasoning", typ == "response.reasoning_summary_text.delta")
+			acc.HandleDelta(&event, "reasoning", typ == "response.reasoning_summary_text.delta")
 		case "response.reasoning_summary_part.added", "response.reasoning_part.added":
-			acc.HandleReasoningPart(payload, typ == "response.reasoning_summary_part.added")
+			acc.HandleReasoningPart(&event, typ == "response.reasoning_summary_part.added")
 		case "response.function_call_arguments.delta":
-			acc.HandleFunctionCallArgumentsDelta(payload, ev.Data)
+			acc.HandleFunctionCallArgumentsDelta(&event, rawClean)
 		case "response.function_call_arguments.done":
-			acc.HandleFunctionCallArgumentsDone(payload, ev.Data)
+			acc.HandleFunctionCallArgumentsDone(&event, rawClean)
 		case "response.output_item.done":
-			acc.HandleOutputItemDone(payload, ev.Data)
+			acc.HandleOutputItemDone(&event, rawClean)
 		case "response.completed", "response.incomplete":
-			rawResp, _ := payload["response"].(map[string]any)
+			rawResp := protocolhttp.DecodeObject(event.Response)
 			if rawResp == nil {
-				rawResp = payload
+				rawResp = protocolhttp.DecodeObject(ev.Data)
 			}
 			terminal = rawResp
-			terminalRaw = append(terminalRaw[:0], extractResponseObjectRaw(ev.Data)...)
+			terminalRaw = append(terminalRaw[:0], terminalResponseBody(&event, ev.Data, rawClean)...)
 		}
 		return nil
 	})
@@ -151,16 +153,4 @@ func decodeJSONObject(body []byte) (map[string]any, error) {
 		return nil, err
 	}
 	return raw, nil
-}
-
-// decodeSSEPayload decodes one SSE data payload, reporting whether it was a
-// JSON object at all; an undecodable event is skipped, as it is live.
-func decodeSSEPayload(data []byte) (map[string]any, bool) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var payload map[string]any
-	if err := dec.Decode(&payload); err != nil {
-		return nil, false
-	}
-	return payload, true
 }

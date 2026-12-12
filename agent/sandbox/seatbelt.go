@@ -19,6 +19,9 @@ import (
 //go:embed seatbelt_base.sbpl
 var seatbeltBasePolicy string
 
+//go:embed seatbelt_sysctl_floor.sbpl
+var seatbeltSysctlFloor string
+
 //go:embed seatbelt_network.sbpl
 var seatbeltNetworkPolicy string
 
@@ -110,7 +113,8 @@ func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (
 	network := networkSection(rp, readKeys)
 	denials := denySection(rp, ps)
 
-	sections := []string{seatbeltBasePolicy}
+	base := strings.Replace(seatbeltBasePolicy, "; __SYSCTL_FLOOR__\n", seatbeltSysctlFloor, 1)
+	sections := []string{base}
 	if read != "" {
 		sections = append(sections, "; read grants\n"+read)
 	}

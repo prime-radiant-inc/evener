@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1112,7 +1112,7 @@ func navigationMergeProjectTierPairwiseReference(first, next hubcore.TreeProject
 	rows := make([]hubcore.TreeNode, 0, len(firstRows)+len(nextRows))
 	rows = append(rows, firstRows...)
 	rows = append(rows, nextRows...)
-	sort.SliceStable(rows, func(i, j int) bool { return hubcore.ProjectTreeNodeLess(rows[i], rows[j]) })
+	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
 	return rows
 }
 
@@ -1243,7 +1243,7 @@ func TestTreeNodeOrderBreaksTiesByCreatedThenRawTitleThenID(t *testing.T) {
 		{ID: "d", Title: "beta", CreatedAt: at(10)},
 		{ID: "e", Title: "gamma", UpdatedAt: at(11), CreatedAt: at(1)},
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return hubcore.TreeNodeLess(rows[i], rows[j]) })
+	slices.SortStableFunc(rows, hubcore.TreeNodeCompare)
 	var got []string
 	for _, row := range rows {
 		got = append(got, row.ID)
