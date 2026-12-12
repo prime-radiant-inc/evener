@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -288,7 +289,7 @@ func (e *LocalExecutionEnvironment) commands() commandRuntimeFactory {
 }
 
 func (e *LocalExecutionEnvironment) commandEnvironment(extra map[string]string) []string {
-	if _, override := extra[envvars.EVENERAppsDir.Name]; override && e.apps != nil {
+	if _, override := extra[envvars.EVENERAppsDir.Name]; override {
 		// The authoring root is owned by the session, including for per-command overrides.
 		extra = maps.Clone(extra)
 		delete(extra, envvars.EVENERAppsDir.Name)
@@ -323,6 +324,11 @@ func (e *LocalExecutionEnvironment) baseEnvironment() []string {
 		return e.baseEnv
 	}
 	e.baseEnv = filteredEnvWithSource(policy, session.overlay(), inherited)
+	if e.apps == nil { // an inherited EVENER_APPS_DIR names another session's root
+		e.baseEnv = slices.DeleteFunc(e.baseEnv, func(kv string) bool {
+			return strings.HasPrefix(kv, envvars.EVENERAppsDir.Name+"=")
+		})
+	}
 	e.baseEnvPolicy = policy
 	e.baseEnvSession = session
 	// Clone: an inherited source may hand back its own backing slice and change

@@ -510,7 +510,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if cfg.spawn.parentSessionID == "" {
 		nameRootScratch(env, sessionID, sessionID)
 	}
-	env, err = bindSessionApps(env, cfg, sessionID)
+	env, err = bindSessionApps(env, cfg, sessionID, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -922,6 +922,10 @@ type RestoreSessionConfig struct {
 	// from the parent's own toSnapshot), which is a different question.
 	TurnEndsProcess bool
 
+	// NonInteractiveLaunch restricts HTML app authoring for this run without
+	// rewriting the saved interactivity.
+	NonInteractiveLaunch bool
+
 	// ExportATIFPath and ExportATIFProviderHandles carry the restoring
 	// invocation's --export-atif choice. They are json:"-" on SessionConfig and
 	// therefore never in the persisted snapshot, so a restored session (`evener
@@ -1306,7 +1310,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 
-	env, err = bindSessionApps(env, cfg, meta.ID)
+	// meta carries the persisted subagent flag; unattended launches deny authoring.
+	env, err = bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
 	if err != nil {
 		return nil, err
 	}
@@ -1405,6 +1410,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
+	// A saved launch prompt naming the HTML apps surface is scrubbed once here
+	// when the restored environment has no directory; the persisted baseline
+	// keeps its original text and the next environment block re-emits the full
+	// inventory instead of removed-entry deltas.
+	scrubbedAppsDisclosure := false
+	if le, isLocal := env.(*execenv.LocalExecutionEnvironment); (!isLocal || le.AppsDir() == "") && restoredPrompt != "" {
+		if scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env)); scrubbed != restoredPrompt {
+			restoredPrompt, scrubbedAppsDisclosure = scrubbed, true
+		}
+	}
 	if !ignoreLaunchBaseline {
 		s.launchEnvBaseline = meta.LaunchEnvBaseline // seed before replaying retained deltas
 		if restoredPrompt != "" {
@@ -1428,6 +1443,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			state := s.envTracker.State()
 			s.envContextState = &state
 		}
+	}
+	if scrubbedAppsDisclosure { // after ReplayBlock: a replayed baseline still lists the removed surface
+		s.envTracker.RequireFullInventory()
 	}
 	if !s.envTracker.State().HasSent && len(resumeHistory) > 0 { // resumed into a moved worktree
 		s.armEnvContext()
@@ -1662,6 +1680,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// meta is the only place a header that carries no prompt can record the one
 	// this session renders, so a later restore does not re-render from live inputs.
 	s.persistFallbackPrompt = persistFallbackPrompt
+	s.savedFallbackPrompt = schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt)
 	// A resume that starts the session on a different model than it persisted
 	// re-decides the saved fallback list the way a mid-session switch does:
 	// entries that no longer validate against the picked profile drop per

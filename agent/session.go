@@ -1607,6 +1607,7 @@ type Session struct {
 	envContextMCPConnected atomic.Bool // set when round-start MCP redial connects new tools
 	systemPromptFrozen     bool        // cachedSystemPrompt is the immutable launch prompt
 	persistFallbackPrompt  bool        // a restored header carries none, so meta records it
+	savedFallbackPrompt    string      // the launch prompt as restored, before any scrub
 }
 
 type sessionDetachedProcess struct {

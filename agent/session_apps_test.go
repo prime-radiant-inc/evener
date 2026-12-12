@@ -5,6 +5,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,295 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
+
+// requestAllText concatenates the text of every request message, whatever its
+// role, so eligibility tests can assert on everything the provider saw —
+// including generated user-role environment blocks.
+func requestAllText(req llm.Request) string {
+	var b strings.Builder
+	for _, m := range req.Messages {
+		b.WriteString(m.Text())
+	}
+	return b.String()
+}
+
+// requireAppsSurface checks the whole HTML authoring surface of a session
+// that has driven one turn: the registered and wire-advertised display_html
+// tool, the building-html-apps skill, the current prompt line, the bound
+// environment, and readable app storage. want states whether that surface
+// must be present. An ineligible session's request must omit it entirely:
+// no HTML tool schema in req.Tools and no tool, skill, or directory name in
+// the prompt text the provider receives.
+func requireAppsSurface(t *testing.T, s *Session, req llm.Request, want bool) {
+	t.Helper()
+	e, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		t.Fatalf("session env = %T, want local", s.currentEnv())
+	}
+	if got := hasToolDef(s.ToolDefinitions(), "display_html"); got != want {
+		t.Errorf("registered display_html = %t, want %t", got, want)
+	}
+	if got := hasToolDef(req.Tools, "display_html"); got != want {
+		t.Errorf("wire-advertised display_html = %t, want %t", got, want)
+	}
+	if !want {
+		if hasToolDef(req.Tools, "debug_html") {
+			t.Error("wire-advertised debug_html on an ineligible request")
+		}
+		for _, leaked := range []string{"display_html", "debug_html", "building-html-apps", "EVENER_APPS_DIR"} {
+			if strings.Contains(requestAllText(req), leaked) {
+				t.Errorf("ineligible request names %q", leaked)
+			}
+		}
+	}
+	if got := s.skillAvailableToSession("building-html-apps"); got != want {
+		t.Errorf("building-html-apps skill = %t, want %t", got, want)
+	}
+	if got := strings.Contains(sandboxPromptLine(e), "EVENER_APPS_DIR"); got != want {
+		t.Errorf("session prompt names apps dir = %t, want %t", got, want)
+	}
+	dir := e.AppsDir()
+	if bound := dir != ""; bound != want {
+		t.Fatalf("apps dir bound = %t, want %t", bound, want)
+	}
+	if want {
+		if err := os.WriteFile(filepath.Join(dir, "probe.html"), []byte("probe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := e.OpenHTMLApp("probe.html")
+		if err != nil {
+			t.Fatalf("open probe app: %v", err)
+		}
+		f.Close()
+		return
+	}
+	if _, err := e.OpenHTMLApp("probe.html"); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("open app on unbound env = %v, want fs.ErrInvalid", err)
+	}
+}
+
+func TestSessionAppsEligibility(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, cfg *SessionConfig)
+		want  bool
+	}{
+		{"interactive root", func(*testing.T, *SessionConfig) {}, true},
+		{"headless run", func(_ *testing.T, c *SessionConfig) { c.NonInteractive = true }, false},
+		{"headless ask responder", func(_ *testing.T, c *SessionConfig) {
+			c.NonInteractive = true
+			c.AskResponderAttached = true
+		}, false},
+		{"one shot", func(_ *testing.T, c *SessionConfig) { c.TurnEndsProcess = true }, false},
+		{"delegate spawn", func(_ *testing.T, c *SessionConfig) {
+			c.spawn.parentSessionID = "parent-session"
+		}, false},
+		{"code mode root", func(t *testing.T, c *SessionConfig) {
+			c.ToolMode = ToolModeCodeModeOnly
+			c.CodeMode = true
+			c.codeWorkerPool = newTestCodeWorkerPoolStub(t, nil)
+		}, true},
+		{"code mode headless", func(t *testing.T, c *SessionConfig) {
+			c.NonInteractive = true
+			c.ToolMode = ToolModeCodeModeOnly
+			c.CodeMode = true
+			c.codeWorkerPool = newTestCodeWorkerPoolStub(t, nil)
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, state := t.TempDir(), t.TempDir()
+			cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
+			tc.setup(t, &cfg)
+			var req llm.Request
+			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(
+				func(r llm.Request) llm.Response {
+					req = r
+					return agenttest.FinalResponse("done")
+				},
+			))
+			if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+				t.Fatal(err)
+			}
+			requireAppsSurface(t, s, req, tc.want)
+			if got := strings.Contains(requestAllText(req), "EVENER_APPS_DIR"); got != tc.want {
+				t.Errorf("fresh request system prompt names apps dir = %t, want %t", got, tc.want)
+			}
+			sessionDir, err := schema.SessionDir(state, s.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = os.Stat(filepath.Join(sessionDir, "apps"))
+			if got := err == nil; got != tc.want {
+				t.Errorf("apps dir on disk = %t, want %t (%v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestSessionAppsRestoreEligibility(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                string
+		savedNonInteractive bool
+		mutate              func(m *schema.SessionMeta)
+		restore             func(cfg *RestoreSessionConfig)
+		fallbackPrompt      bool // record the launch prompt in meta for a headerless recovery
+		want                bool
+	}{
+		{"interactive resume", false, nil, nil, false, true},
+		{"one-shot resume", false, nil, func(c *RestoreSessionConfig) { c.TurnEndsProcess = true }, false, false},
+		{"non-interactive resume", false, nil, func(c *RestoreSessionConfig) { c.NonInteractiveLaunch = true }, false, false},
+		{"saved non-interactive", true, nil, nil, false, false},
+		{"delegate resume", false, func(m *schema.SessionMeta) { m.IsSubagent = true }, nil, false, false},
+		{"one-shot fallback prompt", false, nil, func(c *RestoreSessionConfig) { c.TurnEndsProcess = true }, true, false},
+		{"human fork resume", false, func(m *schema.SessionMeta) {
+			m.ParentSessionID = "01PARENTSESSION0000000000"
+		}, nil, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, state := t.TempDir(), t.TempDir()
+			cfg := SessionConfig{
+				StateDir:       state,
+				Project:        identifier.Project{ID: "project", CanonicalPath: workspace},
+				NonInteractive: tc.savedNonInteractive,
+			}
+			var req llm.Request
+			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(
+				func(r llm.Request) llm.Response {
+					req = r
+					return agenttest.FinalResponse("done")
+				},
+			))
+			live := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+			savedApps := live.AppsDir()
+			if savedApps != "" {
+				if err := os.WriteFile(filepath.Join(savedApps, "app.html"), []byte("saved"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launchPrompt := s.cachedSystemPrompt
+			s.Close()
+			meta, err := schema.LoadSessionMeta(state, s.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.mutate != nil {
+				tc.mutate(&meta)
+				if err := schema.SaveSessionMeta(state, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.fallbackPrompt {
+				meta.LaunchSystemPrompt = launchPrompt
+				if err := schema.SaveSessionMeta(state, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restoreCfg := RestoreSessionConfig{StateDir: state, Project: cfg.Project}
+			if tc.restore != nil {
+				tc.restore(&restoreCfg)
+			}
+			r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, execenv.NewLocalExecutionEnvironment(workspace), meta, restoreCfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if _, err := r.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+				t.Fatal(err)
+			}
+			requireAppsSurface(t, r, req, tc.want)
+			if tc.fallbackPrompt {
+				// A restore that scrubs its frozen copy must not rewrite the
+				// recorded launch prompt a later restore would recover.
+				saved, err := schema.LoadSessionMeta(state, r.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.LaunchSystemPrompt != launchPrompt {
+					t.Errorf("saved launch prompt changed after restore:\n%q\nwant\n%q", saved.LaunchSystemPrompt, launchPrompt)
+				}
+			}
+			if tc.want && savedApps != "" {
+				if got := r.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir(); got != savedApps {
+					t.Errorf("restored apps dir = %q, want the saved %q", got, savedApps)
+				}
+			}
+			if savedApps != "" {
+				if _, err := os.Stat(savedApps); err != nil {
+					t.Errorf("restore removed the saved apps dir: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionAppsIneligibleDeniesBoundEnvReuse(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	parent := execenv.NewLocalExecutionEnvironment(workspace)
+	if err := parent.BindAppsDir(state, "sessions/parent/apps"); err != nil {
+		t.Fatal(err)
+	}
+	defer parent.CloseAppsDir()
+	parentDir := parent.AppsDir()
+	cfg := SessionConfig{
+		StateDir:       state,
+		Project:        identifier.Project{ID: "project", CanonicalPath: workspace},
+		NonInteractive: true,
+	}
+	s := newSession(t, withDir(workspace), withEnv(parent), withConfig(cfg))
+	e, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		t.Fatalf("session env = %T, want local", s.currentEnv())
+	}
+	if dir := e.AppsDir(); dir != "" {
+		t.Errorf("headless session bound apps dir %q", dir)
+	}
+	if got := parent.AppsDir(); got != parentDir {
+		t.Errorf("parent apps ownership changed: %q, want %q", got, parentDir)
+	}
+	if hasToolDef(s.ToolDefinitions(), "display_html") {
+		t.Error("display_html registered for a headless session")
+	}
+	if s.skillAvailableToSession("building-html-apps") {
+		t.Error("building-html-apps skill available to a headless session")
+	}
+	if strings.Contains(sandboxPromptLine(e), "EVENER_APPS_DIR") {
+		t.Error("headless session prompt names an apps directory")
+	}
+	sessionDir, err := schema.SessionDir(state, s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionDir, "apps")); !os.IsNotExist(err) {
+		t.Errorf("headless session created an apps dir: %v", err)
+	}
+}
+
+func TestSessionAppsProjectlessDeniesBoundEnvReuse(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	parent := execenv.NewLocalExecutionEnvironment(workspace)
+	if err := parent.BindAppsDir(state, "sessions/parent/apps"); err != nil {
+		t.Fatal(err)
+	}
+	defer parent.CloseAppsDir()
+	parentDir := parent.AppsDir()
+	s := newSession(t, withDir(workspace), withEnv(parent), withConfig(SessionConfig{StateDir: state}))
+	e, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		t.Fatalf("session env = %T, want local", s.currentEnv())
+	}
+	if dir := e.AppsDir(); dir != "" {
+		t.Errorf("projectless session kept pre-bound apps dir %q", dir)
+	}
+	if got := parent.AppsDir(); got != parentDir {
+		t.Errorf("parent apps ownership changed: %q, want %q", got, parentDir)
+	}
+}
 
 func TestSessionAppsCodeMode(t *testing.T) {
 	t.Parallel()

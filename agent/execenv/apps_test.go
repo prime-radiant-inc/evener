@@ -18,7 +18,11 @@ func TestCommandEnvironmentSessionApps(t *testing.T) {
 	e := cacheTestEnv(t)
 	key := envvars.EVENERAppsDir.Name
 	e.inheritedEnv = func() []string { return []string{key + "=inherited"} }
-	_ = e.commandEnvironment(nil)
+	for _, extra := range []map[string]string{nil, {key: "override"}} {
+		if got := e.commandEnvironment(extra); countKey(got, key) != 0 {
+			t.Fatalf("unbound command environment leaked %s", key)
+		}
+	}
 	if err := e.BindAppsDir(t.TempDir(), "sessions/test/apps"); err != nil {
 		t.Fatal(err)
 	}

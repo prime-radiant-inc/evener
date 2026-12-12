@@ -358,7 +358,7 @@ func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 	}
 	apps := ""
 	if le.AppsDir() != "" {
-		apps = "HTML apps directory ($EVENER_APPS_DIR): " + le.AppsDir()
+		apps = appsPromptSegment + le.AppsDir()
 	}
 	if le.Sandbox == nil || !le.Sandbox.FileToolConfined() {
 		return apps

@@ -87,6 +87,7 @@ type resumeCapture struct {
 	project    identifier.Project
 	stateDir   string
 	reclaimed  []string
+	restoreCfg agent.RestoreSessionConfig
 }
 
 func captureRestore(capture *resumeCapture) func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
@@ -96,6 +97,7 @@ func captureRestore(capture *resumeCapture) func(*llm.Client, *provider.Profile,
 		capture.workingDir = env.WorkingDirectory()
 		capture.project = cfg.Project
 		capture.stateDir = cfg.StateDir
+		capture.restoreCfg = cfg
 		return nil, errCrossBucketStop
 	}
 }
@@ -218,6 +220,61 @@ func TestRunResumeResolvesSessionInSiblingBucket(t *testing.T) {
 	requireForeignProject(t, capture)
 	if len(capture.reclaimed) != 1 || capture.reclaimed[0] != home.projectA {
 		t.Errorf("scratch reclaim ran for %v, want exactly the finalized working dir %q", capture.reclaimed, home.projectA)
+	}
+}
+
+func TestRunResumeKeepsOneShotLifetime(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	capture := &resumeCapture{}
+	err := runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("run --resume from a sibling bucket = %v, want the restore fixture", err)
+	}
+	if !capture.restored {
+		t.Fatal("run --resume did not reach the restored session")
+	}
+	if !capture.restoreCfg.TurnEndsProcess {
+		t.Error("one-shot run --resume lost its process-lifetime answer")
+	}
+	if capture.restoreCfg.NonInteractiveLaunch {
+		t.Error("run --resume plumbed a duplicate unattended-launch field; TurnEndsProcess already carries it")
+	}
+}
+
+func TestServeResumeReportsNonInteractiveFlag(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"interactive resume", []string{"--resume", crossBucketSessionID}, false},
+		{"non-interactive resume", []string{"--resume", crossBucketSessionID, "--non-interactive"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			err := runServeCrossBucket(t, tc.args, home.projectA, capture)
+			if !errors.Is(err, errCrossBucketStop) {
+				t.Fatalf("serve %v = %v, want the restore fixture", tc.args, err)
+			}
+			if !capture.restored {
+				t.Fatal("serve --resume did not reach the restored session")
+			}
+			if capture.restoreCfg.NonInteractiveLaunch != tc.want {
+				t.Errorf("restored launch unattended = %t, want %t", capture.restoreCfg.NonInteractiveLaunch, tc.want)
+			}
+			if capture.restoreCfg.TurnEndsProcess {
+				t.Error("serve --resume adopted one-shot process lifetime")
+			}
+		})
 	}
 }
 

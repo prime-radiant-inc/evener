@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -452,7 +453,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	contextWindow, contextWindowSource := budgetingWindow(s.profile)
 	fallbackPrompt := ""
 	if s.persistFallbackPrompt && s.systemPromptFrozen {
-		fallbackPrompt = s.cachedSystemPrompt
+		fallbackPrompt = cmp.Or(s.savedFallbackPrompt, s.cachedSystemPrompt)
 	}
 	lastInputTokens, lastInputMeasuredLen, lastInputAnchor, lastInputTarget := s.contextMgr.LastInputMeasurement(s.profile)
 	var lastInputLenPtr *int
