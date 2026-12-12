@@ -104,9 +104,9 @@ test("failed is a diamond while every other state is a round dot", () => {
   expect(CSS).toMatch(/\.dot\[data-shape="diamond"\]\s*\{[^}]*border-radius:\s*1px;[^}]*rotate\(45deg\)/);
 });
 
-test("the spinner's period is the activity motion token", () => {
+test("the spinner paints eight positions per activity period", () => {
   expect(mediaBlock(CSS, "prefers-reduced-motion: no-preference")).toMatch(
-    /animation:[^;]*var\(--motion-duration-activity\)/,
+    /animation:[^;]*var\(--motion-duration-activity\)\s+steps\(8\)/,
   );
 });
 
