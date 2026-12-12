@@ -300,4 +300,7 @@ public enum DemoScenario: Sendable, CaseIterable {
     case queuedApproval
     /// An idle conversation with its delegates split across pages.
     case pagedActivity
+    /// An ended parent with one ended child and one live child: its tree
+    /// delete removes the ended child and the parent, and skips the live one.
+    case partialDelete
 }

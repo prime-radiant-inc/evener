@@ -69,6 +69,8 @@ extension DemoScenario {
                 text: text, input: [InputItem(type: "text", text: text)]))
             session.nextQueueNumber += 1
             session.queueRevision += 1
+        case .partialDelete:
+            world.addPartialDeleteScenario()
         }
     }
 }
@@ -174,6 +176,30 @@ extension DemoWorld {
         projects = DemoProjects.all
     }
 
+    /// An ended parent with one ended child and one live child, so a tree
+    /// delete removes the ended child and the parent and skips the live one.
+    func addPartialDeleteScenario() {
+        addProjects()
+        let parent = addSession("Rework the webhook retry budget", in: DemoProjects.harbor, minutesAgo: 70,
+                                id: "partial-parent")
+        addHistory(parent, [exchange("The dispatcher retries the same delivery three times.",
+                                     [], answer: "I capped the budget at two retries; the third waits in the queue.")])
+        let ended = addDelegate(
+            to: parent, name: "retry-budget-audit", description: "Audit the retry budget",
+            task: "Read the dispatcher's retry budget and list what spends it.", running: false,
+            minutesAgo: 55, report: "Two retries spend the budget; the third is a queue wait.",
+            id: "partial-ended-child")
+        addDelegate(
+            to: parent, name: "backoff-load-test", description: "Measure backoff under load",
+            task: "Run the backoff load test and report the tail latency.", running: true,
+            minutesAgo: 45, report: "", id: "partial-live-child")
+        ended.status = .ended
+        parent.status = .ended
+        markSeen(ended)
+        markSeen(parent)
+        deletesChildTranscripts = true
+    }
+
     func addSmokeTestRun() {
         projects.append(DemoProjects.smokeTest)
         let session = addSession("Verify the release build", in: DemoProjects.smokeTest, minutesAgo: 30)
@@ -184,8 +210,8 @@ extension DemoWorld {
 
     @discardableResult
     func addSession(_ title: String, in project: DemoProject, minutesAgo: Int, model: DemoModelChoice? = nil,
-                    parentID: String? = nil) -> DemoSession {
-        let id = Self.sessionID(title: title, in: project)
+                    parentID: String? = nil, id explicitID: String? = nil) -> DemoSession {
+        let id = explicitID ?? Self.sessionID(title: title, in: project)
         let session = DemoSession(id: id, title: title, project: project, model: model ?? Self.models[0],
                                   parentID: parentID, status: .idle, createdAt: nowMs - minutesAgo * 60_000)
         sessions[id] = session
@@ -232,9 +258,9 @@ extension DemoWorld {
     /// A delegate of `parent`, with the child session it runs in.
     @discardableResult
     func addDelegate(to parent: DemoSession, name: String, description: String, task: String, running: Bool,
-                     minutesAgo: Int, report: String) -> DemoSession {
+                     minutesAgo: Int, report: String, id sessionID: String? = nil) -> DemoSession {
         let child = addSession(description, in: project(parent.projectKey) ?? DemoProjects.harbor,
-                               minutesAgo: minutesAgo, model: Self.models[1], parentID: parent.id)
+                               minutesAgo: minutesAgo, model: Self.models[1], parentID: parent.id, id: sessionID)
         let id = "dlg_\(DemoIDs.hex(of: "delegate:\(parent.id):\(name)", count: 12))"
         let started = DemoTime.rfc3339(child.createdAt)
         // A stable delegate row (agent/session_activity_delegates.go:227-244):

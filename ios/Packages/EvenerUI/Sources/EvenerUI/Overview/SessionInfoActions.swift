@@ -14,6 +14,7 @@ struct SessionInfoActions: View {
     @State private var confirmation: Confirmation?
     @State private var busy = false
     @State private var error: String?
+    @State private var skipped: [DeletionSkip] = []
 
     private enum Confirmation: String, Identifiable {
         case shutdown, force, delete
@@ -87,6 +88,18 @@ struct SessionInfoActions: View {
             .overviewRow(textInset: Metrics.pageMargin)
             .task(id: canCheckArchive) { await archiveOffer() }
         }
+        if !skipped.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(skipped, id: \.self) { skip in
+                    Text(verbatim: "\(skip.id): \(skip.reason)")
+                        .textStyle(.supporting)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .accessibilityIdentifier("overview.info.skipped.\(skip.id)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("overview.info.actionError")
+        }
         if let error {
             Text(verbatim: error).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
                 .accessibilityIdentifier("overview.info.actionError")
@@ -131,6 +144,7 @@ struct SessionInfoActions: View {
         guard !busy else { return }
         busy = true
         error = nil
+        skipped = []
         Task {
             defer { busy = false }
             do {
@@ -141,7 +155,7 @@ struct SessionInfoActions: View {
                     let result = try await hub.deleteSession(
                         scope.ref, includeChildren: row?.deletesChildren == true)
                     guard result.skipped.isEmpty else {
-                        error = result.skipped.map { "\($0.id): \($0.reason)" }.joined(separator: "\n")
+                        skipped = result.skipped
                         return
                     }
                     app.router.closeConversation(ifDeleted: result.deleted)

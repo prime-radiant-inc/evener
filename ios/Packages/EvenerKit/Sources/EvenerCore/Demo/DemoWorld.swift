@@ -39,6 +39,9 @@ final class DemoWorld {
     var createdDirectories: Set<String> = []
     var agentInstructions = "Run the focused tests before submitting a change."
     var delegatePageSize: Int?
+    /// Whether a session row says its delete also removes its delegated
+    /// child transcripts: an ACP root's whole tree.
+    var deletesChildTranscripts = false
     var transcriptDefaults = TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent))
     var globalLaunchLayer = LaunchConfigLayer()
     var projectLaunchLayers: [String: LaunchConfigLayer] = [:]
