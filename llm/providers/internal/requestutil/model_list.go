@@ -74,14 +74,15 @@ type ModelListEntry struct {
 
 // ApplyLimitCaps fills the three limit caps from the row's spellings, each
 // taking the first positive value in one precedence chain shared by every
-// route. The chains keep the verdicts both readers already produced —
-// context_length before context_window (the chat reader's order, pinned),
-// context_window before max_context_window (the responses reader's order,
-// pinned) — and append the other route's spellings, so a chain never drops a
-// cap a route previously read and only resolves rows no single spelling
-// covered before. The account's prompt limit fills both the window and the
-// input cap: it is the account's own statement of each, and on the roster it
-// outranks the row's input spellings the way the chat reader always let it.
+// route. The chains keep the orders both routes' tests pinned —
+// context_length before context_window (the chat reader's), context_window
+// before max_context_window (the responses reader's) — and append the other
+// route's spellings behind them, so a chain never drops a cap a route
+// previously read; a row carrying spellings from both orders resolves by
+// the chat reader's, which the union made canonical. The account's prompt
+// limit fills both the window and the input cap: it is the account's own
+// statement of each, and on the roster it outranks the row's input
+// spellings the way the chat reader always let it.
 func (m ModelListEntry) ApplyLimitCaps(caps *registry.Caps) {
 	if w := FirstPositiveInt(m.ContextLength, m.ContextWindow, m.MaxContextWindow, m.Capabilities.Limits.MaxPromptTokens); w > 0 {
 		caps.ContextWindow = new(w)

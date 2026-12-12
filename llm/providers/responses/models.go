@@ -49,7 +49,8 @@ func codexRowID(m requestutil.ModelListEntry) string {
 func codexRow(m requestutil.ModelListEntry) registry.Model {
 	caps := registry.Caps{}
 	m.ApplyLimitCaps(&caps)
-	// The Codex backend states no reasoning object: its rows carry the
+	// The Codex backend's own rows state no reasoning object; one that does
+	// publish the fact is read like any other row's. Its rows carry the
 	// ladder and, alone among listings, the effort a model runs at when
 	// the request omits one (spec §7.4).
 	requestutil.ApplyListedReasoningFacts(&caps, m.Reasoning, m.SupportedReasoningLevels, m.DefaultReasoningLevel)
