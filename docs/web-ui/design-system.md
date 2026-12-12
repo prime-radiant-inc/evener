@@ -575,7 +575,9 @@ Live rows use Three lines on every layout, because the Live section mixes projec
 and a row's project is part of telling its active and idle sessions apart.
 In Three lines, one reading target
 holds the semibold title, one status line, and quiet metadata: the age once, then the
-actual project name and any host cue. Reserve the status line even when it is empty.
+resolved checkout name and any host cue. A Manager row's role chip rides the status
+line so it stays visible without narrowing the title and metadata. Reserve the status
+line even when it is empty.
 Use the question or work from the navigation summary where the layout shows it: the
 narrow shell and the flat layout print a pending question's own words, while a Live
 row on a compact desktop rail keeps the attention word. Omit missing metadata and

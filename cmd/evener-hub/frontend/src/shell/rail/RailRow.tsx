@@ -152,6 +152,8 @@ const CLASS = {
   belowRow: requireClass(styles.belowRow, "RailRow.module.css", "belowRow"),
   flatSession: requireClass(styles.flatSession, "RailRow.module.css", "flatSession"),
   flatStatus: requireClass(styles.flatStatus, "RailRow.module.css", "flatStatus"),
+  statusLine: requireClass(styles.statusLine, "RailRow.module.css", "statusLine"),
+  statusContent: requireClass(styles.statusContent, "RailRow.module.css", "statusContent"),
   flatMeta: requireClass(styles.flatMeta, "RailRow.module.css", "flatMeta"),
   metaText: requireClass(styles.metaText, "RailRow.module.css", "metaText"),
   rightSlot: requireClass(styles.rightSlot, "RailRow.module.css", "rightSlot"),
@@ -1018,6 +1020,12 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
+  const managerBadge =
+    session.manager === true ? (
+      <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
+        Manager
+      </Chip>
+    ) : null;
   const project = session.project?.trim();
   const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
   const hasPrimaryMetadata = hasAge || Boolean(project);
@@ -1068,7 +1076,11 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           detail={
             threeLine ? (
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
-                <VisuallyHidden>{","}</VisuallyHidden> {dormant ?? detail}
+                <VisuallyHidden>{","}</VisuallyHidden>{" "}
+                <span className={CLASS.statusLine}>
+                  <span className={CLASS.statusContent}>{dormant ?? detail}</span>
+                  {managerBadge && <> {managerBadge}</>}
+                </span>
               </span>
             ) : isMobile ? (
               detail
@@ -1079,13 +1091,12 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       }
       below={stacked ? null : detail}
       afterLabel={
-        session.manager === true && (
+        !threeLine &&
+        managerBadge && (
           <>
             {/* The space is a text node, not layout: it keeps the treeitem's
                 accessible name from running the title and the role together. */}{" "}
-            <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
-              Manager
-            </Chip>
+            {managerBadge}
           </>
         )
       }

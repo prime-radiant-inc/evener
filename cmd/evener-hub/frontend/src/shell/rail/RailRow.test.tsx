@@ -3491,24 +3491,26 @@ describe("three-line session row CSS", () => {
     expect(hostRule).toMatch(/white-space:\s*nowrap/);
   });
 
-  test("the Manager badge shares the title line's top offset", () => {
-    const selector = '.flatSession .titleLine > [data-kind="manager"]';
-    const selectorStart = RAIL_CSS.indexOf(selector);
-    expect(selectorStart).toBeGreaterThanOrEqual(0);
-    const managerRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", selectorStart));
-    expect(managerRule).toMatch(/margin-block-start:\s*var\(--space-3\)/);
+  test("the Manager badge stays on the three-line status line", () => {
+    const statusLineRule = topRuleBlock(RAIL_CSS, ".flatStatus > .statusLine");
+    expect(statusLineRule).toMatch(/display:\s*flex/);
+    const managerRule = topRuleBlock(RAIL_CSS, '.statusLine > [data-kind="manager"]');
+    expect(managerRule).toMatch(/flex:\s*none/);
   });
 
   test("the offline host suffix cannot be truncated away", () => {
+    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
+    expect(hostRule).toMatch(/display:\s*grid/);
+    expect(hostRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*auto\)\s*max-content/);
+    expect(hostRule).toMatch(/min-width:\s*min-content/);
+    expect(hostRule).not.toMatch(/overflow:\s*hidden/);
+
     const suffixStart = RAIL_CSS.indexOf(".hostCueSuffix");
     expect(suffixStart).toBeGreaterThanOrEqual(0);
     const suffixRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", suffixStart));
-    expect(suffixRule).toMatch(/flex:\s*none/);
     expect(suffixRule).toMatch(/white-space:\s*nowrap/);
 
-    const nameStart = RAIL_CSS.indexOf(".hostCueName");
-    expect(nameStart).toBeGreaterThanOrEqual(0);
-    const nameRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", nameStart));
+    const nameRule = topRuleBlock(RAIL_CSS, ".hostCueName");
     expect(nameRule).toMatch(/overflow:\s*hidden/);
     expect(nameRule).toMatch(/text-overflow:\s*ellipsis/);
   });

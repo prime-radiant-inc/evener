@@ -491,12 +491,6 @@
   line-height: var(--line-height-ui);
 }
 
-/* The Manager chip rides outside .sessionTitleButton, so align its top with
- * the title text the same way the signal and disclosure chevron do. */
-.flatSession .titleLine > [data-kind="manager"] {
-  margin-block-start: var(--space-3);
-}
-
 .flatSession .sessionTitleButton {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -523,6 +517,26 @@
   display: block;
 }
 
+/* A three-line row's status keeps the live state and the Manager role on one
+ * line. Moving the role here keeps it out of the title line's width budget, so
+ * a narrow rail does not squeeze the metadata below the offline marker. */
+.flatStatus > .statusLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.statusContent {
+  composes: truncate from "../../styles/text.module.css";
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.statusLine > [data-kind="manager"] {
+  flex: none;
+}
+
 .flatMeta {
   margin-block-start: calc(var(--space-1) / 2);
 }
@@ -538,12 +552,13 @@
 }
 
 .flatMeta > [data-host-online] {
-  display: flex;
-  flex: none;
-  gap: var(--space-1);
+  display: grid;
+  grid-template-columns: minmax(0, auto) max-content;
+  column-gap: var(--space-1);
+  flex: 0 1 auto;
+  min-width: min-content;
   max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
   white-space: nowrap;
 }
 
@@ -555,7 +570,6 @@
 }
 
 .hostCueSuffix {
-  flex: none;
   white-space: nowrap;
 }
 
