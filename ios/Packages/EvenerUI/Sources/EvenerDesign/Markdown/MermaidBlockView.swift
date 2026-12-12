@@ -181,9 +181,11 @@ private struct DiagramFullScreen: View {
 
     var body: some View {
         NavigationStack {
-            ZoomablePicture(image: picture.image)
+            ZoomableImage(
+                picture: picture.image,
+                name: String(localized: "Diagram", comment: "VoiceOver: a diagram drawn from mermaid source in an agent's reply.")
+            )
                 .background { Theme.inset.ignoresSafeArea(edges: .all) }
-                .accessibilityLabel(Text("Diagram", comment: "VoiceOver: a diagram drawn from mermaid source in an agent's reply."))
                 .accessibilityIdentifier("markdown.diagram.fullScreen")
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -204,70 +206,6 @@ private struct DiagramFullScreen: View {
         .task {
             let key = MermaidDiagram.CacheKey(source: source, isDark: isDark, width: Self.drawingWidth)
             if case .picture(let wide) = await renderer.outcome(for: key) { picture = wide }
-        }
-    }
-}
-
-/// An image in a scroll view that zooms by pinch and by double tap.
-private struct ZoomablePicture: UIViewRepresentable {
-    let image: UIImage
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> ZoomingScrollView {
-        let scrollView = ZoomingScrollView()
-        scrollView.delegate = context.coordinator
-        scrollView.minimumZoomScale = 1
-        scrollView.maximumZoomScale = 8
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.addSubview(scrollView.imageView)
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.zoomOnDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        scrollView.addGestureRecognizer(doubleTap)
-        context.coordinator.imageView = scrollView.imageView
-        return scrollView
-    }
-
-    func updateUIView(_ scrollView: ZoomingScrollView, context: Context) {
-        scrollView.imageView.image = image
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        weak var imageView: UIImageView?
-
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
-
-        @objc func zoomOnDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard let scrollView = gesture.view as? UIScrollView else { return }
-            if scrollView.zoomScale > scrollView.minimumZoomScale {
-                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: true)
-            } else {
-                let point = gesture.location(in: imageView)
-                let size = CGSize(width: scrollView.bounds.width / 3, height: scrollView.bounds.height / 3)
-                scrollView.zoom(to: CGRect(origin: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2), size: size), animated: true)
-            }
-        }
-    }
-}
-
-/// Keeps the picture fitted to the scroll view until it is zoomed.
-private final class ZoomingScrollView: UIScrollView {
-    let imageView = UIImageView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        imageView.contentMode = .scaleAspectFit
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if zoomScale == minimumZoomScale, imageView.frame.size != bounds.size {
-            imageView.frame = bounds
-            contentSize = bounds.size
         }
     }
 }

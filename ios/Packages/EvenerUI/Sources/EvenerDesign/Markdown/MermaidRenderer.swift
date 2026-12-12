@@ -249,9 +249,10 @@ private final class Session: NSObject, WKNavigationDelegate {
     /// Mermaid's theme variables, from the app's own colors in one appearance.
     private static func theme(isDark: Bool) -> [String: Any] {
         let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
-        func hex(_ color: Color) -> String {
+        func hex(_ color: Color, paler: Bool = false) -> String {
             var (red, green, blue, alpha) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
             UIColor(color).resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            if paler { (red, green, blue) = (red + (1 - red) * 0.45, green + (1 - green) * 0.45, blue + (1 - blue) * 0.45) }
             return String(format: "#%02X%02X%02X", Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
         }
         return [
@@ -274,6 +275,14 @@ private final class Session: NSObject, WKNavigationDelegate {
             // Labels are dark on every slice: on the light page the slices are
             // washed to 70%, and on the dark page they are full strength.
             "pieOpacity": isDark ? "1" : "0.7",
+            // Mermaid's pie uses twelve slots; the second six are paler
+            // versions of the first, so dark labels stay legible on them.
+            "pie7": hex(Theme.accent, paler: true),
+            "pie8": hex(Signal.working.mark, paler: true),
+            "pie9": hex(Signal.needsYou.mark, paler: true),
+            "pie10": hex(Signal.failed.mark, paler: true),
+            "pie11": hex(Theme.inkSecondary, paler: true),
+            "pie12": hex(Theme.accentInk, paler: true),
             "pieSectionTextColor": hex(isDark ? Theme.onInk : Theme.ink),
             "edgeLabelBackground": hex(Theme.inset),
             "fontFamily": "-apple-system, system-ui, sans-serif",
