@@ -11,35 +11,23 @@ import Testing
         try SavedHub(id: id, name: "Work", credential: HubCredential(address: "https://evener.test", token: token))
     }
 
-    private func record(_ ref: String, turns count: Int = 1, bytes: Int = 1800) -> ConversationCheckpoint {
-        let turns = (0..<count).map { number in
-            let id = String(number)
-            return TurnModel(id: id, status: "completed", items: [
-                ItemModel(id: "item-\(id)", turnId: id, type: "agentMessage", text: String(repeating: "a", count: bytes))
-            ])
-        }
-        return ConversationCheckpoint(ref: ref, threadID: ref, instanceID: "instance", title: ref,
-            cwd: "/work", bootGeneration: "boot", epoch: 1,
-            snapshot: SnapshotIdentity(incarnation: "line", length: count), olderCursor: "older", turns: turns)
-    }
-
     @Test func recentVisitsDetermineEvictionAcrossHubsAndLargePagesDropTheirSnapshotProof() async throws {
         let disk = InMemoryPersistence()
         let cache = ConversationCache(persistence: disk, byteLimit: 5700)
         let hubA = try hub(), hubB = try hub()
         let a = cache.bind(hubA), b = cache.bind(hubB)
-        await cache.save(record("local:same"), for: a)
-        var other = record("local:same")
+        await cache.save(ConversationFixtures.checkpoint("local:same"), for: a)
+        var other = ConversationFixtures.checkpoint("local:same")
         other.title = "other"
         await cache.save(other, for: b)
         #expect(await cache.read(other.ref, for: a)?.title != other.title)
         #expect(await cache.read(other.ref, for: b) == other)
         await cache.visit(other.ref, for: a)
-        await cache.save(record("local:next"), for: b)
+        await cache.save(ConversationFixtures.checkpoint("local:next"), for: b)
         #expect(await cache.list(a).map(\.ref) == ["local:same"])
         #expect(await cache.list(b).map(\.ref) == ["local:next"])
 
-        let large = record("local:large", turns: 8)
+        let large = ConversationFixtures.checkpoint("local:large", turns: 8)
         await cache.save(large, for: a)
         let next = ConversationCache(persistence: disk, byteLimit: 5700)
         let saved = try #require(await next.read(large.ref, for: next.bind(hubA)))
@@ -60,9 +48,9 @@ import Testing
         let cache = ConversationCache(directory: directory)
         let first = try hub(), second = try hub()
         let a = cache.bind(first), b = cache.bind(second)
-        let page = record("local:one")
+        let page = ConversationFixtures.checkpoint("local:one")
         #expect(await cache.save(page, for: a))
-        let pending = cache.schedule(record("local:two"), for: b)
+        let pending = cache.schedule(ConversationFixtures.checkpoint("local:two"), for: b)
         let orphan = directory.appending(path: "abandoned-body")
         try Data([1]).write(to: orphan)
 
@@ -82,7 +70,7 @@ import Testing
         let cache = ConversationCache(persistence: InMemoryPersistence())
         let original = try hub()
         let a = cache.bind(original)
-        let entry = record("local:same")
+        let entry = ConversationFixtures.checkpoint("local:same")
         await cache.save(entry, for: a)
         let b = cache.bind(try hub(id: original.id, token: "b"))
         await cache.save(entry, for: a)
@@ -100,7 +88,7 @@ import Testing
     @Test func reopeningBeforeAWriteFinishesReadsTheNewestScheduledInstance() async throws {
         let cache = ConversationCache(persistence: InMemoryPersistence())
         let binding = cache.bind(try hub())
-        let earlier = record("local:same")
+        let earlier = ConversationFixtures.checkpoint("local:same")
         var latest = earlier
         latest.instanceID = "replacement"
         _ = cache.schedule(earlier, for: binding)
@@ -114,7 +102,7 @@ import Testing
     @Test func aReplyAfterAnOversizedToolResultCanStillBeRead() async throws {
         let cache = ConversationCache(persistence: InMemoryPersistence(), byteLimit: 5000)
         let binding = cache.bind(try hub())
-        var entry = record("local:same", bytes: 10_000)
+        var entry = ConversationFixtures.checkpoint("local:same", bytes: 10_000)
         let reply = ItemModel(id: "reply", turnId: entry.turns[0].id, type: "agentMessage", text: "done")
         entry.turns[0].items.append(reply)
         await cache.save(entry, for: binding)
@@ -132,7 +120,7 @@ import Testing
         let hub = try hub()
         let cache = ConversationCache(directory: directory, byteLimit: limit)
         let binding = cache.bind(hub)
-        for index in 0..<5 { #expect(await cache.save(record("local:\(index)", bytes: itemBytes), for: binding)) }
+        for index in 0..<5 { #expect(await cache.save(ConversationFixtures.checkpoint("local:\(index)", bytes: itemBytes), for: binding)) }
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let bytes = try files.reduce(0) { size, file in
             size + (try file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0)
@@ -161,7 +149,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let files = FilePersistence(directory: directory)
         let owner = try hub()
-        var original = record("local:saved", turns: 2)
+        var original = ConversationFixtures.checkpoint("local:saved", turns: 2)
         let identity = [owner.id.uuidString, owner.origin.serialized, owner.token].joined(separator: "\u{0}")
         let namespace = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         struct SavedIndexEntry: Encodable {
@@ -189,7 +177,7 @@ import Testing
         let cache = ConversationCache(directory: directory)
         let owner = try hub()
         let binding = cache.bind(owner)
-        var checkpoint = record("local:work", turns: 5)
+        var checkpoint = ConversationFixtures.checkpoint("local:work", turns: 5)
         #expect(await cache.save(checkpoint, for: binding))
         let paths = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let old = paths.compactMap { url -> (String, URL)? in
@@ -232,8 +220,8 @@ import Testing
         let owner = try hub()
         let writer = ConversationCache(directory: directory)
         let binding = writer.bind(owner)
-        let first = record("local:a", turns: 2)
-        let other = record("local:b")
+        let first = ConversationFixtures.checkpoint("local:a", turns: 2)
+        let other = ConversationFixtures.checkpoint("local:b")
         #expect(await writer.save(first, for: binding))
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let victim = try #require(files.first { path in
@@ -254,12 +242,12 @@ import Testing
         let cache = ConversationCache(persistence: storage, byteLimit: 6100)
         let hub = try hub()
         let binding = cache.bind(hub)
-        let entry = record("local:a", bytes: 4300)
+        let entry = ConversationFixtures.checkpoint("local:a", bytes: 4300)
         await cache.save(entry, for: binding)
         let originalFiles = storage.keys.withLock { $0 }
         for failure in [FailedReplacement.Failure.item, .manifest, .index] {
             storage.failure.withLock { $0 = failure }
-            var replacement = record(entry.ref, bytes: 10)
+            var replacement = ConversationFixtures.checkpoint(entry.ref, bytes: 10)
             replacement.instanceID = "replacement"
             #expect(!(await cache.save(replacement, for: binding)))
             #expect(await cache.read(entry.ref, for: binding) == entry)
@@ -268,7 +256,7 @@ import Testing
         storage.failure.withLock { $0 = nil }
         let next = ConversationCache(persistence: storage, byteLimit: 6100)
         let b = next.bind(hub)
-        await next.save(record("local:b", bytes: 2900), for: b)
+        await next.save(ConversationFixtures.checkpoint("local:b", bytes: 2900), for: b)
         #expect(await next.read(entry.ref, for: b) == nil)
         #expect(await next.list(b).map(\.ref) == ["local:b"])
     }
@@ -287,7 +275,7 @@ import Testing
         let hub = try hub()
         let caches = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in ConversationCache(persistence: storage) }
         let writes = caches.enumerated().map { index, cache in
-            cache.schedule(record("local:\(index)"), for: cache.bind(hub))
+            cache.schedule(ConversationFixtures.checkpoint("local:\(index)"), for: cache.bind(hub))
         }
         while storage.stalled < caches.count, !storage.released {
             try await Task.sleep(for: .milliseconds(5))

@@ -306,6 +306,9 @@ public enum DemoScenario: Sendable, CaseIterable {
     case queuedApproval
     /// An idle conversation with its delegates split across pages.
     case pagedActivity
+    /// An ended parent with two ended children: a tree delete removes one
+    /// child and returns the other child and the parent as skipped.
+    case partialDelete
     /// The idle demo plus one session whose transcript has the uneven rows a
     /// real hub's has (`DemoHub.transcriptRowsRef`).
     case transcriptRows

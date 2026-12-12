@@ -70,12 +70,32 @@ extension DemoWorld {
 
     func deleteSession(_ params: SessionDeleteParams) throws -> SessionDeleteResponse {
         let item = try session(ref: params.ref)
-        guard !item.isLive else {
-            return SessionDeleteResponse(skipped: [DeletionSkip(id: item.id, reason: "live")], navigation: receipt())
+        if params.includeChildren, let cleanupID = cleanupFailureChildID,
+           let cleanup = children(of: item).first(where: { $0.id == cleanupID }) {
+            // The fixture models the hub's supported path: every ended child
+            // passes ownership, then one child's transcript cleanup fails,
+            // which also blocks the parent.
+            let removed = children(of: item).filter { $0.id != cleanup.id }
+            removed.forEach(remove)
+            return SessionDeleteResponse(
+                deleted: removed.map(\.id),
+                skipped: [
+                    DeletionSkip(id: cleanup.id, reason: Self.simulatedCleanupFailureReason),
+                    DeletionSkip(id: item.id, reason: "a child target was not removed"),
+                ],
+                navigation: receipt())
         }
+        guard !item.isLive else {
+            return SessionDeleteResponse(
+                skipped: [DeletionSkip(id: item.id, reason: "live")], navigation: receipt())
+        }
+        remove(item)
+        return SessionDeleteResponse(deleted: [item.id], navigation: receipt())
+    }
+
+    private func remove(_ item: DemoSession) {
         sessions[item.id] = nil
         sessionPins[item.ref] = nil
-        return SessionDeleteResponse(deleted: [item.id], navigation: receipt())
     }
 
     func deleteProject(_ params: ProjectDeleteParams) throws -> ProjectDeleteResponse {
@@ -83,8 +103,7 @@ extension DemoWorld {
         let members = sessions.values.filter { $0.projectKey == params.key }
         guard !members.contains(where: \.isLive) else { throw DemoWireError.invalidParams("Project has live sessions") }
         for item in members {
-            sessions[item.id] = nil
-            sessionPins[item.ref] = nil
+            remove(item)
         }
         projects.removeAll { $0.key == params.key }
         return ProjectDeleteResponse(deleted: members.map(\.id), navigation: receipt())

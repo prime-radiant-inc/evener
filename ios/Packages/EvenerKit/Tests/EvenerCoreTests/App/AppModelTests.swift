@@ -56,7 +56,15 @@ struct AppModelTests {
         #expect(try await harness.credentials.hubs().contains(hub.hub))
         let key = MutationOutboxStore.key(for: hub.hub.id)
         let reopened = MutationOutboxStore(persistence: harness.persistence, key: key, now: Date.init)
-        #expect(reopened.outbox(record.clientMutationId) == record)
+        // Dispatch may already have marked the live record attempted; the
+        // submission itself must survive a reopen. Compare what the user sent,
+        // not whether the runtime has started an attempt.
+        let persisted = try #require(reopened.outbox(record.clientMutationId))
+        #expect(persisted.targetRef == record.targetRef)
+        #expect(persisted.createdAt == record.createdAt)
+        #expect(persisted.payload == record.payload)
+        #expect(persisted.attachments == record.attachments)
+        #expect(persisted.displayInput == record.displayInput)
 
         // One submission was acknowledged and a different one arrived while the dialog was open.
         try hub.mutations.store.settleReceipt(record.clientMutationId, projectionState: .pending)
@@ -1067,6 +1075,21 @@ private final class Announced {
 
 @MainActor
 @Suite struct AppRouterTests {
+    @Test func closingADeletedSelectionMatchesTheSelectedRefOrALocalDaemonID() {
+        let router = AppRouter()
+        router.open("local:a")
+        router.closeConversation(ifDeleted: ["a"])
+        #expect(router.selectedSession == nil)
+
+        router.open("local:b")
+        router.closeConversation(ifDeleted: ["local:b"])
+        #expect(router.selectedSession == nil)
+
+        router.open("other:c")
+        router.closeConversation(ifDeleted: ["c", "local:c"])
+        #expect(router.selectedSession == "other:c")
+    }
+
     @Test func inspectingADelegateKeepsTheParentConversationMounted() {
         let router = AppRouter()
         router.open("root")

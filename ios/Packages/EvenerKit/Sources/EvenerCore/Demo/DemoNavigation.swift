@@ -163,6 +163,7 @@ extension DemoWorld {
             approvalTarget: escalation.map { $0.deniedPath.isEmpty ? $0.command : $0.deniedPath } ?? "",
             question: question, failure: failure, lastMessage: session.lastMessage,
             modelName: session.model.displayName, archived: isArchived(session),
+            deletesChildren: deletesChildTranscripts && !session.delegates.isEmpty,
             updatedAt: DemoTime.rfc3339(session.updatedAt),
             createdAt: DemoTime.rfc3339(session.createdAt),
             subagents: session.delegates.isEmpty ? nil : NavigationSubagentTally(running: running, failed: failed, done: done),
