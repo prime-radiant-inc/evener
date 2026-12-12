@@ -512,6 +512,13 @@ leaves the outline row readable and retries on the next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees.
 
+As a reply streams, the browser reuses unchanged turns and messages while
+their bodies stay resident. Reading the whole transcript to build the view
+doesn't promote every body in the eviction order. A new live fragment or a
+replacement body, even at the same version, takes effect on the next render.
+Folded groups keep their summaries and Find targets but build their detail
+rows only when opened.
+
 Reopen honors an explicit older-page demand. A caught-up pane may paint its
 cached outline while the hub supplies live session fields and confirms or
 extends the stored window. A reopen with missing older

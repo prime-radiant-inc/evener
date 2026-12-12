@@ -540,6 +540,32 @@ test("an intent-less read_file shows the Read summary, never 'Action summary una
   }
 });
 
+test("a folded action group keeps its anchor without preparing the tools until opened", () => {
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
+  const actions = Array.from({ length: 48 }, (_, i) => toolItem(`call${i}`, "read_file"));
+  const entries = turn(actions, { status: "completed" }, config).entries.filter((entry) => entry.kind === "intent");
+  let lookups = 0;
+  for (const action of actions) {
+    Object.defineProperty(action, "toolName", {
+      get: () => {
+        lookups++;
+        return "read_file";
+      },
+    });
+  }
+  const group = () => withConfig(config, <ProjectedIntentGroup entries={entries} viewAnchorIndex={1} />);
+  const { container, rerender } = render(group());
+  rerender(group());
+  const anchor = container.querySelector("[data-view-anchor-members]");
+  expect(anchor?.getAttribute("data-view-anchor-members")?.split(",")).toHaveLength(actions.length);
+  expect(lookups).toBe(0);
+  const summary = screen.getByTestId("intent-group").querySelector("summary");
+  if (!summary) throw new Error("missing disclosure summary");
+  fireEvent.click(summary);
+  expect(lookups).toBeGreaterThan(0);
+  expect(screen.getAllByTestId("tool-call-item")).toHaveLength(actions.length);
+});
+
 test("Chat renders a closed action group that expands reasons without tool UI (catches missing Chat intent)", () => {
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
   const action = item({
