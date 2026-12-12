@@ -83,10 +83,11 @@ public enum BoardReason: Hashable, Sendable {
     case working
 }
 
-/// Live split into its three bands, each in its order.
+/// Live split into its four bands, each in its order.
 public struct BoardBands: Hashable, Sendable {
     public var needsYou: [BoardRow] = []
     public var working: [BoardRow] = []
+    public var waiting: [BoardRow] = []
     public var idle: [BoardRow] = []
 
     public init() {}
@@ -95,6 +96,7 @@ public struct BoardBands: Hashable, Sendable {
         switch band {
         case .needsYou: needsYou
         case .working: working
+        case .waiting: waiting
         case .idle: idle
         }
     }
@@ -208,12 +210,12 @@ struct BoardClassifier {
         return .working
     }
 
-    /// Splits Live into the three bands. A needs_you row joins when Live's
+    /// Splits Live into the four bands. A needs_you row joins when Live's
     /// loaded pages do not hold it yet, so a session that needs the person is
     /// never hidden behind paging; a row in both keeps its Live copy. Working
-    /// leads with the sessions whose own turn runs, in the hub's order except
-    /// that stuck rows float to the top, then the waiting rests, newest
-    /// finished turn first.
+    /// holds the sessions whose own turn runs, in the hub's order except that
+    /// stuck rows float to the top. Waiting holds the rests that will wake,
+    /// newest finished turn first.
     func bands(live: [NavigationSessionSummary], needsYou: [NavigationSessionSummary]) -> BoardBands {
         var seenRefs: Set<String> = []
         var rows: [NavigationSessionSummary] = []
@@ -230,20 +232,20 @@ struct BoardClassifier {
             switch item.band {
             case .needsYou: bands.needsYou.append(item)
             case .working:
-                // A waiting rest's turn is over, so stuck never lifts it.
-                if item.state == .waiting {
-                    waiting.append(item)
-                } else if isStuck(summary) {
+                if isStuck(summary) {
                     stuck.append(item)
                 } else {
                     bands.working.append(item)
                 }
+            // A waiting rest's turn is over, so stuck never lifts it.
+            case .waiting: waiting.append(item)
             case .idle: bands.idle.append(item)
             case nil:
                 if liveRefs.contains(item.ref) { unavailable.append(item) }
             }
         }
-        bands.working = stuck + bands.working + waiting.sorted(by: Self.newestEndedFirst)
+        bands.working = stuck + bands.working
+        bands.waiting = waiting.sorted(by: Self.newestEndedFirst)
         bands.needsYou.sort { a, b in
             let rankA = Attention.needsYouRank(a.summary, a.state)
             let rankB = Attention.needsYouRank(b.summary, b.state)

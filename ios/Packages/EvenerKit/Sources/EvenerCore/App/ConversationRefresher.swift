@@ -18,11 +18,11 @@ public struct ConversationRefreshReport: Equatable, Sendable {
     public var finished = true
 }
 
-/// Keeps the saved copy of every session on the Board's Needs-you, Working
-/// and Recent sections current, so tapping one paints its conversation at
-/// once. It never shows anything and never blocks a view.
+/// Keeps the saved copy of every session on the Board's Needs-you, Working,
+/// Waiting and Recent sections current, so tapping one paints its
+/// conversation at once. It never shows anything and never blocks a view.
 ///
-/// - A live session (Needs-you or Working, a waiting one included), up to
+/// - A live session (Needs-you, Working or Waiting), up to
 ///   `subscriptionLimit` of them with the waiting ones after the rest and the
 ///   most recently active first, is held: a share of its thread
 ///   store and of the shared subscription lease, the same ones its
@@ -229,7 +229,7 @@ public final class ConversationRefresher {
         }
         let ordered = Self.ordered(bands)
         let rows = Dictionary(ordered.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
-        let live = ordered.filter { $0.band == .needsYou || $0.band == .working }
+        let live = ordered.filter { $0.band == .needsYou || $0.band == .working || $0.band == .waiting }
         // Sessions that need the person or whose own turn runs take places
         // first; a waiting session's thread stays quiet until something wakes
         // it, so it takes what they leave. Within each, a held session keeps its hold while it is live,
@@ -347,9 +347,10 @@ public final class ConversationRefresher {
         return .conversationSettled
     }
 
-    /// Needs-you, then Working, then Recent, the newest first within each.
-    private static func ordered(_ bands: BoardBands) -> [BoardRow] {
-        [bands.needsYou, bands.working, bands.idle].flatMap { rows in
+    /// Needs-you, then Working, then Waiting, then Recent, the newest first
+    /// within each.
+    static func ordered(_ bands: BoardBands) -> [BoardRow] {
+        [bands.needsYou, bands.working, bands.waiting, bands.idle].flatMap { rows in
             rows.sorted { activity($0) > activity($1) }
         }
     }
@@ -512,8 +513,9 @@ public final class ConversationRefresher {
         if hold.lastSaved == nil { await save(hold)?.value }
     }
 
-    private static func row(_ ref: String, in bands: BoardBands) -> BoardRow? {
+    static func row(_ ref: String, in bands: BoardBands) -> BoardRow? {
         bands.needsYou.first { $0.ref == ref } ?? bands.working.first { $0.ref == ref }
+            ?? bands.waiting.first { $0.ref == ref }
             ?? bands.idle.first { $0.ref == ref }
     }
 }

@@ -66,8 +66,7 @@ struct BoardRowList: View {
 }
 
 /// Working: the sessions whose agents are at it, in the hub's order with any
-/// that may be stuck first, then the waiting sessions, newest finished turn
-/// first.
+/// that may be stuck first.
 struct BoardWorkingSection: View {
     let hub: HubScope
 
@@ -76,6 +75,25 @@ struct BoardWorkingSection: View {
         if !rows.isEmpty {
             BoardSection(
                 name: "working", title: "Working", count: hub.board.live.remaining > 0 ? nil : rows.count,
+                isLong: false, order: rows.map(\.id)
+            ) {
+                BoardRowList(hub: hub, rows: rows)
+            }
+            .padding(.top, BoardMetrics.sectionGap)
+        }
+    }
+}
+
+/// Waiting: the resting sessions that will wake on their own, the one that
+/// finished last first.
+struct BoardWaitingSection: View {
+    let hub: HubScope
+
+    var body: some View {
+        let rows = hub.board.bands.waiting
+        if !rows.isEmpty {
+            BoardSection(
+                name: "waiting", title: "Waiting", count: hub.board.live.remaining > 0 ? nil : rows.count,
                 isLong: false, order: rows.map(\.id)
             ) {
                 BoardRowList(hub: hub, rows: rows)

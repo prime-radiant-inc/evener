@@ -220,6 +220,7 @@ struct AppModelLiveTests {
         // A hub nobody has used holds no sessions.
         #expect(hub.board.bands.needsYou.isEmpty)
         #expect(hub.board.bands.working.isEmpty)
+        #expect(hub.board.bands.waiting.isEmpty)
         #expect(hub.board.bands.idle.isEmpty)
         #expect(hub.deck.cards.isEmpty)
         #expect(app.alert == nil)
