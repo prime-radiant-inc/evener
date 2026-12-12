@@ -154,7 +154,7 @@ type revisionedPolicies[S any, K comparable, C any, R any, P any] struct {
 // reject a stale expected revision, absorb a no-op, refuse at revision
 // overflow, then save and publish, and report a write that stood through
 // the store's typed post-rename error. The sink hears the change - and every
-// other client learns it - exactly when the rename published it.
+// other client learns it - exactly when the save published it.
 func patchRevisioned[S any, K comparable, C any, R any, P any](s *revisionedStore[S, P], pol revisionedPolicies[S, K, C, R, P], key K, config C, expected uint64) (R, error) {
 	var zero R
 	s.mu.Lock()
@@ -163,7 +163,8 @@ func patchRevisioned[S any, K comparable, C any, R any, P any](s *revisionedStor
 		s.mu.Unlock()
 		return zero, err
 	}
-	if pol.Revision(s.state, key) != expected {
+	current := pol.Revision(s.state, key)
+	if current != expected {
 		err := pol.Conflict(s.state, key, expected)
 		s.mu.Unlock()
 		return zero, err
@@ -172,7 +173,7 @@ func patchRevisioned[S any, K comparable, C any, R any, P any](s *revisionedStor
 		s.mu.Unlock()
 		return result, nil
 	}
-	if pol.Revision(s.state, key) == math.MaxUint64 {
+	if current == math.MaxUint64 {
 		err := pol.Overflow(key)
 		s.mu.Unlock()
 		return zero, err
