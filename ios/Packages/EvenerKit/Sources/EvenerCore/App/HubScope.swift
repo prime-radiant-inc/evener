@@ -201,6 +201,14 @@ public final class HubScope {
         try await session.forceShutdown(ref, expectedDaemon: expectedDaemon)
     }
 
+    /// Deletes a local session and forgets every removed session's local
+    /// copies, including when a tree delete skipped some targets.
+    public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> SessionDeleteResponse {
+        let result = try await organization.deleteSession(ref, includeChildren: includeChildren)
+        await forgetDeletedSessions(result.deleted)
+        return result
+    }
+
     /// Deletion responses identify local sessions by their daemon ID.
     public func forgetDeletedSessions(_ ids: [String]) async {
         let refs = Set(ids.map { $0.contains(":") ? $0 : "\(LaunchHost.local):\($0)" })

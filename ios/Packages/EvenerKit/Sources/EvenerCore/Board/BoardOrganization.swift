@@ -70,14 +70,12 @@ public struct BoardOrganization {
         else { throw Failure.unavailable }
     }
 
-    /// A tree delete can remove some transcripts and skip others. Every
-    /// removed session still needs its local copies forgotten, so the caller
-    /// receives both halves of the outcome.
+    /// A tree delete can remove some transcripts and skip others, and an
+    /// already-deleted target is an idempotent empty success. The completed
+    /// outcome travels whole; wire failures still throw.
     public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> SessionDeleteResponse {
-        let result = try await session.call(
+        try await session.call(
             .evenerSessionDelete, SessionDeleteParams(ref: ref, includeChildren: includeChildren))
-        guard !result.deleted.isEmpty else { throw Failure.inUse }
-        return result
     }
 
     /// A merged project can have more than one owning host. Each owns its own
@@ -135,12 +133,11 @@ public struct BoardOrganization {
     }
 
     enum Failure: LocalizedError {
-        case unavailable, inUse, owners([String])
+        case unavailable, owners([String])
 
         var errorDescription: String? {
             switch self {
             case .unavailable: "The hub couldn't apply this change."
-            case .inUse: "The session is in use and was kept."
             case .owners(let names): "Couldn't update: \(names.joined(separator: ", "))."
             }
         }

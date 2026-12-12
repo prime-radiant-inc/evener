@@ -138,17 +138,15 @@ struct SessionInfoActions: View {
                 case .shutdown: try await hub.shutdown(scope.ref)
                 case .force: try await hub.forceShutdown(scope.ref)
                 case .delete:
-                    let result = try await hub.organization.deleteSession(
+                    let result = try await hub.deleteSession(
                         scope.ref, includeChildren: row?.deletesChildren == true)
-                    await hub.forgetDeletedSessions(result.deleted)
-                    if let ref = app.router.selectedSession,
-                       result.deleted.contains(where: { $0 == ref || "local:\($0)" == ref }) {
-                        app.router.closeConversation()
-                    }
-                    if !result.skipped.isEmpty {
-                        let removed = result.deleted.count
-                        let kept = result.skipped.count
-                        error = String(localized: "Removed \(removed) sessions. Kept \(kept) in use.")
+                    if result.skipped.isEmpty {
+                        if let ref = app.router.selectedSession,
+                           result.deleted.contains(where: { $0 == ref || "local:\($0)" == ref }) {
+                            app.router.closeConversation()
+                        }
+                    } else {
+                        error = result.skipped.map { "\($0.id): \($0.reason)" }.joined(separator: "\n")
                     }
                 }
                 if error == nil { app.router.dismissSheet() }
