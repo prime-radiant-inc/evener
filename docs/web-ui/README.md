@@ -350,9 +350,13 @@ foreground acquisition and authoritative read, or a new browser lifetime, can
 then establish a fresh one. The affected surfaces are the session transcript
 pane and its older-history reader; the settings storage row owns Clear.
 
-DockHost retains saved tab labels while an inactive pane's session name is
-unavailable. Loaded navigation or live thread metadata updates the label when
-it recovers. Changing the pane's type or session ref retires the old title hint.
+Live updates refresh queues and questions only for the sessions they change.
+A late question body refreshes its own session. Unloading a session releases
+its listener without treating an unanswered question as resolved.
+
+DockHost tracks names for open tabs. A live name takes precedence over
+loaded navigation. If neither has a name, an inactive pane keeps its saved
+label. Changing the pane's type or session ref retires the old title hint.
 Hydrated panes can publish their own tab titles without extra resource reads.
 The cascade tab keeps its registered selected-leaf title; its whole-view heading
 does not replace that label on remount.
