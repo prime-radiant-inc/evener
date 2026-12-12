@@ -51,6 +51,13 @@ type Source interface {
 	SubscribeThread(context.Context, appwire.ThreadReadParams) (<-chan appwire.Notification, error)
 }
 
+// ThreadSearchSource is implemented by a source whose ListThreads applies the
+// request's SearchTerm itself, so the controller must not repeat the text
+// filter over rows that may carry only a bounded title.
+type ThreadSearchSource interface {
+	ThreadListSearches() bool
+}
+
 // ItemCandidateResult is the private source-to-hub item page contract. The
 // candidate window is positioned and chronological; cursor identity is kept
 // outside the public AppWire response.

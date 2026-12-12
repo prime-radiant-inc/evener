@@ -2,6 +2,7 @@ package hubcore
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -75,6 +76,17 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"", ""},
 		{"!==", `"!=="`},
 		{"!=", ""},
+		{"C++", `"c++"`},
+		{"g++", `"g++"`},
+		{"c++ tutorial", `"c++" AND "tutorial"`},
+		{"f#", ""},
+		{"C#", ""},
+		{"ui-flicker", ""},
+		{"UI, settings", ""},
+		{"C++, Rust", `"c++" AND "rust"`},
+		{"C++,Rust", `"c++" AND "rust"`},
+		{"C++; Rust", `"c++" AND "rust"`},
+		{"C++: Rust", `"c++" AND "rust"`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -167,6 +179,32 @@ func TestSearchFoldRecomposesHangulSyllables(t *testing.T) {
 	}
 }
 
+// The mirror's stored text must be folded the way the query is: a decomposed
+// (NFD) prompt has to match its composed (NFC) spelling. Three syllables keep
+// the term long enough for the mirror; two-syllable terms take the resident
+// fallback, so they cannot pin the mirror's insert-side folding.
+func TestFTSFindsComposedHangulInDecomposedStoredText(t *testing.T) {
+	decomposed := norm.NFD.String("의사상")
+	composed := norm.NFC.String("의사상")
+	if decomposed == composed {
+		t.Fatal("fixture spellings are identical; the test cannot exercise folding")
+	}
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), decomposed)
+	if results := idx.Search(composed, 10, 0); !containsEntryID(results, id) {
+		t.Fatal("FTS did not fold the decomposed Hangul stored in the mirror")
+	}
+	// A rename upserts the raw name through the delta path, which must fold it
+	// the same way a full rebuild does.
+	renamed := norm.NFD.String("회의록")
+	idx.UpdateMeta(id, schema.SessionMeta{
+		ID: id, Name: renamed, OriginalPrompt: decomposed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	if results := idx.Search(norm.NFC.String("회의록"), 10, 0); !containsEntryID(results, id) {
+		t.Fatal("FTS did not fold a decomposed name written by the delta path")
+	}
+}
+
 // A query made only of characters the word splitter discards yields no words,
 // but the trigram mirror still indexes those characters. Three or more of them
 // go to the mirror as one escaped literal so prompt text stays reachable.
@@ -193,15 +231,18 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.UpdateMeta(id, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "второй-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
-	if updated, ok := idx.Find(id); !ok || updated.Row().OriginalPrompt != header+"второй-щвост" {
-		t.Fatal("UpdateMeta did not apply the rewritten prompt")
+	// The row keeps only the unchanged title projection; the rewrite is
+	// visible through the mirror's full prompt.
+	if got := ftsStoredPrompt(t, dbPath, id); got != header+"второй-щвост" {
+		t.Fatalf("mirror prompt = %q, want the rewritten prompt", got)
 	}
 	results, ok := idx.searchFTS("второй-щвост")
 	if !ok || !containsEntryID(results, id) {
@@ -212,8 +253,8 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	}
 }
 
-// A repair rebuild reads no fresh prompt text, so it must recover the full
-// prompt from the session's meta and keep the mirror complete.
+// A repair rebuild with no mirrored row to reuse must recover the full prompt
+// from the session's meta and keep the mirror complete.
 func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
 	id := hubtest.SessionID(t)
@@ -235,11 +276,117 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	idx.mu.Lock()
 	idx.fts = false
 	idx.mu.Unlock()
+	// Drop the mirrored row: with no stored text to reuse, the repair has to
+	// decode the meta that the post-scan write changed.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open mirror: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
+		_ = db.Close()
+		t.Fatalf("clear mirror row: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close mirror: %v", err)
+	}
 	if !containsEntryID(idx.Search("needle-after-repair", 10, 0), id) {
 		t.Fatal("repair did not read the prompt saved after the last scan")
 	}
 	if got := ftsStoredPrompt(t, dbPath, id); got != changed {
 		t.Fatalf("repair rewrote the mirrored prompt to %q, want the newest %d-byte prompt", got, len(changed))
+	}
+}
+
+// A mid-process repair has no fresh scan text for the row: a compaction can
+// rewrite the prompt after the last scan, leaving the mirror's stored copy
+// behind. The repair must re-read the metadata rather than trust that copy, or
+// text the compaction removed stays searchable after the repair.
+func TestFTSRepairRereadsTheMetadataInsteadOfTheMirror(t *testing.T) {
+	header := strings.Repeat("filler words before the interesting part ", 40)
+	prompt := header + "старыйщвост"
+	changed := header + "новыйщвост"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair-reread")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: changed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	previous := loadSessionMetaForRebuild
+	var rereads atomic.Int32
+	loadSessionMetaForRebuild = func(stateDir, sessionID string) (schema.SessionMeta, error) {
+		rereads.Add(1)
+		return previous(stateDir, sessionID)
+	}
+	t.Cleanup(func() { loadSessionMetaForRebuild = previous })
+	idx.mu.Lock()
+	idx.fts = false
+	idx.mu.Unlock()
+	if results := idx.Search("новыйщвост", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("repair kept the mirror's stored text; the newest prompt is not searchable")
+	}
+	if results := idx.Search("старыйщвост", 10, 0); containsEntryID(results, id) {
+		t.Fatal("repair still serves text the compaction removed")
+	}
+	if got := rereads.Load(); got == 0 {
+		t.Fatal("repair did not re-read the session metadata it no longer trusts")
+	}
+	if got := ftsStoredPrompt(t, dbPath, id); got != changed {
+		t.Fatalf("mirror prompt = %q, want the reread prompt", got)
+	}
+}
+
+// A publish that fails after the scan decoded a compacted prompt must not leave
+// the pre-compaction text in the mirror through the repair that follows: the
+// repair has no fresh scan text for the row and must re-read its metadata.
+func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
+	header := strings.Repeat("filler words before the interesting part ", 40)
+	prompt := header + "прежнийщвост"
+	changed := header + "свежийщвост"
+	id := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "repair-failed-publish")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	writeMeta(t, project, schema.SessionMeta{
+		ID: id, OriginalPrompt: changed,
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
+	})
+	// Break the next publish, then rebuild over the rewritten meta: the write
+	// loses its SQLite handle, publishFTS drops the baseline and marks the
+	// mirror stale.
+	origOpen := idx.openDB
+	idx.mu.Lock()
+	idx.openDB = func(_, _ string) (*sql.DB, error) { return nil, errors.New("db unavailable") }
+	idx.mu.Unlock()
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	idx.mu.Lock()
+	idx.openDB = origOpen
+	markedStale := !idx.fts
+	idx.mu.Unlock()
+	if !markedStale {
+		t.Fatal("a failed publish left the mirror healthy; the repair gate cannot see the loss")
+	}
+	if results := idx.Search("свежийщвост", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("repair reused the mirror's stale text after a failed publish")
+	}
+	if results := idx.Search("прежнийщвост", 10, 0); containsEntryID(results, id) {
+		t.Fatal("search still answers text the failed publish should have replaced")
 	}
 }
 
@@ -264,8 +411,18 @@ func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 		return schema.SessionMeta{ID: sessionID, OriginalPrompt: "prompt-from-a-second-decode"}, nil
 	})
 	t.Cleanup(restore)
+	previousScanLoad := loadSessionMetaForRebuild
+	var scanLoads atomic.Int32
+	loadSessionMetaForRebuild = func(stateDir, sessionID string) (schema.SessionMeta, error) {
+		scanLoads.Add(1)
+		return previousScanLoad(stateDir, sessionID)
+	}
+	t.Cleanup(func() { loadSessionMetaForRebuild = previousScanLoad })
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := scanLoads.Load(); got != 1 {
+		t.Fatalf("startup decoded the session %d times, want 1 (the scan's own read; the feed must not decode again)", got)
 	}
 	if got := rereads.Load(); got != 0 {
 		t.Fatalf("startup rebuild read %d prompts through MetaFor, want 0 (the scan already decoded the prompt)", got)
@@ -341,6 +498,9 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		if results := idx.Search("UI - flicker", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a standalone hyphen between words did not match")
 		}
+		if results := idx.Search("UI, settings", 10, 0); containsEntryID(results, id) {
+			t.Fatal("a comma-separated term matched text that only holds its first word")
+		}
 		// The missing term is Cyrillic, so a generated base62 session ID can
 		// never supply it and this assertion cannot depend on the ID.
 		if results := idx.Search("ui щщщ", 10, 0); containsEntryID(results, id) {
@@ -365,6 +525,23 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		}
 		if results := idx.Search("❤️‍🔥", 10, 0); containsEntryID(results, id) {
 			t.Fatal("a variation selector matched a different emoji")
+		}
+	})
+
+	t.Run("comma-separated words", func(t *testing.T) {
+		id := hubtest.SessionID(t)
+		root := t.TempDir()
+		project := hubtest.ProjectDir(t, root, "comma")
+		writeMeta(t, project, schema.SessionMeta{
+			ID: id, Name: "UI settings", OriginalPrompt: "adjust the toggles",
+			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+		})
+		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+		if results := idx.Search("UI, settings", 10, 0); !containsEntryID(results, id) {
+			t.Fatal("a comma between words did not stay a word boundary")
 		}
 	})
 }
