@@ -414,7 +414,7 @@ func (r *hubRuntime) openStores() (func(), error) {
 		}
 	}
 
-	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, r.pastIndexDB)
+	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, sessionSearchDBPath(r.pastIndexDB))
 	if _, err := r.past.Rebuild(); err != nil {
 		r.logf("past index rebuild: %v", err)
 	}
@@ -781,7 +781,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RunDir:                    r.runDir,
 		SpawnTimeout:              cfg.SpawnTimeout,
 		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
-		PastIndexPath:             r.pastIndexDB,
+		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
 		Roster:                    r.roster,
 		Past:                      r.past,
 		ProjectMapCache:           hubcore.NewProjectMapCache(),

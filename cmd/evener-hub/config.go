@@ -268,6 +268,16 @@ func DefaultPastIndexDBPath() (string, error) {
 	return filepath.Join(root, "index.db"), nil
 }
 
+// sessionSearchDBPath returns the rebuildable session-search mirror for the
+// durable past index. The suffix keeps one mirror per configured durable
+// filename without reserving a directory that a durable file could occupy,
+// and it cannot collide with message-search search.db under hub_state_root.
+// The durable file keeps archive, favorites, pins, seen markers and peer
+// identity; only the FTS mirror is derived.
+func sessionSearchDBPath(pastIndexDB string) string {
+	return pastIndexDB + ".session-search.db"
+}
+
 // LoadConfig reads path. A missing file returns DefaultConfig() and a nil
 // error: that fallback is the implicit default-path contract
 // (DefaultConfigPath), which a hub started without --config relies on. A file

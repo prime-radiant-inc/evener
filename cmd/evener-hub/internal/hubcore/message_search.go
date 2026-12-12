@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -185,21 +184,8 @@ type transcriptItems struct {
 // when it is missing and rebuilding it empty when it holds another schema
 // version.
 func OpenMessageSearch(path string) (*MessageSearch, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create message search directory: %w", err)
-	}
-	// Create the file owner-only before SQLite opens it: SQLite gives the WAL
-	// and shared-memory files it creates later the database file's own mode,
-	// and the index holds message text.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("create message search index: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return nil, fmt.Errorf("create message search index: %w", err)
-	}
-	if err := chmodSQLiteIndexFiles(path); err != nil {
-		return nil, fmt.Errorf("restrict message search index: %w", err)
+	if err := prepareSQLiteIndex(path); err != nil {
+		return nil, fmt.Errorf("prepare message search index: %w", err)
 	}
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {

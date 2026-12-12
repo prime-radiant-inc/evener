@@ -168,9 +168,11 @@ unset, the corresponding defaults are under `$HOME/.local/state` and
   how to reach and authenticate to that daemon — plus per-daemon logs.
 - `${XDG_STATE_HOME:-$HOME/.local/state}/evener/projects/*` is durable per-project
   Evener state and saved transcripts.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/index.db` is the hub's SQLite
-  past-session index, including user archive/favorite/pin/seen state. It is not
-  the disposable full-text `search.db` under `hub_state_root`.
+- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/index.db` holds durable
+  past-session state: user archive/favorite/pin/seen decisions and hub
+  identity. Its rebuildable session-search mirror is the sibling
+  `index.db.session-search.db`. Neither is the message-search `search.db`
+  under `hub_state_root`.
 - `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` is the hub's
   capability token (see Trust Boundary).
 - `${XDG_CONFIG_HOME:-$HOME/.config}/evener/skills` and
