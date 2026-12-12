@@ -302,6 +302,9 @@ export type MobileTimelineItem =
 				label?: string;
 				// The text is markdown, and opens rendered as markdown.
 				rendersMarkdown?: boolean;
+				// A quiet yield's demoted companion prose, riding flat beneath its
+				// note rather than folded behind it.
+				commentary?: string;
 				// The decoded automatic memory refresh, present only when the
 				// recorded raw.memoryContext validates. Absent means the payload
 				// could not be decoded, so an opened refresh falls back to its
@@ -844,6 +847,10 @@ const LIFECYCLE_EVENT_KINDS = new Set([
 	// recorded. The package shows it at every level; like the web, the phone
 	// draws it as a plain notice line, not a failure.
 	"interrupted",
+	// The explanation a settled turn recorded for an unconfirmed outcome: the
+	// harness stopped before its reply, so the row is the one account of why
+	// the work may or may not have happened.
+	"turn_uncertain",
 	// The deleted family classified this lifecycle (its map read
 	// "notes-context": "lifecycle"); the re-home dropped it and its pin with
 	// the oracle (RoboRev panel) — restored here so the canonical set is not

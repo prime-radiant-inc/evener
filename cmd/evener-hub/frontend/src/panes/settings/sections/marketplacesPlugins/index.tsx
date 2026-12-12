@@ -1,23 +1,21 @@
-// Host-scoped plugin workspace: Installed lists what this host has, and
-// Marketplaces is the one screen for both installing plugins and managing
-// marketplace sources (plugin directories stay available independently of
-// both reads).
+// Host-scoped plugin workspace: the Plugins segment organizes installed
+// plugins and marketplace catalogs by marketplace - management lives behind
+// each group header's Manage control - and Directories stays available
+// independently of both reads.
 
 import type { AppwireClientLike } from "@evener/appwire-client";
 import { LOCAL_HOST } from "@evener/appwire-client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { connectionStore, useConnectionStore } from "../../../../stores/connection";
 import { Button, InlineNotice, SegmentedControl, Skeleton } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { samePluginTarget, usePluginRowFocusRehome } from "../../../plugins/pluginRowFocus";
 import { HostScopedSurface } from "../hostScopedSurface";
 import { PluginsDirsSection } from "../pluginsDirs";
 import { useHostScopedLoad } from "../useConnectedEffect";
 import { ExtensionsStoreProvider, useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
-import { InstalledSection } from "./InstalledSection";
-import { MarketplacesSection } from "./MarketplacesSection";
 import styles from "./marketplacesPlugins.module.css";
-import type { PluginDetailTarget } from "./PluginDetailBody";
+import type { PluginDetailTarget } from "./PluginDetailSheet";
+import { PluginsSection } from "./PluginsSection";
 
 const CLASS = {
   page: requireClass(styles.page, "marketplacesPlugins.module.css", "page"),
@@ -44,7 +42,7 @@ function LoadErrorNotice({ label, error, retrying, onRetry }: LoadErrorNoticePro
   );
 }
 
-type SegmentId = "installed" | "marketplaces" | "directories";
+type SegmentId = "plugins" | "directories";
 
 type AppliedRemovalGuard = {
   host: string;
@@ -72,13 +70,15 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
   const pluginsError = useExtensionsHostState((s) => s.pluginsError);
   const marketplacesPublicationVersion = useExtensionsHostState((s) => s.marketplacesPublicationVersion);
   const connectionClient = useConnectionStore((s) => s.client);
-  const [expandedMarketplaces, setExpandedMarketplaces] = useState<Set<string>>(new Set());
-  const [activeSegment, setActiveSegment] = useState<SegmentId>("installed");
-  // The one row whose details are expanded, across every segment: a row tap
-  // expands its inline detail body, another row's tap swaps which one is
-  // open, and the same row's tap again collapses it.
-  const [expandedPair, setExpandedPair] = useState<PluginDetailTarget | null>(null);
-  const sectionRef = useRef<HTMLElement>(null);
+  const [activeSegment, setActiveSegment] = useState<SegmentId>("plugins");
+  // The one marketplace whose sheet is open, and the one plugin whose sheet is
+  // open, across both selections: a row or Manage tap opens its sheet, and the
+  // sheet's own Close, scrim, and Escape close it.
+  const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(null);
+  const [selectedPlugin, setSelectedPlugin] = useState<PluginDetailTarget | null>(null);
+  // The marketplace sheet's add form is open: a page-level selection like
+  // the two row selections, so it dies with the segment and its own close.
+  const [addingMarketplace, setAddingMarketplace] = useState(false);
   // The registry removal can finish after its sheet closes. Keep its
   // no-repeat marker at the page lifecycle, and tie
   // it to the host that owns the catalog AND the client that owns the
@@ -113,12 +113,6 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
     });
   }, [appliedRemovalGuard.client, appliedRemovalGuard.host, connectionClient, host, marketplacesPublicationVersion]);
 
-  // A collapse over a completed install or remove reshapes the row whose
-  // details were open, unmounting the control that held the keyboard, and
-  // the modal confirm's own focus restore then loses its opener: the hook
-  // returns focus to the row when that happened.
-  usePluginRowFocusRehome(expandedPair, sectionRef);
-
   function markAppliedRemoval(name: string, owner: AppwireClientLike | null, publicationVersion: number): void {
     if (connectionStore.getState().client !== owner) return;
     setAppliedRemovalGuard((current) => {
@@ -144,67 +138,69 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
     if (store.getState().pluginsError === null) void store.getState().checkPluginUpdates();
   }, [store]);
 
+  // Each selection belongs to the segment whose row opened it, and both
+  // selections die with the segment itself: navigating away closes the open
+  // sheets rather than leaving them floating over an unrelated surface (the
+  // 2026-09-07 rule).
   function handleSegmentChange(segment: SegmentId) {
     setActiveSegment(segment);
-    // Each expansion belongs to the segment whose row opened it. Navigating
-    // away collapses the plugin details rather than leaving them floating
-    // over an unrelated list; marketplace expansions survive, keyed by name.
-    setExpandedPair(null);
+    setSelectedMarketplace(null);
+    setSelectedPlugin(null);
+    setAddingMarketplace(false);
   }
 
-  // Marketplace rows and the plugin rows inside them are keyed by name or
-  // pair. A marketplace that vanishes (its own remove, or another client's)
-  // takes its expansion - and any plugin details opened inside it - with it.
-  // Catalog membership only decides that inside the marketplaces segment: a
-  // plugin stays installed when its marketplace stops listing it, so the
-  // Installed list keeps its own details open by its own disappearance rule.
+  // The Add control opens the marketplace sheet's own add form: one quiet
+  // control at the top of the Plugins list, instead of a form at its bottom.
+  // The add sheet belongs to the Plugins segment like every other selection
+  // there, so opening it clears both row selections.
+  const handleOpenAdd = useCallback(() => {
+    setSelectedMarketplace(null);
+    setSelectedPlugin(null);
+    setAddingMarketplace(true);
+  }, []);
+
+  // A marketplace that vanishes takes any plugin sheet opened inside it too:
+  // the group is the marketplace, so the page clears a selectedPlugin whose
+  // marketplace is gone. The marketplace sheet itself owns the mirrored rule
+  // for selectedMarketplace - it closes on its entry's vanish, except its own
+  // rename landing - so the page must not prune that selection: between the
+  // rename's store update and its onRenamed re-select, the old name is
+  // genuinely absent, and a page-side prune would close the sheet mid-rename.
   useEffect(() => {
     if (marketplaces === null) return;
     const marketplaceNames = new Set(marketplaces.map((m) => m.name));
-    setExpandedMarketplaces((current) => {
-      const next = new Set([...current].filter((name) => marketplaceNames.has(name)));
-      return next.size === current.size ? current : next;
-    });
-    if (activeSegment === "marketplaces") {
-      setExpandedPair((current) => (current !== null && !marketplaceNames.has(current.marketplace) ? null : current));
-    }
-  }, [marketplaces, activeSegment]);
+    setSelectedPlugin((current) => (current !== null && !marketplaceNames.has(current.marketplace) ? null : current));
+  }, [marketplaces]);
 
-  /** A marketplace row collapsing takes any plugin details open inside it. */
-  function collapseMarketplace(name: string): void {
-    setExpandedPair((current) => (current !== null && current.marketplace === name ? null : current));
-  }
-
-  /** A rename moves an open plugin detail's pair with its marketplace. */
-  function renameMarketplace(oldName: string, newName: string): void {
-    setExpandedPair((current) =>
+  /** A rename moves the open selections with the renamed marketplace: the
+   * sheet re-selects the new name so it stays open, and an open plugin pair
+   * follows its marketplace. */
+  function handleRenamedMarketplace(oldName: string, newName: string): void {
+    setSelectedMarketplace((current) => (current === oldName ? newName : current));
+    setSelectedPlugin((current) =>
       current !== null && current.marketplace === oldName ? { plugin: current.plugin, marketplace: newName } : current,
     );
   }
 
-  // Both lists toggle the same accordion state: the tapped pair opens
-  // unless it is the pair already open, which collapses. The body derives
-  // its own mode from the installed list, so no resolution happens here.
-  function toggleDetail(pair: PluginDetailTarget): void {
-    setExpandedPair((current) =>
-      current !== null && samePluginTarget(current, pair)
-        ? null
-        : { plugin: pair.plugin, marketplace: pair.marketplace },
-    );
-  }
+  // Stable closers: both sheets' vanish-close effects list onClose in their
+  // deps, so a fresh closure per list publication would refire them on every
+  // store change that touched nothing they watch.
+  const closeMarketplace = useCallback(() => {
+    setSelectedMarketplace(null);
+    setAddingMarketplace(false);
+  }, []);
+  const closePlugin = useCallback(() => setSelectedPlugin(null), []);
 
   const pluginCount = plugins?.length ?? 0;
-  const marketplaceCount = marketplaces?.length ?? 0;
 
   return (
-    <section ref={sectionRef} className={CLASS.page}>
+    <section className={CLASS.page}>
       <SegmentedControl
         label="View"
         value={activeSegment}
         onChange={(value) => handleSegmentChange(value as SegmentId)}
         options={[
-          { value: "installed", label: `Installed (${pluginCount})` },
-          { value: "marketplaces", label: `Marketplaces (${marketplaceCount})` },
+          { value: "plugins", label: `Plugins (${pluginCount})` },
           { value: "directories", label: "Directories" },
         ]}
         fullWidth
@@ -230,30 +226,26 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
         />
       )}
       {activeSegment === "directories" && <PluginsDirsSection host={host} />}
-      {activeSegment === "installed" &&
-        (plugins === null ? (
-          pluginsError === null && <Skeleton />
-        ) : (
-          <InstalledSection
-            expanded={expandedPair}
-            onToggle={toggleDetail}
-            onBrowse={() => handleSegmentChange("marketplaces")}
-          />
-        ))}
-      {activeSegment === "marketplaces" &&
-        (marketplaces === null ? (
+      {/* Either list landing is enough to render the segment: installed
+          plugins still list while a failed marketplace read shows its own
+          notice - the healthy half stays usable. */}
+      {activeSegment === "plugins" &&
+        (marketplaces === null && plugins === null ? (
           marketplacesError === null && <Skeleton />
         ) : (
-          <MarketplacesSection
-            expandedMarketplaces={expandedMarketplaces}
-            setExpandedMarketplaces={setExpandedMarketplaces}
-            expanded={expandedPair}
-            onToggleRow={toggleDetail}
-            onCollapseMarketplace={collapseMarketplace}
-            onRenamedMarketplace={renameMarketplace}
+          <PluginsSection
+            selectedMarketplace={selectedMarketplace}
+            selectedPlugin={selectedPlugin}
+            onOpenMarketplace={setSelectedMarketplace}
+            onOpenPlugin={setSelectedPlugin}
+            onCloseMarketplace={closeMarketplace}
+            onClosePlugin={closePlugin}
+            onRenamedMarketplace={handleRenamedMarketplace}
             appliedRemovalNames={appliedRemovalNames}
             connectionClient={connectionClient}
             onAppliedRemoval={markAppliedRemoval}
+            adding={addingMarketplace}
+            onOpenAdd={handleOpenAdd}
           />
         ))}
     </section>
@@ -262,7 +254,7 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
 
 export interface MarketplacesPluginsSectionProps {
   /** The host whose own marketplaces and plugins this section edits (component
-   * 07b). Defaults to the local hub, so a direct render is today's section. */
+   *  07b). Defaults to the local hub, so a direct render is today's section. */
   host?: string;
 }
 

@@ -13,6 +13,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   compareOutlineRows,
+  isExpiredSession,
   planBodyWrite,
   planEviction,
   planOutlineWrite,
@@ -36,6 +37,7 @@ export type {
 } from "@evener/appwire-client";
 export {
   compareOutlineRows,
+  isExpiredSession,
   outlineRow,
   planBodyWrite,
   planEviction,
@@ -53,6 +55,7 @@ export const TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS = 5_000;
 
 export interface TranscriptCachePortOptions {
+  /** Disk target for cleanup; excess may live between passes. */
   maxBytes?: number;
   ttlMs?: number;
   now?: () => number;
@@ -68,7 +71,12 @@ export interface TranscriptCachePortOptions {
 export interface TranscriptCachePort {
   readonly kind: "indexeddb" | "ios-sqlite" | "memory";
   readFence(hubScope: string, refs: readonly string[]): Promise<CacheFence>;
-  getSessionByRef(hubScope: string, ref: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
+  /** `readerOpened` marks a foreground open; background acquisition must not refresh recency. */
+  getSessionByRef(
+    hubScope: string,
+    ref: string,
+    readerOpened?: boolean,
+  ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
   putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome>;
   getBodies(hubScope: string, cacheKey: string, keys: readonly string[]): Promise<Map<string, CachedItemBody>>;
   putBodies(
@@ -79,6 +87,7 @@ export interface TranscriptCachePort {
     requestedRefs: readonly string[],
   ): Promise<CacheWriteOutcome>;
   deleteSessionsByRefs(hubScope: string, refs: readonly string[]): Promise<void>;
+  setSessionArchived?(hubScope: string, refs: readonly string[], archived: boolean): Promise<void>;
   clear(hubScope: string): Promise<{ committed: boolean; epoch: number }>;
   count(hubScope: string): Promise<number | undefined>;
   subscribeWrites(listener: () => void): () => void;
@@ -200,6 +209,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
         accessedAt: session.meta.accessedAt,
+        archived: session.meta.archived,
       });
       for (const row of session.bodies.values()) {
         bodies.push({
@@ -219,6 +229,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       maxBytes: this.#maxBytes,
       ttlMs: this.#ttlMs,
       now: this.#now(),
+      expireOnlyArchived: true,
       replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
@@ -364,6 +375,23 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     this.#notify();
   }
 
+  async setSessionArchived(hubScope: string, refs: readonly string[], archived: boolean): Promise<void> {
+    const cacheKeys = new Set<string>();
+    for (const ref of refs) {
+      const cacheKey = this.#refs.get(refKey(hubScope, ref));
+      if (cacheKey !== undefined) cacheKeys.add(cacheKey);
+    }
+    let changed = false;
+    for (const cacheKey of cacheKeys) {
+      const session = this.#sessions.get(cacheKey);
+      if (session !== undefined && session.meta.archived !== archived) {
+        session.meta = { ...session.meta, archived };
+        changed = true;
+      }
+    }
+    if (changed) this.#notify();
+  }
+
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {
     const epoch = (this.#clearEpochs.get(hubScope) ?? 0) + 1;
     this.#clearEpochs.set(hubScope, epoch);
@@ -378,7 +406,9 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (session.meta.hubScope === hubScope && now - session.meta.accessedAt <= this.#ttlMs) total += 1;
+      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs, true)) {
+        total += 1;
+      }
     }
     return total;
   }

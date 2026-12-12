@@ -118,10 +118,17 @@ func (relayTimerClock) Wait(ctx context.Context, delay time.Duration) error {
 }
 
 // hubRelayIdleInterval is the backstop for retiring an idle relay: prompt
-// retirement rides the subscription registry's departure signal, and this
-// poll only catches a departure that signal missed. Polling it instead of
-// waiting on that signal cost four map scans a second per acknowledged relay.
-var hubRelayIdleInterval = 1 * time.Second
+// retirement rides the subscription registry's departure signal, whose
+// close announces every removal. A departure the fanout consumes while its
+// route still holds a command is spent — the closed channel is re-read as a
+// fresh open one, and nothing re-announces a departure that already
+// happened — so this poll is the recovery for that ordering, and for any
+// removal path that never fires the signal. Polling it tightly instead of
+// waiting cost every relay handle and supervisor a wake per second under
+// the hub-wide relay mutex, so the backstop stays generous: a busy-consumed
+// departure costs at most one interval of lingering, not a second-by-second
+// tax on every relay.
+var hubRelayIdleInterval = 30 * time.Second
 
 // hubRelayPendingDeliveryLimit bounds unresolved targeted frames per canonical
 // listener. At the limit the listener applies upstream backpressure; it never
@@ -197,7 +204,12 @@ func relayGaveUpCapabilities(cfg hubcore.WebConfig, relayKey string, thread appw
 	if !strings.HasPrefix(relayKey, "local:") {
 		return nil
 	}
-	set := pastThreadCapabilities()
+	foreignOwner := thread.Evener.Harness != ""
+	set := archivedCapabilities(foreignOwner)
+	if foreignOwner {
+		set.SharedNotes = archiveSharedNotes(thread.Evener.Capabilities.SharedNotes, false)
+		return &set
+	}
 	set.ForkFromTurn = applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn
 	set.VoiceArm = false
 	return &set
@@ -288,6 +300,7 @@ func patchVoiceArmCapability(capabilities map[string]json.RawMessage, voiceArm b
 // the thread that route names: forkFromTurn and voiceArm on the thread's
 // identity and fences, pageBefore on whether this hub pages the ref.
 type relayCapabilityAnswers struct {
+	foreignOwner bool
 	forkFromTurn bool
 	pageBefore   bool
 	voiceArm     bool
@@ -344,7 +357,14 @@ func stampStatusCapabilities(notification appwire.Notification, answers relayCap
 	if statusPresent && status.Type == appwire.ThreadStatusClosed {
 		// The one frame the daemon cannot describe: what a thread can still be
 		// asked to do once its daemon is gone is this hub's answer.
-		encoded, err := json.Marshal(pastThreadCapabilities())
+		//
+		// The close frame carries no capabilities, so the persisted opt-in
+		// marker is not on the wire here. The hub's own ACP-owner signal is
+		// the only per-thread candidate available, and a closed ACP thread
+		// advertises no notes surface regardless: the saved-ACP capability
+		// set carries no SharedNotes.
+		set := archivedCapabilities(answers.foreignOwner)
+		encoded, err := json.Marshal(set)
 		if err != nil {
 			return notification
 		}

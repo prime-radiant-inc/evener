@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 
@@ -59,22 +57,6 @@ func RuntimeDirForProjectWithStateHome(project identifier.Project, stateHome str
 func CacheDir() string {
 	return filepath.Join(xdgCacheHome(), "evener")
 }
-
-// shortHash returns SHA256(b)[:8] as hex, used for compact tool-call
-// signatures when deduplicating repeated calls.
-func shortHash(b []byte) string {
-	return nonProjectHash(string(b))
-}
-
-// nonProjectHash is used for compact cache and tool-call signatures. It is
-// deliberately unrelated to identifier.Project identity.
-func nonProjectHash(input string) string {
-	sum := sha256.Sum256([]byte(input))
-	return hex.EncodeToString(sum[:8])
-}
-
-// hexHash is retained for non-project cache/test callers.
-func hexHash(input string) string { return nonProjectHash(input) }
 
 // xdgCacheHome returns $XDG_CACHE_HOME or ~/.cache per the XDG spec.
 func xdgCacheHome() string {

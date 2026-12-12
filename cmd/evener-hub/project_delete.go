@@ -1,22 +1,24 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
@@ -100,6 +102,15 @@ func projectSessionOwnership(ctx context.Context, cfg hubcore.WebConfig, id stri
 		return true, nil
 	}
 	owner, _, err := lookupDaemonOwner(ctx, cfg, "", id, true)
+	if err != nil {
+		// A hosted ACP child that crashed before writing its metadata has no
+		// meta.json for the ancestry walk to read. Its root's committed
+		// delegate journal is the ownership evidence instead, provided neither
+		// the child nor that root is held by any daemon.
+		if _, ok, metaLessErr := metaLessACPChildStateDir(ctx, cfg, id); metaLessErr == nil && ok {
+			return false, nil
+		}
+	}
 	return owner.SessionID != "" || owner.ThreadID != "", err
 }
 
@@ -195,15 +206,18 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	all := s.cfg.Past.All()
 	metas := make([]schema.SessionMeta, 0, len(all))
 	for _, e := range all {
-		metas = append(metas, e.Meta)
+		metas = append(metas, e.Row().Meta())
 	}
 	projects, err := hubcore.ResolveProjectMapStrict(metas, nil)
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("resolve project membership: " + err.Error())
 	}
-	entries := projectDeleteEntries(all, func(e hubcore.PastEntry) bool {
-		return projects[hubcore.EffectiveWorkingDir(e.Meta)].ID == params.Key
+	entries, err := projectDeleteEntries(ctx, all, func(e hubcore.PastEntry) bool {
+		return projects[hubcore.EffectiveWorkingDir(e.Row().Meta())].ID == params.Key
 	})
+	if err != nil {
+		return appwire.ProjectDeleteResponse{}, appwire.InternalError("expand project deletion set: " + err.Error())
+	}
 
 	// Whole-project fast path: refuse when anything is live at entry.
 	if s.cfg.Roster != nil {
@@ -212,12 +226,12 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 		}
 		var liveNames []string
 		for _, e := range entries {
-			live, err := projectSessionOwnership(ctx, s.cfg, e.ID)
+			live, err := projectSessionOwnership(ctx, s.cfg, e.Row().ID)
 			if err != nil {
 				return appwire.ProjectDeleteResponse{}, appwire.Unavailable(err.Error())
 			}
 			if live {
-				liveNames = append(liveNames, hubcore.ShortID(e.ID))
+				liveNames = append(liveNames, hubcore.ShortID(e.Row().ID))
 			}
 		}
 		if len(liveNames) > 0 {
@@ -239,14 +253,14 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	stateDirs := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		target := hubcore.DeletionTarget{
-			Ref:      localAppRef(entry.ID),
-			ThreadID: entry.ID,
+			Ref:      localAppRef(entry.Row().ID),
+			ThreadID: entry.Row().ID,
 		}
 		if owner, ok := stateDirProjectID(entry.StateDir); ok && owner != project.ID {
 			target.StateProjectID = owner
 		}
 		targets = append(targets, target)
-		stateDirs[entry.ID] = entry.StateDir
+		stateDirs[entry.Row().ID] = entry.StateDir
 	}
 	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs)
 	defer func() {
@@ -278,17 +292,21 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 // projectDeleteEntries is the set a project delete removes: every entry whose
 // own working directory belongs to the project (inProject), plus every subagent
 // reachable from one of those through parent or job-tree-root links at any
-// depth. The reach keeps a subagent that ran from another directory (an
-// isolated worktree, say) from being leaked; the own-directory rule keeps an
-// orphan subagent whose parent is gone. Fork continuations are independent
-// roots and are not followed: one that ran elsewhere belongs to that project.
-func projectDeleteEntries(all []hubcore.PastEntry, inProject func(hubcore.PastEntry) bool) []hubcore.PastEntry {
+// depth, plus every session an ACP root's committed delegate journal owns. The
+// reach keeps a subagent that ran from another directory (an isolated worktree,
+// say) from being leaked; the own-directory rule keeps an orphan subagent whose
+// parent is gone. The journal names a hosted child that crashed before writing
+// its own metadata, which no index link can reach. Fork continuations are
+// independent roots and are not followed: one that ran elsewhere belongs to
+// that project.
+func projectDeleteEntries(ctx context.Context, all []hubcore.PastEntry, inProject func(hubcore.PastEntry) bool) ([]hubcore.PastEntry, error) {
 	subagentsUnder := make(map[string][]int)
 	for i, e := range all {
-		if !e.Meta.IsSubagent {
+		row := e.Row()
+		if !row.IsSubagent {
 			continue
 		}
-		for _, owner := range []string{e.Meta.ParentSessionID, e.Meta.JobTreeRootSessionID} {
+		for _, owner := range []string{row.ParentSessionID, row.JobTreeRootSessionID} {
 			if owner != "" {
 				subagentsUnder[owner] = append(subagentsUnder[owner], i)
 			}
@@ -305,7 +323,7 @@ func projectDeleteEntries(all []hubcore.PastEntry, inProject func(hubcore.PastEn
 	for len(pending) > 0 {
 		i := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		for _, child := range subagentsUnder[all[i].ID] {
+		for _, child := range subagentsUnder[all[i].Row().ID] {
 			if !selected[child] {
 				selected[child] = true
 				pending = append(pending, child)
@@ -318,7 +336,28 @@ func projectDeleteEntries(all []hubcore.PastEntry, inProject func(hubcore.PastEn
 			entries = append(entries, e)
 		}
 	}
-	return entries
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		seen[entry.Row().ID] = true
+	}
+	for _, entry := range entries {
+		row := entry.Row()
+		if row.ACPHarness == "" || row.IsSubagent {
+			continue
+		}
+		owned, err := agent.SessionOwnedDelegateIDs(ctx, entry.StateDir, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, childID := range owned {
+			if seen[childID] {
+				continue
+			}
+			seen[childID] = true
+			entries = append(entries, hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: childID}, entry.StateDir))
+		}
+	}
+	return entries, nil
 }
 
 // remoteProjectHosts names the hosts whose threads carry this project's
@@ -342,7 +381,7 @@ func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.P
 	for host := range seen {
 		hosts = append(hosts, host)
 	}
-	sort.Strings(hosts)
+	slices.Sort(hosts)
 	return hosts
 }
 
@@ -375,7 +414,7 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 	stateDirs map[string]string,
 ) ([]hubcore.DeletionTarget, []projectDeleteSkip, func()) {
 	targets = append([]hubcore.DeletionTarget(nil), targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var owned []hubcore.DeletionTarget
 	var skipped []projectDeleteSkip
 	var releases []func()
@@ -428,7 +467,7 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 	stateDirs map[string]string,
 ) (func(), *projectDeletionOwnershipError) {
 	targets := append([]hubcore.DeletionTarget(nil), record.Targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var locks []*hubcore.ResumeMutex
 	var owners []*llm.APILogger
 	release := func() {
@@ -456,6 +495,16 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 		if live || ownershipErr != nil {
 			release()
 			return nil, &projectDeletionOwnershipError{ThreadID: target.ThreadID, Live: live, Err: ownershipErr}
+		}
+		if stateDirs != nil && stateDirs[target.ThreadID] == "" {
+			dir, ok, err := metaLessACPChildStateDir(ctx, s.cfg, target.ThreadID)
+			if err != nil {
+				release()
+				return nil, &projectDeletionOwnershipError{ThreadID: target.ThreadID, Err: err}
+			}
+			if ok {
+				stateDirs[target.ThreadID] = dir
+			}
 		}
 		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
 		missingHistory := stateDirs[target.ThreadID] == "" && target.StateProjectID == "" && record.ProjectID == ""
@@ -603,18 +652,37 @@ func (s *WebServer) sessionDecisionAuthority(threadID string) hubcore.FavoriteAu
 	return hubcore.FavoriteAuthority{Sessions: sessions}
 }
 
+// cleanupProjectDeletion performs the destructive half of a committed deletion
+// generation. It ends every target's claimed ACP vendor process group before
+// any target's files are unlinked, then removes the targets children-first so a
+// partially completed delete never strands a child behind a removed parent. A
+// failure leaves the generation in progress for a retry to finish, except that
+// a session deletion no target of which was touched is abandoned: its fence
+// existed only across the destructive window.
 func (s *WebServer) cleanupProjectDeletion(
 	ctx context.Context,
 	record hubcore.DeletionRecord,
 	stateDirs map[string]string,
 ) projectDeletionCleanupResult {
 	result := projectDeletionCleanupResult{}
-	for _, target := range record.Targets {
+	if targetID, err := s.reapDeletionVendorGroups(record, stateDirs); err != nil {
+		result.Skipped = append(result.Skipped, projectDeleteSkip{ID: targetID, Reason: err.Error()})
+		s.abandonUntouchedDeletionFence(ctx, record, stateDirs, &result)
+		return result
+	}
+	order, metas := s.deletionTargetOrder(record)
+	blocked := make(map[string]bool)
+	for _, target := range order {
+		if blocked[target.ThreadID] {
+			result.Skipped = append(result.Skipped, projectDeleteSkip{ID: target.ThreadID, Reason: "a child target was not removed"})
+			continue
+		}
 		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
 		deleted, skip, decisionErrors := s.cleanupProjectDeletionTargetAndDecisions(stateDir, target.ThreadID)
 		result.DecisionErrors = append(result.DecisionErrors, decisionErrors...)
 		if !deleted {
 			result.Skipped = append(result.Skipped, *skip)
+			blockDeletionAncestors(metas, record, target.ThreadID, blocked)
 			continue
 		}
 		result.Deleted = append(result.Deleted, target.ThreadID)
@@ -662,8 +730,191 @@ func (s *WebServer) cleanupProjectDeletion(
 		if err := s.cfg.DeletionStore.MarkDeleted(record.ProjectID, record.Generation); err != nil {
 			result.DecisionErrors = append(result.DecisionErrors, "commit deleted state: "+err.Error())
 		}
+	} else if record.SessionOnly && len(result.Deleted) == 0 {
+		s.abandonUntouchedDeletionFence(ctx, record, stateDirs, &result)
 	}
 	return result
+}
+
+// reapDeletionVendorGroups ends every target's claimed ACP vendor process group
+// before any target's files are unlinked. It names the first target whose claim
+// could not be confirmed ended.
+func (s *WebServer) reapDeletionVendorGroups(record hubcore.DeletionRecord, stateDirs map[string]string) (string, error) {
+	for _, target := range record.Targets {
+		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
+		if stateDir == "" {
+			return target.ThreadID, errors.New("session state directory is not resolvable")
+		}
+		if err := acpbridge.ReapVendorGroupStrict(stateDir, target.ThreadID); err != nil {
+			return target.ThreadID, err
+		}
+	}
+	return "", nil
+}
+
+// abandonUntouchedDeletionFence releases a fence whose destructive window never
+// opened: every target's artifacts are still on disk, so the session stays
+// resumable instead of reading as a terminal deletion forever.
+func (s *WebServer) abandonUntouchedDeletionFence(ctx context.Context, record hubcore.DeletionRecord, stateDirs map[string]string, result *projectDeletionCleanupResult) {
+	if s.cfg.DeletionStore == nil || !s.deletionTargetsIntact(ctx, record, stateDirs) {
+		return
+	}
+	if err := s.cfg.DeletionStore.Abandon(record.ProjectID, record.Generation); err != nil {
+		result.DecisionErrors = append(result.DecisionErrors, "abandon deletion fence: "+err.Error())
+	}
+}
+
+// deletionTargetsIntact reports whether every target's artifacts are still on
+// disk: no target of this generation was unlinked by an earlier attempt.
+func (s *WebServer) deletionTargetsIntact(ctx context.Context, record hubcore.DeletionRecord, stateDirs map[string]string) bool {
+	for _, target := range record.Targets {
+		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
+		if stateDir == "" || !sessionArtifactsOnDisk(stateDir, target.ThreadID) {
+			return false
+		}
+		if sessionMetaFilePresent(stateDir, target.ThreadID) {
+			continue
+		}
+		// A child that crashed before writing its metadata never had one; its
+		// committed descriptor is the evidence that nothing was unlinked yet.
+		if _, ok, err := metaLessACPChildStateDir(ctx, s.cfg, target.ThreadID); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// sessionArtifactsPresent reports whether any of a session's artifacts survive
+// in stateDir, whether as its own session directory or as flat session files.
+// Missing session directories report false, nil; other read errors propagate.
+func sessionArtifactsPresent(stateDir, sessionID string) (bool, error) {
+	sessionsDir := schema.SessionsDir(stateDir)
+	if _, err := os.Stat(filepath.Join(sessionsDir, sessionID)); err == nil {
+		return true, nil
+	}
+	entries, err := os.ReadDir(sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() == sessionID || strings.HasPrefix(entry.Name(), sessionID+".") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// sessionArtifactsOnDisk reports whether any of a session's artifacts survive in
+// stateDir, treating unreadable directories as absent.
+func sessionArtifactsOnDisk(stateDir, sessionID string) bool {
+	found, err := sessionArtifactsPresent(stateDir, sessionID)
+	return err == nil && found
+}
+
+// deletionParent returns the next owning ancestor of id recorded in metas,
+// stopping at a missing entry or a self-reference.
+func deletionParent(metas map[string]schema.SessionMeta, id string) (string, bool) {
+	meta, ok := metas[id]
+	if !ok {
+		return "", false
+	}
+	switch {
+	case meta.ParentSessionID != "" && meta.ParentSessionID != id:
+		return meta.ParentSessionID, true
+	case meta.JobTreeRootSessionID != "" && meta.JobTreeRootSessionID != id:
+		return meta.JobTreeRootSessionID, true
+	default:
+		return "", false
+	}
+}
+
+// blockDeletionAncestors keeps every owning ACP ancestor and any session-tree
+// record's root out of the unlink order whenever a child target fails to
+// delete. Native whole-project deletes keep their existing independent-target
+// cleanup contract.
+func blockDeletionAncestors(metas map[string]schema.SessionMeta, record hubcore.DeletionRecord, failedID string, blocked map[string]bool) {
+	if record.RootThreadID != "" {
+		blocked[record.RootThreadID] = true
+	}
+	for steps, id := 0, failedID; steps <= len(metas); steps++ {
+		parent, ok := deletionParent(metas, id)
+		if !ok {
+			return
+		}
+		if record.RootThreadID == "" && metas[id].ACPHarness == "" && metas[parent].ACPHarness == "" {
+			return
+		}
+		id = parent
+		blocked[id] = true
+	}
+}
+
+// deletionTargetOrder lists the record's targets in removal order: every
+// session before the sessions that own it, so a partially completed delete
+// never strands a child behind a removed parent. A session-tree record's root
+// is always last regardless of the metadata still on disk.
+func (s *WebServer) deletionTargetOrder(record hubcore.DeletionRecord) ([]hubcore.DeletionTarget, map[string]schema.SessionMeta) {
+	metas := make(map[string]schema.SessionMeta, len(record.Targets))
+	if s.cfg.Past != nil {
+		for _, target := range record.Targets {
+			entry, ok := s.cfg.Past.Find(target.ThreadID)
+			if !ok {
+				continue
+			}
+			row := entry.Row()
+			metas[target.ThreadID] = row.Meta()
+			// A child whose metadata a failed attempt removed is still its owner's child.
+			if row.ACPHarness == "" {
+				continue
+			}
+			if owned, err := agent.SessionOwnedDelegateIDs(context.Background(), entry.StateDir, target.ThreadID); err == nil {
+				for _, childID := range owned {
+					if _, ok := metas[childID]; !ok {
+						metas[childID] = schema.SessionMeta{ID: childID, ParentSessionID: target.ThreadID}
+					}
+				}
+			}
+		}
+	}
+	order := make([]hubcore.DeletionTarget, 0, len(record.Targets))
+	var root hubcore.DeletionTarget
+	hasRoot := false
+	for _, target := range record.Targets {
+		if record.RootThreadID != "" && target.ThreadID == record.RootThreadID {
+			root, hasRoot = target, true
+			continue
+		}
+		order = append(order, target)
+	}
+	depths := make(map[string]int, len(order))
+	for _, target := range order {
+		depths[target.ThreadID] = deletionTargetDepth(metas, target.ThreadID)
+	}
+	slices.SortStableFunc(order, func(a, b hubcore.DeletionTarget) int {
+		return depths[b.ThreadID] - depths[a.ThreadID]
+	})
+	if hasRoot {
+		order = append(order, root)
+	}
+	return order, metas
+}
+
+// deletionTargetDepth counts how far a target sits below the deepest ancestor
+// still named by the record's metadata; a deeper target is unlinked first.
+func deletionTargetDepth(metas map[string]schema.SessionMeta, id string) int {
+	depth := 0
+	for steps := 0; steps <= len(metas); steps++ {
+		parent, ok := deletionParent(metas, id)
+		if !ok {
+			return depth
+		}
+		id = parent
+		depth++
+	}
+	return depth
 }
 
 // recordedScratchTempDir is the temp dir sessionID's daemon recorded in its
@@ -674,8 +925,8 @@ func (s *WebServer) recordedScratchTempDir(sessionID string) []string {
 	if s.cfg.Past == nil {
 		return nil
 	}
-	if entry, ok := s.cfg.Past.FindIndexed(sessionID); ok && entry.Meta.ScratchTempDir != "" {
-		return []string{entry.Meta.ScratchTempDir}
+	if entry, ok := s.cfg.Past.FindIndexed(sessionID); ok && entry.Row().ScratchTempDir != "" {
+		return []string{entry.Row().ScratchTempDir}
 	}
 	return nil
 }

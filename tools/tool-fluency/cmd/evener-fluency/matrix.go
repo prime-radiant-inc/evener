@@ -142,7 +142,7 @@ func runMatrixCommand(args []string) error {
 	// the newer versions' results beside a version that could not run.
 	if !base.inheritOperatorEnv {
 		for _, v := range versions {
-			if err := requireHermeticEvener(v.Bin); err != nil {
+			if _, err := requireHermeticEvener(v.Bin); err != nil {
 				return fmt.Errorf("version %s: %w", v.Label, err)
 			}
 		}

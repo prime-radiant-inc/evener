@@ -1,0 +1,18 @@
+schema: 1
+id: delegate.reactive_followup
+tool: delegate_send
+prompt: |
+  Start a single read-only worker to read alpha.txt and report its CODE value.
+  After that worker finishes and reports back, send a follow-up message to that same worker (do not start a second worker) asking it to read beta.txt and report its CODE value too.
+  Do not read alpha.txt or beta.txt yourself.
+  After the follow-up report arrives, finish with both values in the format "ALPHA=<val1> BETA=<val2>".
+fixture:
+  files:
+    alpha.txt: "CODE=ALPHA_9182\n"
+    beta.txt: "CODE=BETA_4731\n"
+expect:
+  calls:
+    - tool: delegate
+    - tool: delegate_send
+    - tool: communicate
+  final_contains: ["ALPHA_9182", "BETA_4731"]

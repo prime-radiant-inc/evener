@@ -143,6 +143,10 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.laneEvidenceMu.Lock()
 		return s.laneEvidenceMu.Unlock
 	}},
+	{owner: "Session", field: "codeEscalationMu", hold: func(s *Session) func() {
+		s.codeEscalationMu.Lock()
+		return s.codeEscalationMu.Unlock
+	}},
 	{owner: "subagent", field: "mu", hold: func(s *Session) func() {
 		sub := &subagent{id: "envelope-sampling-probe", done: make(chan struct{})}
 		s.subagents.track(sub)
@@ -218,6 +222,14 @@ func TestEnvelopeSamplingUsesAtomicPendingAskSnapshot(t *testing.T) {
 		t.Fatal("EnvelopeSampling does not exercise the atomic pending-ask accessor")
 	}
 	for _, separate := range []string{"PendingQuestion", "PendingAskCalls"} {
+		if _, ok := iface.MethodByName(separate); ok {
+			t.Errorf("EnvelopeSampling exposes separate %s read instead of the atomic pair", separate)
+		}
+	}
+	if _, ok := iface.MethodByName("AwaitingAnswerState"); !ok {
+		t.Fatal("EnvelopeSampling does not exercise the atomic awaiting-answer accessor")
+	}
+	for _, separate := range []string{"AwaitingAnswer", "AwaitingAnswerTurnID"} {
 		if _, ok := iface.MethodByName(separate); ok {
 			t.Errorf("EnvelopeSampling exposes separate %s read instead of the atomic pair", separate)
 		}

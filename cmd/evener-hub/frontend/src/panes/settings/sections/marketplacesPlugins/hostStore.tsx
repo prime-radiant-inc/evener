@@ -28,6 +28,12 @@ export function useExtensionsHostStore(): StoreApi<ExtensionsStoreState> {
   return useContext(ExtensionsStoreContext);
 }
 
+/** True while the plugins read is unavailable for writes - not loaded,
+ * failed, or in flight. Every plugin mutation on this host waits on this
+ * one gate, so the section and the sheet read the same rule. */
+export const selectPluginsUnavailable = (state: ExtensionsStoreState): boolean =>
+  state.plugins === null || state.pluginsError !== null || state.pluginsLoading;
+
 /** The selected host's extensions state, for the subtree's reactive reads. */
 export function useExtensionsHostState(): ExtensionsStoreState;
 export function useExtensionsHostState<T>(selector: (state: ExtensionsStoreState) => T): T;

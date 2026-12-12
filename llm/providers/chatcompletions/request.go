@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -46,7 +47,12 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	if _, ok := options["reasoning"]; ok && !reasoningOff {
 		optionCarriesReasoning, useReasoningDetails = true, true
 	}
-	msgs, err := toChatMessages(req.Messages, caps, useReasoningDetails)
+	hasUncached := req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
+	split := len(req.Messages)
+	if hasUncached {
+		split = len(req.Messages) - req.UncachedTailMessages
+	}
+	msgs, durableWireEnd, err := toChatMessagesWithDurableSplit(req.Messages, split, caps, useReasoningDetails)
 	if err != nil {
 		return nil, err
 	}
@@ -114,11 +120,32 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stop"] = req.StopSequences
 	}
 	if req.ResponseFormat != nil {
-		format := openaichat.ToChatResponseFormat(*req.ResponseFormat)
-		if caps.StructuredOutput != nil && !*caps.StructuredOutput && format["type"] == "json_schema" {
-			format = map[string]any{"type": "json_object"}
+		structuredUnsupported := caps.StructuredOutput != nil && !*caps.StructuredOutput
+		if req.ResponseFormat.Type == "json_schema" && structuredUnsupported {
+			if req.ResponseFormat.NegotiateStrict {
+				instr, err := openaichat.JSONObjectFallbackInstruction(req.ResponseFormat.JSONSchema)
+				if err != nil {
+					if cfgErr, ok := errors.AsType[*llm.ConfigurationError](err); ok && cfgErr.ProviderInstance == "" {
+						cfgErr.ProviderInstance = res.Instance
+					}
+					return nil, err
+				}
+				if instr != "" {
+					msgs = appendChatSystemInstruction(msgs, caps, instr)
+					body["messages"] = msgs
+				}
+			} else if err := openaichat.CheckAcyclicSchema(req.ResponseFormat.JSONSchema, res.Instance); err != nil {
+				return nil, err
+			}
+			body["response_format"] = map[string]any{"type": "json_object"}
+		} else {
+			if req.ResponseFormat.Type == "json_schema" {
+				if err := openaichat.CheckAcyclicSchema(req.ResponseFormat.JSONSchema, res.Instance); err != nil {
+					return nil, err
+				}
+			}
+			body["response_format"] = openaichat.ToChatResponseFormat(*req.ResponseFormat)
 		}
-		body["response_format"] = format
 	}
 	if !optionCarriesReasoning {
 		applyThinkingFormat(body, req, caps)
@@ -140,16 +167,40 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	for k, v := range options {
-		if reasoningOff && isReasoningControlKey(k) {
+		if (reasoningOff && isReasoningControlKey(k)) ||
+			(req.AuthoritativeTools && k == "tools") ||
+			(req.AuthoritativeTools && !req.WebSearch && k == "web_search_options") {
 			continue
 		}
 		body[k] = v
 	}
-	if registry.StringValue(caps.CacheControl) == "anthropic" {
-		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL))
+	if !req.DisablePromptCache && registry.StringValue(caps.CacheControl) == "anthropic" {
+		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL), durableWireEnd, hasUncached)
 	}
 	reconcileOutputField(body, maxTokensField(caps), req.MaxTokens, caps.MaxOutputTokens)
 	return body, nil
+}
+
+func appendChatSystemInstruction(msgs []map[string]any, caps registry.Caps, instr string) []map[string]any {
+	for _, m := range msgs {
+		role, _ := m["role"].(string)
+		if role != "system" && role != "developer" {
+			continue
+		}
+		if existing, ok := m["content"].(string); ok {
+			if existing == "" {
+				m["content"] = instr
+			} else {
+				m["content"] = existing + "\n\n" + instr
+			}
+			return msgs
+		}
+	}
+	systemRole := "system"
+	if caps.Fields[registry.FieldDeveloperRole] {
+		systemRole = "developer"
+	}
+	return append([]map[string]any{{"role": systemRole, "content": instr}}, msgs...)
 }
 
 // maxTokensField is the spelling Caps.MaxTokensField selects, max_tokens by

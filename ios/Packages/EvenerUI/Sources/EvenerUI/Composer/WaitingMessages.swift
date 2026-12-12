@@ -1,0 +1,432 @@
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// The person's messages that have not reached the agent and can still be
+/// acted on: queued behind the turn, held by a Stop, of unknown delivery, or
+/// refused by the hub. A message simply on its way is the transcript's to
+/// show; it has nothing to decide.
+struct WaitingMessages: View {
+    let scope: SessionScope
+    let revealDraft: () -> Void
+
+    static func hasEntries(in scope: SessionScope) -> Bool {
+        scope.transcript.pending.shown.contains { $0.state != .sending }
+            || !scope.composer.heldByStop.isEmpty || !scope.composer.refused.isEmpty
+    }
+
+    /// The row an action is running for. One action runs at a time, so a
+    /// second press cannot act on a queue the first is still changing.
+    @State private var busy: String?
+    /// What an action could not do, by row.
+    @State private var problems: [String: WaitingProblem] = [:]
+    @State private var queueProblem: WaitingProblem?
+
+    var body: some View {
+        let entries = entries
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                if let queue = scope.composer.queuedSteer, entries.count != 1 || entries[0].actions.first != .steerNow {
+                    Button {
+                        do {
+                            try scope.composer.steerQueued(queue)
+                            queueProblem = nil
+                        } catch WaitingMessageError.unavailable {
+                            queueProblem = nil
+                        } catch {
+                            queueProblem = .notSaved
+                        }
+                    } label: {
+                        Label {
+                            if queue.parked { Text("Send all queued messages now") }
+                            else { Text("Steer with all queued messages") }
+                        } icon: {
+                            Image(systemName: "arrow.turn.up.right")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    }
+                    .disabled(busy != nil)
+                    .accessibilityIdentifier("dock.waiting.steerAll")
+                    .padding(.horizontal, 16)
+                    if let queueProblem { queueProblem.words.padding(.horizontal, 16) }
+                    Hairline().padding(.leading, 16)
+                }
+                ForEach(entries) { entry in
+                    if entry.id != entries.first?.id { Hairline().padding(.leading, 16) }
+                    WaitingRow(
+                        entry: entry, problem: problems[entry.id], disabled: busy != nil,
+                        perform: { perform($0, on: entry) })
+                }
+                if moreQueued > 0 {
+                    Hairline().padding(.leading, 16)
+                    Text(
+                        "^[\(moreQueued) more message](inflect: true) queued",
+                        comment: "Under the queued messages shown: how many more wait in the queue.")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkTertiary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+            }
+            .dockCardSurface()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dock.waiting")
+        }
+    }
+
+    private var moreQueued: Int { scope.transcript.pending.moreQueued }
+
+    /// Queue rows and this phone's uncertain ones, then what a Stop held,
+    /// then what the hub refused: the order they will be dealt with.
+    private var entries: [WaitingEntry] {
+        let composer = scope.composer
+        var entries: [WaitingEntry] = []
+        for row in scope.transcript.pending.shown where row.state != .sending {
+            entries.append(WaitingEntry(row: row, actions: composer.actions(for: row)))
+        }
+        for record in composer.heldByStop {
+            entries.append(WaitingEntry(held: record, canSend: composer.canSendHeld(record)))
+        }
+        for record in composer.refused {
+            entries.append(WaitingEntry(refused: record))
+        }
+        return entries
+    }
+
+    private func perform(_ action: WaitingEntry.Action, on entry: WaitingEntry) {
+        guard busy == nil else { return }
+        problems[entry.id] = nil
+        let composer = scope.composer
+        busy = entry.id
+        Task {
+            defer { busy = nil }
+            do {
+                switch (entry.source, action) {
+                case (.row(let row), .steerNow): try composer.steerNow(row)
+                case (.row(let row), .edit):
+                    try await composer.edit(row)
+                    revealDraft()
+                case (.row(let row), .remove): try await composer.remove(row)
+                case (.held(let id), .steerNow): try composer.sendHeld(id)
+                case (.held(let id), .remove): try composer.discardHeld(id)
+                case (.refused(let id), .edit):
+                    try composer.restoreRefused(id)
+                    revealDraft()
+                case (.refused(let id), .remove): try composer.discardRefused(id)
+                case (.held, .edit), (.refused, .steerNow): break
+                }
+            } catch WaitingMessageError.movedButStillQueued {
+                problems[entry.id] = .movedButStillQueued
+                revealDraft()
+            } catch WaitingMessageError.notRemoved {
+                problems[entry.id] = .notRemoved
+            } catch WaitingMessageError.unavailable {
+                // The message moved on before the press landed; its row
+                // already shows where it is now.
+            } catch {
+                problems[entry.id] = .notSaved
+            }
+        }
+    }
+}
+
+/// What an action on a waiting message could not do.
+enum WaitingProblem: Hashable {
+    case notRemoved
+    case movedButStillQueued
+    /// The phone could not write the change down.
+    case notSaved
+
+    var words: Text {
+        switch self {
+        case .notRemoved:
+            Text("Couldn't take this out of the queue", comment: "Under a queued message: removing it failed.")
+        case .movedButStillQueued:
+            Text(
+                "Moved to your message. It may still be queued as well.",
+                comment: "Under a queued message: its text was put back in the composer, but removing it from the queue failed.")
+        case .notSaved:
+            Text("Couldn't save that on this iPhone", comment: "Under a waiting message: the change could not be stored.")
+        }
+    }
+}
+
+/// One waiting message as the dock shows it.
+struct WaitingEntry: Identifiable, Hashable {
+    enum Source: Hashable {
+        case row(PendingRow)
+        case held(clientMutationId: String)
+        case refused(clientMutationId: String)
+    }
+
+    enum State: Hashable {
+        case queued
+        /// In the queue of a session a Stop put at rest.
+        case parked
+        case uncertain
+        /// It never left the phone: a Stop came first.
+        case heldByStop(canSend: Bool)
+        case refused(reason: String?, sessionGone: Bool)
+        /// It never left the phone: the read that would have sent it found
+        /// the session could not take it.
+        case notSent(SettleRefusal)
+    }
+
+    enum Action: Hashable {
+        /// Steer now, or Send now for a message that is held.
+        case steerNow
+        case edit
+        /// Remove, or Discard for a message that is this phone's alone.
+        case remove
+    }
+
+    var id: String
+    var source: Source
+    var state: State
+    var text: String
+    var attachmentCount: Int
+    /// In the order the row offers them; the first is the row's own button.
+    var actions: [Action]
+
+    init(row: PendingRow, actions allowed: Set<WaitingMessageAction>) {
+        id = row.id
+        source = .row(row)
+        state =
+            switch row.state {
+            case .queued, .sending: .queued
+            case .held: .parked
+            case .uncertain: .uncertain
+            }
+        text = row.text
+        attachmentCount = row.attachmentCount
+        var actions: [Action] = []
+        if allowed.contains(.steerNow) { actions.append(.steerNow) }
+        if allowed.contains(.edit) { actions.append(.edit) }
+        if allowed.contains(.remove) { actions.append(.remove) }
+        self.actions = actions
+    }
+
+    init(held record: MutationRecord, canSend: Bool) {
+        id = "held:\(record.clientMutationId)"
+        source = .held(clientMutationId: record.clientMutationId)
+        state = .heldByStop(canSend: canSend)
+        text = Self.text(of: record)
+        attachmentCount = record.attachments.count
+        actions = canSend ? [.steerNow, .remove] : [.remove]
+    }
+
+    init(refused record: MutationRecord) {
+        id = "refused:\(record.clientMutationId)"
+        source = .refused(clientMutationId: record.clientMutationId)
+        state = record.settleRefusal.map(State.notSent)
+            ?? .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
+        text = Self.text(of: record)
+        attachmentCount = record.attachments.count
+        actions = record.canRestoreDraft ? [.edit, .remove] : [.remove]
+    }
+
+    /// The message as the person wrote it; a steer of queued messages shows
+    /// the words it steers with.
+    private static func text(of record: MutationRecord) -> String {
+        if case .clear = record.payload { return String(localized: "Clear context") }
+        if let text = record.composerText, !text.isEmpty { return text }
+        return record.inputPreview
+    }
+
+    /// Whether the message lives only on this phone, so taking it away
+    /// discards it rather than removing it from the hub's queue.
+    var isLocal: Bool {
+        switch source {
+        case .row(let row):
+            if case .pending = row.origin { return true }
+            return false
+        case .held, .refused:
+            return true
+        }
+    }
+
+    /// Whether the first action sends a held message rather than steering
+    /// a queued one.
+    var sendsNow: Bool {
+        switch state {
+        case .parked, .heldByStop: true
+        case .queued, .uncertain, .refused, .notSent: false
+        }
+    }
+}
+
+private struct WaitingRow: View {
+    let entry: WaitingEntry
+    let problem: WaitingProblem?
+    let disabled: Bool
+    let perform: (WaitingEntry.Action) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The narrowest column a message is still read in beside its buttons.
+    @ScaledMetric(relativeTo: .body) private var narrowestMessage: CGFloat = 150
+
+    var body: some View {
+        // Beside the message where there is room; under it where the type
+        // is large or the window narrow. The message counts as fitting once
+        // it has a column wide enough to read in: it wraps, where its own
+        // width on one line would always choose the second arrangement.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 8) {
+                message
+                    .frame(idealWidth: narrowestMessage)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                message
+                buttons
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.vertical, 10)
+        .disabled(disabled)
+    }
+
+    private var message: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if case .row(let row) = entry.source, row.attachmentCount > 0 {
+                if !entry.text.isEmpty { messageText.textStyle(.message).lineLimit(typeSize.isAccessibilitySize ? 4 : 2) }
+                PendingAttachmentLabels(items: row.attachmentItems, count: row.attachmentCount)
+            } else {
+                messageText
+                    .textStyle(.message)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+            }
+            stateWords
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+            problem?.words
+                .textStyle(.caption)
+                .foregroundStyle(Theme.ink)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dock.waiting.row")
+    }
+
+    private var messageText: Text {
+        if !entry.text.isEmpty { return Text(verbatim: entry.text) }
+        if entry.attachmentCount > 0 {
+            return Text(
+                "^[\(entry.attachmentCount) attachment](inflect: true)",
+                comment: "A waiting message that has no text, only attachments.")
+        }
+        return Text("Message", comment: "A waiting message whose text the hub did not send.")
+    }
+
+    private var stateWords: Text {
+        switch entry.state {
+        case .queued:
+            Text("Queued · sends when this turn ends", comment: "Under a queued message.")
+        case .parked:
+            Text("Held · you stopped this turn", comment: "Under a queued message a Stop left waiting.")
+        case .uncertain:
+            Text("Sent · not confirmed yet", comment: "Under a message that went out with no answer back.")
+        case .heldByStop(let canSend):
+            if canSend {
+                Text("Not sent · you stopped the turn first", comment: "Under a message a Stop held before it left the phone.")
+            } else {
+                Text(
+                    "Not sent · the queue has changed, so this can't go as it was",
+                    comment: "Under a held steer whose queued messages have since changed.")
+            }
+        case .refused(let reason, let sessionGone):
+            if sessionGone {
+                Text("Couldn't send · the session is gone", comment: "Under a message whose session no longer exists.")
+            } else if let reason, !reason.isEmpty {
+                Text("Couldn't send · \(reason)", comment: "Under a message the hub refused. The placeholder is the hub's reason.")
+            } else {
+                Text("Couldn't send", comment: "Under a message the hub refused without a reason.")
+            }
+        case .notSent(.instanceChanged):
+            Text(
+                "Not sent · the session restarted since this iPhone last read it",
+                comment: "Under a message written against a session that has since restarted; it never left the phone.")
+        case .notSent(.notAccepted(let reason)):
+            Text(ComposerWords.blocked(reason))
+        case .notSent(.unsupported(let input)):
+            Text(ComposerWords.unsupported(input))
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let first = entry.actions.first {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Button {
+                    perform(first)
+                } label: {
+                    title(of: first)
+                }
+                .buttonStyle(.quiet)
+                .accessibilityIdentifier(identifier(of: first))
+                if entry.actions.count > 1 {
+                    Menu {
+                        ForEach(entry.actions, id: \.self) { action in
+                            Button {
+                                perform(action)
+                            } label: {
+                                Label {
+                                    title(of: action)
+                                } icon: {
+                                    Image(systemName: symbol(of: action))
+                                }
+                            }
+                            .accessibilityIdentifier(identifier(of: action))
+                        }
+                    } label: {
+                        Label {
+                            Text("More", comment: "Button that opens the other actions for a waiting message.")
+                        } icon: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .labelStyle(.iconOnly)
+                        .font(.system(.body, design: .default, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("dock.waiting.more")
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func title(of action: WaitingEntry.Action) -> Text {
+        switch action {
+        case .steerNow:
+            entry.sendsNow
+                ? Text("Send now", comment: "Action on a held message: send it now.")
+                : Text("Steer now", comment: "Action on a queued message: steer the running work with it now.")
+        case .edit:
+            Text("Edit", comment: "Action on a waiting message: bring its text back into the composer.")
+        case .remove:
+            entry.isLocal
+                ? Text("Discard", comment: "Action on a message that only this phone holds: drop it.")
+                : Text("Remove", comment: "Action on a queued message: take it out of the queue.")
+        }
+    }
+
+    private func symbol(of action: WaitingEntry.Action) -> String {
+        switch action {
+        case .steerNow: entry.sendsNow ? "arrow.up" : "arrow.turn.up.right"
+        case .edit: "pencil"
+        case .remove: "trash"
+        }
+    }
+
+    private func identifier(of action: WaitingEntry.Action) -> String {
+        switch action {
+        case .steerNow: entry.sendsNow ? "dock.waiting.sendNow" : "dock.waiting.steerNow"
+        case .edit: "dock.waiting.edit"
+        case .remove: entry.isLocal ? "dock.waiting.discard" : "dock.waiting.remove"
+        }
+    }
+}

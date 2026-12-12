@@ -3,6 +3,7 @@ package transcriptindex
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +43,9 @@ const (
 	// A failed watch delivery's tone in a stored outline would otherwise stay
 	// neutral, so an older outline would keep presenting the missed delivery
 	// as routine.
-	projectionID = "transcript-read-model-v20"
+	// A run_code row's stored outline now carries its nested counts and latest
+	// phase, so a v20 outline would lose them and read as an unphased cell.
+	projectionID = "transcript-read-model-v21"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
@@ -1687,7 +1690,7 @@ func persistCommCalls(m map[string]commState) []persistedCommCall {
 	for id, state := range m {
 		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID, Authorship: state.authorship.Clone()})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	slices.SortFunc(list, func(a, b persistedCommCall) int { return cmp.Compare(a.ID, b.ID) })
 	return list
 }
 

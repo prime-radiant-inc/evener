@@ -9,11 +9,12 @@ package hub
 // the store, so the file and the in-memory maps are always the same set.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -600,11 +601,11 @@ func (m *hubHostManager) compactTeardownRecords(records hostTOMLRecords, now tim
 	}
 	compact := func(byName map[string][]candidate, maxCount int, ttl time.Duration) {
 		for _, candidates := range byName {
-			sort.SliceStable(candidates, func(i, j int) bool {
-				if !candidates[i].clearedAt.Equal(candidates[j].clearedAt) {
-					return candidates[i].clearedAt.After(candidates[j].clearedAt)
+			slices.SortStableFunc(candidates, func(a, b candidate) int {
+				if c := b.clearedAt.Compare(a.clearedAt); c != 0 {
+					return c
 				}
-				return candidates[i].id < candidates[j].id
+				return cmp.Compare(a.id, b.id)
 			})
 			for i, candidate := range candidates {
 				tooOld := !candidate.clearedAt.IsZero() && candidate.clearedAt.Add(ttl).Before(now)
@@ -631,11 +632,11 @@ func (m *hubHostManager) compactTeardownRecords(records hostTOMLRecords, now tim
 		perRemnant[attempt.RemnantID] = append(perRemnant[attempt.RemnantID], candidate{id: id, clearedAt: startedAt})
 	}
 	for _, candidates := range perRemnant {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			if !candidates[i].clearedAt.Equal(candidates[j].clearedAt) {
-				return candidates[i].clearedAt.After(candidates[j].clearedAt)
+		slices.SortStableFunc(candidates, func(a, b candidate) int {
+			if c := b.clearedAt.Compare(a.clearedAt); c != 0 {
+				return c
 			}
-			return candidates[i].id < candidates[j].id
+			return cmp.Compare(a.id, b.id)
 		})
 		for i, candidate := range candidates {
 			// A still-open attempt is never compacted away: it is the fence the
@@ -762,11 +763,11 @@ func (m *hubHostManager) purgeNameReceipts(records hostTOMLRecords, name string,
 		// Only the bounded newest handful survives: one receipt per remove key
 		// would otherwise retain a receipt for every remove in the name's
 		// history, growing hub.toml without limit under remove/re-add churn.
-		sort.SliceStable(ordered, func(i, j int) bool {
-			if ordered[i].generation != ordered[j].generation {
-				return ordered[i].generation > ordered[j].generation
+		slices.SortStableFunc(ordered, func(a, b group) int {
+			if c := cmp.Compare(b.generation, a.generation); c != 0 {
+				return c
 			}
-			return ordered[i].key < ordered[j].key
+			return cmp.Compare(a.key, b.key)
 		})
 		for i, keep := range ordered {
 			if i >= m.cfg.policy.supersededMaxCount {
@@ -872,14 +873,14 @@ func (m *hubHostManager) compactNameReceipts(records hostTOMLRecords, name strin
 	first := func(candidate candidate) bool { return candidate.key == protectedKey }
 	// Newest-first by generation, with the scoped key as the total tie-break;
 	// everything past the count bound or the TTL drops.
-	sort.SliceStable(superseded, func(i, j int) bool {
-		if first(superseded[i]) != first(superseded[j]) {
-			return first(superseded[i])
+	slices.SortStableFunc(superseded, func(a, b candidate) int {
+		if c := compareBool(first(b), first(a)); c != 0 {
+			return c
 		}
-		if superseded[i].scope.Generation != superseded[j].scope.Generation {
-			return superseded[i].scope.Generation > superseded[j].scope.Generation
+		if c := cmp.Compare(b.scope.Generation, a.scope.Generation); c != 0 {
+			return c
 		}
-		return superseded[i].key < superseded[j].key
+		return cmp.Compare(a.key, b.key)
 	})
 	for i, candidate := range superseded {
 		tooOld := !candidate.committed.IsZero() && candidate.committed.Add(policy.supersededTTL).Before(now)
@@ -890,14 +891,14 @@ func (m *hubHostManager) compactNameReceipts(records hostTOMLRecords, name strin
 			drop(candidate)
 		}
 	}
-	sort.SliceStable(audits, func(i, j int) bool {
-		if first(audits[i]) != first(audits[j]) {
-			return first(audits[i])
+	slices.SortStableFunc(audits, func(a, b candidate) int {
+		if c := compareBool(first(b), first(a)); c != 0 {
+			return c
 		}
-		if !audits[i].committed.Equal(audits[j].committed) {
-			return audits[i].committed.After(audits[j].committed)
+		if c := b.committed.Compare(a.committed); c != 0 {
+			return c
 		}
-		return audits[i].key < audits[j].key
+		return cmp.Compare(a.key, b.key)
 	})
 	for i, candidate := range audits {
 		tooOld := !candidate.committed.IsZero() && candidate.committed.Add(policy.auditTTL).Before(now)
@@ -943,11 +944,11 @@ func (m *hubHostManager) compactPrunedMarkers(records hostTOMLRecords, now time.
 					removes = append(removes, removeCandidate{key: candidate.key, prunedAt: candidate.prunedAt})
 				}
 			}
-			sort.SliceStable(removes, func(i, j int) bool {
-				if !removes[i].prunedAt.Equal(removes[j].prunedAt) {
-					return removes[i].prunedAt.After(removes[j].prunedAt)
+			slices.SortStableFunc(removes, func(a, b removeCandidate) int {
+				if c := b.prunedAt.Compare(a.prunedAt); c != 0 {
+					return c
 				}
-				return removes[i].key < removes[j].key
+				return cmp.Compare(a.key, b.key)
 			})
 			if len(removes) > 0 {
 				backstop = removes[0].key
@@ -960,11 +961,11 @@ func (m *hubHostManager) compactPrunedMarkers(records hostTOMLRecords, now time.
 			}
 			rest = append(rest, candidate)
 		}
-		sort.SliceStable(rest, func(i, j int) bool {
-			if !rest[i].prunedAt.Equal(rest[j].prunedAt) {
-				return rest[i].prunedAt.After(rest[j].prunedAt)
+		slices.SortStableFunc(rest, func(a, b candidate) int {
+			if c := b.prunedAt.Compare(a.prunedAt); c != 0 {
+				return c
 			}
-			return rest[i].key < rest[j].key
+			return cmp.Compare(a.key, b.key)
 		})
 		for i, candidate := range rest {
 			tooOld := !candidate.prunedAt.IsZero() && candidate.prunedAt.Add(policy.prunedTTL).Before(now)
@@ -1010,11 +1011,11 @@ func (m *hubHostManager) enforceTombstoneCaps(records hostTOMLRecords, change ho
 		removedAt, _ := time.Parse(time.RFC3339, tombstone.RemovedAt)
 		candidates = append(candidates, evictionCandidate{name: name, removedAt: removedAt})
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if !candidates[i].removedAt.Equal(candidates[j].removedAt) {
-			return candidates[i].removedAt.Before(candidates[j].removedAt)
+	slices.SortStableFunc(candidates, func(a, b evictionCandidate) int {
+		if c := a.removedAt.Compare(b.removedAt); c != 0 {
+			return c
 		}
-		return candidates[i].name < candidates[j].name
+		return cmp.Compare(a.name, b.name)
 	})
 	for _, candidate := range candidates {
 		if fits() {
@@ -1041,7 +1042,7 @@ func (m *hubHostManager) enforceTombstoneCaps(records hostTOMLRecords, change ho
 		}
 		blocking = append(blocking, name)
 	}
-	sort.Strings(blocking)
+	slices.Sort(blocking)
 	return &hostTombstoneCapacityError{bound: bound, blockingNames: blocking}
 }
 

@@ -19,7 +19,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -78,7 +77,7 @@ func pressureBenchmarkHistory(turns int) []schema.Turn {
 // package's standard OpenAI test profile, so the resolved target's rules match
 // the ones the compaction paths use.
 func pressureBenchmarkManager() *Manager {
-	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, cheapmodel.New(nil))
+	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, newAuxCaller(nil))
 }
 
 // BenchmarkEstimateTokenPartsFor measures the whole-history estimate that the
@@ -281,7 +280,7 @@ func TestEstimateTokenPartsMatchesFrozenMessageList(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(target.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
-				cm := NewManager(target.profile, nil, cheapmodel.New(nil))
+				cm := NewManager(target.profile, nil, newAuxCaller(nil))
 				res := target.profile.Resolved()
 
 				want := referenceEstimateTokens(res, tc.history)

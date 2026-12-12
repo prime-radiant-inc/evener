@@ -1,0 +1,177 @@
+import AppWireTypes
+import Foundation
+import HubPairing
+import Testing
+@testable import EvenerCore
+
+@MainActor
+struct WorkingFileTests {
+    @Test func foldingKeepsTheFileAndItsSourceOnTheSameNavigationPath() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/workspace"
+        let first = try #require(WorkingFile(path: "one.swift", model: model))
+        let second = try #require(WorkingFile(path: "two.swift", model: model))
+        let router = AppRouter()
+        router.open(model.ref)
+        let origin = ConversationPush.evidence(ref: model.ref, rowKey: "recorded-edit")
+        router.push(origin)
+        router.push(.document(first))
+        router.allowsSideDocument = true
+        #expect(router.sideDocument == first && router.conversationStack == [origin])
+        router.push(.document(second))
+        #expect(router.path == [origin, .document(second)])
+        router.allowsSideDocument = false
+        #expect(router.sideDocument == nil && router.conversationStack == [origin, .document(second)])
+        router.conversationStack.removeLast()
+        #expect(router.path == [origin])
+        router.allowsSideDocument = true
+        router.push(.document(first))
+        router.open("local:another")
+        #expect(router.sideDocument == nil && router.path.isEmpty)
+    }
+
+    @Test func aBinaryPreviewReportsTheWholeSizeOnlyWhenKnown() {
+        var response = HubHTTPResponse(status: 200, body: Data([0, 1, 2]), mediaType: "application/octet-stream")
+        #expect(WorkingFileContent(raw: response) == .binary(size: 3))
+        response.truncated = true
+        #expect(WorkingFileContent(raw: response) == .binary(size: nil))
+        response.documentSize = 300_000
+        #expect(WorkingFileContent(raw: response) == .binary(size: 300_000))
+    }
+
+    @Test func pathsBindToTheSessionAndItsAdvertisedRoots() throws {
+        var model = ThreadModel(ref: "remote-box:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        model.scratchDir = "/tmp/session"
+        let path = try #require(WorkingFile(path: "./Sources/Foo.swift", model: model))
+        #expect(path.ref == model.ref)
+        #expect(path.path == "/project/Sources/Foo.swift")
+        #expect(WorkingFile(path: "/tmp/session/image.png", model: model)?.previewAsImage == true)
+        for rejected in ["/project-extra/Foo.swift", "../private", "/tmp/session/../other", "//server/path"] {
+            #expect(WorkingFile(path: rejected, model: model) == nil)
+        }
+        let attachment = AttachedFile(name: "record.csv", path: "/staged/sha")
+        #expect(WorkingFile(attachment: attachment, inherited: false, model: model)?.name == attachment.name)
+        #expect(WorkingFile(attachment: attachment, inherited: true, model: model) == nil)
+        let prose = AttributedString("Read (Sources/Foo.swift:12), then visit example.com/docs/index.html")
+        let linked = WorkingFile.linkingPaths(in: prose, model: model)
+        let urls = linked.runs.compactMap(\.link)
+        #expect(urls == [URL(filePath: path.path)])
+        #expect(WorkingFile(url: try #require(URL(string: "Sources/Foo.swift:19")), model: model) == path)
+        #expect(WorkingFile(url: try #require(URL(string: "file:///project/a%2Fb")), model: model)?.path == "/project/a/b")
+        #expect(WorkingFile(url: try #require(URL(string: "./a%2Fb")), model: model) == nil)
+    }
+
+    @Test func markdownLinksBindDecodedFilenamesAndProseKeepsTokenBoundaries() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/work/a"
+        model.artifactsDir = "/out"
+        func destination(_ href: String) throws -> String? {
+            WorkingFile(url: try #require(URL(string: href)), model: model)?.path
+        }
+        #expect(try destination("./src/log%3A12?version=2") == "/work/a/src/log:12")
+        #expect(try destination("file://localhost/out/a%20report.md") == "/out/a report.md")
+        #expect(try destination("./src/log:12:4#section") == "/work/a/src/log")
+        #expect(try destination("./src/%2e%2e/secret") == nil)
+        var rendered = AttributedString("See “docs/設計.md:12”, [src/a.go][src/b.go] and docs/100%25#draft?.md. Ignore v1.2/docs/a.md and https://host/")
+        var suffix = AttributedString("docs/not-a-file.md")
+        suffix.inlinePresentationIntent = .stronglyEmphasized
+        rendered += suffix
+        rendered += AttributedString(" or ")
+        var command = AttributedString("cat docs/not-a-file.md")
+        command.inlinePresentationIntent = .code
+        rendered += command
+        let enhanced = WorkingFile.linkingPaths(in: rendered, model: model)
+        #expect(enhanced.runs.compactMap(\.link).map { $0.path(percentEncoded: false) } == [
+            "/work/a/docs/設計.md", "/work/a/src/a.go", "/work/a/src/b.go", "/work/a/docs/100%25#draft?.md"
+        ])
+    }
+
+    @Test func aCodeSpanLinksOnlyWhenItNamesAFileWithAnExtension() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        func codeSpan(_ name: String) -> AttributedString {
+            var span = AttributedString(name)
+            span.inlinePresentationIntent = .code
+            return AttributedString("See ") + span + AttributedString(".")
+        }
+        for file in ["docs/retry-budget.md", "README.md","cmd/main.go", "dist/archive.7z", "src/main.c++"] {
+            #expect(WorkingFile.linkingPaths(in: codeSpan(file), model: model).runs.contains { $0.link != nil })
+        }
+        let prose = WorkingFile.linkingPaths(in: AttributedString("Tail logs/server.log.1 for it."), model: model)
+        #expect(prose.runs.contains { $0.link != nil })
+        for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "z-ai/glm-4.6v","cmd/evener-hub", "ios/Makefile"] {
+            #expect(WorkingFile.linkingPaths(in: codeSpan(notFile), model: model).runs.allSatisfy { $0.link == nil })
+        }
+    }
+
+    @Test func theWorkingFileReadsAndExportsThroughItsOwningHub() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let scope = try #require(hub.conversation)
+        try await settled("the thread's roots load") { scope.thread.model != nil }
+        let model = try #require(scope.thread.model)
+        let file = try #require(WorkingFile(path: "internal/dispatch/retry.go", model: model))
+        let content = try await scope.preview(file)
+        guard case .text(let source, false) = content else { Issue.record("Expected a complete text preview"); return }
+        let destination = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        try await scope.export(file, to: destination)
+        #expect(try Data(contentsOf: destination) == Data(source.utf8))
+        let other = hub.open(DemoHub.ref(of: .long))
+        await #expect(throws: WorkingFileError.sessionChanged) { try await other.scope.preview(file) }
+    }
+
+    @Test(arguments: [
+        ("worker-east", 501, "remote session not supported\n", WorkingFileError.exportNeedsHostUpdate("Test hub")),
+        ("worker-east", 501, "remote document unavailable\n", .exportNeedsHostUpdate("worker-east")),
+        ("worker-east", 501, "", .exportUpdateTargetUnknown(hub: "Test hub", host: "worker-east")),
+        ("worker-east", 501, "Unsupported by gateway", .exportUpdateTargetUnknown(hub: "Test hub", host: "worker-east")),
+        ("local", 501, "", .exportNeedsHostUpdate("Test hub")),
+        ("worker-east", 403, "remote document unavailable\n", .refused(403)),
+        ("worker-east", 404, "", .refused(404)),
+        ("worker-east", 503, "remote document unavailable\n", .refused(503))
+    ])
+    func exportRefusalKeepsThePreviewAndIdentifiesTheUpdateTarget(
+        _ host: String, _ status: Int, _ body: String, _ expected: WorkingFileError
+    ) async throws {
+        let ref = "\(host):task"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.cwd = "/project"
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ], http: PreviewOnlyHTTP(exportStatus: status, exportBody: body))
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await settled("the remote working directory is known") { scope.thread.model?.cwd == "/project" }
+        let model = try #require(scope.thread.model)
+        let file = try #require(WorkingFile(path: "readme.txt", model: model))
+        let content = try await scope.preview(file)
+        #expect(content == .text("preview", truncated: false))
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        await #expect(throws: expected) { try await scope.export(file, to: destination) }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        #expect(try await scope.preview(file) == content)
+        await wire.close()
+    }
+}
+
+private struct PreviewOnlyHTTP: HubHTTPClient {
+    let exportStatus: Int
+    let exportBody: String
+
+    func send(_ request: HubHTTPRequest, responseLimit: Int) async throws(HubHTTPError) -> HubHTTPResponse {
+        let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems
+        if query?.contains(URLQueryItem(name: "format", value: "download")) == true {
+            return HubHTTPResponse(status: exportStatus, body: Data(exportBody.utf8))
+        }
+        return HubHTTPResponse(status: 200, body: Data("preview".utf8), mediaType: "text/plain")
+    }
+}

@@ -4,7 +4,10 @@ import "slices"
 
 // AttentionEntry is one live session's derived attention level plus the
 // labels notification clients need. Levels: "working" | "needs_you" |
-// "error" | "idle" (spec v5 semantics table). Computed by
+// "error" | "waiting" | "idle" (spec v5 semantics table). "waiting" is the
+// ended-turn rest with a wake source armed — a job the session owns, a
+// live child, or an armed watch will wake it — so it outranks "idle"
+// while asking nothing of a person. Computed by
 // cmd/evener-hub/internal/hubcore.DeriveAttention from hub-internal inputs
 // (archive decisions, live roster entries) that hubcore must not expose to
 // appwire — only this plain-data result crosses the boundary, in the
@@ -19,10 +22,8 @@ type AttentionEntry struct {
 	Project          string `json:"project"`
 	Level            string `json:"level"`
 	AskPending       bool   `json:"askPending,omitempty"`
-	// ApprovalPending is true while the session is blocked on a sandbox
-	// escalation a human must allow or deny (M7). It is why an
-	// escalation-promoted session's Level is needs_you; AskPending is the
-	// question's equivalent.
+	// ApprovalPending means a native sandbox escalation or an ACP permission
+	// needs a decision. AskPending marks an unanswered question.
 	ApprovalPending bool `json:"approvalPending,omitempty"`
 	// NeedsResponse is true while the session rests awaiting with no pending
 	// question: the shape an older daemon reported for a turn that ended
@@ -80,6 +81,10 @@ type AttentionSummary struct {
 	NeedsYou int `json:"needsYou"`
 	Error    int `json:"error"`
 	Working  int `json:"working"`
+	// Waiting counts the level-"waiting" sessions (AttentionEntry). It is
+	// optional on the wire so a summary with none stays byte-identical to
+	// an older hub's.
+	Waiting int `json:"waiting,omitempty"`
 }
 
 // AttentionChanged is one session's level transition. camelCase: see

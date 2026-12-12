@@ -73,27 +73,58 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if wait > 0 {
 		wait = int(clampJobBlockTimeout(wait).Milliseconds())
 	}
+	// Inline agents.send inside run_code supplies its send spec through
+	// context and can unwrap StructuredResult with exact StructuredResultSource
+	// fidelity.
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
 	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
+	if sendSpec != nil {
+		copied := outcome.result
+		sendSpec.result = &copied
+	}
 	if outcome.result.Err != nil && outcome.result.DelegateID == "" {
 		return nil, outcome.result.Err
 	}
 	if outcome.commit != nil {
 		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
-		callID, _ := ctx.Value(ctxToolCallID).(string)
-		if callID == "" {
-			for _, commit := range commits {
-				_, _ = commit.Complete(false)
+		outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string)
+		if sendSpec == nil && outerCallID != "" {
+			// A nested run_code tools.delegate_send call can filter, discard, or
+			// truncate the delegate reply before the outer tool result persists,
+			// and may send to the same delegate again in the same cell. Release
+			// the inline receipt and replay the durable delivery through the
+			// owner's normal notification path so reports and earlier updates are
+			// acknowledged only once durably written onto the parent transcript.
+			releaseNestedDelegateDeliveryCommits(s, commits)
+		} else {
+			callID, _ := ctx.Value(ctxToolCallID).(string)
+			if sendSpec != nil && sendSpec.outerCallID != "" {
+				callID = sendSpec.outerCallID
 			}
-			return nil, errors.New("delegate result cannot be committed outside a tool round")
-		}
-		for _, commit := range commits {
-			s.queueDelegateDeliveryCommit(callID, commit)
+			if callID == "" {
+				for _, commit := range commits {
+					_, _ = commit.Complete(false)
+				}
+				return nil, errors.New("delegate result cannot be committed outside a tool round")
+			}
+			for _, commit := range commits {
+				s.queueDelegateDeliveryCommit(callID, commit)
+			}
 		}
 	}
 	if len(outcome.result.Tools) > 0 {
 		outcome.result.Tools = providerVisibleToolNames(outcome.result.Tools, s.currentToolNameMap())
 	}
 	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
+}
+
+func releaseNestedDelegateDeliveryCommits(s *Session, commits []*delegateToolResultCommit) {
+	bindings := make([]delegateToolCallDeliveryCommit, 0, len(commits))
+	for _, commit := range commits {
+		bindings = append(bindings, delegateToolCallDeliveryCommit{commit: commit})
+	}
+	abortDelegateToolCallDeliveryCommits(bindings)
+	s.requeueReplayableDelegateDeliveries(nil)
 }
 
 func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (string, error) {
@@ -103,6 +134,9 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 	decoded, err := decodeDelegateArgs(args)
 	if err != nil {
 		return "", err
+	}
+	if spec, ok := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec); ok && spec != nil && len(decoded.Tools) == 0 && len(spec.tools) > 0 {
+		decoded.Tools = spec.tools
 	}
 	result := s.createDelegate(ctx, decoded)
 	if result.Err != nil && result.DelegateID == "" {

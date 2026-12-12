@@ -975,7 +975,12 @@ func runClearAttempt(t *testing.T, deps serveDeps, state *clearTestState, args [
 
 func clearThreadRead(t *testing.T, srv *clearIdentityServer) appwire.ThreadReadResponse {
 	t.Helper()
-	conn := srv.AppServer().NewConnection("clear-identity-test")
+	return readServerThread(t, srv.Server)
+}
+
+func readServerThread(t *testing.T, srv *server.Server) appwire.ThreadReadResponse {
+	t.Helper()
+	conn := srv.AppServer().NewConnection("thread-read-test")
 	conn.HandleMessage(context.Background(), appwire.RequestMessage(
 		appwire.NewIntID(1),
 		appwire.MethodInitialize,

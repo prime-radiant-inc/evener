@@ -18,7 +18,9 @@ func (e *LocalExecutionEnvironment) GrepConfinedFiles(ctx context.Context, patte
 		return "", errors.New("scope-relative search requires a confined environment")
 	}
 	defer layer.release()
-	return layer.grepConfinedNative(ctx, pattern, resolveGrepDir(path, e.RootDir), globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, e.ignoreMatcherCacheFor(), e.RootDir)
+	grepCtx, cancel := context.WithTimeout(ctx, e.effectiveGrepTimeout())
+	defer cancel()
+	return layer.grepConfinedNative(grepCtx, pattern, resolveGrepDir(path, e.RootDir), globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, e.ignoreMatcherCacheFor(), e.RootDir)
 }
 
 // RemoveConfinedFile removes only an admitted regular file, without reading it.

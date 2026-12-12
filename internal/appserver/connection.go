@@ -323,6 +323,19 @@ type connectionContextKey struct{}
 
 type requestIDContextKey struct{}
 
+// WithoutConnection detaches any AppWire connection subscription state from
+// ctx while preserving cancellation, deadlines, and non-connection values.
+// Hub-owned operations triggered from a client RPC (such as scheduled run_now)
+// use this so they do not subscribe the caller's socket to the target thread.
+func WithoutConnection(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	ctx = context.WithValue(ctx, connectionContextKey{}, (*Connection)(nil))
+	ctx = context.WithValue(ctx, requestIDContextKey{}, "")
+	return ctx
+}
+
 func Notify(ctx context.Context, method string, params any) {
 	conn, ok := ctx.Value(connectionContextKey{}).(*Connection)
 	if !ok || conn == nil || method == "" {

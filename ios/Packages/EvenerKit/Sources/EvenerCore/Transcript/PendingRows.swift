@@ -1,0 +1,179 @@
+import AppWireTypes
+import Foundation
+
+// What waits to reach the agent, shown after the transcript's last row.
+// Ported from mobile-native/src/session/ghosts.ts (queueGhosts, shownGhosts,
+// isQueueParked) over this app's PendingInput, the mutation stream's
+// not-yet-recorded input, in place of the reference's outbox rows. Actions
+// (Steer now, Edit, Remove) are the composer's; these rows carry the facts
+// that decide them.
+
+/// One message waiting to reach the agent.
+public struct PendingRow: Hashable, Sendable, Identifiable {
+    public enum State: Hashable, Sendable {
+        /// In the session's queue; sends when the turn ends.
+        case queued
+        /// In the queue of a session at rest: a Stop parked it.
+        case held
+        /// On its way to the hub, or waiting for a connection.
+        case sending
+        /// It went out and no answer came back.
+        case uncertain
+    }
+
+    public enum Origin: Hashable, Sendable {
+        /// An entry of the session's queue, at its index, with its entry id
+        /// ("" when the hub sent none).
+        case queue(index: Int, entryId: String)
+        /// This client's own input, by its client mutation id.
+        case pending(clientMutationId: String)
+    }
+
+    public var id: String
+    public var state: State
+    /// The message's text: a queue entry's full text, else its preview. ""
+    /// when the hub sent neither.
+    public var text: String
+    public var attachmentCount: Int
+    public var attachmentItems: [InputItem] = []
+    public var origin: Origin
+    /// This client's input, when the row is its own.
+    public var clientMutationId: String?
+
+    public func images(sessionRoute: String?) -> [AttachmentImage] {
+        let images = attachmentItems.filter {
+            $0.type == InputItemTypeValue.image && (!$0.data.isEmpty || !$0.url.isEmpty || $0.metadata["sha"] != nil)
+        }
+        return (ItemImage.inputImages(images, imageSessionRoute: sessionRoute) ?? []).enumerated().map {
+            AttachmentImage(id: "\(id)/image/\($0.offset)", image: $0.element)
+        }
+    }
+}
+
+extension InputItem {
+    /// A pending file is a label until the hub records its staged path. A photo can carry a preview.
+    var pendingAttachment: InputItem? {
+        if type == InputItemTypeValue.image { return self }
+        guard type == InputItemTypeValue.file else { return nil }
+        var file = self
+        if file.metadata["size"] == nil, !data.isEmpty { file.metadata["size"] = String(data.count) }
+        file.data = Data()
+        file.path = ""
+        return file
+    }
+}
+
+/// Joins the queue's compact counts to the input projected by its owning mutation.
+struct QueuedMessageInputs {
+    private var mutations: [String: [InputItem]] = [:]
+    private var entries: [String: [InputItem]] = [:]
+    private var local: [String: [InputItem]] = [:]
+
+    init(_ projected: [PendingMutation], local: [PendingInput]) {
+        for row in projected where !row.input.isEmpty {
+            if !row.clientMutationId.isEmpty { mutations[row.clientMutationId] = row.input }
+            if row.method == "turn/queue" {
+                for id in row.queueEntryIds where !id.isEmpty { entries[id] = row.input }
+            }
+        }
+        for row in local { self.local[row.id] = row.attachmentItems }
+    }
+
+    func input(entry: String, mutation: String?) -> [InputItem] {
+        mutation.flatMap { mutations[$0] } ?? entries[entry] ?? []
+    }
+
+    func attachments(entry: String, mutation: String?) -> [InputItem] {
+        let remote = input(entry: entry, mutation: mutation).compactMap(\.pendingAttachment)
+        let staged = mutation.flatMap { local[$0] } ?? []
+        if remote.isEmpty { return staged }
+        if staged.isEmpty { return remote }
+        var ordinals: [String: Int] = [:]
+        return remote.map { item in
+            let ordinal = ordinals[item.type, default: 0]
+            ordinals[item.type] = ordinal + 1
+            let sameKind = staged.filter { $0.type == item.type }
+            let own = item.metadata["marker"].flatMap { marker in sameKind.first { $0.metadata["marker"] == marker } }
+                ?? sameKind[safe: ordinal]
+            guard let own else { return item }
+            var merged = item
+            if merged.name.isEmpty { merged.name = own.name }
+            if merged.mediaType.isEmpty { merged.mediaType = own.mediaType }
+            if merged.data.isEmpty { merged.data = own.data }
+            merged.metadata.merge(own.metadata) { projected, _ in projected }
+            return merged
+        }
+    }
+}
+
+/// At most this many queued messages show at the transcript's end; the rest
+/// are counted.
+public let shownQueuedLimit = 3
+
+/// The pending rows to show, and how many queued ones are counted past
+/// `shownQueuedLimit`.
+public struct PendingRows: Hashable, Sendable {
+    public var shown: [PendingRow]
+    public var moreQueued: Int
+
+    /// The session's queue in order, then this client's inputs the queue
+    /// does not already show. `statusType` is the thread status's type,
+    /// which decides whether the queue is held.
+    public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
+        var rows: [PendingRow] = []
+        var queuedInputs = Set<String>()
+        let content = QueuedMessageInputs(projected, local: pending)
+        let promoted = Set(pending.compactMap(\.promotedEntryId))
+        let depth = queue?.depth ?? 0
+        let held = (statusType == "idle" || statusType == "systemError") && depth > 0
+        for index in 0..<max(depth, 0) {
+            let entryId = queue?.ids[safe: index] ?? ""
+            let mutationId = queue?.clientMutationIds[safe: index]?.nonEmpty
+            if let mutationId { queuedInputs.insert(mutationId) }
+            if promoted.contains(entryId) { continue }
+            let items = content.attachments(entry: entryId, mutation: mutationId)
+            let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
+            let attachments = (queue?.imageCounts[safe: index] ?? 0) + (queue?.fileCounts[safe: index] ?? 0)
+            rows.append(
+                PendingRow(
+                    id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
+                    state: held ? .held : .queued,
+                    text: text,
+                    attachmentCount: max(attachments, items.count), attachmentItems: items,
+                    origin: .queue(index: index, entryId: entryId),
+                    clientMutationId: mutationId
+                ))
+        }
+        for input in pending where !queuedInputs.contains(input.id) {
+            let state: PendingRow.State =
+                switch input.delivery {
+                case .sending: .sending
+                case .queued: held ? .held : .queued
+                case .uncertain: .uncertain
+                }
+            rows.append(
+                PendingRow(
+                    id: "pending:\(input.id)", state: state, text: input.text, attachmentCount: input.attachmentCount,
+                    attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id), clientMutationId: input.id))
+        }
+        var queued = 0
+        var shown: [PendingRow] = []
+        for row in rows {
+            if row.state == .queued || row.state == .held {
+                queued += 1
+                if queued > shownQueuedLimit { continue }
+            }
+            shown.append(row)
+        }
+        self.shown = shown
+        self.moreQueued = max(0, queued - shownQueuedLimit)
+    }
+}
+
+extension Array {
+    /// The element at `index`, or nil past the end: the queue's lists are
+    /// FIFO-aligned but older daemons omit some of them.
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}

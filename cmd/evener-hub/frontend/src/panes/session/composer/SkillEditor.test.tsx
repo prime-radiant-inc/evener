@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import "../testing/editorGeometry";
@@ -70,6 +71,227 @@ function fileItem(file: File): DataTransferItem {
 function key(editor: HTMLElement, key: string, extra: Record<string, unknown> = {}) {
   fireEvent.keyDown(editor, { key, ...extra });
 }
+
+describe("file mention atoms", () => {
+  it("inserts an indivisible chip that serializes to the mention text", () => {
+    const result = mount({ text: "", skillNames: [] });
+    act(() => result.ref.current?.insertFile(0, 0, "@docs/a.md"));
+    const chip = result.editor.querySelector('[data-testid="composer-file-chip"]');
+    expect(chip?.textContent).toBe("@docs/a.md");
+    expect(chip?.getAttribute("contenteditable")).toBe("false");
+    expect(result.value().text).toBe("@docs/a.md ");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("omits the separator when the following text already bounds the mention", () => {
+    const comma = mount({ text: "@docs/a.md, please", skillNames: [] });
+    act(() => comma.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(comma.value().text).toBe("@docs/a.md, please");
+    comma.unmount();
+    const end = mount({ text: "@docs/a.md.", skillNames: [] });
+    act(() => end.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(end.value().text).toBe("@docs/a.md.");
+  });
+
+  it("separates a file chip from text typed against its label", () => {
+    const suffixJoined = mount({ text: "@docs/a.mdx rest", skillNames: [] });
+    act(() => suffixJoined.ref.current?.insertFile(0, 10, "@docs/a.md"));
+    expect(suffixJoined.value().text).toBe("@docs/a.md x rest");
+    expect(suffixJoined.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+    suffixJoined.unmount();
+    const prefixJoined = mount({ text: "x@docs/a.md rest", skillNames: [] });
+    act(() => prefixJoined.ref.current?.insertFile(1, 11, "@docs/a.md"));
+    expect(prefixJoined.value().text).toBe("x @docs/a.md rest");
+  });
+
+  it("gives a quoted mention the splice's trailing space, or none before punctuation", () => {
+    const joined = mount({ text: '@"my file.txt"x rest', skillNames: [] });
+    act(() => joined.ref.current?.insertFile(0, 14, '@"my file.txt"'));
+    expect(joined.value().text).toBe('@"my file.txt" x rest');
+    joined.unmount();
+    const bounded = mount({ text: '@"my file.txt", rest', skillNames: [] });
+    act(() => bounded.ref.current?.insertFile(0, 14, '@"my file.txt"'));
+    expect(bounded.value().text).toBe('@"my file.txt", rest');
+  });
+
+  it("does not separate a chip an earlier unclosed quoted query precedes", () => {
+    // An earlier typed @"query the user abandoned must not drive a separator
+    // into the chip on every edit: the chip's own span is the whole mention.
+    const result = mount({
+      text: 'see @"oops x and @docs/a.md ok',
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 17 }],
+    });
+    expect(result.value().text).toBe('see @"oops x and @docs/a.md ok');
+    expect(result.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
+  });
+
+  it("removes a file chip whole with Backspace and restores it with undo", () => {
+    const result = mount({ text: "", skillNames: [] });
+    act(() => result.ref.current?.insertFile(0, 0, "@docs/a.md"));
+    act(() => result.ref.current?.setSelection(10));
+    key(result.editor, "Backspace");
+    expect(result.value().text).toBe(" ");
+    expect(result.value().mentions ?? []).toEqual([]);
+    key(result.editor, "z", { ctrlKey: true });
+    expect(result.value().text).toBe("@docs/a.md ");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("keeps a pick byte-identical to the splice when punctuation already bounds it", () => {
+    // The pick's surroundings are judged by the splice's own suffix rule, so
+    // punctuation that bounds the label - including a closer the prose opened
+    // before the mention - stays exactly as the plain splice wrote it, even
+    // when more text follows the closer. Only text that would extend the
+    // label gains a separator.
+    const joined = mount({ text: "(@old)—then compare", skillNames: [] });
+    act(() => joined.ref.current?.insertFile(1, 5, "@docs/a.md"));
+    expect(joined.value().text).toBe("(@docs/a.md)—then compare");
+    expect(joined.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 1 }]);
+    joined.unmount();
+    const bounded = mount({ text: "(@old) more", skillNames: [] });
+    act(() => bounded.ref.current?.insertFile(1, 5, "@docs/a.md"));
+    expect(bounded.value().text).toBe("(@docs/a.md) more");
+    bounded.unmount();
+    // An enclosing single quote bounds the same way: the splice replaces the
+    // quoted query and leaves the apostrophes exactly as typed.
+    const quoted = mount({ text: "See '@\"README\"'—then compare", skillNames: [] });
+    act(() => quoted.ref.current?.insertFile(5, 14, "@README.md"));
+    expect(quoted.value().text).toBe("See '@README.md'—then compare");
+    quoted.unmount();
+    // A fresh pick answers the splice's own suffix rule for ALL bounding
+    // punctuation: an ellipsis that already follows the query stays exactly
+    // as the plain splice wrote it, with no separator.
+    const ellipsis = mount({ text: 'Check @"README"...then rerun', skillNames: [] });
+    act(() => ellipsis.ref.current?.insertFile(6, 15, "@README.md"));
+    expect(ellipsis.value().text).toBe("Check @README.md...then rerun");
+    ellipsis.unmount();
+    // A pick of a file that already has a pill elsewhere must still be a
+    // fresh pick: its ellipsis keeps the splice's spacing even though a
+    // same-name pill already sits later in the document.
+    const sameName = mount({
+      text: "yy ...then zz @docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 14 }],
+    });
+    act(() => sameName.ref.current?.insertFile(0, 3, "@docs/a.md"));
+    expect(sameName.value().text).toBe("@docs/a.md...then zz @docs/a.md rest");
+  });
+
+  it("keeps a committed ellipsis spacing through edits inside its suffix", async () => {
+    // The pick earned the `...then` spacing at commit; editing the word the
+    // suffix already contains is extending-to-extending, not a new
+    // extension, so the separator stays out of the user's text.
+    const user = userEvent.setup();
+    const committed = mount({
+      text: "@README.md...then compare",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(committed.editor, 13, 17);
+    await user.keyboard("ran");
+    expect(committed.value().text).toBe("@README.md...ran compare");
+  });
+
+  it("restores a pill whose label a closer bounds even with prose after it", () => {
+    // No separator means reload must still recreate the chip from persisted
+    // identity: the completeness rule, not extra bytes, keeps the pill whole.
+    const restored = mount({
+      text: "(@docs/a.md)—then compare",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 1 }],
+    });
+    expect(restored.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
+  });
+
+  it("separates a typed extension but keeps a sentence-ending period adjacent", async () => {
+    // Typing `.bak` at the label's end would let the prompt read
+    // `@README.md.bak` as one path the picker never offered, so the integrity
+    // rule separates it. A period that ends the sentence bounds the mention
+    // by the parser's own trailing rule and stays beside the label.
+    const user = userEvent.setup();
+    const picked = mount({
+      text: "@README.md ",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(picked.editor, 10);
+    await user.keyboard(".bak");
+    expect(picked.value().text).toBe("@README.md .bak ");
+    picked.unmount();
+
+    const sentence = mount({
+      text: "@README.md ",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@README.md", offset: 0 }],
+    });
+    selectEditorText(sentence.editor, 10);
+    await user.keyboard(". Then");
+    expect(sentence.value().text).toBe("@README.md. Then ");
+  });
+
+  it("separates text typed against an existing pill and keeps its identity", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 10);
+    await user.keyboard("x");
+    expect(result.value().text).toBe("@docs/a.md x rest");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 0 }]);
+  });
+
+  it("keeps the caret on the typed side of a leading separator", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 0);
+    await user.keyboard("go");
+    expect(result.value().text).toBe("go @docs/a.md rest");
+    expect(result.value().mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 3 }]);
+  });
+
+  it("keeps a typed word whole before a skill chip too", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "/inspect rest",
+      skillNames: ["inspect"],
+      mentions: [{ kind: "skill" as const, name: "inspect", offset: 0 }],
+    });
+    selectEditorText(result.editor, 0);
+    await user.keyboard("go");
+    expect(result.value().text).toBe("go /inspect rest");
+  });
+
+  it("keeps a typed word whole after a pill", async () => {
+    const user = userEvent.setup();
+    const result = mount({
+      text: "@docs/a.md rest",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    });
+    selectEditorText(result.editor, 10);
+    await user.keyboard("xy");
+    expect(result.value().text).toBe("@docs/a.md xy rest");
+  });
+
+  it("restores a recorded file mention as a chip and typed prose as prose", () => {
+    const recorded = mount({
+      text: "see @docs/a.md ok",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 4 }],
+    });
+    expect(recorded.editor.querySelectorAll("[data-file-name]")).toHaveLength(1);
+    recorded.unmount();
+    const typed = mount({ text: "see @docs/a.md ok", skillNames: [] });
+    expect(typed.editor.querySelectorAll("[data-file-name]")).toHaveLength(0);
+  });
+});
 
 describe("SkillEditor real ProseMirror view", () => {
   it("keeps same-spelling command and skill atoms distinct through paste, remount and undo", () => {
@@ -431,41 +653,32 @@ describe("SkillEditor real ProseMirror view", () => {
     expect(changed.mock.lastCall?.[0]).toEqual({ text: ">[image 1] tail", skillNames: [] });
   });
 
-  // At the editor boundary. Serialization already refuses to call "[image 1"
-  // an adopted occurrence, but the mark survives the edit that broke the
-  // literal. A repair that trusted the mark would delete the fragment the
-  // person is still editing, and the command chip after it, in the same
-  // transaction - then report that deletion as the value.
-  it("repairs only intact marked occurrences, preserving an edited fragment and the chip after it, in one undo", () => {
-    const text = "[image 1] /inspect [image 2]";
+  // The repair deletes exactly the adopted atoms a record names. A typed
+  // literal that spells the same marker stays prose, and the command chip
+  // between the two keeps its identity, because each deletion is one atom
+  // position rather than a text splice.
+  it("repairs only adopted atoms, preserving a typed literal and the chip between them, in one undo", () => {
+    const text = "[image 1] /inspect [image 1]";
     const result = mount({
       text,
       skillNames: [],
       commandNames: ["inspect"],
       mentions: [{ kind: "command", name: "inspect", offset: text.indexOf("/inspect") }],
-      adoptedImageMarkers: [1, 2],
-      adoptedImageRanges: [
-        { marker: 1, start: 0, end: 9 },
-        { marker: 2, start: 19, end: 28 },
-      ],
+      adoptedImageMarkers: [1],
+      adoptedImageRanges: [{ marker: 1, start: 0, end: 9 }],
     });
+    // Only the recorded occurrence is an atom; the identical typed spelling
+    // beside it stays plain text.
+    expect(result.editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
     expect(result.editor.querySelectorAll("[data-command-name]")).toHaveLength(1);
-
-    // Delete the closing bracket of the FIRST reference.
-    act(() => result.ref.current?.setSelection(8, 9));
-    key(result.editor, "Backspace");
-    expect(result.value().text).toBe("[image 1 /inspect [image 2]");
-    // Serialization no longer calls the broken fragment adopted; the intact
-    // second reference still is.
-    expect(result.value().adoptedImageMarkers).toEqual([2]);
 
     let removed = 0;
     act(() => {
       removed = result.ref.current?.removeStagedAnchors() ?? 0;
     });
-    // ONE intact occurrence, not the marked fragment beside it.
+    // ONE adopted occurrence, never the typed literal beside it.
     expect(removed).toBe(1);
-    expect(result.value().text).toBe("[image 1 /inspect ");
+    expect(result.value().text).toBe(" /inspect [image 1]");
     expect(result.value().commandNames).toEqual(["inspect"]);
     // Nothing adopted is serialized as no adoption at all.
     expect(result.value().adoptedImageRanges ?? []).toEqual([]);
@@ -473,8 +686,8 @@ describe("SkillEditor real ProseMirror view", () => {
 
     // One undo restores the whole repair in a single step.
     key(result.editor, "z", { ctrlKey: true });
-    expect(result.value().text).toBe("[image 1 /inspect [image 2]");
-    expect(result.value().adoptedImageMarkers).toEqual([2]);
+    expect(result.value().text).toBe("[image 1] /inspect [image 1]");
+    expect(result.value().adoptedImageMarkers).toEqual([1]);
   });
 
   it("replaceTextRange inserts plain text in one undoable step while preserving skill/command atoms and image marks", () => {
@@ -621,5 +834,121 @@ describe("SkillEditor real ProseMirror view", () => {
       pasteClipboard(withoutItems.editor, { uriList: "https://no-items.example/", files: [] });
       expect(withoutItems.value().text).toBe("https://no-items.example/");
     });
+  });
+});
+
+describe("attachment marker pills", () => {
+  it("renders staged and adopted markers as chips while a typed literal stays prose", () => {
+    const result = mount({
+      text: "see [image 1] and [file 2] plus [image 3]",
+      skillNames: [],
+      stagedImageRanges: [
+        { marker: 1, start: 4, end: 13 },
+        { marker: 2, kind: "file", start: 18, end: 26 },
+      ],
+      adoptedImageMarkers: [3],
+      adoptedImageRanges: [{ marker: 3, start: 32, end: 41 }],
+    });
+    const pills = result.editor.querySelectorAll<HTMLElement>("[data-attachment-marker]");
+    expect(pills).toHaveLength(3);
+    expect(pills[0]?.textContent).toBe("[image 1]");
+    expect(pills[0]?.dataset.attachmentKind).toBe("image");
+    expect(pills[1]?.textContent).toBe("[file 2]");
+    expect(pills[1]?.dataset.attachmentKind).toBe("file");
+    expect(pills[2]?.textContent).toBe("[image 3]");
+    expect(pills[2]?.dataset.attachmentKind).toBe("image");
+    // The chips are presentation only: rendering marked occurrences reports no
+    // value change, so the draft keeps exactly the text and ranges it mounted with.
+    expect(result.changed).not.toHaveBeenCalled();
+    result.unmount();
+
+    const typed = mount({ text: "see [image 1] and [file 2] plus [image 3]", skillNames: [] });
+    expect(typed.editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(0);
+  });
+
+  it("shows the label without brackets while keeping the wire literal in the chip", () => {
+    const result = mount({
+      text: "[image 1] tail",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 0, end: 9 }],
+    });
+    const chip = result.editor.querySelector<HTMLElement>('[data-attachment-marker="1"]');
+    // The chip's DOM text is the wire literal, so copy and the serialized draft
+    // agree; the brackets are presentation, hidden by the chip's own CSS.
+    expect(chip?.textContent).toBe("[image 1]");
+    expect(chip?.getAttribute("aria-label")).toBe("Image 1");
+    expect(chip?.getAttribute("contenteditable")).toBe("false");
+    expect(chip?.querySelector("[data-attachment-label]")?.textContent).toBe("image 1");
+  });
+
+  it("removes an attachment chip whole with Backspace and restores it with undo", () => {
+    const result = mount({
+      text: "[image 1] tail",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 0, end: 9 }],
+    });
+    act(() => result.ref.current?.setSelection(9));
+    key(result.editor, "Backspace");
+    expect(result.value().text).toBe(" tail");
+    expect(result.value().stagedImageRanges).toBeUndefined();
+    key(result.editor, "z", { ctrlKey: true });
+    expect(result.value().text).toBe("[image 1] tail");
+    expect(result.value().stagedImageRanges).toEqual([{ marker: 1, start: 0, end: 9 }]);
+  });
+
+  // A patch whose boundary lands inside a chip must extend to the chip's
+  // whole span, but never shrink to it: the parts of the change outside the
+  // chip still have to apply, or the settled echo would silently revert them.
+  it("applies an external change that rewrites a chip and the text after it", () => {
+    const ref = createRef<SkillEditorHandle>();
+    const changed = vi.fn();
+    const result = render(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "see [image 1] tail", skillNames: [], stagedImageRanges: [{ marker: 1, start: 4, end: 13 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    expect(result.getByRole("textbox").textContent).toBe("see [image 1] tail");
+    result.rerender(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "see [image 12] TAIL", skillNames: [], stagedImageRanges: [{ marker: 12, start: 4, end: 14 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    const editor = result.getByRole("textbox");
+    expect(editor.textContent).toBe("see [image 12] TAIL");
+    expect(editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
+    // The whole value applied, so the editor reports no disagreeing state back.
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("applies an external change that rewrites the text before a chip and the chip", () => {
+    const ref = createRef<SkillEditorHandle>();
+    const changed = vi.fn();
+    const result = render(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "x AAA [image 1]y", skillNames: [], stagedImageRanges: [{ marker: 1, start: 6, end: 15 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    expect(result.getByRole("textbox").textContent).toBe("x AAA [image 1]y");
+    result.rerender(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "x BBB [image 12]y", skillNames: [], stagedImageRanges: [{ marker: 12, start: 6, end: 16 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    const editor = result.getByRole("textbox");
+    expect(editor.textContent).toBe("x BBB [image 12]y");
+    expect(editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
+    expect(changed).not.toHaveBeenCalled();
   });
 });

@@ -28,9 +28,8 @@
  * the row wraps below it. font-size matches the rows' first text line because
  * 1lh is the computed line-height of THIS element - without the match the
  * glyph box is a different height than the line it seats against, and the
- * glyph sits off the text's centre. (Body-sized rows override font-size to
- * --font-size-body; ToolRow narrows the box on intent-bearing rows with a
- * local line-height override - see toolcallitem.module.css.) */
+ * glyph sits off the text's centre. Body rows match the body size; tool
+ * intents match the activity size and line-height. */
 .seat {
   flex: none;
   align-self: flex-start;

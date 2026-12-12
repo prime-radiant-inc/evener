@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/internal/maketargetsdoc/makefile"
@@ -109,7 +109,7 @@ func everyPhonyTargetHasARule(a *audit) {
 			missing = append(missing, name)
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		a.Fatalf("these .PHONY targets have no rule, so `make <target>` silently does nothing and "+
 			"exits 0 — a gate named here and in LINT_TARGETS reports green while executing "+
@@ -258,7 +258,7 @@ func everyLintingRuleIsInLintTargets(a *audit) {
 			missing = append(missing, rule)
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		a.Fatalf("these make/linting.mk rules are not in LINT_TARGETS, so `make lint` never calls "+
 			"them even though they still work standing alone — PR #273's failure mode, mirrored: "+
@@ -287,7 +287,7 @@ func everyRuleIsPhony(a *audit) {
 			missing = append(missing, name)
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		a.Fatalf("these rules are not .PHONY, so a file of the same name at the repo root "+
 			"makes `make <target>` a silent no-op. Add them to a .PHONY line:\n  %s",
@@ -330,7 +330,7 @@ func makefileRulesWithoutRecipes(a *audit) (empty []string, total int) {
 		empty = append(empty, fileEmpty...)
 		total += fileTotal
 	}
-	sort.Strings(empty)
+	slices.Sort(empty)
 	return empty, total
 }
 
@@ -537,7 +537,7 @@ func everyGeneratedRegionIsInTheStalenessDiff(a *audit) {
 	if len(marked) == 0 {
 		a.Fatal("no doc under docs/developing-evener/ carries a generated region; the parser is broken, not the docs")
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		a.Fatalf("these docs carry a generated region that lint-generated never inspects, so "+
 			"`make generate` rewrites them and the gate reports green over whatever they "+

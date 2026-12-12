@@ -543,6 +543,36 @@ test("a reconciliation-failed Send-resumes face keeps its recovery notice", asyn
   expect(sendResumesModel(ref)).toBe(true);
 });
 
+// An owner whose harness generation failed (a restore the vendor could not
+// serve, or a vendor that exited mid-flight) serves a read-only transcript
+// and names the reason in the envelope's failure title. Without this notice
+// the conversation sits silently read-only: Send is gone and nothing explains
+// the state or the way out.
+test("a conversation whose harness generation failed explains itself", async () => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:harness-generation-failed";
+  const title = "Saved conversation. This harness could not restore its session.";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      evener: {
+        ref,
+        capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        failure: { title },
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
+  const notice = await screen.findByTestId("harness-failure-notice");
+  expect(notice.textContent).toContain(title);
+});
+
 // Every descendant read carries mutationStateAuthoritative=false, so a plain
 // "is this ref retained?" test would put the owner notice on every subagent
 // pane. The notice belongs only to a child that actually has work its owner
@@ -1288,22 +1318,25 @@ test("visible retained transcript resolves qualified job and stable delegate row
     ],
     page: { complete: true, issues: [] },
   }));
-  render(
+  const { container } = render(
     <ClientProvider client={fake}>
       <ReadOnlyTranscript params={{ ref }} paneId="retained" focused={false} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getAllByTestId("entity-trigger")).toHaveLength(2));
-  expect(screen.getByText(otherJob).closest('[data-testid="entity-trigger"]')).toBeNull();
+  await waitFor(() => expect(container.querySelectorAll("a[data-entity-link]")).toHaveLength(2));
+  expect(screen.getByText(otherJob).closest("a")).toBeNull();
   await import("./index");
   act(() => {
     workspaceStore.getState().openPane("session", { ref });
   });
-  fireEvent.click(screen.getByRole("button", { name: "Open job log" }));
+  const jobLink = container.querySelector(`a[href="job:${jobId}"]`);
+  const agentLink = container.querySelector(`a[href="agent:${delegateId}"]`);
+  if (!jobLink || !agentLink) throw new Error("missing owned entity link");
+  fireEvent.click(jobLink);
   expect(workspaceStore.getState().panes.filter((p) => p.type === "transcript")).toEqual(
     expect.arrayContaining([expect.objectContaining({ params: { ref: "job:provided-ref", parentRef: ref } })]),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Open delegate transcript" }));
+  fireEvent.click(agentLink);
   expect(workspaceStore.getState().panes.filter((p) => p.type === "session")).toEqual(
     expect.arrayContaining([expect.objectContaining({ params: { ref: "source:opaque-child" } })]),
   );

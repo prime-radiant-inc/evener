@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +30,25 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	instructions, inputItems, err := toResponsesInput(req.Messages, registry.StringValue(caps.ImageDetail), caps.ReasoningDisabled())
 	if err != nil {
 		return nil, err
+	}
+	var responseFormat any
+	if req.ResponseFormat != nil {
+		structured := caps.StructuredOutput == nil || *caps.StructuredOutput
+		var schemaInstr string
+		responseFormat, schemaInstr, err = toResponsesResponseFormat(*req.ResponseFormat, structured)
+		if err != nil {
+			if cfgErr, ok := errors.AsType[*llm.ConfigurationError](err); ok && cfgErr.ProviderInstance == "" {
+				cfgErr.ProviderInstance = res.Instance
+			}
+			return nil, err
+		}
+		if schemaInstr != "" {
+			if instructions == "" {
+				instructions = schemaInstr
+			} else {
+				instructions += "\n\n" + schemaInstr
+			}
+		}
 	}
 	body := map[string]any{"instructions": instructions, "input": inputItems}
 	if protocolhttp.ModelInBody(res) {
@@ -133,23 +153,20 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	} else if len(req.Include) > 0 {
 		body["include"] = slices.Clone(req.Include)
 	}
-	if req.ResponseFormat != nil {
-		structured := caps.StructuredOutput == nil || *caps.StructuredOutput
-		if format := toResponsesResponseFormat(*req.ResponseFormat, structured); format != nil {
-			text, _ := body["text"].(map[string]any)
-			if text == nil {
-				text = map[string]any{}
-			}
-			text["format"] = format
-			body["text"] = text
+	if responseFormat != nil {
+		text, _ := body["text"].(map[string]any)
+		if text == nil {
+			text = map[string]any{}
 		}
+		text["format"] = responseFormat
+		body["text"] = text
 	}
 	if stream {
 		body["stream"] = true
 	}
 	if options, ok := req.ProviderOptions[registry.ProtocolOpenAIResponses].(map[string]any); ok {
 		for k, v := range options {
-			if reasoningOff && (k == "reasoning" || k == "include") {
+			if (reasoningOff && (k == "reasoning" || k == "include")) || (req.AuthoritativeTools && k == "tools") {
 				continue
 			}
 			body[k] = v

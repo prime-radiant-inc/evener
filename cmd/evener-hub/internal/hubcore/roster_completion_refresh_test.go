@@ -36,7 +36,7 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 		if !ok {
 			t.Fatal("session missing from real past index")
 		}
-		tree := buildTreeAtResolved([]schema.SessionMeta{entry.Meta}, roster.List(), nil, base.Add(time.Minute))
+		tree := buildTreeAtResolved([]schema.SessionMeta{entry.Row().Meta()}, roster.List(), nil, base.Add(time.Minute))
 		if len(tree.Live) != 1 || tree.Live[0].ID != id {
 			t.Fatalf("unexpected live tree: %+v", tree.Live)
 		}
@@ -74,12 +74,24 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 		t.Fatal("completed input still projects as never run")
 	}
 	entry, _ := past.Find(id)
-	if entry.Meta.AcceptedInputTurns != 1 || entry.Meta.TurnCount != 1 {
-		t.Fatalf("index did not consume recorded input and response: %+v", entry.Meta)
+	if entry.Row().AcceptedInputTurns != 1 || entry.Row().TurnCount != 1 {
+		t.Fatalf("index did not consume recorded input and response: %+v", entry.row)
 	}
 	roster.Refresh()
 	if refreshes != 1 || publications != 1 {
 		t.Fatalf("unchanged probe repeated work: refreshes=%d publications=%d", refreshes, publications)
+	}
+
+	// The automatic name can arrive after the turn has already ended.
+	meta.Name = "late-name"
+	writeMeta(t, project, meta)
+	probe.result.Name = ProbeResultFromThread(appwire.Thread{Name: meta.Name}).Name
+	roster.Refresh()
+	if got := readRow().Title; got != meta.Name {
+		t.Fatalf("idle row title = %q, want %q", got, meta.Name)
+	}
+	if publications != 2 {
+		t.Fatal("a name change must also invalidate live rows absent from the index")
 	}
 }
 

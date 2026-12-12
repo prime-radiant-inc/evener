@@ -967,12 +967,11 @@ it("keeps the plugin selection and sends nothing when the plugin check fails", a
 	expect(store.getState().startMayRepeat()).toBe(false);
 });
 
-it("never asks the hub for harnesses, and starts with none", async () => {
+it("starts with the native default without an explicit harness", async () => {
 	const { store, calls } = setup();
 	const metadata = store.getState().loadMetadata();
 	answer(calls, "evener/projects/recent", null, { data: ["/project"] });
 	await metadata;
-	expect(calls.map((c) => c.method)).not.toContain("evener/harnesses/list");
 	await store.getState().setCwd("/project", false);
 	const started = store.getState().submit();
 	const start = calls.find((c) => c.method === "thread/start");
@@ -1503,6 +1502,52 @@ describe("idempotent thread/start with clientMutationId", () => {
 		}
 	});
 
+	it("retries an ACP start with its original wire input and key after hidden model and effort eviction", async () => {
+		const { storage } = memoryDrafts();
+		let models = [model];
+		const starts: Array<{ clientMutationId: string }> = [];
+		const service = createNewSessionService(
+			capableClient(async (method, params) => {
+				if (method === "model/list") return { data: models };
+				if (method === "evener/harnesses/list") return { data: [{ id: "pi", label: "Pi", kind: "acp" }] };
+				if (method === "thread/start") {
+					starts.push(params as { clientMutationId: string });
+					throw new Error("disconnected");
+				}
+				return { data: [] };
+			}),
+		);
+		const store = createNewSessionStore("hub-a", storage);
+		store.getState().bind(service);
+		await store.getState().setCwd("/project");
+		store.getState().selectModel(model);
+		store.getState().setReasoning("high");
+		await store.getState().loadHarnesses();
+		store.getState().selectHarness("pi");
+		store.getState().setPrompt("go");
+		await store.getState().submit();
+		const original = starts[0]?.clientMutationId;
+		expect(original).toBeTruthy();
+		models = [];
+		await store.getState().loadModels(true);
+		expect(storage().read("hub-a")).toMatchObject({ model: null, reasoning: "", unconfirmed: true });
+		const reopened = createNewSessionStore("hub-a", storage);
+		reopened.getState().bind(service);
+		await reopened.getState().loadHarnesses();
+		await reopened.getState().submit();
+		const request = {
+			cwd: "/project",
+			harness: "pi",
+			input: [{ type: "text", text: "go" }],
+			clientMutationId: original,
+		};
+		expect(starts).toEqual([request, request]);
+		reopened.getState().setPrompt("changed");
+		await reopened.getState().submit();
+		expect(starts[2]?.clientMutationId).toBeTruthy();
+		expect(starts[2]?.clientMutationId).not.toBe(original);
+	});
+
 	it("clears clientMutationId on draft edits, model-list changes, host switches, notAccepted, and blocked errors", async () => {
 		const { database, storage } = sqliteStorage();
 		try {
@@ -1791,4 +1836,41 @@ describe("a start the hub answers with an error (#3104)", () => {
 		expect(store.getState().error).not.toBeNull();
 		expect(saved.get("hub-a")).toMatchObject({ prompt: "go", unconfirmed: true });
 	});
+});
+
+it("rechecks the restored owner after draft storage becomes readable", async () => {
+	let readable = false;
+	const draft: CreationDraft = {
+		source: "rack",
+		cwd: "/repo",
+		prompt: "go",
+		harness: "custom",
+		model: null,
+		reasoning: "",
+		launchOverrides: {},
+		images: [],
+		unconfirmed: false,
+	};
+	const store = createNewSessionStore("hub", () => ({
+		read: () => {
+			if (!readable) throw new Error("locked");
+			return draft;
+		},
+		write() {},
+		clear() {},
+	}));
+	store.getState().bind(
+		createNewSessionService({
+			request: async (method: string) => {
+				if (method === "evener/harnesses/list")
+					return { data: [{ id: "custom", kind: "external", label: "Local only" }] };
+				if (method === "thread/start") return { thread: {}, turn: {} };
+				return { data: [] };
+			},
+		} as unknown as ConversationClientLike),
+	);
+	await store.getState().loadHarnesses();
+	readable = true;
+	store.getState().retryStorage();
+	expect(await store.getState().submit()).toEqual({ status: "blocked" });
 });

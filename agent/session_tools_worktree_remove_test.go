@@ -506,7 +506,7 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	}
 	if b, readErr := os.ReadFile(logPath); readErr == nil {
 		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
-			fields := strings.Fields(line)
+			fields := stripSafeWorktreeGitArgs(strings.Fields(line))
 			if len(fields) >= 2 && fields[0] == "branch" && fields[1] == "-d" {
 				t.Fatalf("git branch -d was invoked despite evener's merge gate: %q", line)
 			}
@@ -578,7 +578,7 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 		t.Fatal("shim recorded no git invocations; the shim was not exercised")
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(logStr), "\n") {
-		fields := strings.Fields(line)
+		fields := stripSafeWorktreeGitArgs(strings.Fields(line))
 		for i, f := range fields {
 			if f == "-d" && i > 0 && fields[0] == "branch" {
 				t.Fatalf("git branch -d was invoked (must always be -D, gated): %q", line)

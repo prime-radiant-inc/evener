@@ -57,8 +57,8 @@ func (f outputSyncCensusFile) Sync() error {
 
 // A command that prints a megabyte reaches Append in 32 KiB chunks. Each chunk
 // used to fsync the log, re-hash it, fsync a rewritten metadata file, and fsync
-// the parent directory (#6401). The chunks now pay no barriers at all, and the
-// job's finish pays one round.
+// the parent directory (#6401). The chunks now pay no barriers and do not
+// publish the sidecar at all; the job's finish pays one round.
 func TestOutputAppendBatchesBarriersToTheFinish(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job.log")
 	census := &outputSyncCensus{Fs: afero.NewOsFs(), outputPath: path, metaPath: outputMetaPath(path)}
@@ -75,13 +75,12 @@ func TestOutputAppendBatchesBarriersToTheFinish(t *testing.T) {
 			t.Fatalf("append: %v", err)
 		}
 	}
-	// The metadata bytes are synced before every rename: a rename that outlives
-	// a power loss while its contents do not would replace durable metadata with
-	// an empty or malformed file. The log and the directory stay off the hot
-	// path, which is what the three-barriers-per-chunk cost was.
+	// The sidecar is published only at the tick, Flush, compaction, or Close,
+	// so an append inside the interval pays nothing: no log fsync, no metadata
+	// rewrite, and no directory commit.
 	afterAppends := *census
-	if got := afterAppends; got != (outputSyncCensus{Fs: census.Fs, outputPath: path, metaPath: outputMetaPath(path), output: afterOpen.output, meta: afterOpen.meta + 8, dir: afterOpen.dir}) {
-		t.Fatalf("eight 32 KiB appends paid %d log, %d metadata, and %d directory fsyncs; want 0 log, 8 metadata (rename durability), 0 directory",
+	if got := afterAppends; got != (outputSyncCensus{Fs: census.Fs, outputPath: path, metaPath: outputMetaPath(path), output: afterOpen.output, meta: afterOpen.meta, dir: afterOpen.dir}) {
+		t.Fatalf("eight 32 KiB appends paid %d log, %d metadata, and %d directory fsyncs; want none until the finish barrier",
 			got.output-afterOpen.output, got.meta-afterOpen.meta, got.dir-afterOpen.dir)
 	}
 

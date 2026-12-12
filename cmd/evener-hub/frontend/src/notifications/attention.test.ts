@@ -29,6 +29,8 @@ describe("levelFromState", () => {
   test("warning is needs_you", () => expect(levelFromState("warning")).toBe("needs_you"));
   test("errored is error", () => expect(levelFromState("errored")).toBe("error"));
   test("idle is idle", () => expect(levelFromState("idle")).toBe("idle"));
+  test("waiting is working (a rest that will wake on its own is still in flight)", () =>
+    expect(levelFromState("idle", { wakePending: true, runningJobs: true, armedWatches: true })).toBe("working"));
   test("ended is idle", () => expect(levelFromState("ended")).toBe("idle"));
   test("unknown is idle", () => expect(levelFromState("notLoaded")).toBe("idle"));
 });
@@ -104,6 +106,16 @@ describe("snapshotFromNavigation", () => {
   test("warning maps into the needs_you level", () => {
     const snap = snapshotFromNavigation([row({ ref: "local:w", state: "warning" })]);
     expect(snap.get("local:w")?.level).toBe("needs_you");
+  });
+  // A waiting rest raises nothing: it is a rest, and the wake source needs no
+  // person to act.
+  test("a resting row with a wake fact is absent, not a notification", () => {
+    const snap = snapshotFromNavigation([
+      row({ ref: "local:wait-job", state: "idle", running_job_count: 1 }),
+      row({ ref: "local:wait-watch", state: "awaiting", armed_watch_count: 1 }),
+      row({ ref: "local:wait-flag", state: "idle", wake_pending: true }),
+    ]);
+    expect(snap.size).toBe(0);
   });
 });
 

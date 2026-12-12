@@ -6,15 +6,15 @@ import (
 	"fmt"
 	"strings"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-// forkSummarize makes a side LLM call using a cheap model to produce a
+// forkSummarize makes a side LLM call using a fast model to produce a
 // sessionlog.SessionLogEntry summarizing the most recent action in turns. The
 // prompt explicitly preserves failure signals so errors are not lost during
 // summarization. A reply that does not parse as a JSON entry — an empty reply
@@ -23,7 +23,7 @@ import (
 // in step) before the failure surfaces; the exhausted error never embeds the
 // raw reply, because it reaches the user as a warning and warnings never
 // carry conversation-adjacent text.
-func forkSummarize(ctx context.Context, cheap *cheapmodel.Caller, profile *provider.Profile, turns []schema.Turn, turnNumber int) (sessionlog.SessionLogEntry, error) {
+func forkSummarize(ctx context.Context, aux *singlecall.Caller, profile *provider.Profile, turns []schema.Turn, turnNumber int) (sessionlog.SessionLogEntry, error) {
 	prompt := buildSummarizePrompt(turns)
 
 	req := llm.Request{
@@ -31,10 +31,11 @@ func forkSummarize(ctx context.Context, cheap *cheapmodel.Caller, profile *provi
 	}
 
 	for sample := 1; ; sample++ {
-		resp, err := cheap.Complete(ctx, profile, req)
+		completion, err := aux.Complete(ctx, profile, singlecall.CompleteRequest{Request: req})
 		if err != nil {
 			return sessionlog.SessionLogEntry{}, fmt.Errorf("fork summarize: %w", err)
 		}
+		resp := completion.Response
 		if resp.Finish.Reason == llm.FinishReasonLength {
 			// A truncated reply hit the model's output cap, which a fresh
 			// sample hits again: like the conversation summary's cut-off
@@ -44,7 +45,7 @@ func forkSummarize(ctx context.Context, cheap *cheapmodel.Caller, profile *provi
 
 		text := strings.TrimSpace(resp.Text())
 		// Strip markdown code fences if the model wraps JSON in them.
-		text = stripCodeFence(text)
+		text = StripCodeFence(text)
 
 		var entry sessionlog.SessionLogEntry
 		if err := json.Unmarshal([]byte(text), &entry); err == nil {
@@ -58,7 +59,7 @@ func forkSummarize(ctx context.Context, cheap *cheapmodel.Caller, profile *provi
 }
 
 // buildSummarizePrompt renders the recent turns and the summarization
-// instruction into a single prompt string for the cheap model.
+// instruction into a single prompt string for the fast model.
 func buildSummarizePrompt(turns []schema.Turn) string {
 	var b strings.Builder
 	b.WriteString("Summarize the most recent action in this coding agent session.\n\n")
@@ -123,9 +124,9 @@ func truncate(s string, limit int) string {
 	return s
 }
 
-// stripCodeFence removes markdown code fences from a string. Some models
+// StripCodeFence removes markdown code fences from a string. Some models
 // wrap JSON output in ```json ... ``` despite being asked not to.
-func stripCodeFence(s string) string {
+func StripCodeFence(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "```") {
 		// Remove opening fence line.

@@ -312,15 +312,27 @@ func TestCopilotPrepareRequestVisionHeader(t *testing.T) {
 	toolImage := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c", Content: "shot", ImageData: []byte("png"), ImageMediaType: "image/png"}},
 	}}
+	markerOnly := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "/tmp/pic.png"}},
+	}}
+	// The vision row is the Messages-route Haiku model; the same local-path
+	// image is marker text on a chat row and an embedded image on the
+	// Messages row, so the header follows the route.
+	chatVision := copilotVisionRes()
+	chatVision.Protocol = registry.ProtocolOpenAIChat
+	messagesVision := copilotVisionRes()
+	messagesVision.Protocol = registry.ProtocolAnthropic
 	tests := []struct {
 		name   string
 		msgs   []llm.Message
 		wanted string
 		res    registry.Resolved
 	}{
-		{name: "image part", msgs: []llm.Message{image}, wanted: "true", res: copilotVisionRes()},
-		{name: "tool result image", msgs: []llm.Message{toolImage}, wanted: "true", res: copilotVisionRes()},
+		{name: "image part", msgs: []llm.Message{image}, wanted: "true", res: chatVision},
+		{name: "tool result image", msgs: []llm.Message{toolImage}, wanted: "true", res: chatVision},
 		{name: "no image", msgs: []llm.Message{llm.User("hi")}, wanted: "", res: copilotRes()},
+		{name: "local-path image is marker text on chat, not a vision payload", msgs: []llm.Message{markerOnly}, wanted: "", res: chatVision},
+		{name: "local-path image embeds on the messages route", msgs: []llm.Message{markerOnly}, wanted: "true", res: messagesVision},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -333,6 +345,37 @@ func TestCopilotPrepareRequestVisionHeader(t *testing.T) {
 				t.Fatalf("Copilot-Vision-Request = %q, want %q", got, tt.wanted)
 			}
 		})
+	}
+}
+
+// A marker-only request names a local-path image the chat wire renders as
+// text, so a text-only chat row must let it through — the request carries no
+// image payload for the account to refuse. The same request on a Messages
+// row embeds the file as a real image, so the refusal stands there.
+func TestCopilotPrepareRequestAllowsMarkerOnlyRequestOnChatRowsOnly(t *testing.T) {
+	markerOnly := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "/tmp/pic.png"}},
+	}}}
+	req := llm.Request{Model: "gpt-5.6-sol", Messages: markerOnly}
+	httpReq, _ := http.NewRequest(http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
+	chatTextOnly := copilotRes()
+	chatTextOnly.ModelID = "gpt-5.6-sol"
+	chatTextOnly.Protocol = registry.ProtocolOpenAIChat
+	chatTextOnly.Caps = registry.Caps{InputModalities: []string{"text"}}
+
+	if err := (&Copilot{}).PrepareRequest(context.Background(), httpReq, nil, req, chatTextOnly); err != nil {
+		t.Fatalf("chat row: PrepareRequest error = %v, want none: the marker is text on the wire", err)
+	}
+	if got := httpReq.Header.Get("Copilot-Vision-Request"); got != "" {
+		t.Fatalf("chat row: Copilot-Vision-Request = %q, want none for a marker-only request", got)
+	}
+
+	messagesTextOnly := chatTextOnly
+	messagesTextOnly.Protocol = registry.ProtocolAnthropic
+	httpReq2, _ := http.NewRequest(http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
+	err := (&Copilot{}).PrepareRequest(context.Background(), httpReq2, nil, req, messagesTextOnly)
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+		t.Fatalf("messages row: PrepareRequest error = %v, want the image refusal: the file embeds there", err)
 	}
 }
 

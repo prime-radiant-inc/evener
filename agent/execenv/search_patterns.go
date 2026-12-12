@@ -635,8 +635,12 @@ func readDirChunked(ctx context.Context, rdf fs.ReadDirFile, dir string, budget 
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, cerr
 	}
-	slices.SortFunc(entries, func(x, y fs.DirEntry) int { return strings.Compare(x.Name(), y.Name()) })
+	slices.SortFunc(entries, compareDirEntriesByName)
 	return entries, nil
+}
+
+func compareDirEntriesByName(a, b fs.DirEntry) int {
+	return strings.Compare(a.Name(), b.Name())
 }
 
 // listedDir is one entry on globWalkFS.chain: the identity of a directory on
@@ -821,7 +825,11 @@ var errGlobMatchesFull = errors.New("glob match cap reached")
 // an error, so a cancellation — or the match cap tripping — that lands
 // between two filesystem calls stops the walk at the next match instead of
 // being noticed only after the tree runs out.
-func globMatches(ctx context.Context, fsys fs.FS, pattern string, budget *GlobBudget) ([]string, error) {
+//
+// Each match is a globCandidate with patterns set to 1 — the one pattern
+// that ran selected it — and the type bits from the walk's own directory
+// entry, so the caller's exclusion filter never has to stat the path again.
+func globMatches(ctx context.Context, fsys fs.FS, pattern string, budget *GlobBudget) ([]globCandidate, error) {
 	if budget.full() {
 		// A cancelled walk must not come back as a plausible-looking short
 		// list: a cap that is already tripped when a cancellation lands must
@@ -834,15 +842,15 @@ func globMatches(ctx context.Context, fsys fs.FS, pattern string, budget *GlobBu
 	}
 	budget.resetLive()
 	walk := &globWalkFS{FS: fsys, ctx: ctx, budget: budget}
-	var matches []string
-	err := doublestar.GlobWalk(walk, pattern, func(p string, _ fs.DirEntry) error {
+	var matches []globCandidate
+	err := doublestar.GlobWalk(walk, pattern, func(p string, d fs.DirEntry) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
 		if !budget.match() {
 			return errGlobMatchesFull
 		}
-		matches = append(matches, p)
+		matches = append(matches, globCandidate{path: p, patterns: 1, mode: d.Type()})
 		return nil
 	}, doublestar.WithFailOnIOErrors())
 	// A cancelled walk must not come back as a plausible-looking short list,

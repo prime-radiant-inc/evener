@@ -110,14 +110,32 @@ test("blur cancels a pending focus show", () => {
   expect(screen.queryByTestId("observed-label")).toBeNull();
 });
 
-test("scroll cancels a pending show", () => {
+test("tabbing a trigger into view still shows its label when the scroller settles around it", () => {
   vi.useFakeTimers();
   render(<Harness />);
-  const trigger = screen.getByRole("button", { name: "Trigger" });
+  const trigger = screen.getByRole("button");
+  const scrollIntoView = new Event("scroll");
 
-  fireEvent.mouseEnter(trigger);
+  act(() => trigger.focus());
+  act(() => document.dispatchEvent(scrollIntoView));
+  advance(25);
+  fireEvent.scroll(document);
+  advance(SHOW_DELAY_MS);
+
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.getByTestId("observed-label")).toBeTruthy();
+});
+
+test.each(["focus", "mouseEnter"] as const)("scrolling the trigger away cancels its pending %s reveal", (event) => {
+  vi.useFakeTimers();
+  render(<Harness />);
+  const trigger = screen.getByRole("button");
+
+  if (event === "focus") act(() => trigger.focus());
+  else fireEvent.mouseEnter(trigger);
   advance(150);
-  act(() => window.dispatchEvent(new Event("scroll")));
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 115, 40, 16));
+  fireEvent.scroll(document);
   advance(300);
 
   expect(screen.queryByTestId("observed-label")).toBeNull();

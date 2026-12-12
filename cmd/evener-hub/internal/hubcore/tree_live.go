@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/identifier"
 )
 
 // dedupeMetasByID keeps the first record for each session ID, in order.
@@ -38,9 +39,10 @@ type treeLive struct {
 	childQuotaWaits       map[string]*appwire.ThreadFailure // in-process children waiting out a usage limit
 	metaMap               map[string]*schema.SessionMeta
 	sessionIsIndexed      map[string]bool
+	resolvedProjects      map[string]identifier.Project
 }
 
-func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool) *treeLive {
+func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, resolvedProjects map[string]identifier.Project) *treeLive {
 	// Index live entries by SessionID.
 	liveMap := make(map[string]LiveEntry, len(live))
 	liveRefMap := make(map[string]string, len(live))
@@ -97,6 +99,7 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 		childQuotaWaits:       childQuotaWaits,
 		metaMap:               metaMap,
 		sessionIsIndexed:      sessionIsIndexed,
+		resolvedProjects:      resolvedProjects,
 	}
 }
 
@@ -334,6 +337,7 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 		LastMessage:     lv.lastMessageFor(id),
 		Model:           lv.modelFor(id),
 		Manager:         lv.managerFor(id),
+		WakePending:     wakeSourceArmed(lv.liveMap[id]),
 	}
 }
 
@@ -342,19 +346,28 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 // The live facts come from fieldsFor; identity, title and times come
 // from the session's meta when the past index has one, else from the live
 // entry itself.
+// projectName resolves a live row's project label against the same canonical
+// checkout identity the Projects section groups by. A malformed or unresolved
+// working directory falls back to its own basename, and an empty one keeps
+// the existing no-project label.
+func (lv *treeLive) projectName(m schema.SessionMeta) string {
+	workingDir := EffectiveWorkingDir(m)
+	return projectDisplayName(workingDir, lv.resolvedProjects[workingDir])
+}
+
 func (lv *treeLive) sessionNode(le LiveEntry, meta *schema.SessionMeta) TreeNode {
 	node := lv.fieldsFor(le.SessionID)
 	node.ID = le.SessionID
 	node.Kind = "session"
 	if meta != nil {
 		node.Title = nodeTitle(*meta, nodeKind(*meta))
-		node.Project = projectName(*meta)
+		node.Project = lv.projectName(*meta)
 		node.Branch = meta.EnvInfo.GitBranch
 		node.CreatedAt = OrderCreatedAt(meta.CreatedAt, meta.UpdatedAt)
 		node.UpdatedAt = OrderUpdatedAt(meta.UpdatedAt, meta.CreatedAt)
 		node.Age = AgeString(node.UpdatedAt)
 	} else {
-		node.Title = ShortID(le.SessionID)
+		node.Title = nodeTitle(schema.SessionMeta{ID: le.SessionID, Name: le.probedName}, "session")
 		node.CreatedAt = le.StartedAt
 		node.UpdatedAt = le.StartedAt
 		node.Age = AgeString(le.StartedAt)

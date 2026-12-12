@@ -26,6 +26,12 @@ func registerTestSessionNamer(client *llm.Client) {
 		reply := `{"name":"Test Session"}`
 		if len(request.Messages) > 0 && strings.Contains(request.Messages[0].Text(), "CONTEXT CHECKPOINT COMPACTION") {
 			reply = "## Progress\nTest session summary."
+		} else if isGoalProgressEvalRequest(request) {
+			if len(request.Messages) > 1 && strings.Contains(request.Messages[1].Text(), "non_mutating_turns: 0") {
+				reply = `{"status":"progressing","evidence":"test stub observed mutating progress","next_step":"","impediment_key":""}`
+			} else {
+				reply = `{"status":"stalled","evidence":"test stub observed no progress","next_step":"complete or block goal","impediment_key":"test_stall"}`
+			}
 		}
 		return llm.Response{
 			Provider: testSessionNamerProvider,
@@ -33,6 +39,16 @@ func registerTestSessionNamer(client *llm.Client) {
 			Message:  llm.Assistant(reply),
 		}
 	}})
+}
+
+func isGoalProgressEvalRequest(req llm.Request) bool {
+	if req.ResponseFormat == nil || req.ResponseFormat.JSONSchema == nil {
+		return false
+	}
+	props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
+	_, hasStatus := props["status"]
+	_, hasImpediment := props["impediment_key"]
+	return hasStatus && hasImpediment
 }
 
 // updateSessionTestConfig synchronizes post-construction test seam changes with

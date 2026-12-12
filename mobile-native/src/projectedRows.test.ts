@@ -592,7 +592,7 @@ describe("projectedRow — item entries", () => {
 		expect(groupTimeline([row])).toEqual([row]);
 	});
 
-	it("keeps a clean quiet_yield as a plain notice and folds companion commentary behind its label", () => {
+	it("keeps a clean quiet_yield as a plain notice and carries companion commentary flat beside its note", () => {
 		const clean = projectedRow(
 			itemEntry(item({ type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" })),
 		) as Extract<MobileTimelineItem, { kind: "notice" }>;
@@ -622,10 +622,11 @@ describe("projectedRow — item entries", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "quiet-sentinel",
-			text: "demoted-commentary-sentinel",
-			rendersMarkdown: true,
+			text: "quiet-sentinel",
+			commentary: "demoted-commentary-sentinel",
 		});
+		expect(withCommentary.label).toBeUndefined();
+		expect(withCommentary.rendersMarkdown).toBeUndefined();
 	});
 
 	it("maps a warning item to the attention failure row", () => {

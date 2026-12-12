@@ -12,7 +12,6 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -876,7 +875,7 @@ func (r *Registry) Names() []string {
 	for name := range r.hosts {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -890,7 +889,7 @@ func (r *Registry) All() []Host {
 	for name := range r.hosts {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	hosts := make([]Host, 0, len(names))
 	for _, name := range names {
 		hosts = append(hosts, cloneHost(r.hosts[name]))

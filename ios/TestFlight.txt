@@ -1,0 +1,9 @@
+A mermaid diagram in a reply is now drawn as a picture instead of shown as its source. Tap it to open it full screen, where you can zoom in. The source is still one tap away. Diagrams inside file previews still show as source.
+
+The jump to latest button now sits at the trailing edge, above the message box, so it no longer covers your text.
+
+Links in replies are tidier. A background job named in a reply now reads as the job's title, and tapping it opens the job. Things that aren't files, such as a model's name, are no longer linked as if they were.
+
+Small things in a conversation are tidier too. A step that failed says so on the step. A hook that failed is one quiet line that opens to show the detail. Runs of short notices sit closer together. A long job, watch or agent name is kept to two lines.
+
+Evener requires iOS 27.1 or later.

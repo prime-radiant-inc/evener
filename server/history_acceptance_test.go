@@ -2,13 +2,13 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -232,7 +232,7 @@ func smallestTranscripts(t *testing.T, sources []string, n int) []string {
 		}
 		entries[i] = sized{path, info.Size()}
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].size < entries[j].size })
+	slices.SortFunc(entries, func(a, b sized) int { return cmp.Compare(a.size, b.size) })
 	if len(entries) > n {
 		entries = entries[:n]
 	}

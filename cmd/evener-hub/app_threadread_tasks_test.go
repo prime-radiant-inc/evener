@@ -89,9 +89,11 @@ func TestPastThreadReadProjectsPersistedGoal(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	entry.Meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
+	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -217,7 +219,9 @@ func (s sessionTaskEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestio
 	return nil, nil
 }
 
-func (s sessionTaskEnvelopeSource) AwaitingAnswer() bool { return s.sess.AwaitingAnswer() }
+func (s sessionTaskEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.sess.AwaitingAnswerState()
+}
 func (s sessionTaskEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
 	return nil
 }

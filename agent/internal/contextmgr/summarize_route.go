@@ -6,7 +6,8 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/diagnostic"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -52,6 +53,9 @@ func shouldFallbackSummarizationModel(ctx context.Context, err error) bool {
 	}
 	if llm.Classify(err) != llm.ErrorClassPermanent {
 		return false
+	}
+	if errors.Is(err, llm.ErrToolsForbidden) {
+		return true
 	}
 	switch llm.Kind(err) {
 	case llm.KindInvalidRequest, llm.KindNotFound, llm.KindAccessDenied:
@@ -158,7 +162,12 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		}
 		return accept(resp)
 	}
-	req := llm.Request{Messages: []llm.Message{llm.User(prompt)}, AdapterTimeout: cm.AdapterTimeout}
+	req := llm.Request{
+		Messages:           []llm.Message{llm.User(prompt)},
+		AdapterTimeout:     cm.AdapterTimeout,
+		RequireNoTools:     true,
+		DisablePromptCache: true,
+	}
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 
 	// samplesByRoute budgets each route's samples across the whole resolution.
@@ -177,7 +186,7 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// recordSample records one sample: the route it answered on, its
 	// rejection, and its failure evidence. err is the sample's API error, or
 	// nil when the call succeeded and only local validation rejected the reply.
-	recordSample := func(answered summarizationRoute, answeredRole string, callResp llm.Response, err error, previous []cheapmodel.AttemptFailure) {
+	recordSample := func(answered summarizationRoute, answeredRole string, callResp llm.Response, err error, previous []singlecall.AttemptFailure) {
 		route, role = answered, answeredRole
 		samplesByRoute[answered]++
 		resp, apiErr = callResp, err
@@ -222,8 +231,19 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// rung ends without a success.
 	cheapRejected := false
 	for {
-		var previous []cheapmodel.AttemptFailure
-		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, req)
+		if budgetErr := codemode.CheckRootBudgetTokens(callCtx); budgetErr != nil {
+			apiErr = budgetErr
+			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
+			break
+		}
+		var previous []singlecall.AttemptFailure
+		var completion singlecall.Completion
+		completion, apiErr = cm.aux.Complete(callCtx, profile, singlecall.CompleteRequest{
+			Request:        req,
+			ConfiguredFast: true,
+		})
+		resp, ranSessionModel, previous = completion.Response, completion.RanSessionModel, completion.Previous
+		codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
 		if ranSessionModel {
 			recordSample(sessionRoute, "session", resp, apiErr, previous)
 		} else {
@@ -236,14 +256,24 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 			break
 		}
 	}
-	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil &&
+	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil && !errors.Is(apiErr, codemode.ErrBudgetExceeded) &&
 		(rejected != nil || apiErr != nil && (shouldFallbackSummarizationModel(ctx, apiErr) || cheapRejected)) {
 		// More than one route means the second is the session model, distinct
 		// from the configured cheap one; the caller ran only the cheap one.
 		for {
-			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
-			resp, apiErr = cm.client.Complete(callCtx, req)
-			recordSample(sessionRoute, "session", resp, apiErr, nil)
+			if budgetErr := codemode.CheckRootBudgetTokens(callCtx); budgetErr != nil {
+				apiErr = budgetErr
+				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)
+				break
+			}
+			var completion singlecall.Completion
+			completion, apiErr = cm.aux.Complete(callCtx, profile, singlecall.CompleteRequest{
+				Request: req,
+				Route:   singlecall.RouteSession,
+			})
+			resp = completion.Response
+			codemode.RecordRootBudgetUsage(callCtx, resp.Usage)
+			recordSample(sessionRoute, "session", resp, apiErr, completion.Previous)
 			if !resample(route, rejected) {
 				break
 			}

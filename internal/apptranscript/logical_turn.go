@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"primeradiant.com/evener/agent/argrepair"
@@ -663,7 +664,7 @@ func executionItems(acc *logicalTurnAccumulator, turnID string, runs []int, grou
 	for entryIndex := range announcingRounds {
 		announcing = append(announcing, entryIndex)
 	}
-	sort.Ints(announcing)
+	slices.Sort(announcing)
 	for _, run := range runs {
 		for j, item := range groups[run].items {
 			entry := groups[run].itemEntries[j]

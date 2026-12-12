@@ -4,6 +4,7 @@ import {
   type CacheFence,
   type CacheWriteOutcome,
   chunkFrames,
+  isRecord,
   type OutlineCacheWrite,
   TRANSCRIPT_CACHE_MAX_CHUNK_BYTES,
   utf8Length,
@@ -63,10 +64,6 @@ const WRITE_OUTCOMES: ReadonlySet<string> = new Set<CacheWriteOutcome>([
   "invalid",
   "skipped",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isFence(value: unknown): value is CacheFence {
   if (!isRecord(value) || typeof value.clearEpoch !== "number" || !isRecord(value.refGenerations)) return false;

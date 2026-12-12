@@ -1,7 +1,7 @@
 package server
 
 import (
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,8 +56,8 @@ func diffSets(want, got []string) string {
 			extra = append(extra, s)
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(extra)
+	slices.Sort(missing)
+	slices.Sort(extra)
 	out := ""
 	if len(missing) > 0 {
 		out += "  cataloged but NOT registered: " + strings.Join(missing, ", ") + "\n"

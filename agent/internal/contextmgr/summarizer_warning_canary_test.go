@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -25,7 +24,7 @@ func canaryManager(t *testing.T) *Manager {
 	client.Register(&stubSummarizeAdapter{name: "openai", respFn: func(llm.Request) (llm.Response, error) {
 		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", http.StatusBadRequest, "invalid messages[1].content: "+summarizerCanary, nil, nil)
 	}})
-	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, cheapmodel.New(client))
+	cm := NewManager(testOpenAIProfileWithContextWindow(minSummarizingWindow), client, newAuxCaller(client))
 	cm.CheckpointThreshold = 0.0001
 	cm.SummarizeThreshold = 0.0001
 	cm.PreserveRecentTurns = 2
@@ -114,7 +113,7 @@ func TestSummarizerFailureWarningsLeaveTheProviderBodyOut(t *testing.T) {
 	})
 	t.Run("partner condensation", func(t *testing.T) {
 		base := canaryManager(t)
-		cm := NewManager(testOpenAIProfileWithContextWindow(100_000), base.client, base.cheap)
+		cm := NewManager(testOpenAIProfileWithContextWindow(100_000), base.client, base.aux)
 		cm.Meta = *persistentMeta
 		cm.PreserveRecentTurns = 2
 		history := partnerFloodHistory(200, 1500, 80)

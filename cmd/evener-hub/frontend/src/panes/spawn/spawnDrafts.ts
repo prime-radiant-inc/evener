@@ -5,9 +5,11 @@
 import type {
   AdvancedValues,
   ComposerMention,
+  ImageMarkerRange,
   LaunchConfigLayer,
   PluginSelectionError,
   PluginSelectionState,
+  TextSplice,
 } from "@evener/appwire-client";
 import {
   checkAttachmentCaps,
@@ -24,7 +26,7 @@ import {
   type PendingAttachment,
   removeAttachmentsByStagedId,
 } from "../session/composer/attachments/useAttachments";
-import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
+import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
 
@@ -37,9 +39,20 @@ interface DraftFields {
   skillNames: string[];
   commandNames: string[];
   mentions?: ComposerMention[];
+  /** The "[image N]"/"[file N]" occurrences this draft staged, by exact UTF-16
+   * position - the editing-layer record of which spellings the staged tiles
+   * back, so the composer renders them as attachment pills while a literal
+   * the person typed beside one stays prose. Typed changes arrive already
+   * serialized from the editor; the attachment pipeline's writes reconcile
+   * the record across their exact splices. */
+  stagedImageRanges?: ImageMarkerRange[];
   promptRevision: number;
   selectionRestoreRevision: number;
   harness: string;
+  /** Explicit ACP harness selector choices (e.g. model, effort), scoped to the
+   * host and harness they were chosen for so compact-web pane unmounts keep the
+   * draft's selections intact while switching host or harness drops them. */
+  harnessOptionChoices: { source: string; harness: string; values: Record<string, string> } | null;
   model: string;
   /** How many explicit model choices this draft has recorded. A draft starts at
    * 1 when its model came from saved defaults and at 0 otherwise; every
@@ -136,6 +149,7 @@ function createDraft(cwd: string) {
       promptRevision: 0,
       selectionRestoreRevision: 0,
       harness: defaults.harness ?? "",
+      harnessOptionChoices: null,
       model: savedModel,
       modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
       providerConnectionScope: null,
@@ -193,6 +207,7 @@ export function updateSpawnPrompt(
   draft: SpawnDraft,
   value: string | SkillEditorValue,
   replacedRange?: { start: number; end: number },
+  splice?: TextSplice,
 ): void {
   const fields = draft.fields.getState();
   const prompt = typeof value === "string" ? value : value.text;
@@ -204,8 +219,11 @@ export function updateSpawnPrompt(
             skillNames: fields.skillNames,
             commandNames: fields.commandNames,
             mentions: fields.mentions,
+            stagedImageRanges: fields.stagedImageRanges ?? [],
           },
           prompt,
+          splice,
+          stagedImageRangesAddedBy(prompt, splice),
         )
       : value;
   const pendingShares = trackShareCaptions(fields, prompt, replacedRange, draft.cwd);
@@ -214,6 +232,7 @@ export function updateSpawnPrompt(
     skillNames: selections.skillNames,
     commandNames: selections.commandNames ?? [],
     mentions: selections.mentions,
+    stagedImageRanges: selections.stagedImageRanges ?? [],
     promptRevision: fields.promptRevision + 1,
     pendingShares,
   });
@@ -583,7 +602,9 @@ export function applySpawnURL(onNavigation = false): void {
         draft.fields.setState({ pendingShares: [] });
       }
       setDraftField(draft, "prompt", prefill.prompt);
-      draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined });
+      // The prefill is fresh prose: it stages nothing, so the replaced
+      // prompt's staged record must not survive to mark a literal in it.
+      draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined, stagedImageRanges: [] });
     }
     // The rail's project-copy launch hands its host over as ?host=; Spawn's
     // host picker owns the fallback when that host is unknown or offline.

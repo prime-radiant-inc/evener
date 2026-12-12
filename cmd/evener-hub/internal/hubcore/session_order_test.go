@@ -93,7 +93,7 @@ func fuzzScenarioLiveEntryWithPastLessUsesPastMeta(t *testing.T) {
 	// even though s1's live StartedAt is older — the past meta is authoritative.
 	past := &PastIndex{
 		byID: map[string]PastEntry{
-			"02wMz5Txv1C3Hut0M8GCeB": {ID: "02wMz5Txv1C3Hut0M8GCeB", Meta: schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(9000, 0), CreatedAt: time.Unix(9000, 0)}},
+			"02wMz5Txv1C3Hut0M8GCeB": NewPastEntryFromMeta(schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(9000, 0), CreatedAt: time.Unix(9000, 0)}, ""),
 		},
 	}
 	s1 := liveEntry("02wMz5Txv1C3Hut0M8GCeB", "addr1", time.Unix(1, 0))    // live start is ancient

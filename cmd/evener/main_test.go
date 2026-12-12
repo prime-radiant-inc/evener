@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
@@ -1002,5 +1003,48 @@ func requireOnlyStderr(t *testing.T, stdout, stderr *bytes.Buffer) {
 	t.Helper()
 	if stderr.Len() == 0 || stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, stderr = %q; want output on stderr only", stdout.String(), stderr.String())
+	}
+}
+
+func TestMainCodeWorkerEarlyDispatch(t *testing.T) {
+	var stdin, stdout, stderr bytes.Buffer
+	initFrame, err := codemodewire.NewFrame(codemodewire.FrameInit, 1, 0, "init-bad", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion + 1,
+		BuildID:         "wrong",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := codemodewire.WriteFrame(&stdin, initFrame); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatchCalled := false
+	exitCode := 0
+	deps := defaultMainDeps()
+	deps.args = []string{"_code-worker"}
+	deps.stdin = &stdin
+	deps.stdout = &stdout
+	deps.stderr = &stderr
+	deps.exit = func(code int) { exitCode = code }
+	deps.dispatch = func([]string, io.Reader, io.Writer, io.Writer) (bool, string, error) {
+		dispatchCalled = true
+		return false, "", nil
+	}
+	mainWithDeps(deps)
+
+	if dispatchCalled {
+		t.Fatal("_code-worker must dispatch before deps.dispatch")
+	}
+	if exitCode != 1 {
+		t.Fatalf("exit code = %d, want 1 on protocol mismatch", exitCode)
+	}
+	if stderr.Len() == 0 {
+		t.Fatal("expected diagnostic on stderr")
+	}
+	fr := codemodewire.NewFrameReader(&stdout, codemodewire.MaxFrameBytes)
+	f, err := fr.ReadFrame()
+	if err != nil || f.Type != codemodewire.FrameReady {
+		t.Fatalf("stdout must contain valid ready NDJSON frame, got (%v, %v)", f.Type, err)
 	}
 }

@@ -2,7 +2,7 @@ package appsource
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/appwire"
@@ -107,7 +107,7 @@ func (r *Registry) All() []Source {
 	for id := range r.sources {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	sources := make([]Source, 0, len(ids))
 	for _, id := range ids {
 		sources = append(sources, r.sources[id])

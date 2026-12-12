@@ -515,17 +515,30 @@ func probeHost(system probeSystem) HostFacts {
 	return facts
 }
 
-// envValueFold returns the value of key in environ, matched case-insensitively:
-// npm reads its environment configuration through a lowercased key, so
-// NPM_CONFIG_CACHE and npm_config_cache name the same setting. A later entry
-// wins, as npm's own last-assignment-wins map does.
-func envValueFold(environ []string, key string) string {
-	value := ""
+// environLookup returns the last value assigned to name in environ and
+// whether any assignment matched. fold selects the equality mode: npm reads
+// its environment configuration through lowercased keys, so its names match
+// case-insensitively (NPM_CONFIG_CACHE and npm_config_cache name the same
+// setting), while the environment's own names match exactly. A later entry
+// wins in either mode, as both npm's map and the process environment assign.
+func environLookup(environ []string, name string, fold bool) (string, bool) {
+	value, set := "", false
 	for _, kv := range environ {
-		if name, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(name, key) {
-			value = v
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if k == name || fold && strings.EqualFold(k, name) {
+			value, set = v, true
 		}
 	}
+	return value, set
+}
+
+// envValueFold returns the value of key in environ, matched case-insensitively
+// for npm's lowercased configuration keys; an unset key reads as empty.
+func envValueFold(environ []string, key string) string {
+	value, _ := environLookup(environ, key, true)
 	return value
 }
 
@@ -934,13 +947,7 @@ func hasParentComponent(p string) bool {
 // environValue returns the last value assigned to name and whether it is present
 // at all, so an explicitly empty variable is distinguishable from an unset one.
 func environValue(environ []string, name string) (string, bool) {
-	value, set := "", false
-	for _, kv := range environ {
-		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
-			value, set = v, true
-		}
-	}
-	return value, set
+	return environLookup(environ, name, false)
 }
 
 // parseGitCeilingDirs parses GIT_CEILING_DIRECTORIES for the workspace search:

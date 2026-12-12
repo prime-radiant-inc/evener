@@ -14,8 +14,6 @@ export interface EditOperation {
 
 export type DiffLineKind = "header" | "add" | "del" | "context" | "meta";
 
-const NO_NEWLINE_MARKER = "\\ No newline at end of file";
-
 // Extracts edit operations from canonical edits[] or historical top-level
 // old_string/new_string edit_file / memory_edit arguments.
 export function editOperationsOf(args: Record<string, unknown>): EditOperation[] | null {
@@ -47,10 +45,15 @@ export function editBatchDiffText(path: string, edits: readonly EditOperation[])
   const multi = edits.length > 1;
   for (const [index, edit] of edits.entries()) {
     if (multi) lines.push(`@@ edit ${index + 1} @@`);
-    for (const line of edit.oldString.split("\n")) lines.push(`-${line}`);
-    for (const line of edit.newString.split("\n")) lines.push(`+${line}`);
+    appendEditSide(lines, "-", edit.oldString, edit.newString);
+    appendEditSide(lines, "+", edit.newString, edit.oldString);
   }
   return lines.join("\n");
+}
+
+function appendEditSide(lines: string[], prefix: string, text: string, other: string): void {
+  for (const line of splitDiffLines(text)) lines.push(prefix + line);
+  if (text !== "" && !text.endsWith("\n") && other.endsWith("\n")) lines.push("\\ No newline at end of edit text");
 }
 
 // editDiffText is a flat synthesized diff (no real @@ hunk range) - every
@@ -64,7 +67,7 @@ export function editDiffText(path: string, oldString: string, newString: string)
 export function splitDiffLines(unified: string): string[] {
   if (unified === "") return [];
   const lines = unified.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-  if (lines[lines.length - 1] === "") lines.pop();
+  if (unified.endsWith("\n")) lines.pop();
   return lines;
 }
 
@@ -97,7 +100,7 @@ export function classifyDiffLineKinds(unified: string): DiffLineKind[] {
         inHeader = false;
         sawMinusHeader = false;
       }
-    } else if (raw === NO_NEWLINE_MARKER) {
+    } else if (raw.startsWith("\\ ")) {
       kinds.push("meta");
     } else if (raw.startsWith("+")) {
       kinds.push("add");

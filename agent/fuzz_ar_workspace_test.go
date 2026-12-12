@@ -5,7 +5,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -117,7 +117,7 @@ func FuzzArParsePackageJsonScripts(f *testing.F) {
 
 		scripts := parsePackageJsonScripts(path)
 
-		if !sort.StringsAreSorted(scripts) {
+		if !slices.IsSorted(scripts) {
 			t.Fatalf("parsePackageJsonScripts returned unsorted output: %#v", scripts)
 		}
 		for i := 1; i < len(scripts); i++ {

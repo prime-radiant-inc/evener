@@ -6,7 +6,7 @@ import (
 	"os"
 	"syscall"
 
-	"primeradiant.com/evener/agent/internal/proclive"
+	"primeradiant.com/evener/execsupport/proclive"
 )
 
 // deadStoreDir reports whether name is a store directory this user owns and

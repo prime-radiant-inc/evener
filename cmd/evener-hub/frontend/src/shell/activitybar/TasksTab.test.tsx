@@ -405,7 +405,7 @@ describe("TasksTab", () => {
       );
 
       // First click: Tasks has never opened and tasksPanelStore has no rows yet.
-      await user.click(screen.getByRole("link", { name: "done task" }));
+      await user.click(screen.getByRole("link", { name: "done task task" }));
       await screen.findByText("Completed work");
       const settledGroup = screen.getByTestId("task-settled-group");
       expect(settledGroup.hasAttribute("open")).toBe(true);
@@ -417,7 +417,7 @@ describe("TasksTab", () => {
       await waitFor(() => expect(panel.scrollTop).toBe(120));
 
       // Second click while the same Tasks tab is already open: must expand and scroll to task 3.
-      await user.click(screen.getByRole("link", { name: "remaining task" }));
+      await user.click(screen.getByRole("link", { name: "remaining task task" }));
       const task3Row = screen
         .getAllByTestId("task-row")
         .find((row) => row.getAttribute("data-activity-anchor") === taskDisclosureId(REF, 3));
@@ -461,7 +461,7 @@ describe("TasksTab", () => {
       </MotionProvider>,
     );
 
-    await user.click(screen.getByRole("link", { name: "cancelled task" }));
+    await user.click(screen.getByRole("link", { name: "cancelled task task" }));
     await waitFor(() => expect(resolveList).toBeDefined());
     act(() => resolveList?.({ data: TASKS }));
 

@@ -1,12 +1,13 @@
 package chatcompletions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,62 +17,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// modelEntry is one /models row: the core OpenAI shape plus the extensions
-// OpenAI-compatible servers publish on it, each absent (and therefore not
-// advertised) wherever a server does not state it. OpenRouter's shape
-// carries context_window, max_input_tokens, max_completion_tokens and
-// max_output_tokens at the row's top level instead of under top_provider;
-// the Codex backend's spellings (supported_reasoning_levels,
-// default_reasoning_level) travel on other servers' chat rows too; a local
-// server may cap output under a limits object and state the reasoning fact
-// as a plain boolean.
-type modelEntry struct {
-	ID                  string                          `json:"id"`
-	ContextLength       int                             `json:"context_length"`
-	ContextWindow       int                             `json:"context_window"`
-	MaxInputTokens      int                             `json:"max_input_tokens"`
-	MaxCompletionTokens int                             `json:"max_completion_tokens"`
-	MaxOutputTokens     int                             `json:"max_output_tokens"`
-	SupportedParameters []string                        `json:"supported_parameters"`
-	SupportedEndpoints  *[]string                       `json:"supported_endpoints"`
-	ModelPickerEnabled  *bool                           `json:"model_picker_enabled"`
-	Architecture        requestutil.GatewayArchitecture `json:"architecture"`
-	Capabilities        accountCapabilities             `json:"capabilities"`
-	Policy              struct {
-		State string `json:"state"`
-	} `json:"policy"`
-	Reasoning                requestutil.ListedReasoning       `json:"reasoning"`
-	SupportedReasoningLevels requestutil.ListedReasoningLevels `json:"supported_reasoning_levels"`
-	DefaultReasoningLevel    string                            `json:"default_reasoning_level"`
-	Limits                   requestutil.ListedLimits          `json:"limits"`
-	ClientCompat             requestutil.GatewayClientCompat   `json:"client_compat"`
-	Pricing                  struct {
-		Prompt     string `json:"prompt"`
-		Completion string `json:"completion"`
-	} `json:"pricing"`
-	TopProvider struct {
-		MaxCompletionTokens *int `json:"max_completion_tokens"`
-	} `json:"top_provider"`
-}
-
-// accountCapabilities is the Copilot subscription roster's capability object
-// plus the gateway shape the shared reader already understood. The embedded
-// fields keep reading lunaroute's capabilities.vision/tools/reasoning, while
-// the named fields read the account's family, limits and supports blocks.
-type accountCapabilities struct {
-	requestutil.GatewayCapabilities
-	Family string `json:"family"`
-	Limits struct {
-		MaxPromptTokens int `json:"max_prompt_tokens"`
-		MaxOutputTokens int `json:"max_output_tokens"`
-	} `json:"limits"`
-	Supports struct {
-		ToolCalls *bool `json:"tool_calls"`
-		Vision    *bool `json:"vision"`
-		Reasoning *bool `json:"reasoning"`
-	} `json:"supports"`
-}
-
 // provenImageModel is the only Copilot row whose image path passed the live
 // probe. The roster advertises vision more broadly; every other row stays
 // text-only until its own live proof, because the GPT image leg failed at
@@ -80,29 +25,31 @@ func provenImageModel(id string) bool {
 	return strings.EqualFold(strings.TrimSpace(id), "claude-haiku-5.5")
 }
 
-// dropped reports subscription-roster rows the account asks Evener not to
-// offer: a row the picker excludes and a policy-disabled row. Absent metadata
-// is neutral. The caller applies this only to the Copilot roster.
-func (m modelEntry) dropped() bool {
+// rosterDropped reports subscription-roster rows the account asks Evener
+// not to offer: a row the picker excludes and a policy-disabled row. Absent
+// metadata is neutral. The caller applies this only to the Copilot roster.
+func rosterDropped(m requestutil.ModelListEntry) bool {
 	if m.ModelPickerEnabled != nil && !*m.ModelPickerEnabled {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(m.Policy.State), "disabled")
 }
 
-// endpoints returns the advertised endpoint list, or nil when the field is
-// absent. Presence matters on the Copilot roster: absent metadata falls back to
-// Chat, while an explicitly empty list advertises no supported protocol.
-func (m modelEntry) endpoints() []string {
+// rosterEndpoints returns the advertised endpoint list, or nil when the
+// field is absent. Presence matters on the Copilot roster: absent metadata
+// falls back to Chat, while an explicitly empty list advertises no supported
+// protocol.
+func rosterEndpoints(m requestutil.ModelListEntry) []string {
 	if m.SupportedEndpoints == nil {
 		return nil
 	}
 	return *m.SupportedEndpoints
 }
 
-// advertisesEndpoint reports whether the roster advertises path for this row.
-func (m modelEntry) advertisesEndpoint(path string) bool {
-	for _, e := range m.endpoints() {
+// rosterAdvertisesEndpoint reports whether the roster advertises path for
+// this row.
+func rosterAdvertisesEndpoint(m requestutil.ModelListEntry, path string) bool {
+	for _, e := range rosterEndpoints(m) {
 		if strings.EqualFold(strings.TrimSpace(e), path) {
 			return true
 		}
@@ -110,28 +57,28 @@ func (m modelEntry) advertisesEndpoint(path string) bool {
 	return false
 }
 
-// route picks the wire protocol the Copilot account advertises for the row.
-// Claude rows prefer the live-proven Messages path, every other row prefers
-// Responses when advertised and otherwise Chat, and a row with no endpoint
-// metadata keeps the OpenAI-compatible default. An explicitly empty endpoint
-// list, or a list with no path Evener speaks, is unusable and is dropped by
-// the caller.
-func (m modelEntry) route() (string, bool) {
+// rosterRoute picks the wire protocol the Copilot account advertises for
+// the row. Claude rows prefer the live-proven Messages path, every other
+// row prefers Responses when advertised and otherwise Chat, and a row with
+// no endpoint metadata keeps the OpenAI-compatible default. An explicitly
+// empty endpoint list, or a list with no path Evener speaks, is unusable
+// and is dropped by the caller.
+func rosterRoute(m requestutil.ModelListEntry) (string, bool) {
 	family := strings.ToLower(strings.TrimSpace(m.Capabilities.Family))
-	if strings.Contains(family, "claude") && m.advertisesEndpoint("/v1/messages") {
+	if strings.Contains(family, "claude") && rosterAdvertisesEndpoint(m, "/v1/messages") {
 		return registry.ProtocolAnthropic, true
 	}
-	endpoints := m.endpoints()
+	endpoints := rosterEndpoints(m)
 	if endpoints == nil {
 		return registry.ProtocolOpenAIChat, true
 	}
 	if len(endpoints) == 0 {
 		return "", false
 	}
-	if m.advertisesEndpoint("/responses") {
+	if rosterAdvertisesEndpoint(m, "/responses") {
 		return registry.ProtocolOpenAIResponses, true
 	}
-	if m.advertisesEndpoint("/chat/completions") {
+	if rosterAdvertisesEndpoint(m, "/chat/completions") {
 		return registry.ProtocolOpenAIChat, true
 	}
 	return "", false
@@ -165,25 +112,13 @@ func advertises(params []string, names ...string) bool {
 	return false
 }
 
-// row keeps only advertised facts (registry.ApplyLive keeps only those).
-// copilot selects the subscription roster's policy: its advertised prices are
-// not billed as live dollars and only the live-proven image row may accept
-// images.
-func (m modelEntry) row(copilot bool) registry.Model {
+// entryRow keeps only advertised facts (registry.ApplyLive keeps only
+// those). copilot selects the subscription roster's policy: its advertised
+// prices are not billed as live dollars and only the live-proven image row
+// may accept images.
+func entryRow(m requestutil.ModelListEntry, copilot bool) registry.Model {
 	caps := registry.Caps{}
-	if w := requestutil.FirstPositiveInt(m.ContextLength, m.ContextWindow, m.Capabilities.Limits.MaxPromptTokens); w > 0 {
-		caps.ContextWindow = new(w)
-	}
-	if m.MaxInputTokens > 0 {
-		caps.MaxInputTokens = new(m.MaxInputTokens)
-	}
-	if m.Capabilities.Limits.MaxPromptTokens > 0 {
-		caps.MaxInputTokens = new(m.Capabilities.Limits.MaxPromptTokens)
-	}
-	topProviderCap := requestutil.PositivePointerInt(m.TopProvider.MaxCompletionTokens)
-	if o := requestutil.FirstPositiveInt(topProviderCap, m.MaxCompletionTokens, m.MaxOutputTokens, m.Capabilities.Limits.MaxOutputTokens, m.Limits.MaxOutputTokens); o > 0 {
-		caps.MaxOutputTokens = new(o)
-	}
+	m.ApplyLimitCaps(&caps)
 	if len(m.SupportedParameters) > 0 {
 		caps.Tools = new(advertises(m.SupportedParameters, "tools"))
 		caps.Reasoning = new(advertises(m.SupportedParameters, "reasoning", "reasoning_effort"))
@@ -234,7 +169,7 @@ func (m modelEntry) row(copilot bool) registry.Model {
 	model.Family = strings.TrimSpace(m.Capabilities.Family)
 	model.Surface = surfaceForFamily(model.Family)
 	if copilot {
-		if proto, ok := m.route(); ok {
+		if proto, ok := rosterRoute(m); ok {
 			model.Protocol = proto
 			if proto == registry.ProtocolAnthropic {
 				model.Transport = &registry.Transport{
@@ -269,25 +204,25 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		copilot := res.Transport.Auth == registry.AuthOAuthGitHubCopilot
 		// Rows decode independently; the guard below fails only a listing
 		// with no usable row, wrapping the row's own decode error.
-		entries, rowErr := requestutil.DecodeListingRows[modelEntry](payload.Data)
+		entries, rowErr := requestutil.DecodeListingRows[requestutil.ModelListEntry](payload.Data)
 		for _, e := range entries {
 			if e.ID == "" {
 				continue
 			}
 			if copilot {
-				if e.dropped() {
+				if rosterDropped(e) {
 					continue
 				}
-				if _, ok := e.route(); !ok {
+				if _, ok := rosterRoute(e); !ok {
 					continue
 				}
 			}
-			rows = append(rows, e.row(copilot))
+			rows = append(rows, entryRow(e, copilot))
 		}
 		if rowErr != nil && len(rows) == 0 {
 			return nil, fmt.Errorf("models.list: %w", rowErr)
 		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+		slices.SortFunc(rows, func(a, b registry.Model) int { return cmp.Compare(a.ID, b.ID) })
 		return nil, nil
 	})
 	return rows, err

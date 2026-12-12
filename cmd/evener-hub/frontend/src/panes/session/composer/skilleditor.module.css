@@ -24,6 +24,9 @@
   pointer-events: none;
 }
 
+/* A composer chip: a skill/command/file atom or an attachment marker atom
+ * (class from its node view) renders as one capsule token, so a reference
+ * reads as a reference instead of prose. */
 .skill {
   display: inline;
   padding: 0 var(--space-1);
@@ -33,6 +36,26 @@
   color: var(--accent);
   white-space: nowrap;
   box-decoration-break: clone;
+}
+
+/* An attachment chip hides the literal's brackets and capitalizes the rest,
+ * so the pill reads "Image 1" while its DOM text stays the wire literal that
+ * copy and serialization report. */
+.attachmentPunct {
+  display: none;
+}
+
+.attachmentLabel {
+  text-transform: capitalize;
+}
+
+/* A file pill's label is a whole path and can outgrow a narrow composer, so
+ * it wraps inside the pill instead of scrolling the editor sideways; clone
+ * draws each wrapped fragment its own box. pre-wrap also keeps consecutive
+ * spaces in a filename from collapsing once the label wraps. The pill stays
+ * one indivisible editor node either way. */
+.file {
+  white-space: pre-wrap;
 }
 
 .skill:global(.ProseMirror-selectednode) {

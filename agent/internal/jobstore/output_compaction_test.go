@@ -101,6 +101,11 @@ func TestOutputReadersSeeExactlyTheLastCapBytesBetweenCompactions(t *testing.T) 
 		if len(matches) == 0 || matches[0].ByteOffset < first {
 			t.Fatalf("after %d bytes: Grep's first match at %+v, want none before %d", total, matches, first)
 		}
+		// The path reader resolves the sidecar, so it sees the log only as of
+		// the last publish. Settle the sidecar before comparing them.
+		if err := store.Flush(); err != nil {
+			t.Fatal(err)
+		}
 		snapshot, err := readOutputPageSnapshotAtPath(path, nil, 1<<20)
 		if err != nil || snapshot.Start != first || !bytes.Equal(snapshot.Content, want) {
 			t.Fatalf("after %d bytes: path page = %+v, %v; want %q from %d", total, snapshot, err, want, first)

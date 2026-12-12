@@ -2,12 +2,11 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,14 +19,15 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -40,6 +40,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -196,16 +197,32 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest     *appwire.SubagentTally
-	artifactStore            artifactStore
-	ownsArtifactStore        bool
-	client                   *llm.Client
-	cheap                    *cheapmodel.Caller
-	profile                  *provider.Profile
-	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription string
-	modelSnapshot            *modelavailability.Snapshot
+	subagentTallyForTest *appwire.SubagentTally
+	artifactStore        artifactStore
+	ownsArtifactStore    bool
+	codeWorkerPool       *codemode.WorkerPool
+	ownsCodeWorkerPool   bool
+	rootCodeBudget       *codemode.RootCodeBudget
+	// outerToolResults is the bounded newest-last ring of settled outer tool
+	// calls retained for transparent artifacts.* access from code cells
+	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
+	// Both are guarded by mu.
+	outerToolResults          []outerToolResult
+	outerToolResultsBytes     int
+	codeWorkspace             *codemode.WorkspaceStore
+	lastCodeWorkspaceGenID    string
+	lastCodeWorkspaceManifest string
+	codeEscalationMu          sync.Mutex
+	codeCellSeq               atomic.Uint64
+	codeAgents                codeAgentHost
+	hasMutated                atomic.Bool
+	client                    *llm.Client
+	auxLLM                    *singlecall.Caller
+	profile                   *provider.Profile
+	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription  string
+	modelSnapshot             *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.
@@ -229,6 +246,12 @@ type Session struct {
 	// session (the transcript keeps them); the rejection recovery adds the IDs
 	// and retries once. Guarded by mu.
 	rejectedToolResultDocuments map[string]struct{}
+	// evictedToolResultImages holds tool-call IDs whose image payload Evener
+	// evicted to fit a provider's per-request image cap (#8569). Request
+	// assembly omits those bytes silently (keeping the tool result's text and
+	// transcript bytes intact) without marking them as delivery failures.
+	// Guarded by mu.
+	evictedToolResultImages map[string]struct{}
 	// pendingToolResultDocuments holds tool-call IDs a speculative document
 	// recovery stripped from the retry before the provider named a document.
 	// A successful retry promotes them to rejectedToolResultDocuments; a failed
@@ -358,6 +381,9 @@ type Session struct {
 	// from restored history on resume alongside notesLastProjected.
 	// Guarded by mu.
 	notesEverProjected bool
+	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
+	// until the next consuming assistant turn settles. Guarded by mu.
+	pendingToolPreviews map[string]string
 
 	// Memory environments are independent of workspace policy and cwd.
 	memoryMu            sync.Mutex
@@ -592,11 +618,18 @@ type Session struct {
 	turnBaselineCaptured          bool      // the opening user turn captured turnHistoryBaseline when it became durable, before UserPromptSubmit could admit steering; round zero keeps that boundary instead of overwriting it with one that already includes the steer. Cleared at each input's start. Guarded by mu.
 	turnInputCarriesImages        bool      // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
 	history                       []schema.Turn
-	historyRevision               int           // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
-	persistedAppendLog            []schema.Turn // persisted transcript forms of the append/write pairs since the last fold publication, in append order — the exact forms publishFoldTransaction re-appends after its markers. Pruned wholesale by each successful publication. Guarded by mu.
-	persistedAppendLogBase        int           // count of pair appends already pruned from persistedAppendLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
-	newestPublishedFoldRevision   int           // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
+	historyRevision               int                // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
+	persistedPairLog              []persistedPairRef // identifies the append/write pairs since the last fold publication, in append order: each ref names the transcript entry its persisted write recorded (ordinal, model) or that its write recorded nothing. publishFoldTransaction re-reads the recorded forms from the transcript when it rebuilds the post-marker rewrite tail, so the full forms are never retained here. Pruned wholesale by each successful publication. Guarded by mu.
+	persistedPairLogBase          int                // count of pair appends already pruned from persistedPairLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
+	newestPublishedFoldRevision   int                // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
 	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
+
+	// hydration memoizes the decoded payloads of recorded transcript lines by
+	// the immutable range that names them, for the turn that is running: the
+	// first request decodes each stub once, later rounds in the turn serve from
+	// the memo, and the sweep at a processed boundary resets it. Guarded by its
+	// own mu.
+	hydration transcriptHydration
 
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the
@@ -898,6 +931,11 @@ type Session struct {
 	// carry the hook's text, not the communicated reply it vetoed. Cleared at the
 	// start of every turn. Guarded by mu.
 	stopHookReplacedReply bool
+	// batchHookStoppedTurn records that a PostToolBatch exit 2 or
+	// PostToolUse/PostToolUseFailure continue:false stopped this turn's round
+	// loop so the drain stops auto-re-arming a goal behind the hook veto.
+	// Cleared at the start of every turn. Guarded by mu.
+	batchHookStoppedTurn bool
 	// dispatchedToolArgs holds each call's arguments as they were dispatched,
 	// after the repair step and any PreToolUse updatedInput. PostToolBatch
 	// renders these, so a hook sees the arguments the tool actually ran with
@@ -1042,6 +1080,10 @@ type Session struct {
 	// escalation is invisible to the model and never replayed, so a crash leaves an
 	// interrupted tool call for orphan-repair, not a pending escalation.
 	pendingEscalations map[string]*escalationWaiter
+	// idleBlocked mirrors len(askPending)>0 || awaitingAnswer || awaitingAnswerTurnID!="" || len(pendingEscalations)>0
+	// so RequireIdle admission can inspect live idle blockers atomically inside
+	// executeAtomic without acquiring s.mu.
+	idleBlocked atomic.Bool
 
 	// subscriberCountFn probes whether a human is actually watching this thread
 	// over AppWire (the daemon injects it via SetSubscriberCountFunc). A denial in
@@ -1340,15 +1382,30 @@ type Session struct {
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
 	modelSwitchPublishMu sync.Mutex
-	// goalDependentsHeld records that the goal gate just held its continuation
-	// because wake-pending dependents (running delegates or non-detached
-	// background jobs) guarantee a future wake: the no-progress fold was
-	// skipped, so the idle-settle must not immediately re-kick the same goal
-	// past the same wait. Set at the gate, consumed (read-and-cleared) by
+	// goalDependentsHeld records that the just-finished turn held its goal
+	// continuation because wake-pending dependents (running delegates or
+	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
+	// must not immediately re-kick the same goal past the same wait. Set by the
+	// goal gate or quiet-yield hold, consumed (read-and-cleared) by
 	// settleGoalOnIdle — which recomputes the predicate so a stale hold whose
-	// dependents already drained still kicks — and cleared by SetGoal/ClearGoal
-	// (a retarget voids a pending hold). Guarded by s.mu.
+	// dependents already drained still kicks — and cleared once a real
+	// subsequent turn is admitted or by SetGoal/ClearGoal. Guarded by s.mu.
 	goalDependentsHeld bool
+	// goalParkedOnDependents records that settleGoalOnIdle left the active goal
+	// parked waiting on wake-pending dependents. Unlike goalDependentsHeld, it
+	// survives redundant no-op notification wakes that admit no turn and clears
+	// once a real turn is admitted, dependents drain at settle, or SetGoal /
+	// ClearGoal runs. goalHoldEpoch orders its sync into jobManager outside s.mu.
+	// Guarded by s.mu.
+	goalParkedOnDependents bool
+	goalHoldEpoch          uint64
+	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
+	// per-continuation turn state from admission to armGoalContinuation.
+	// Guarded by s.mu.
+	contGoalIdentity goalIdentity
+	contLoopBefore   int
+	contLoopTracked  bool
+	contStoodDown    bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must
@@ -1379,10 +1436,11 @@ type Session struct {
 	// when SetHumanNote commits, and when a projection marks the store as ever
 	// projected. The live fields above remain the staging store for mutators;
 	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted      atomic.Pointer[committedNotesState]
-	pendingInstructions string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
-	forceRequested      bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
-	nudgedSinceCompact  bool   // warning-nudge latch; reset on any compaction
+	notesCommitted                    atomic.Pointer[committedNotesState]
+	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
+	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
+	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction
+	earlyCompactDisclosedSinceCompact bool   // early gentle compact-disclosure latch; reset on any compaction
 
 	// elicitNoteFn overrides the note-elicitation call (tests inject a stub); nil
 	// uses contextMgr.ElicitNote (Variant B of the forced-note mechanism — see
@@ -1537,10 +1595,6 @@ type Session struct {
 	// Guarded by mu.
 	toolDefsGen int
 
-	// Per-session idempotent schema disclosure tracking for deferred tools.
-	// Guarded by mu.
-	disclosedToolSchemas map[string]bool
-
 	systemPromptOverride string
 	cachedSystemPrompt   string
 	promptSourceLog      []promptSource
@@ -1629,10 +1683,16 @@ func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
 			}
 		}
 	}
-	// A long-running-jobs reminder is a snapshot of the jobs running when it was
-	// built, so a newer one replaces any still undelivered rather than queueing
-	// behind it listing jobs that may have finished.
+	// A long-running-jobs reminder is a snapshot of the due silent jobs when it
+	// was built, so a newer one replaces any still undelivered rather than
+	// queueing behind it, carrying forward any earlier-listed jobs that are
+	// still running in the same silent stretch (including their cap notice).
 	if n.isLongRunningJobsReminder() {
+		for _, existing := range s.pendingJobNotifs {
+			if existing.isLongRunningJobsReminder() {
+				n = mergeLongRunningJobsReminder(existing, n)
+			}
+		}
 		s.pendingJobNotifs = slices.DeleteFunc(s.pendingJobNotifs, jobNotification.isLongRunningJobsReminder)
 	}
 	s.pendingJobNotifs = append(s.pendingJobNotifs, n)
@@ -1846,8 +1906,7 @@ func deferredWatchAttentionID(n jobNotification) string {
 	if scope == "" {
 		scope = n.JobID
 	}
-	sum := sha256.Sum256([]byte(n.Reason))
-	id := deferredWatchAttentionPrefix + scope + ":" + n.JobID + ":" + hex.EncodeToString(sum[:8])
+	id := deferredWatchAttentionPrefix + scope + ":" + n.JobID + ":" + shorthash.Sum([]byte(n.Reason))
 	if n.DeliveryOrdinal > 0 {
 		return id + ":" + strconv.Itoa(n.DeliveryOrdinal)
 	}
@@ -2181,29 +2240,37 @@ func (s *Session) ReportedModelRef() (model, provider string) {
 }
 
 // ReasoningEffort returns the session's current reasoning-effort configuration
-// (already normalized by SetReasoningEffort; empty means unset/default).
+// (already normalized by SetReasoningEffort; empty means unset/default). The
+// setting is written only at a turn boundary, so this is a pure read under
+// the read lock: concurrent readers proceed in parallel instead of
+// serializing on the write lock.
 func (s *Session) ReasoningEffort() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.cfg.ReasoningEffort
 }
 
-// currentProfile returns the active profile under s.mu so reads never race
-// SetModel's swap (s.profile is reassigned under s.mu). Callers that already
-// hold s.mu must read s.profile directly instead of calling this.
+// currentProfile returns the active profile. The profile pointer is swapped
+// only by a writer (SetModel's admission path), so this is a pure read:
+// the read lock admits the concurrent readers the streaming and relay paths
+// take per tool-call event without serializing them against each other.
+// Callers that already hold s.mu must read s.profile directly instead of
+// calling this — s.mu is not reentrant, under either lock mode.
 func (s *Session) currentProfile() *provider.Profile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.profile
 }
 
-// currentEnv returns the active execution environment under s.mu so reads
-// never race a future env swap (a locked swap helper reassigns s.env under
-// s.mu). Callers that already hold s.mu must read s.env directly instead of
-// calling this — s.mu is not reentrant.
+// currentEnv returns the active execution environment. Only a writer (a
+// locked swap helper) reassigns s.env, so this is a pure read under the read
+// lock: concurrent readers — every env-consulting tool call — proceed in
+// parallel instead of serializing on the write lock. Callers that already
+// hold s.mu must read s.env directly instead of calling this — s.mu is not
+// reentrant, under either lock mode.
 func (s *Session) currentEnv() execenv.ExecutionEnvironment {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.env
 }
 
@@ -3263,9 +3330,26 @@ func (s *Session) quietlyYielded() bool {
 // human partner. It takes only mu, so an envelope sample can read it without
 // touching the execution frontier.
 func (s *Session) AwaitingAnswer() bool {
+	awaiting, _ := s.AwaitingAnswerState()
+	return awaiting
+}
+
+// AwaitingAnswerState reports whether the session rests on an accepted
+// communicate(next="send_and_await_answer") reply together with the execution
+// turn ID that paused it, sampled atomically under mu.
+func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.awaitingAnswer
+	if !s.awaitingAnswer {
+		return false, ""
+	}
+	return true, s.awaitingAnswerTurnID
+}
+
+// syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
+// blockers; callers hold mu.
+func (s *Session) syncIdleBlockedLocked() {
+	s.idleBlocked.Store(len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0)
 }
 
 // applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the
@@ -3274,6 +3358,7 @@ func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
 	if awaiting {
 		s.awaitingAnswer = true
 		s.awaitingAnswerTurnID = turnID
+		s.syncIdleBlockedLocked()
 		return
 	}
 	s.clearAwaitingAnswerLocked()
@@ -3284,6 +3369,7 @@ func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
 func (s *Session) clearAwaitingAnswerLocked() {
 	s.awaitingAnswer = false
 	s.awaitingAnswerTurnID = ""
+	s.syncIdleBlockedLocked()
 }
 
 func (s *Session) beginCommunicateRound() {
@@ -3415,24 +3501,27 @@ func (s *Session) recordDelegateTerminalSeen(ctx context.Context) {
 // input of a root session. Inherited conversation does not redefine the task.
 func (s *Session) extractOriginalPrompt() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.isSubagentSession() && s.cfg.spawn.subagentTask != "" {
+	task := s.cfg.spawn.subagentTask
+	s.mu.Unlock()
+	if s.isSubagentSession() && task != "" {
+		return task
+	}
+	// OriginalPrompt feeds titles and search, so the first user input's payload
+	// is read from the transcript when a stub dropped it.
+	turn, ok := s.hydrateResidentTurn(false, func(t schema.Turn) bool { return t.Kind == schema.TurnUserInput })
+	if !ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		return s.cfg.spawn.subagentTask
 	}
-	for _, t := range s.history {
-		if t.Kind == schema.TurnUserInput {
-			// The first user input may carry machinery note parts (the
-			// attachment manifest); OriginalPrompt feeds titles and search,
-			// so project the user's own words only. A file-only input has
-			// none, and is identified by its attachment names instead.
-			text := apptranscript.UserFacingTextForTurn(t.Message, len(t.Files) > 0)
-			if text == "" && len(t.Files) > 0 {
-				return attachedFileSummary(t.Files)
-			}
-			return text
-		}
+	// The first user input may carry machinery note parts (the attachment
+	// manifest); project the user's own words only. A file-only input has none,
+	// and is identified by its attachment names instead.
+	text := apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
+	if text == "" && len(turn.Files) > 0 {
+		return attachedFileSummary(turn.Files)
 	}
-	return s.cfg.spawn.subagentTask
+	return text
 }
 
 func (s *Session) appendTurn(kind schema.TurnKind, m llm.Message) {
@@ -3464,7 +3553,10 @@ func isTrailingSteeringTurn(turn schema.Turn) bool {
 	return turn.Kind == schema.TurnSteering
 }
 
-func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, bool) {
+// insertBeforeTrailingSteering places the environment turn before the
+// history's trailing steering turns, reporting the index it landed at so the
+// append can stamp that turn's transcript range there.
+func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, int, bool) {
 	idx := len(history)
 	for i, h := range slices.Backward(history) {
 		if isTrailingSteeringTurn(h) {
@@ -3476,9 +3568,9 @@ func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]sc
 		}
 	}
 	if idx == len(history) {
-		return append(history, turn), false
+		return append(history, turn), len(history), false
 	}
-	return slices.Insert(history, idx, turn), true
+	return slices.Insert(history, idx, turn), idx, true
 }
 
 // envRuntimeDrifted reports whether a runtime fact the launch prompt stated has moved.
@@ -3624,11 +3716,17 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 		func() error { return s.writeTranscriptSyncedLocked(turn) },
 		func() {
 			if beforeTrailingGoal {
+				var at int
 				var inserted bool
-				s.history, inserted = insertBeforeTrailingSteering(s.history, turn)
+				s.history, at, inserted = insertBeforeTrailingSteering(s.history, turn)
 				if inserted {
 					s.bumpHistoryRevisionLocked()
 				}
+				// The append helper stamps the last element; that is the trailing
+				// steering turn here, whose message differs from this persisted
+				// environment turn, so its guard refuses that stamp and this one
+				// is the placement's own.
+				s.stampStoredLocked(at, turn.Message)
 				return
 			}
 			s.history = append(s.history, turn)
@@ -3783,50 +3881,95 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	appendLocked()
 	s.logPairPersistedLocked(persisted)
 	s.markLastPairOrdinalLocked()
+	s.stampStoredLocked(len(s.history)-1, persisted.Message)
 	s.mu.Unlock()
 	return nil
 }
 
-// logPairPersistedLocked records the persisted transcript form of one
-// append/write pair for publishFoldTransaction's post-marker rewrite.
-// Callers hold s.mu inside their pair's attentionMu hold; the transaction
-// prunes the log at every successful publication.
-func (s *Session) logPairPersistedLocked(persisted schema.Turn) {
-	s.persistedAppendLog = append(s.persistedAppendLog, persisted)
+// persistedPairRef identifies one append/write pair for publishFoldTransaction's
+// post-marker rewrite without holding the pair's persisted form when the
+// durable transcript holds it: a recorded pair names its entry by ordinal and
+// the publication re-reads the form, so the full forms are never retained
+// across a session's life. The form pointer is set only while the pair's fate
+// is unsettled — logPair appends it before the write is known, and it survives
+// only when the write returned nil yet recorded nothing: a turn held until
+// the transcript attaches, or a placement with nothing to place. A failed
+// write clears the ref to a tombstone: the empty ref rides no rewrite tail, and
+// every ref keeps its slot so a fold holding a positional snapshot taken
+// mid-write still sees stable positions — a pair recorded after a failed one
+// must not shift into the dropped position.
+type persistedPairRef struct {
+	ordinal  uint64       // transcript entry ordinal of the pair's persisted write; valid only when recorded
+	recorded bool         // the write recorded an entry the rewrite can re-read by ordinal
+	form     *schema.Turn // the sole copy while the write recorded nothing despite returning nil; nil once recorded
 }
 
-// markLastPairOrdinalLocked stamps the most recently logged pair with the
-// entry ordinal and model its write was recorded with, when it was: the copy
-// a fold re-appends after its markers carries them as OriginalOrdinal and
-// Model. The caller holds
-// s.mu inside the attentionMu hold that cleared lastRecorded before the pair's
-// write, so lastRecorded is that write's own record.
+// logPairPersistedLocked records one append/write pair for publishFoldTransaction's
+// post-marker rewrite. Callers hold s.mu inside their pair's attentionMu hold; the
+// transaction prunes the log at every successful publication. Stateless sessions
+// (no state directory) skip the log entirely: their nil writer records nothing, so
+// the rewrite it feeds would write no-ops to the same nil writer and no restart can
+// observe the difference. The ref starts holding the form:
+// appendTurnAfterTranscriptWriteLocked writes first and can settle the ref from the
+// write's own record immediately, while recordTurnOn appends before its write so a
+// concurrent fold snapshot sees a stable position, then settles on success, keeps
+// the form for a nil-returning unrecorded write, or clears the ref for a failure.
+func (s *Session) logPairPersistedLocked(persisted schema.Turn) {
+	if s.stateDir == "" {
+		return
+	}
+	s.persistedPairLog = append(s.persistedPairLog, persistedPairRef{form: &persisted})
+}
+
+// markLastPairOrdinalLocked settles the most recently logged pair from the
+// write's own record: a recorded entry stamps the ref with its ordinal —
+// the fold re-appends the pair's re-read form carrying it as OriginalOrdinal,
+// which already bears the model its entry was written with — and drops the
+// form; a write that recorded nothing nowhere (the nil writer) keeps the
+// form as the ref's sole copy. The caller holds s.mu inside the attentionMu
+// hold that cleared lastRecorded before the pair's write, so lastRecorded is
+// that write's own record.
 func (s *Session) markLastPairOrdinalLocked() {
-	n := len(s.persistedAppendLog)
+	n := len(s.persistedPairLog)
 	if n == 0 || !s.lastRecorded.recorded {
 		return
 	}
-	ordinal := s.lastRecorded.ordinal
-	s.persistedAppendLog[n-1].OriginalOrdinal = &ordinal
-	// The copy keeps the model its original was recorded with.
-	s.persistedAppendLog[n-1].Model = s.lastRecorded.model
+	s.persistedPairLog[n-1] = persistedPairRef{
+		ordinal:  s.lastRecorded.ordinal,
+		recorded: true,
+	}
 }
 
-// tombstoneLastPairPersistedLocked replaces the most recently logged pair with
-// an empty marker turn. The caller has just learned that pair's write recorded
-// nothing, and the pair log feeds publishFoldTransaction's post-marker
-// rewrite: a canceled round's unrecorded results riding that rewrite would
-// become durable state a restart derives from. The replacement is a tombstone
-// rather than a removal because a fold may hold a positional snapshot of this
-// log taken under s.mu while the write was still in flight: removing the
-// entry would shift every later pair into the dropped position, so a pair
-// recorded after the failed one would fall below the snapshot's rewrite
-// boundary and vanish from the resumed history. The tombstone is safe
-// because the caller holds s.mu inside the same attentionMu hold that
-// logged the pair, so the last entry is that pair's own.
-func (s *Session) tombstoneLastPairPersistedLocked() {
-	if n := len(s.persistedAppendLog); n > 0 {
-		s.persistedAppendLog[n-1] = schema.Turn{}
+// stampStoredLocked marks the resident turn at index as written by the write
+// lastRecorded reports, but only when that turn's live message is exactly the
+// persisted form the write carried: Stored is the licence to re-read and drop
+// the turn's payload, so a projected turn must never carry it. The caller
+// holds s.mu inside the pair's attentionMu hold, so lastRecorded is that
+// pair's own record.
+func (s *Session) stampStoredLocked(index int, persistedMessage llm.Message) {
+	if !s.lastRecorded.recorded || index < 0 || index >= len(s.history) {
+		return
+	}
+	if !reflect.DeepEqual(s.history[index].Message, persistedMessage) {
+		return
+	}
+	s.history[index].Stored = &schema.TurnStored{Offset: s.lastRecorded.offset, Length: s.lastRecorded.length}
+}
+
+// clearLastPairPersistedLocked empties the most recently logged pair's ref. The
+// caller has just learned that pair's write recorded nothing and FAILED — the
+// pair log feeds publishFoldTransaction's post-marker rewrite, and a canceled
+// round's unrecorded results riding that rewrite would become durable state a
+// restart derives from. The emptied ref is a tombstone rather than a removal
+// because a fold may hold a positional snapshot of this log taken under s.mu
+// while the write was still in flight: removing the entry would shift every
+// later pair into the dropped position, so a pair recorded after the failed one
+// would fall below the snapshot's rewrite boundary and vanish from the resumed
+// history. The tombstone is safe because the caller holds s.mu inside the same
+// attentionMu hold that logged the pair, so the last entry is that pair's own.
+func (s *Session) clearLastPairPersistedLocked() {
+	if n := len(s.persistedPairLog); n > 0 {
+		s.persistedPairLog[n-1] = persistedPairRef{}
 	}
 }
 
@@ -3875,6 +4018,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
 	s.mu.Lock()
+	index := len(s.history)
 	s.history = append(s.history, live)
 	s.logPairPersistedLocked(persisted)
 	s.lastRecorded = recordedOrdinal{}
@@ -3883,16 +4027,18 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	if err == nil {
 		s.mu.Lock()
 		s.markLastPairOrdinalLocked()
+		s.stampStoredLocked(index, persisted.Message)
 		s.mu.Unlock()
 	} else {
-		// The write recorded nothing: the ordinary Append door returns an
-		// error only when no complete line was recorded (a whole line that
-		// landed but did not sync returns nil and is retained), so the pair
-		// just logged must not ride the fold rewrite tail back in after the
-		// markers as durable state the live side never settled. The live
-		// turn stays for the caller's own failure handling.
+		// The write recorded nothing and failed: the ordinary Append door
+		// returns an error only when no complete line was recorded (a whole
+		// line that landed but did not sync returns nil and is retained), so
+		// the ref is emptied as a tombstone — it must not ride the fold
+		// rewrite tail back in after the markers as durable state the live
+		// side never settled. The live turn stays for the caller's own
+		// failure handling.
 		s.mu.Lock()
-		s.tombstoneLastPairPersistedLocked()
+		s.clearLastPairPersistedLocked()
 		s.mu.Unlock()
 	}
 	s.attentionMu.Unlock()
@@ -3979,12 +4125,36 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 // the entry's usage can be priced from the entry alone, unless t already
 // names one.
 func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
+	// TurnToolResults carrying code-mode sub-LM usage leave Model empty so
+	// transcriptindex sums Usage without clobbering the span's model identity.
+	if t.Kind == schema.TurnToolResults && len(t.CodeCalls.Slice()) > 0 {
+		return t
+	}
 	if t.Model == "" {
 		if profile := s.currentProfile(); profile != nil {
 			t.Model = profile.Model()
 		}
 	}
 	return t
+}
+
+// codeWorkspaceStore returns this session's generation-pinned code_workspace
+// store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
+// in-memory when stateDir is empty).
+func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codeWorkspace == nil {
+		sessionDir := ""
+		if strings.TrimSpace(s.stateDir) != "" && strings.TrimSpace(s.id) != "" {
+			sessionDir = schema.SessionWorkDir(s.stateDir, s.id)
+		}
+		s.codeWorkspace = codemode.NewWorkspaceStore(sessionDir)
+	}
+	return s.codeWorkspace
 }
 
 // writeTranscriptDurableLocked records t in the transcript through the durable

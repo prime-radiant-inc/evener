@@ -294,9 +294,8 @@ func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
 // becomes the sandbox property's enum: combined mode+network values such
 // as "read-only+nonet" and "nonet".
 type DelegateSandboxSchema struct {
-	Available          bool
-	Modes              []string
-	SandboxDescription string
+	Available bool
+	Modes     []string
 	// SandboxEnum carries the precomputed combined sandbox+sandbox_net enum
 	// values (e.g. "off", "read-only", "read-only+nonet", "nonet"). Empty
 	// derives the enum from Modes via DelegateSandboxEnumFromModes.
@@ -338,7 +337,7 @@ func delegateReasoningEffortLevels() []string {
 // delegateReasoningEffortDescription explains the non-enum semantics of
 // reasoning_effort; the enum itself carries the accepted values.
 func delegateReasoningEffortDescription() string {
-	return fmt.Sprintf("Reasoning effort (%#q turns it off; inherits parent if omitted).", llm.ReasoningEffortNone)
+	return fmt.Sprintf("Effort (%#q=off; default inherits).", llm.ReasoningEffortNone)
 }
 
 // DefDelegate returns the default delegate tool definition with free-form
@@ -385,7 +384,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 			"properties": map[string]any{
 				"prompt": map[string]any{
 					"type":        "string",
-					"description": "Self-contained brief: goal, facts, owned paths, check, evidence (steps in `task_list`).",
+					"description": "Self-contained brief: goal, facts, owned paths, check, evidence.",
 				},
 				"task_list": map[string]any{
 					"type":        "array",
@@ -395,8 +394,8 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 						"additionalProperties": false,
 						"properties": map[string]any{
 							"title":            map[string]any{"type": "string", "description": shortTaskTitleDescription},
-							"prompt":           map[string]any{"type": "string", "description": "Step instruction."},
-							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "default": "inherit", "description": "Step effort."},
+							"prompt":           map[string]any{"type": "string", "description": "Step."},
+							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "default": "inherit", "description": "Effort."},
 							"type":             map[string]any{"type": "string", "enum": []string{"research", "implement", "verify", "fix"}, "default": "implement", "description": "Kind."},
 						},
 						"required": []string{"title", "prompt"},
@@ -405,7 +404,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 				"agent_type":           agentTypeSchema,
 				"model":                map[string]any{"type": "string", "description": delegateModelOverrideDescription},
 				"reasoning_effort":     map[string]any{"type": "string", "description": delegateReasoningEffortDescription(), "enum": effortLevels},
-				"delegation_allowance": map[string]any{"type": "integer", "description": "Sub-delegation cap (0=leaf; < yours; default yours-1)."},
+				"delegation_allowance": map[string]any{"type": "integer", "description": "Child delegation cap (0=leaf; < yours; default yours-1)."},
 				"watch_parent":         map[string]any{"type": "boolean", "description": "Allow it to observe you."},
 				"fork_context": map[string]any{
 					"type": "boolean", "default": false,
@@ -449,11 +448,6 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 	} else {
 		// No usable sandbox mode; remove the control entirely.
 		delete(props, "sandbox")
-	}
-	if sandboxSchema.SandboxDescription != "" {
-		if sandbox, ok := props["sandbox"].(map[string]any); ok {
-			sandbox["description"] = strings.TrimSpace(sandbox["description"].(string) + " " + sandboxSchema.SandboxDescription)
-		}
 	}
 	return def
 }
@@ -1011,12 +1005,13 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 func DefUseSkill() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "use_skill",
-		Description: "Load a catalog skill.",
+		Description: "Load a catalog skill or a skill's companion doc (pass doc relative to the skill directory).",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"skill_name": map[string]any{"type": "string", "description": "Name."},
+				"doc":        map[string]any{"type": "string", "description": "Optional relative companion doc path (e.g. references/api-reference.md)."},
 			},
 			"required": []string{"skill_name"},
 		},
@@ -1249,7 +1244,7 @@ func DefReadTranscript() llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name: "read_transcript",
-		Description: "Read retained evidence by `transcript_ref`: a session ref, `job:<job_id>` (from `job_status`, `job_list`, windowed shell output, or watch frames), or `artifact:<id>`. " +
+		Description: "Read retained evidence by `transcript_ref`: a session ref (`current` or `local:<session_id>` from `find_session_transcripts`), `job:<job_id>` (from `job_status`, `job_list`, windowed shell output, or watch frames), or `artifact:<id>`. " +
 			"Session refs accept `format`, `range`, and `expand_turn` (markdown only; `offset_bytes` continues in fixed 16 KiB pages). " +
 			"`job:` (with `job_status` and `retained_start_bytes`) and `artifact:` refs accept `offset_bytes` and `output_match` with `context_lines`. " +
 			"Read retained output once available, instead of polling for completion.",
@@ -1258,7 +1253,7 @@ func DefReadTranscript() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"transcript_ref": map[string]any{"type": "string", "description": "Session ref, ID, `current`, `job:<job_id>`, or `artifact:<id>`."},
+				"transcript_ref": map[string]any{"type": "string", "description": "`current`, `local:<session_id>` (from `find_session_transcripts`), `job:<job_id>`, or `artifact:<id>`."},
 				"format":         map[string]any{"type": []any{"string", "null"}, "enum": []any{"outline", "markdown", "jsonl", nil}, "description": "Session output format (default markdown)."},
 				"range":          map[string]any{"type": []any{"string", "null"}, "description": "Turn window (`12-40`, `last:40`, or `start:40`)."},
 				"expand_turn":    map[string]any{"type": []any{"integer", "null"}, "minimum": 0, "description": "Session markdown only: expand any semantic Turn N as byte-paged transcript_v2_jsonl."},

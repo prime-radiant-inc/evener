@@ -169,6 +169,11 @@ describe("boot-time registration lets a persisted layout with lazy panes restore
           contentComponent: "default",
           params: { paneType: "transcript", paneParams: { ref: "job:job-1", parentRef: "ref_a" } },
         },
+        p7: {
+          id: "p7",
+          contentComponent: "default",
+          params: { paneType: "schedules", paneParams: {} },
+        },
       },
       activeGroup: "group-2",
     };
@@ -181,6 +186,7 @@ describe("boot-time registration lets a persisted layout with lazy panes restore
         { id: "p4", params: { paneType: "sessionDetails", paneParams: { ref: "ref_a" } } },
         { id: "p5", params: { paneType: "doc", paneParams: { session: "ref_a", path: "notes.md", kind: "file" } } },
         { id: "p6", params: { paneType: "transcript", paneParams: { ref: "job:job-1", parentRef: "ref_a" } } },
+        { id: "p7", params: { paneType: "schedules", paneParams: {} } },
       ];
       fake.activePanel = { id: "p4" };
     };
@@ -199,6 +205,7 @@ describe("boot-time registration lets a persisted layout with lazy panes restore
       { id: "p4", type: "sessionDetails", params: { ref: "ref_a" }, slot: "secondary" },
       { id: "p5", type: "doc", params: { session: "ref_a", path: "notes.md", kind: "file" }, slot: "secondary" },
       { id: "p6", type: "transcript", params: { ref: "job:job-1", parentRef: "ref_a" }, slot: "secondary" },
+      { id: "p7", type: "schedules", params: {}, slot: "secondary" },
     ]);
     expect(fake.panels.map((pane) => pane.id)).not.toContain("p3");
     expect(workspaceStore.getState().focusedPaneId).toBe("p4");
@@ -208,6 +215,7 @@ describe("boot-time registration lets a persisted layout with lazy panes restore
         .panes.slice(1, 3)
         .map((pane) => paneFor(pane.type).title(pane.params, {})),
     ).toEqual(["Tasks · ref_a", "Details · ref_a"]);
+    expect(paneFor("schedules").title({}, {})).toBe("Schedules");
   });
 });
 

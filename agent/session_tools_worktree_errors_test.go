@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -544,8 +545,8 @@ func TestWorktreeErrors_PruneDispatchPropagatesNonLocalEnvError(t *testing.T) {
 	r.s.mu.Unlock()
 
 	_, err := r.pruneOp(t)
-	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
-		t.Fatalf("prune via dispatch: err = %v, want it to contain %q", err, "local execution environment")
+	if !errors.Is(err, errWorktreeLocalEnvRequired) {
+		t.Fatalf("prune via dispatch: err = %v, want the shared local-execution-environment refusal", err)
 	}
 }
 

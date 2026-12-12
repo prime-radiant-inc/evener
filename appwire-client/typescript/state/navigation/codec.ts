@@ -5,6 +5,7 @@
 // view renders.
 
 import { intentWithinBound } from "../../sessionActivity";
+import { isRecord } from "../../transcriptValidators";
 import type {
   AttentionSummary,
   NavigationCatalogs,
@@ -57,11 +58,18 @@ export interface NormalizedResource {
 export type DecodedNavigationResponse =
   | { status: "not_modified"; version: NavigationReadBase }
   | { status: "gone"; version: NavigationReadBase }
-  | { status: "snapshot"; version: NavigationReadBase; snapshot: NavigationSnapshot }
-  | { status: "delta"; version: NavigationReadBase; base: NavigationReadBase; delta: NavigationDelta };
+  | {
+      status: "snapshot";
+      version: NavigationReadBase;
+      snapshot: NavigationSnapshot;
+    }
+  | {
+      status: "delta";
+      version: NavigationReadBase;
+      base: NavigationReadBase;
+      delta: NavigationDelta;
+    };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 const hasOwn = (value: Record<string, unknown>, key: string) => Object.hasOwn(value, key);
 // exactKeys is for structure: the response envelope, the snapshot and delta
 // records, entity, container and owner records, and paging metadata. A key the
@@ -226,6 +234,7 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     approval_pending: "optional",
     approval_tool: "optional",
     approval_target: "optional",
+    wake_pending: "optional",
     question: "optional",
     failure: "optional",
     last_message: "optional",
@@ -233,6 +242,7 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     dormant: "optional",
     offline: "optional",
     archived: "optional",
+    deletes_children: "optional",
     updated_at: "optional",
     created_at: "optional",
     turn_ended_at: "optional",
@@ -288,19 +298,30 @@ const SOURCE_KEYS = valueRecordKeys<Source>({
   online: "required",
   threadStartIdempotency: "optional",
 });
-const COUNT_KEYS = valueRecordKeys<NavigationResourceDescriptor>({ count: "required" });
+const COUNT_KEYS = valueRecordKeys<NavigationResourceDescriptor>({
+  count: "required",
+});
 const ATTENTION_SUMMARY_KEYS = valueRecordKeys<AttentionSummary>({
   needsYou: "required",
   error: "required",
   working: "required",
+  waiting: "optional",
 });
 const SECTIONS_KEYS = valueRecordKeys<NavigationSections>(
   { live: "required", needs_you: "required", pin_sections: "required" },
   { live: COUNT_KEYS, needs_you: COUNT_KEYS, pin_sections: COUNT_KEYS },
 );
 const CATALOGS_KEYS = valueRecordKeys<NavigationCatalogs>(
-  { projects: "required", archived_projects: "required", test_runs: "required" },
-  { projects: COUNT_KEYS, archived_projects: COUNT_KEYS, test_runs: COUNT_KEYS },
+  {
+    projects: "required",
+    archived_projects: "required",
+    test_runs: "required",
+  },
+  {
+    projects: COUNT_KEYS,
+    archived_projects: COUNT_KEYS,
+    test_runs: COUNT_KEYS,
+  },
 );
 const MANIFEST_KEYS = valueRecordKeys<NavigationManifest>(
   {
@@ -311,7 +332,12 @@ const MANIFEST_KEYS = valueRecordKeys<NavigationManifest>(
     sections: "required",
     catalogs: "required",
   },
-  { sources: SOURCE_KEYS, attentionSummary: ATTENTION_SUMMARY_KEYS, sections: SECTIONS_KEYS, catalogs: CATALOGS_KEYS },
+  {
+    sources: SOURCE_KEYS,
+    attentionSummary: ATTENTION_SUMMARY_KEYS,
+    sections: SECTIONS_KEYS,
+    catalogs: CATALOGS_KEYS,
+  },
 );
 // A location resource's metadata is the generated response type without the
 // session the resource carries through its containers; the metadata wire type
@@ -394,6 +420,9 @@ function sessionFieldsValue(value: unknown): value is Record<string, unknown> & 
     optional(value.approval_pending, bool) &&
     optional(value.approval_tool, (item) => identity(item)) &&
     optional(value.approval_target, (item) => boundedString(item, 512)) &&
+    // The hub's own wake fact: a raw bool beside State, absent when the
+    // session owns nothing that can wake it and from an older hub.
+    optional(value.wake_pending, bool) &&
     optional(value.question, questionValue) &&
     optional(value.failure, failureValue) &&
     optional(value.last_message, (item) => boundedString(item, 200) && item !== "") &&
@@ -401,6 +430,7 @@ function sessionFieldsValue(value: unknown): value is Record<string, unknown> & 
     optional(value.dormant, bool) &&
     optional(value.offline, bool) &&
     optional(value.archived, bool) &&
+    optional(value.deletes_children, bool) &&
     optional(value.updated_at, rfc3339Timestamp) &&
     optional(value.created_at, rfc3339Timestamp) &&
     optional(value.turn_ended_at, rfc3339Timestamp) &&
@@ -503,7 +533,10 @@ function entityIdentityForResource(
   if (key.kind === "manifest") throw schemaError("entity schema");
   if (key.kind === "pin_catalog") {
     if (value.kind !== "pin_section" || !pinSectionValue(value.value)) throw schemaError("entity schema");
-    return { logical: `pin_section\0${value.value.id as string}`, anchor: false };
+    return {
+      logical: `pin_section\0${value.value.id as string}`,
+      anchor: false,
+    };
   }
   if (key.kind === "catalog") {
     if (value.kind !== "project" || !projectValue(value.value)) throw schemaError("entity schema");
@@ -536,7 +569,10 @@ function entity(value: unknown, key: ResourceKey): value is NavigationEntityReco
 // entity()+entityIdentityForResource() pair it used to run (#2478).
 function validateEntity(value: unknown, key: ResourceKey): { logical: string; anchor: boolean } {
   if (!entity(value, key)) throw schemaError("entity schema");
-  return entityIdentityForResource(key, { kind: value.kind, value: value.value });
+  return entityIdentityForResource(key, {
+    kind: value.kind,
+    value: value.value,
+  });
 }
 
 function owner(value: unknown): value is NavigationOrderContainer["owner"] {
@@ -589,6 +625,7 @@ function manifestMetadata(value: Record<string, unknown>): boolean {
     !count(value.attentionSummary.needsYou) ||
     !count(value.attentionSummary.error) ||
     !count(value.attentionSummary.working) ||
+    !optional(value.attentionSummary.waiting, count) ||
     !knownKeys(value.sections, SECTIONS_KEYS) ||
     !descriptor(value.sections.live) ||
     !descriptor(value.sections.needs_you) ||
@@ -885,7 +922,10 @@ function entityValueKeys(key: ResourceKey, kind: string): ValueRecordKeys {
 }
 
 function knownEntity(key: ResourceKey, item: NavigationEntityRecord): NavigationEntityRecord {
-  return { ...item, value: dropUnknownKeys(item.value as Record<string, unknown>, entityValueKeys(key, item.kind)) };
+  return {
+    ...item,
+    value: dropUnknownKeys(item.value as Record<string, unknown>, entityValueKeys(key, item.kind)),
+  };
 }
 
 // Paging metadata is exact (validateResourceMetadata refused any unknown key),
@@ -956,7 +996,11 @@ export function decodeNavigationResponse(
     if (!exactKeys(wire, RESPONSE_SNAPSHOT_KEYS)) throw new Error("navigation protocol: invalid snapshot");
     const snapshot = wire.data as NavigationSnapshot;
     validateSnapshotForResource(key, current, snapshot);
-    return { status: "snapshot", version: current, snapshot: knownSnapshot(key, snapshot) };
+    return {
+      status: "snapshot",
+      version: current,
+      snapshot: knownSnapshot(key, snapshot),
+    };
   }
   if (!exactKeys(wire, RESPONSE_DELTA_KEYS)) throw new Error("navigation protocol: invalid delta response");
   try {
@@ -969,7 +1013,12 @@ export function decodeNavigationResponse(
       !validateDeltaForResource(key, current, wire.data)
     )
       throw schemaError("delta");
-    return { status: "delta", version: current, base: wire.base, delta: knownDelta(key, wire.data) };
+    return {
+      status: "delta",
+      version: current,
+      base: wire.base,
+      delta: knownDelta(key, wire.data),
+    };
   } catch (cause) {
     throw new NavigationBaseInvalidError(cause);
   }
@@ -1093,7 +1142,11 @@ export function materializeNavigationResource(resource: NormalizedResource): Mat
     const materialized = value();
     materializedResourceCache.set(
       graph.metadata as object,
-      Object.freeze({ scope, dependencies: Object.freeze([...dependencies]), value: materialized }),
+      Object.freeze({
+        scope,
+        dependencies: Object.freeze([...dependencies]),
+        value: materialized,
+      }),
     );
     return materialized;
   };
@@ -1113,7 +1166,10 @@ export function materializeNavigationResource(resource: NormalizedResource): Mat
     case "pin_catalog": {
       const pinSections = root("pin_sections");
       return cacheResource([pinSections.container, pinSections.children], () =>
-        Object.freeze({ ...graph.metadata, pin_sections: pinSections.children }),
+        Object.freeze({
+          ...graph.metadata,
+          pin_sections: pinSections.children,
+        }),
       );
     }
     case "catalog": {
@@ -1140,9 +1196,18 @@ export function materializeNavigationResource(resource: NormalizedResource): Mat
           Object.freeze({
             ...metadata,
             key: key.projectKey,
-            current: Object.freeze({ sessions: current.children, remaining: remaining("current") }),
-            recent: Object.freeze({ sessions: recent.children, remaining: remaining("recent") }),
-            archived: Object.freeze({ sessions: archived.children, remaining: remaining("archived") }),
+            current: Object.freeze({
+              sessions: current.children,
+              remaining: remaining("current"),
+            }),
+            recent: Object.freeze({
+              sessions: recent.children,
+              remaining: remaining("recent"),
+            }),
+            archived: Object.freeze({
+              sessions: archived.children,
+              remaining: remaining("archived"),
+            }),
           }),
       );
     }

@@ -13,6 +13,7 @@ import {
 } from "@evener/appwire-client";
 import { createContext, useContext, useLayoutEffect } from "react";
 import { useStore } from "zustand";
+import { keepRecentEntries, parseStorageJSON, readStorageRaw, writeStorageJSON } from "../../stores/localStoragePort";
 
 const store = createDisclosureStore();
 
@@ -27,13 +28,15 @@ let savedRaw: string | null = null;
 let savedChoices = new Map<string, boolean>();
 
 function readChoices(): ReadonlyMap<string, boolean> {
-  const raw = localStorage.getItem(DISCLOSURE_STORAGE_KEY);
+  // The raw string is the memo: re-read on every render, re-parsed only when
+  // the stored text actually changed.
+  const raw = readStorageRaw(DISCLOSURE_STORAGE_KEY);
   if (raw !== savedRaw) {
     savedRaw = raw;
     savedChoices = new Map();
-    const parsed: unknown = JSON.parse(raw ?? "null");
+    const parsed: unknown = parseStorageJSON(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const [key, value] of Object.entries(parsed).slice(-DISCLOSURE_STORAGE_LIMIT))
+      for (const [key, value] of keepRecentEntries(Object.entries(parsed), DISCLOSURE_STORAGE_LIMIT))
         if (typeof value === "boolean") savedChoices.set(key, value);
     }
   }
@@ -41,19 +44,13 @@ function readChoices(): ReadonlyMap<string, boolean> {
 }
 
 function saveChoice(key: string, choice: boolean | undefined): void {
-  let choices: Map<string, boolean>;
-  try {
-    choices = new Map(readChoices());
-  } catch {
-    choices = new Map();
-  }
+  const choices = new Map(readChoices());
   choices.delete(key);
   if (choice !== undefined) choices.set(key, choice);
-  for (const oldest of choices.keys()) {
-    if (choices.size <= DISCLOSURE_STORAGE_LIMIT) break;
-    choices.delete(oldest);
-  }
-  localStorage.setItem(DISCLOSURE_STORAGE_KEY, JSON.stringify(Object.fromEntries(choices)));
+  writeStorageJSON(
+    DISCLOSURE_STORAGE_KEY,
+    Object.fromEntries(keepRecentEntries([...choices], DISCLOSURE_STORAGE_LIMIT)),
+  );
 }
 
 function useDisclosurePersistence(id: string): void {

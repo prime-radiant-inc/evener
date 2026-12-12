@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +107,8 @@ type navigationBuildInputs struct {
 	Renameable      map[string]bool
 	SessionFavorite map[string]bool
 	ProjectFavorite map[string]bool
+	// DeletesChildren names the ACP roots whose delete removes child transcripts.
+	DeletesChildren map[string]bool
 	// PinSections and PinAssignments are used when callers retain the durable
 	// pin snapshot. PinAssignments is keyed by the (source, session id) pair a
 	// pin is stored under, so one source's pin never decorates another source's
@@ -136,13 +138,13 @@ type navigationProjection struct {
 	// is down, indexed once per projection so every row can answer "is my
 	// source unreachable?" from the same capture the manifest serves.
 	offlineSources map[string]bool
-	// archivedRevisions caches archivedListRevision by catalog and project
+	// archivedLists caches archive snapshots by catalog, project and order
 	// key: the projection never changes once built, and paging a long list
 	// would otherwise fingerprint the whole list on every page. It is lazy on
 	// purpose: archived rows stay out of the build-time fingerprint pass, so a
 	// build never hashes every archive. Nil (a projection not made by
 	// buildNavigationProjection) caches nothing.
-	archivedRevisions *sync.Map
+	archivedLists *sync.Map
 }
 
 type navigationPinSection struct {
@@ -164,7 +166,7 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 	if err != nil {
 		return navigationProjection{}, err
 	}
-	p := navigationProjection{inputs: cloned, pinSectionIDs: make(map[string]bool), projects: make(map[string]hubcore.TreeProject), catalogs: make(map[navigationResourceKind][]hubcore.TreeProject), locations: make(map[string]hubapi.NavigationSessionLocation), offlineSources: offlineSourceIDs(cloned.Sources), archivedRevisions: &sync.Map{}}
+	p := navigationProjection{inputs: cloned, pinSectionIDs: make(map[string]bool), projects: make(map[string]hubcore.TreeProject), catalogs: make(map[navigationResourceKind][]hubcore.TreeProject), locations: make(map[string]hubapi.NavigationSessionLocation), offlineSources: offlineSourceIDs(cloned.Sources), archivedLists: &sync.Map{}}
 	p.live = p.inputs.Tree.Live
 	p.needsYou = p.inputs.Tree.NeedsYou
 	p.pinCandidates, err = navigationPinCandidatesContext(ctx, p.inputs.Tree)
@@ -254,6 +256,9 @@ func cloneNavigationInputs(ctx context.Context, in navigationBuildInputs) (navig
 		return navigationBuildInputs{}, err
 	}
 	if out.ProjectFavorite, err = cloneBool(in.ProjectFavorite); err != nil {
+		return navigationBuildInputs{}, err
+	}
+	if out.DeletesChildren, err = cloneBool(in.DeletesChildren); err != nil {
 		return navigationBuildInputs{}, err
 	}
 	out.PinSections = append([]hubcore.PinSection(nil), in.PinSections...)
@@ -357,7 +362,7 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 // navigationSortProjectsByName orders projects by name, matching hubcore's
 // project order. The comparator is total over distinct projects.
 func navigationSortProjectsByName(projects []hubcore.TreeProject) {
-	sort.SliceStable(projects, func(i, j int) bool { return hubcore.ProjectNameLess(projects[i], projects[j]) })
+	slices.SortStableFunc(projects, hubcore.ProjectNameCompare)
 }
 
 // navigationMergeProjectGroupsContext merges the projects that share a Key
@@ -556,7 +561,7 @@ func navigationMergeProjectTierContext(ctx context.Context, first hubcore.TreePr
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return hubcore.ProjectTreeNodeLess(rows[i], rows[j]) })
+	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
 	return rows, nil
 }
 
@@ -590,7 +595,7 @@ func navigationMergeProjectSources(first, next []string) []string {
 			out = append(out, source)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -1428,25 +1433,23 @@ func (p navigationProjection) buildPinSectionsContext(ctx context.Context) ([]na
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sort.SliceStable(out[index].rows, func(left, right int) bool {
-			leftNode, rightNode := out[index].rows[left], out[index].rows[right]
-			if !leftNode.UpdatedAt.Equal(rightNode.UpdatedAt) {
-				return leftNode.UpdatedAt.After(rightNode.UpdatedAt)
+		slices.SortStableFunc(out[index].rows, func(a, b hubcore.TreeNode) int {
+			if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+				return c
 			}
-			leftRef, _ := navigationNodeRef(leftNode)
-			rightRef, _ := navigationNodeRef(rightNode)
-			if leftRef.String() != rightRef.String() {
-				return leftRef.String() < rightRef.String()
+			aRef, _ := navigationNodeRef(a)
+			bRef, _ := navigationNodeRef(b)
+			if c := cmp.Compare(aRef.String(), bRef.String()); c != 0 {
+				return c
 			}
-			return leftNode.ID < rightNode.ID
+			return cmp.Compare(a.ID, b.ID)
 		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		left, right := strings.ToLower(out[i].name), strings.ToLower(out[j].name)
-		if left == right {
-			return out[i].id < out[j].id
+	slices.SortStableFunc(out, func(a, b navigationPinSection) int {
+		if c := cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name)); c != 0 {
+			return c
 		}
-		return left < right
+		return cmp.Compare(a.id, b.id)
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1559,7 +1562,7 @@ func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier stri
 	// recent-activity page continues exactly where the previous one stopped.
 	if sortKey == "lastActivity" {
 		rows = slices.Clone(rows)
-		sort.SliceStable(rows, func(i, j int) bool { return hubcore.TreeNodeLess(rows[i], rows[j]) })
+		slices.SortStableFunc(rows, hubcore.TreeNodeCompare)
 	}
 	page, sourceRemaining := navigationPage(rows, offset, limit, maxNavigationSectionRows)
 	sessions := p.projectNodes(page, maxNavigationSectionRows)
@@ -1661,6 +1664,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		ApprovalPending:   node.ApprovalPending,
 		ApprovalTool:      truncateNavigationBytes(node.ApprovalTool, maxNavigationIdentityBytes),
 		ApprovalTarget:    truncateNavigationRunes(node.ApprovalTarget, maxNavigationLabelRunes),
+		WakePending:       node.WakePending,
 		Question:          navigationQuestion(node.Question),
 		Failure:           navigationFailure(node.Failure),
 		LastMessage:       appwire.Excerpt(node.LastMessage, appwire.MaxMessageExcerptRunes),
@@ -1668,6 +1672,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		Dormant:           node.Dormant,
 		Offline:           p.projection.sourceOffline(ref.SourceID),
 		Archived:          node.Archived,
+		DeletesChildren:   p.projection.inputs.DeletesChildren[ref.ThreadID],
 		UpdatedAt:         optionalTime(node.UpdatedAt),
 		CreatedAt:         optionalTime(node.CreatedAt),
 		Subagents:         navigationSubagentTally(node.Subagents),

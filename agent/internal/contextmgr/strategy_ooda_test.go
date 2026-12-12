@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -334,7 +333,7 @@ func TestOODAStrategy_AfterAction_InheritsFromSessionLogStrategy(t *testing.T) {
 
 	ooda := &OODAStrategy{
 		SessionLogStrategy: &SessionLogStrategy{
-			cm:      NewManager(profile, client, cheapmodel.New(client)),
+			cm:      NewManager(profile, client, newAuxCaller(client)),
 			log:     mustNewSessionLog(t, logPath),
 			session: &fakeStrategyHost{profile: profile},
 		},

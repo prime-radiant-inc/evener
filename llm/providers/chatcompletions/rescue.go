@@ -6,10 +6,9 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
 )
 
 // claudeXMLParamOpenRE matches the OPEN of an Anthropic-style parameter tag.
@@ -92,8 +91,8 @@ func rescueClaudeXMLArgs(raw string, params map[string]any) string {
 	parsedAnyJSONString := false
 	jsonTextFields := make(map[string]bool)
 	for k, v := range fields {
-		content, ok := decodeJSONStringContent(v)
-		if !ok {
+		content, cerr := protocolhttp.RawStringContent(v)
+		if cerr != nil {
 			continue
 		}
 		trimmed := bytes.TrimSpace(content)
@@ -119,7 +118,7 @@ func rescueClaudeXMLArgs(raw string, params map[string]any) string {
 	// uppercase tag names.
 	hasXML := false
 	for _, v := range fields {
-		if content, ok := decodeJSONStringContent(v); ok && claudeXMLParamHintRE.Match(content) {
+		if content, cerr := protocolhttp.RawStringContent(v); cerr == nil && claudeXMLParamHintRE.Match(content) {
 			hasXML = true
 			break
 		}
@@ -144,8 +143,8 @@ func rescueClaudeXMLArgs(raw string, params map[string]any) string {
 			// container: its <parameter> tags are data, not a carrier.
 			continue
 		}
-		content, ok := decodeJSONStringContent(fields[k])
-		if !ok {
+		content, cerr := protocolhttp.RawStringContent(fields[k])
+		if cerr != nil {
 			continue
 		}
 		openMatch := claudeXMLParamOpenRE.FindIndex(content)
@@ -269,95 +268,6 @@ func toolParamsByName(tools []llm.ToolDefinition, name string) map[string]any {
 // on the field's declared type.
 func rescueToolArgs(raw string, tools []llm.ToolDefinition, name string) string {
 	return rescueClaudeXMLArgs(raw, toolParamsByName(tools, name))
-}
-
-// decodeJSONStringContent returns the content bytes of a JSON string token
-// (including its surrounding quotes) without coercing bytes that
-// encoding/json would decode to U+FFFD. Named escapes and valid \uXXXX
-// surrogate pairs decode normally; unpaired surrogates become U+FFFD (stdlib
-// parity); raw bytes >= 0x80 pass through unchanged.
-func decodeJSONStringContent(token []byte) ([]byte, bool) {
-	if len(token) < 2 || token[0] != '"' || token[len(token)-1] != '"' {
-		return nil, false
-	}
-	body := token[1 : len(token)-1]
-	if bytes.IndexByte(body, '\\') < 0 {
-		return body, true
-	}
-	out := make([]byte, 0, len(body))
-	for i := 0; i < len(body); i++ {
-		b := body[i]
-		if b != '\\' {
-			out = append(out, b)
-			continue
-		}
-		i++
-		if i >= len(body) {
-			return nil, false
-		}
-		switch body[i] {
-		case '"', '\\', '/':
-			out = append(out, body[i])
-		case 'b':
-			out = append(out, '\b')
-		case 'f':
-			out = append(out, '\f')
-		case 'n':
-			out = append(out, '\n')
-		case 'r':
-			out = append(out, '\r')
-		case 't':
-			out = append(out, '\t')
-		case 'u':
-			if i+4 >= len(body) {
-				return nil, false
-			}
-			r, ok := decodeJSONHex4(body[i+1 : i+5])
-			if !ok {
-				return nil, false
-			}
-			i += 4
-			if utf16.IsSurrogate(r) {
-				if r <= 0xDBFF && i+7 <= len(body) && body[i+1] == '\\' && body[i+2] == 'u' {
-					if r2, ok := decodeJSONHex4(body[i+3 : i+7]); ok && r2 >= 0xDC00 && r2 <= 0xDFFF {
-						r = utf16.DecodeRune(r, r2)
-						i += 6
-					} else {
-						r = utf8.RuneError
-					}
-				} else {
-					r = utf8.RuneError
-				}
-			}
-			out = utf8.AppendRune(out, r)
-		default:
-			return nil, false
-		}
-	}
-	return out, true
-}
-
-// decodeJSONHex4 reads exactly four hexadecimal digits into a rune.
-func decodeJSONHex4(b []byte) (rune, bool) {
-	if len(b) < 4 {
-		return 0, false
-	}
-	var r rune
-	for _, c := range b[:4] {
-		var v byte
-		switch {
-		case c >= '0' && c <= '9':
-			v = c - '0'
-		case c >= 'a' && c <= 'f':
-			v = c - 'a' + 10
-		case c >= 'A' && c <= 'F':
-			v = c - 'A' + 10
-		default:
-			return 0, false
-		}
-		r = r*16 + rune(v)
-	}
-	return r, true
 }
 
 // appendJSONString appends a JSON string token containing s. It escapes only

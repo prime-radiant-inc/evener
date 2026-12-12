@@ -144,7 +144,12 @@ type steeringMessage struct {
 	// TaskCompletion carries typed dependency state for tasks-done steering so
 	// consumers do not need to parse the system-reminder prose.
 	TaskCompletion *events.TaskCompletionSteeringData `json:"task_completion,omitempty"`
-	turnOwner      *struct{ _ byte }                  `json:"-"`
+	// SchemaDisclosureKeys identifies the complete deferred-tool schema items
+	// this daemon steering carries. It rides the queue snapshot so a restart
+	// does not enqueue the same definition twice, and moves onto the steering
+	// turn when the entry reaches model history.
+	SchemaDisclosureKeys []string          `json:"schema_disclosure_keys,omitempty"`
+	turnOwner            *struct{ _ byte } `json:"-"`
 }
 
 func (s *Session) removeAllTurnOwnedSteering() {
@@ -229,7 +234,15 @@ func (s *Session) Steer(msg string) error {
 // (events.SteeringKind*). Prefer it over Steer at every daemon injection site:
 // the kind is what a reader's label is built from, and only the site knows it.
 func (s *Session) steerKind(msg, kind string) error {
-	_, err := s.trySteerEnqueue(msg, nil, nil, "", kind)
+	return s.steerKindWithSchemaKeys(msg, kind, nil)
+}
+
+// steerKindWithSchemaKeys queues daemon steering that carries complete
+// deferred-tool schema items. The keys ride the queue entry until delivery
+// puts them on the steering turn; an entry that is never accepted, or is
+// abandoned before delivery, contributes no keys.
+func (s *Session) steerKindWithSchemaKeys(msg, kind string, keys []string) error {
+	_, err := s.trySteerMessage(steeringMessage{Text: msg, Kind: kind, SchemaDisclosureKeys: slices.Clone(keys)})
 	return err
 }
 
@@ -1487,6 +1500,9 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 // an empty user message.
 func (s *Session) steeringMessageToLLM(entry steeringMessage) llm.Message {
 	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, s.modelFacingFiles(entry.Files), entry.SkillNames)
+	if keys := schemaKeysForPart(entry.SchemaDisclosureKeys); keys != nil {
+		msg.Content[0].SchemaDisclosureKeys = keys // keyed notices are text-only
+	}
 	if entry.Kind != events.SteeringKindNotification {
 		return msg
 	}

@@ -5,8 +5,15 @@
   background: var(--surface-0);
   border: none;
   border-radius: 0;
-  /* clips children to the rounded corners instead of squaring them off */
+  /* clips children to the rounded corners instead of squaring them off.
+   * position: relative also makes the pane the containing block for its
+   * absolutely-positioned descendants (the a11y visuallyHidden spans,
+   * exit frames): every ancestor up to the dock view is position:static,
+   * so without it they resolve to the dock view - a scroll container - and
+   * their static positions extend its scroll range into empty space below
+   * the pane. The clip reaches them only when the pane owns them. */
   overflow: hidden;
+  position: relative;
 }
 
 /* Headerless panes (such as New session / Spawn) inherit a top chrome band

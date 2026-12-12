@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +37,7 @@ import (
 // CurrentModel is what a model switch moves; Manager is the role the row
 // marks.
 var rosterShownFields = []string{
+	"probedName",
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",
@@ -72,6 +72,7 @@ var rosterNotShownFields = []string{
 	"PendingEscalations.ThreadID", "PendingEscalations.Ref", "PendingEscalations.Mode",
 	"PendingEscalations.Tool", "PendingEscalations.Kind", "PendingEscalations.DeniedPath", "PendingEscalations.RequestedPath",
 	"PendingEscalations.Command", "PendingEscalations.OutputSoFar", "PendingEscalations.PartiallyRan",
+	"PendingEscalations.OuterCallID", "PendingEscalations.InnerCallID",
 	"RunningJobs.ExhaustionBudget", "RunningJobs.ExhaustionLimit", "RunningJobs.Resumable", "RunningJobs.ExitCode", "RunningJobs.OutputBytes", "RunningJobs.TranscriptRef",
 	"RunningJobs.FromWatch", "RunningJobs.Background", "RunningJobs.ParentDelegateID", "RunningJobs.DelegateID", "RunningJobs.OriginTurnID", "RunningJobs.OriginToolCallID", "RunningJobs.OriginItemID",
 	"CompletedJobs.ExhaustionBudget", "CompletedJobs.ExhaustionLimit", "CompletedJobs.Resumable", "CompletedJobs.ExitCode", "CompletedJobs.OutputBytes", "CompletedJobs.TranscriptRef",
@@ -130,7 +131,7 @@ func hashFields(h hash.Hash64, v reflect.Value, node fieldTrie) {
 		for name := range node {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			hashFields(h, v.FieldByName(name), node[name])
 		}
@@ -182,7 +183,7 @@ func rosterFingerprint(bySess map[string]LiveEntry) uint64 {
 	for id := range bySess {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	h := fnv.New64a()
 	for _, id := range ids {
 		writeHashString(h, id)

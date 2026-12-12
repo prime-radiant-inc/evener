@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -40,7 +39,7 @@ var (
 )
 
 func retryTestManager(client *llm.Client, profile *provider.Profile) *Manager {
-	return NewManager(profile, client, cheapmodel.New(client))
+	return NewManager(profile, client, newAuxCaller(client))
 }
 
 // A summarizer reply that fails local validation is one bad sample, not a
@@ -73,6 +72,9 @@ func TestSummarizationRecoversOnALaterSampleWithoutFallingBack(t *testing.T) {
 func TestSummarizationFallsBackToSessionModelAfterCheapRouteRetries(t *testing.T) {
 	t.Parallel()
 	client, calls := summarizerScript(func(call int, req llm.Request) (llm.Response, error) {
+		if !req.DisablePromptCache {
+			t.Errorf("call %d (%s) DisablePromptCache = false, want true", call, req.Model)
+		}
 		if req.Model == "cheap-fixture" {
 			return rejectedSummaryReply, nil
 		}
@@ -276,7 +278,7 @@ func TestForkSummarizeDoesNotResampleACutOffReply(t *testing.T) {
 		return cutOffReply, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	_, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	_, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err == nil {
 		t.Fatal("cut-off fork reply accepted, want a failure")
 	}
@@ -398,7 +400,7 @@ func TestForkSummarizeRetriesAnUnparseableReply(t *testing.T) {
 		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"ran","outcome":"success"}`)}, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	entry, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	entry, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err != nil {
 		t.Fatalf("forkSummarize: %v", err)
 	}
@@ -422,7 +424,7 @@ func TestForkSummarizeErrorCarriesNoReplyText(t *testing.T) {
 		return llm.Response{Message: llm.Assistant(canary)}, nil
 	})
 	profile := testProfile("openai", "active-fixture", 1000)
-	_, err := forkSummarize(context.Background(), cheapmodel.New(client), profile, canaryHistory(), 7)
+	_, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
 	if err == nil {
 		t.Fatal("unparseable replies accepted, want a failure")
 	}
@@ -431,5 +433,99 @@ func TestForkSummarizeErrorCarriesNoReplyText(t *testing.T) {
 	}
 	if got := calls(); len(got) != 3 {
 		t.Fatalf("fork calls = %v, want three samples", got)
+	}
+}
+
+// When a cheap summary is rejected (for example, truncated at max_tokens) and
+// compaction falls back directly to the session model via cm.client.Complete,
+// both the cheap rung and the direct session fallback must enforce
+// RequireNoTools.
+func TestSummarizationSessionFallbackEnforcesRequireNoTools(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{
+				Message: llm.Assistant("partial"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonLength},
+			}, nil
+		}
+		return acceptedSummaryReply, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	cm := retryTestManager(client, profile)
+	if _, err := cm.completeSummarization(context.Background(), profile, "prompt", summaryAccept("")); err != nil {
+		t.Fatalf("completeSummarization: %v", err)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}
+
+// When a configured cheap route fails the zero-tool wire guard (for example,
+// because its provider body pins generation_config.tool_choice), compaction
+// must fall back to the healthy session model while keeping RequireNoTools on
+// the fallback request.
+func TestSummarizationFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{}, &llm.ConfigurationError{
+				ProviderInstance: "google-cheap",
+				Message:          `request forbids tools, but wire body carries "generation_config.tool_choice"`,
+				Cause:            llm.ErrToolsForbidden,
+			}
+		}
+		return acceptedSummaryReply, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	cm := retryTestManager(client, profile)
+	if _, err := cm.completeSummarization(context.Background(), profile, "prompt", summaryAccept("")); err != nil {
+		t.Fatalf("completeSummarization: %v", err)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}
+
+// When forkSummarize's fast route triggers the zero-tool wire guard, singlecall
+// falls back to the session model with RequireNoTools preserved so session-log
+// summaries keep recording.
+func TestForkSummarizeFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{}, &llm.ConfigurationError{
+				ProviderInstance: "google-cheap",
+				Message:          `request forbids tools, but wire body carries "google_search"`,
+				Cause:            llm.ErrToolsForbidden,
+			}
+		}
+		return llm.Response{Message: llm.Assistant(`{"action":"shell","summary":"ran","outcome":"success"}`)}, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	entry, err := forkSummarize(context.Background(), newAuxCaller(client), profile, canaryHistory(), 7)
+	if err != nil {
+		t.Fatalf("forkSummarize: %v", err)
+	}
+	if entry.Action != "shell" || entry.Turn != 7 {
+		t.Fatalf("entry = %+v, want fallback parsed entry", entry)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
 	}
 }

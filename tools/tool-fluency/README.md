@@ -389,19 +389,23 @@ the next step for `job_watch` verification that needs the hub's own scheduling.
 
 ### Hermetic by default
 
-A `run` or `matrix` invocation hides the operator's skills and plugins by
-default (#3227). The operator's personal skills (`~/.agents/skills`, their
-user config skills directory) and their installed, enabled plugins (skills,
-hooks, agents, commands) never reach a probe. Both harnesses run with
+A `run` or `matrix` invocation hides the operator's skills, plugins, and
+native memory by default (#3227, #8377). The operator's personal skills
+(`~/.agents/skills`, their user config skills directory), installed plugins
+(skills, hooks, agents, commands), and personal/project memory wiki under
+`XDG_STATE_HOME` never reach a probe. Both harnesses run with
 `EVENER_NO_USER_SKILLS=1`. The CLI harness also passes `--enabled-plugins`
-with an explicit empty selection, so plugin resolution selects nothing
-whatever is installed; the live harness never loads plugins. The
-operator's global MCP config and their evener-wide commands are hidden too:
+with an explicit empty selection and `--disable-memory` (when the binary
+advertises `--disable-memory`, which shipped alongside native memory in #3730),
+leaving `XDG_STATE_HOME` intact so OAuth credentials under
+`$XDG_STATE_HOME/evener/auth` continue to work; the live harness never loads
+plugins and disables native memory on its session config. The operator's
+global MCP config and their evener-wide commands are hidden too:
 `EVENER_NO_USER_SKILLS` also suppresses the user-global MCP config
 (`~/.config/evener/mcp.json`) and the user-global commands directory
 (`~/.config/evener/commands`), while project layers still reach a probe
-(#3487). Pass `--inherit-operator-env` to restore the operator's real skills
-and plugins for debugging; `result.json`'s `env_mode` field
+(#3487). Pass `--inherit-operator-env` to restore the operator's real skills,
+plugins, and memory for debugging; `result.json`'s `env_mode` field
 (`"hermetic"` or `"inherit_operator_env"`) records which mode a run used.
 A hermetic CLI run refuses an evener older than `--enabled-plugins`
 (2026-08-25) before any probe runs; compare such a version with

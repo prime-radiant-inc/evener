@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1241,11 +1241,8 @@ func (r *Registry) rankedInstances() []*instance {
 	for _, inst := range r.instances {
 		out = append(out, inst)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].rank != out[j].rank {
-			return out[i].rank < out[j].rank
-		}
-		return out[i].name < out[j].name
+	slices.SortFunc(out, func(a, b *instance) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), strings.Compare(a.name, b.name))
 	})
 	return out
 }
@@ -1512,6 +1509,6 @@ func (r *Registry) StrayOAuthRecords() []string {
 	}
 	collect(filepath.Join(r.stateRoot, "auth"), AuthOAuthOpenAICodex, "stray OAuth record", "Codex", "openai")
 	collect(filepath.Join(r.stateRoot, "auth", "github-copilot"), AuthOAuthGitHubCopilot, "stray Copilot OAuth record", "Copilot", "github-copilot")
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }

@@ -1,7 +1,6 @@
 package execenv
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -130,24 +129,6 @@ func TestLoadIgnoreSet_SkipFile(t *testing.T) {
 	// The .gitignore at root should still be loaded.
 	if !set.matches("test.tmp", false) {
 		t.Fatal("expected test.tmp to be ignored by root .gitignore")
-	}
-}
-
-// TestGlobMatchIsDir covers the globMatchIsDir function (lines 130-133).
-func TestGlobMatchIsDir(t *testing.T) {
-	t.Parallel()
-	fsys := fstest.MapFS{
-		"file.txt": {Data: []byte("hello")},
-		"subdir":   {Data: []byte(""), Mode: os.ModeDir | 0o755},
-	}
-	if isDir, _ := globMatchIsDir(context.Background(), fsys, "file.txt"); isDir {
-		t.Fatal("expected file.txt NOT to be a directory")
-	}
-	if isDir, _ := globMatchIsDir(context.Background(), fsys, "subdir"); !isDir {
-		t.Fatal("expected subdir to be a directory")
-	}
-	if isDir, _ := globMatchIsDir(context.Background(), fsys, "nonexistent"); isDir {
-		t.Fatal("expected nonexistent NOT to be a directory")
 	}
 }
 

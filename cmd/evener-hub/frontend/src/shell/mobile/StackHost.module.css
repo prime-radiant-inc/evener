@@ -249,7 +249,10 @@
 
 /* The shown pane. It fills the body exactly as a pane sitting directly in
  * the body would, and is opaque so a pane beneath it never shows through.
- * It stacks at the body's ground level, after a leaving pane put under it. */
+ * It stacks at the body's ground level, after a leaving pane put under it.
+ * The pane owns its absolutely-positioned descendants (PaneScaffold's
+ * position: relative + overflow clip), so nothing in a stacked pane - the
+ * leaving frame included - reaches this slot's scroll range. */
 .paneSlot {
   position: relative;
   z-index: 0;

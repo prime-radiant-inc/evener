@@ -311,24 +311,29 @@ export function TimelineItem({
 					attention={item.tone === "attention"}
 				/>
 			) : (
-				<SystemEvent
-					label={label}
-					text={noticeText}
-					hint={item.hint}
-					expanded={expanded}
-					onToggle={toggle}
-					prose={isQuietYield(item)}
-				>
-					{item.eventKind === MEMORY_CONTEXT_EVENT_KIND ? (
-						<MemoryContextBody
-							observation={item.memoryContext}
-							source={noticeText ?? item.text}
-							sourceDisclosureId={memoryContextSourceDisclosureId(hubId, sessionRef, item)}
-						/>
-					) : item.rendersMarkdown ? (
-						<MarkdownResponse markdown={item.text} />
-					) : undefined}
-				</SystemEvent>
+				<>
+					<SystemEvent
+						label={label}
+						text={noticeText}
+						hint={item.hint}
+						expanded={expanded}
+						onToggle={toggle}
+						prose={isQuietYield(item)}
+					>
+						{item.eventKind === MEMORY_CONTEXT_EVENT_KIND ? (
+							<MemoryContextBody
+								observation={item.memoryContext}
+								source={noticeText ?? item.text}
+								sourceDisclosureId={memoryContextSourceDisclosureId(hubId, sessionRef, item)}
+							/>
+						) : item.rendersMarkdown ? (
+							<MarkdownResponse markdown={item.text} />
+						) : undefined}
+					</SystemEvent>
+					{/* A quiet yield's demoted companion prose rides flat beneath its
+					 * note, never folded behind a chevron. */}
+					{item.commentary !== undefined && <MarkdownResponse markdown={item.commentary} />}
+				</>
 			);
 			break;
 		}

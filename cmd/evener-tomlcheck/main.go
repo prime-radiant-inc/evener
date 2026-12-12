@@ -21,6 +21,7 @@
 package tomlcheck
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -141,11 +142,11 @@ func scanTOML(root string, verbose bool) ([]Violation, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
+	slices.SortFunc(out, func(a, b Violation) int {
+		if c := cmp.Compare(a.File, b.File); c != 0 {
+			return c
 		}
-		return out[i].Line < out[j].Line
+		return cmp.Compare(a.Line, b.Line)
 	})
 	return out, nil
 }

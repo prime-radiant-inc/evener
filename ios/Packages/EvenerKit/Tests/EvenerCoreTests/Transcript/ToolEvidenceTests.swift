@@ -1,0 +1,315 @@
+import AppWireTypes
+import EvenerMarkdown
+import Foundation
+import Testing
+@testable import EvenerCore
+
+// Translated from toolEvidence.test.ts and editDiff.test.ts, and replayed on
+// the recorded toolwire calls.
+
+@Suite struct ToolEvidenceWireTests {
+    let wire: ToolWire
+
+    init() throws {
+        wire = try ToolWire.load()
+    }
+
+    private func evidence(_ callId: String) throws -> ToolEvidence {
+        ToolEvidence(try wire.step(callId), cwd: wire.cwd)
+    }
+
+    @Test func anEditShowsADiffSynthesizedFromItsStrings() throws {
+        guard case .edit(let path, let diff, let stats) = try evidence("call_edit_file") else {
+            Issue.record("not an edit")
+            return
+        }
+        #expect(path == "agent/tree.go")
+        #expect(stats == DiffStats(added: 3, removed: 1))
+        #expect(diff.lines.filter { $0.kind == .added }.count == 3)
+        #expect(diff.lines.filter { $0.kind == .removed }.count == 1)
+        #expect(diff.lines.prefix(2).allSatisfy { $0.kind == .fileHeader })
+    }
+
+    @Test func aPatchShowsItsFilesAndChanges() throws {
+        guard case .patch(let files, let diff, let stats) = try evidence("call_apply_patch") else {
+            Issue.record("not a patch")
+            return
+        }
+        #expect(files == ["agent/tree.go", "agent/tree_drain.go"])
+        #expect(stats == DiffStats(added: 2, removed: 0))
+        #expect(diff.lines.filter { $0.kind == .added }.count == 2)
+    }
+
+    @Test func aWriteShowsItsContent() throws {
+        #expect(try evidence("call_write_file") == .written(path: "agent/tree_order.go", content: "package agent\n"))
+    }
+
+    @Test func aCommandShowsItsOutputWithoutTheFooterAndItsExit() throws {
+        let step = try wire.step("call_shell_failed")
+        guard case .command(let command) = ToolEvidence(step, cwd: wire.cwd) else {
+            Issue.record("not a command")
+            return
+        }
+        #expect(command.command == "test -f agent/missing.go")
+        #expect(command.exitCode == toolExitCode(step))
+        #expect(command.exitCode != 0)
+        #expect(!command.output.text.contains("[exit"))
+
+        guard case .command(let windowed) = try evidence("call_shell_windowed") else {
+            Issue.record("not a command")
+            return
+        }
+        #expect(windowed.output.windowed)
+        guard case .command(let timedOut) = try evidence("call_shell_timeout") else {
+            Issue.record("not a command")
+            return
+        }
+        #expect(timedOut.output.timedOut)
+        #expect(timedOut.output.stillRunning)
+        #expect(!timedOut.output.stoppedOnTimeout)
+    }
+
+    @Test func aReadShowsTheFileContent() throws {
+        let step = try wire.step("call_read_file")
+        #expect(ToolEvidence(step) == .file(path: "agent/tree.go", content: step.output, images: []))
+    }
+
+    @Test func searchesShowTheirParametersAndLines() throws {
+        guard case .search(let grep) = try evidence("call_grep") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(grep.tool == .grep)
+        #expect(grep.pattern == "func settle")
+        #expect(grep.path == "agent")
+        #expect(grep.globFilter == "*.go")
+        #expect(!grep.lines.isEmpty)
+        guard case .search(let webSearch) = try evidence("call_web_search") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(webSearch.tool == .webSearch)
+        #expect(webSearch.lines.count == 2)
+    }
+
+    @Test func aFetchShowsItsUrlSizeAndAnswer() throws {
+        guard case .fetch(let url, let bytes, let text) = try evidence("call_web_fetch") else {
+            Issue.record("not a fetch")
+            return
+        }
+        #expect(url == "https://example.com/release-notes")
+        #expect(bytes == 48213)
+        #expect(text?.isEmpty == false)
+    }
+
+    @Test func aSkillShowsWhatItLoaded() throws {
+        guard case .skill(let context) = try evidence("call_use_skill") else {
+            Issue.record("not a skill")
+            return
+        }
+        #expect(context.name == "systematic-debugging")
+        #expect(!context.instructions.isEmpty)
+    }
+
+    @Test func taskListsShowWhatChangedAndTheList() throws {
+        guard case .taskList(let touches, let tasks) = try evidence("call_task_list_done") else {
+            Issue.record("not a task list")
+            return
+        }
+        #expect(touches.map(\.change) == [.done, .started])
+        #expect(tasks?.isEmpty == false)
+        guard case .taskList(let viewed, _) = try evidence("call_task_list_view") else {
+            Issue.record("not a task list")
+            return
+        }
+        #expect(viewed.isEmpty)
+    }
+
+    @Test func questionsAndWatchesShowTheirStructure() throws {
+        guard case .questions(let questions) = try evidence("call_ask_user") else {
+            Issue.record("not questions")
+            return
+        }
+        #expect(questions.first?.header == "Deploy")
+        #expect(questions.first?.options.isEmpty == false)
+        guard case .watch(let operation, let state) = try evidence("call_watch_list") else {
+            Issue.record("not a watch")
+            return
+        }
+        #expect(operation == "list")
+        let list = try #require(WatchToolResult(operation: operation, state: state))
+        #expect(list.rows.map(\.id) == ["watch_fixture_1", "watch_fixture_2"])
+        #expect(list.rows.map(\.source) == ["self", "self"])
+        #expect(list.rows.map(\.state) == [.watching, .watching])
+        for (callID, expected) in [("call_watch_timer", WatchToolResult.Row.State.watching),
+                                   ("call_watch_inspect", .watching), ("call_watch_clear", .cleared)] {
+            guard case .watch(let operation, let state) = try evidence(callID) else {
+                Issue.record("Missing watch result for \(callID)")
+                continue
+            }
+            let row = try #require(WatchToolResult(operation: operation, state: state)?.rows.first)
+            #expect(row.id == "watch_fixture_1")
+            #expect(row.state == expected)
+            if operation == "create" { #expect(row.delay == 300) }
+        }
+    }
+
+    @Test func mcpAndUnknownToolsShowTheirRawArgumentsAndOutput() throws {
+        for callId in ["call_mcp", "call_mcp_hyphenated", "call_unknown"] {
+            let step = try wire.step(callId)
+            #expect(ToolEvidence(step) == .raw(argumentsJSON: step.argumentsJSON, output: step.output), "\(callId)")
+        }
+    }
+
+    @Test func notesPreferTheStoredTextAndKeepOnlyAdditionalEvidence() throws {
+        var step = try wire.step("call_unknown")
+        step.toolName = "notes_agent_set"
+        step.argumentsJSON = #"{"note":"attempt","intent":"  audit  ","extra":3}"#
+        step.description = "audit"
+        step.raw = ["agentNote": "  **stored**"]
+        step.output = "confirmation\n\nrepeat warning"
+        guard case .housekeeping(let body) = ToolEvidence(step) else { Issue.record("missing note"); return }
+        #expect(body.change == .note("  **stored**"))
+        #expect(body.intent == nil && body.additionalArguments == ["extra": 3])
+        #expect(body.output == "repeat warning")
+        step.error = "denied"
+        #expect(ToolEvidence(step) == .raw(argumentsJSON: step.argumentsJSON, output: step.output))
+    }
+
+    @Test func compactionDistinguishesAnEmptySkillSelectionAndPreservesMalformedFields() throws {
+        var step = try wire.step("call_unknown")
+        step.toolName = "compact_context"
+        step.argumentsJSON = #"{"note_to_self":" ","compaction_instructions":7,"reload_skills":[],"intent":false}"#
+        guard case .housekeeping(let body) = ToolEvidence(step) else { Issue.record("missing request"); return }
+        #expect(body.change == .compaction(note: " ", instructions: nil, reloadSkills: []))
+        #expect(body.additionalArguments == ["compaction_instructions": 7, "intent": false])
+        #expect(ToolSummary(step) == .housekeeping(.compact, target: nil))
+        step.argumentsJSON = "[]"
+        guard case .housekeeping(let original) = ToolEvidence(step) else { Issue.record("missing raw arguments"); return }
+        #expect(original.rawArguments == step.argumentsJSON)
+    }
+
+    @Test func linkEvidenceUsesTheAcceptedIdentityAndKeepsTheRequestedIDOnFailure() throws {
+        var step = try wire.step("call_unknown")
+        step.toolName = "urls_add"
+        step.argumentsJSON = #"{"url":"https://requested.test","label":"requested","intent":"check link"}"#
+        step.raw = ["id": "url-2", "url": "https://stored.test"]
+        guard case .housekeeping(let body) = ToolEvidence(step) else { Issue.record("missing link"); return }
+        #expect(body.change == .addedURL("https://stored.test", label: nil, id: "url-2"))
+        #expect(body.intent == "check link" && body.additionalArguments.isEmpty)
+        step.toolName = "urls_remove"
+        step.argumentsJSON = #"{"id":"url-1"}"#
+        guard case .housekeeping(let removed) = ToolEvidence(step) else { Issue.record("missing removal"); return }
+        #expect(removed.change == .removedURL(id: "url-2"))
+        step.status = "failed"
+        #expect(ToolEvidence(step) == .raw(argumentsJSON: step.argumentsJSON, output: step.output))
+    }
+
+    @Test func aMarkdownPreviewKeepsWholeScalarsAtItsUTF16Budget() {
+        let text = String(repeating: "x", count: 7_999)
+        #expect(HousekeepingEvidence.preview(text + "🧑‍💻") == text + "…")
+        #expect(HousekeepingEvidence.preview(text + "q") == text + "q")
+    }
+}
+
+@Suite struct ToolOutputRuleTests {
+    @Test func theShellFooterIsReadOnlyFromTheTail() {
+        let read = shellOutput("hello\n[exit 2 · timed out]\n")
+        #expect(read.text == "hello")
+        #expect(read.exitCode == 2)
+        #expect(read.timedOut)
+        #expect(read.stoppedOnTimeout)
+        // A bracket the command printed itself is output.
+        let printed = shellOutput("[exit 9] in the middle\nmore output")
+        #expect(printed.exitCode == nil)
+        #expect(printed.text == "[exit 9] in the middle\nmore output")
+        let running = shellOutput("partial\n[still running as job_3]")
+        #expect(running.stillRunning)
+        // A system reminder before the footer is not output.
+        let reminded = shellOutput("out\n<system-reminder>be careful</system-reminder>\n[exit 0]")
+        #expect(reminded.text == "out")
+        // An intervention after a blank line is not the tool's tail.
+        let intervened = shellOutput("out\n[exit 1]\n\nYou have now made this same call 3 times.")
+        #expect(intervened.exitCode == 1)
+        #expect(intervened.text == "out")
+    }
+
+    @Test func theBufferedTrailerReadsTooAndDropsTheEnvironmentsBlock() {
+        let buffered = shellOutput(
+            "partial\n[ERROR: Command timed out after 500ms. Partial output is shown above.]\nexit_code=-1 duration_ms=500 timed_out=true\n"
+        )
+        #expect(buffered.text == "partial")
+        #expect(buffered.exitCode == -1)
+        #expect(buffered.timedOut)
+        let crlf = shellOutput("a\r\nexit_code=3 duration_ms=1 timed_out=false")
+        #expect(crlf.text == "a")
+        #expect(crlf.exitCode == 3)
+    }
+
+    @Test func outputTailsCutAtEachBlankLineFromTheEnd() {
+        #expect(outputTails("a\n\nb\n\nc") == ["a\n\nb\n\nc", "a\n\nb", "a"])
+        #expect(outputTails("plain") == ["plain"])
+    }
+
+    @Test func aJSONResultIsReadBeforeAnIntervention() {
+        #expect(toolJSONResult(#"{"id":"job_1"}"#)?.string("id") == "job_1")
+        #expect(toolJSONResult("{\"id\":\"job_1\"}\n\nYou have now made this same call twice.")?.string("id") == "job_1")
+        #expect(toolJSONResult("not json") == nil)
+    }
+
+    @Test func webFetchResultsNeedOneOfTheirFields() {
+        #expect(webFetchResult(#"{"answer":"A","url":"https://x","size_bytes":12}"#) == WebFetchResult(text: "A", url: "https://x", bytes: 12))
+        #expect(webFetchResult(#"{"content":"raw page"}"#)?.text == "raw page")
+        #expect(webFetchResult(#"{"other":1}"#) == nil)
+    }
+
+    @Test func readRangesComeFromBoundsOrNumberedOutput() {
+        #expect(readLineRange(["offset": 5, "limit": 3], output: "") == LineRange(first: 5, last: 7))
+        #expect(readLineRange([:], output: "     1\ta\n     2\tb\n     3\tc") == LineRange(first: 1, last: 3))
+        #expect(readLineRange([:], output: "a\nb\n") == LineRange(first: 1, last: 2))
+        #expect(readLineRange([:], output: "") == nil)
+        #expect(isBinaryPayload("[image: shot.png, base64 data follows]\niVBOR"))
+    }
+
+    @Test func diffStatsSkipTheFlatDiffsHeaders() {
+        let text = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\ny", newString: "z")]).patchText
+        #expect(text == "--- a.go\n+++ a.go\n-x\n-y\n+z")
+        #expect(diffStats(text) == DiffStats(added: 1, removed: 2))
+        let deletion = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\n", newString: "")]).patchText
+        #expect(deletion == "--- a.go\n+++ a.go\n-x")
+        #expect(diffStats(deletion) == DiffStats(added: 0, removed: 1))
+        #expect(editDiff(path: "a.go", edits: [EditOperation(oldString: "", newString: "x")]).patchText == "--- a.go\n+++ a.go\n+x")
+        let blank = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\n", newString: "z\n\n")]).patchText
+        #expect(blank == "--- a.go\n+++ a.go\n-x\n+z\n+")
+        #expect(diffStats(blank) == DiffStats(added: 2, removed: 1))
+        let blankEnding = editDiff(path: "a.go", edits: [EditOperation(oldString: "\r", newString: "\r\n")])
+        #expect(DiffStats(blankEnding) == DiffStats(added: 1, removed: 1))
+        #expect(diffStats(blankEnding.patchText) == DiffStats(added: 1, removed: 1))
+        let batch = editDiff(
+            path: "a.go", edits: [EditOperation(oldString: "a", newString: "b"), EditOperation(oldString: "c", newString: "d")]).patchText
+        #expect(batch.contains("@@ edit 1 @@"))
+        #expect(batch.contains("@@ edit 2 @@"))
+        #expect(diffStats(batch) == DiffStats(added: 2, removed: 2))
+        // A removed line that looks like a header is still a removal.
+        #expect(diffStats(editDiff(path: "a", edits: [EditOperation(oldString: "-- x", newString: "")]).patchText) == DiffStats(added: 0, removed: 1))
+    }
+
+    @Test func editOperationsReadEditsOrTheHistoricalPair() {
+        #expect(editOperations(["edits": [["old_string": "a", "new_string": "b"]]]) == [EditOperation(oldString: "a", newString: "b")])
+        #expect(editOperations(["edits": []]) == nil)
+        #expect(editOperations(["edits": [["old_string": "a"]]]) == nil)
+        #expect(editOperations(["edits": [["old_string": "a", "new_string": "b", "replace_all": "yes"]]]) == nil)
+        #expect(editOperations(["new_string": "b"]) == [EditOperation(oldString: "", newString: "b")])
+        #expect(editOperations([:]) == nil)
+    }
+
+    @Test func patchFilesComeFromTheirHeadersOnce() {
+        let patch = "*** Begin Patch\n*** Update File: a.go\n@@\n-x\n+y\n*** Add File: b.go\n+z\n*** Update File: a.go\n*** End Patch"
+        #expect(patchFiles(patch) == ["a.go", "b.go"])
+    }
+
+    @Test func commandOutputCarriesItsANSIStyling() {
+        let evidence = CommandEvidence(command: "ls", output: ShellOutput(text: "\u{1B}[1mbold\u{1B}[0m"), exitCode: 0)
+        #expect(String(evidence.styledOutput.characters) == "bold")
+    }
+}

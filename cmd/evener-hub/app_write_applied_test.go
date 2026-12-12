@@ -18,9 +18,9 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm/registry"
 )

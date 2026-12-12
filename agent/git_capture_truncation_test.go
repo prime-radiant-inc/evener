@@ -20,7 +20,7 @@ type truncationGitEnv struct {
 }
 
 func (e truncationGitEnv) ExecArgv(_ context.Context, _ string, args []string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
-	key := strings.Join(args, " ")
+	key := strings.Join(stripSafeWorktreeGitArgs(args), " ")
 	if res, ok := e.results[key]; ok {
 		return res, nil
 	}

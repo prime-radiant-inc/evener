@@ -1,6 +1,6 @@
 # Shepherding a PR through RoboRev and the merge queue
 
-This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-queue handling, and post-squash follow-up branching. For frontend formatting and gate rules before pushing, see [frontend-gates.md](frontend-gates.md).
+This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-queue handling, parallel PR sequencing, and post-squash follow-up branching. For frontend formatting and gate rules before pushing, see [frontend-gates.md](frontend-gates.md).
 
 ## Pre-PR quality and skills
 
@@ -23,7 +23,7 @@ GitHub occasionally drops `pull_request` events, leaving a push with zero CI run
 scripts/ops/pr-ci-watchdog.sh --pr <N>
 ```
 
-The watchdog verifies that an expected run appeared on the pushed head and dispatches the workflow itself if GitHub dropped the event, without double-dispatching when GitHub delivered it. Its default workflow (`ios-qualification.yml`) fires only on native-path pushes; pass `--workflow <file>` for other dispatchable workflows.
+The watchdog verifies that an expected run appeared on the pushed head and dispatches the workflow itself if GitHub dropped the event, without double-dispatching when GitHub delivered it. Its default workflow (`ios-swift.yml`) fires only on native-path pushes; pass `--workflow <file>` for other dispatchable workflows.
 
 ## Reading every RoboRev surface
 
@@ -117,6 +117,13 @@ RoboRev never reads rebuttals, so a PR whose only remaining medium-or-above find
 gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
 ```
 
+## Sequencing parallel and sibling PRs
+
+Open and shepherd each slice against `origin/main` as soon as the symbols and behavior it depends on exist on `main`:
+
+- **Overlapping files:** Hold a PR only when it depends on unmerged code. When two open PRs edit disjoint hunks in the same file, let the merge queue test and land both untouched; merge `origin/main` into the second open PR only if the first PR's landing produces an actual merge conflict or merge-ref failure (avoid rebasing or force-pushing an already-pushed PR without permission).
+- **Local preparation before waiting:** When a slice depends on an unmerged PR to land, build, test, `/simplify-code`, and `par`-review the stacked branch locally in an isolated worktree before yielding on a watch. Once the upstream PR squash-merges, run `git fetch origin main --no-tags` so local `origin/main` includes the squash commit, then replay only the unpushed stacked commits with `git rebase --onto origin/main <old-tip> <branch>` (see below) before pushing and opening the PR.
+
 ## Branching follow-ups after a squash merge
 
 After a squash merge, the feature branch's commits still exist locally and on `origin`, with no ancestry link to `main`'s squash commit. Always branch follow-up work from `origin/main`, never from the merged branch's tip (which re-opens already-landed changes and conflicts with the squash commit).
@@ -124,6 +131,7 @@ After a squash merge, the feature branch's commits still exist locally and on `o
 If a follow-up branch was already cut from the old tip, repair it with:
 
 ```sh
+git fetch origin main --no-tags
 git rebase --onto origin/main <old-tip> <branch>
 git diff --stat origin/main...HEAD
 ```

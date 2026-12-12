@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/internal/maketargetsdoc/makefile"
@@ -70,7 +70,7 @@ func filesWithSuffix(dir, suffix string) ([]string, error) {
 		}
 		paths = append(paths, filepath.Join(dir, entry.Name()))
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return paths, nil
 }
 

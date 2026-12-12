@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -10,6 +11,91 @@ import (
 
 	"golang.org/x/image/draw"
 )
+
+// errAnimatedGIFOverCap rejects an animated GIF whose encoded bytes exceed
+// the image cap: downscaled re-encode would drop frames, so the file is
+// refused whole rather than silently truncated.
+var errAnimatedGIFOverCap = errors.New("animated GIF is over the image byte cap")
+
+// gifHasMultipleFrames reports whether data holds at least two image
+// descriptors without decoding any pixel data. It answers false on any
+// structural doubt — truncated data, an unknown block, a bad table size — so
+// callers fall back to the full decoder, which stays the authority for
+// everything this walk cannot vouch for.
+func gifHasMultipleFrames(data []byte) bool {
+	if len(data) < 13 {
+		return false
+	}
+	if string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a" {
+		return false
+	}
+	// The logical screen descriptor's packed byte sits at offset 10: bit 7
+	// flags a global color table sized 3 << (n+1) for its low three bits.
+	off := 13
+	if data[10]&0x80 != 0 {
+		off += 3 << ((data[10] & 0x07) + 1)
+	}
+	frames := 0
+	for off < len(data) {
+		switch data[off] {
+		case 0x3B: // trailer
+			return false
+		case 0x21: // extension: introducer, label, then sub-blocks
+			if off+2 > len(data) {
+				return false
+			}
+			next, ok := skipGIFSubBlocks(data, off+2)
+			if !ok {
+				return false
+			}
+			off = next
+		case 0x2C: // image descriptor: 9 bytes, optional local color table, LZW size, sub-blocks
+			if len(data)-off < 10 {
+				return false
+			}
+			packed := data[off+9]
+			off += 10
+			if packed&0x80 != 0 {
+				off += 3 << ((packed & 0x07) + 1)
+			}
+			if off >= len(data) {
+				return false
+			}
+			off++ // LZW minimum code size
+			next, ok := skipGIFSubBlocks(data, off)
+			if !ok {
+				return false
+			}
+			off = next
+			frames++
+			if frames >= 2 {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// skipGIFSubBlocks advances past length-prefixed sub-blocks, reporting whether
+// they stay within data.
+func skipGIFSubBlocks(data []byte, off int) (int, bool) {
+	for {
+		if off >= len(data) {
+			return off, false
+		}
+		n := int(data[off])
+		off++
+		if n == 0 {
+			return off, true
+		}
+		if n > len(data)-off {
+			return off, false
+		}
+		off += n
+	}
+}
 
 // Bounds read_file applies to an image before it enters model history. They are
 // package-level vars rather than consts so tests can exercise the byte and
@@ -66,13 +152,22 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 		return PreparedImage{}, fmt.Errorf("decoded image %dx%d exceeds the %d-pixel budget", cfg.Width, cfg.Height, MaxScalableImagePixels)
 	}
 	if format == "gif" {
+		// An over-cap animated GIF is refused from structure alone, before
+		// decoding every frame. The probe falls through to the full decode on
+		// any doubt, so the decoder stays the authority everywhere else.
+		rejectOverCap := func() error {
+			return fmt.Errorf("%w: %d bytes, cap %d; it cannot be downscaled without dropping frames", errAnimatedGIFOverCap, len(data), MaxModelImageBytes)
+		}
+		if len(data) > MaxModelImageBytes && gifHasMultipleFrames(data) {
+			return PreparedImage{}, rejectOverCap()
+		}
 		anim, err := gif.DecodeAll(bytes.NewReader(data))
 		if err != nil {
 			return PreparedImage{}, err
 		}
 		if len(anim.Image) > 1 {
 			if len(data) > MaxModelImageBytes {
-				return PreparedImage{}, fmt.Errorf("animated GIF is %d bytes, exceeding the %d-byte image cap; it cannot be downscaled without dropping frames", len(data), MaxModelImageBytes)
+				return PreparedImage{}, rejectOverCap()
 			}
 			return PreparedImage{
 				Data:           data,

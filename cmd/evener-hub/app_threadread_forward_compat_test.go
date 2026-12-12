@@ -26,7 +26,7 @@ func TestPastThreadReadQuarantinesOneUnknownTurnField(t *testing.T) {
 	if !ok {
 		t.Fatal("past thread not found")
 	}
-	path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 	appendUnknownTurnField(t, path)
 
 	resp, found, err := pastThreadReadResponse(context.Background(), cfg, params)

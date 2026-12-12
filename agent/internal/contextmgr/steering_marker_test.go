@@ -74,6 +74,25 @@ func TestReplaceSteeringMarkerTurn_SwapWithoutBaselineReportsZero(t *testing.T) 
 	}
 }
 
+// A one-for-one swap reports a zero delta but still replaces history content.
+// The report must still reach the callback: a caller deciding whether history
+// changed cannot learn that from the turn count.
+func TestReplaceSteeringMarkerTurn_ReportsZeroDeltaSwap(t *testing.T) {
+	t.Parallel()
+	history := []schema.Turn{
+		plainMarkerTestTurn("a"),
+		steeringMarkerTurn("[MARK] stale"),
+	}
+	reports := 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(int) { reports++ })
+
+	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
+
+	if reports != 1 {
+		t.Fatalf("injection reports = %d, want 1: a zero-delta swap still changed history", reports)
+	}
+}
+
 func TestReplaceSteeringMarkerTurn_PreBaselineSwapAddsCorrection(t *testing.T) {
 	t.Parallel()
 	history := []schema.Turn{

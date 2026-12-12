@@ -46,11 +46,12 @@ func TestCompleteProviderIdleIsTimeout(t *testing.T) {
 			t.Error("stalled response accepted as successful completion")
 		}
 		llm.WaitForPriorAPIAttempts(ctx)
-		if len(sink.attempts) != 1 {
-			t.Fatalf("attempts=%d", len(sink.attempts))
+		records := sink.records()
+		if len(records) != 1 {
+			t.Fatalf("attempts=%d", len(records))
 		}
-		if sink.attempts[0].Outcome != apilog.AttemptProviderTimeout {
-			t.Errorf("outcome=%s, want provider timeout", sink.attempts[0].Outcome)
+		if records[0].Outcome != apilog.AttemptProviderTimeout {
+			t.Errorf("outcome=%s, want provider timeout", records[0].Outcome)
 		}
 		<-done
 	})
@@ -97,11 +98,12 @@ func TestStreamRejectedBodyPreservesIdleAndCallerCancellation(t *testing.T) {
 				t.Errorf("stream rejected-body error=%v, want %v", err, wantErr)
 			}
 			llm.WaitForPriorAPIAttempts(ctx)
-			if len(sink.attempts) != 1 {
-				t.Fatalf("attempts=%d", len(sink.attempts))
+			records := sink.records()
+			if len(records) != 1 {
+				t.Fatalf("attempts=%d", len(records))
 			}
-			if sink.attempts[0].Outcome != wantOutcome {
-				t.Errorf("outcome=%s, want %s", sink.attempts[0].Outcome, wantOutcome)
+			if records[0].Outcome != wantOutcome {
+				t.Errorf("outcome=%s, want %s", records[0].Outcome, wantOutcome)
 			}
 			<-done
 		})

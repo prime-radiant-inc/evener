@@ -1,7 +1,7 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import { collectAuthoritativeMutationIds } from "@evener/appwire-client";
+import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -51,6 +51,7 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		listRecovery(targetRef: string): Promise<MutationRecoveryRecord<MutationAttachmentRef>[]>;
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
+		cancelUnattempted(targetRef: string): void;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -449,6 +450,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		return discarded;
 	}
 
+	cancelUnattempted(targetKey: string): void {
+		this.storage.cancelUnattempted(targetKey);
+		this.#notifyStorageChange([targetKey]);
+	}
+
 	// Send now on your own message a Stop held before it left the phone.
 	async releaseCanceled(clientMutationId: string, targetRef: string): Promise<boolean> {
 		// The press-time half of the stop barrier, captured as submit's is:
@@ -689,6 +695,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// would recycle the transport out from under that healthy work.
 			this.#isCurrentRead(lease) &&
 			response.thread.evener.resumeRequired === true &&
+			!needsHarnessReconnect(response.thread.evener) &&
 			// A daemon that needs restarting refuses a resume; that shape stays with
 			// the person, whose older process must be stopped first.
 			response.thread.status.type !== "restartRequired"

@@ -28,10 +28,7 @@ func (s *recordingStartSource) StartThread(_ context.Context, params appwire.Thr
 	return appwire.ThreadStartResponse{Thread: appwire.Thread{ID: "spawned-" + s.ID(), Source: s.ID()}}, nil
 }
 
-// TestHubThreadStartRoutesExplicitSource covers the explicit Source precedence:
-// a named source receives thread/start, even when Harness would route elsewhere,
-// and receives the normalized Source the hub resolved rather than the verbatim
-// padded field.
+// Only the normalized Source selects the destination.
 func TestHubThreadStartRoutesExplicitSource(t *testing.T) {
 	sources := appsource.NewRegistry()
 	source := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-a"}}
@@ -84,65 +81,29 @@ func TestHubThreadStartEmptySourceDefaultsLocal(t *testing.T) {
 	}
 }
 
-// TestHubThreadStartRefusesHarnessNamingHostSource pins component 06's write
-// contract (docs/superpowers/specs/2026-09-14-multi-host-06-fleet-view.md,
-// §"Write contract (session targeting)"): a harness value that names a
-// registered non-local source must be refused InvalidParams rather than routed
-// — on the legacy launchSourceID fallback path (empty Source) and when it is
-// forwarded alongside a set Source alike. The fallback itself is retained: a
-// harness that names no registered source still resolves as before (an
-// unavailable lookup, never a silent fall-through to the local spawner).
-func TestHubThreadStartRefusesHarnessNamingHostSource(t *testing.T) {
-	for name, params := range map[string]appwire.ThreadStartParams{
-		"fallback (empty Source)": {Harness: "remote-a", CWD: "/tmp"},
-		"forwarded with Source":   {Source: "remote-b", Harness: "remote-a", CWD: "/tmp"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			sources := appsource.NewRegistry()
-			harnessNamed := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-a"}}
-			forwardTarget := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-b"}}
-			sources.Add(harnessNamed)
-			sources.Add(forwardTarget)
-
-			_, err := hubThreadStart(t.Context(), hubcore.WebConfig{}, sources, params)
-			assertWireCode(t, err, appwire.CodeInvalidParams)
-			if !strings.Contains(err.Error(), "remote-a") {
-				t.Fatalf("refusal %q does not name the harness value", err)
-			}
-			if harnessNamed.startCalls != 0 || forwardTarget.startCalls != 0 {
-				t.Fatalf("a harness naming the host source was routed (%d calls to remote-a, %d to remote-b), want a refusal", harnessNamed.startCalls, forwardTarget.startCalls)
-			}
-		})
-	}
-
-	// The retained fallback: a harness naming no registered source still
-	// resolves through launchSourceID — an unavailable lookup here — rather
-	// than falling through to the local spawner in silence.
+// A runtime never selects a host, including when the two share a name.
+func TestHubThreadStartHarnessNeverRoutesToHost(t *testing.T) {
 	sources := appsource.NewRegistry()
-	sources.Add(&recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-a"}})
-	_, err := hubThreadStart(t.Context(), hubcore.WebConfig{}, sources, appwire.ThreadStartParams{Harness: "claude", CWD: "/tmp"})
-	assertWireCode(t, err, appwire.CodeUnavailable)
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Message != "spawn source is not available: claude" {
-		t.Fatalf("err = %v, want the retained fallback's unavailable resolution", err)
+	named := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-a"}}
+	target := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-b"}}
+	sources.Add(named)
+	sources.Add(target)
+	_, err := hubThreadStart(t.Context(), hubcore.WebConfig{}, sources, appwire.ThreadStartParams{Harness: "remote-a"})
+	if !errors.Is(err, errSpawnerNotConfigured) || named.startCalls != 0 {
+		t.Fatalf("local resolution: %v, host starts %d", err, named.startCalls)
+	}
+	_, err = hubThreadStart(t.Context(), hubcore.WebConfig{}, sources, appwire.ThreadStartParams{Source: "remote-b", Harness: "remote-a"})
+	if err != nil || target.gotParams.Harness != "remote-a" || named.startCalls != 0 {
+		t.Fatalf("forwarded %+v, err %v", target.gotParams, err)
 	}
 }
 
-// TestHubThreadStartRefusesRemoteOriginatedHostRouting pins the recipient-side
-// half of the runtime loop guard (design §2 "Topology"; component 05,
-// §"The receiving hub must reject a non-local resolution for a
-// remote-originated thread/start"): a request that arrived over a peer hub's
-// attach bridge is served from local state only, so a spawn resolving to any
-// non-local source — from a set Source or the harness fallback — is refused
-// typed before it is routed. A local-originated request with the same fields
-// still routes, and a remote-originated request resolving to local still takes
-// the local spawn path.
+// A request received from a peer cannot take a second hop.
 func TestHubThreadStartRefusesRemoteOriginatedHostRouting(t *testing.T) {
 	remoteOrigin := withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
 
 	for name, params := range map[string]appwire.ThreadStartParams{
-		"explicit Source":      {Source: "remote-a", CWD: "/tmp"},
-		"unregistered harness": {Harness: "not-a-host", CWD: "/tmp"},
+		"explicit Source": {Source: "remote-a", CWD: "/tmp"},
 	} {
 		t.Run("refuses "+name, func(t *testing.T) {
 			sources := appsource.NewRegistry()
@@ -160,16 +121,15 @@ func TestHubThreadStartRefusesRemoteOriginatedHostRouting(t *testing.T) {
 		})
 	}
 
-	// A preserved harness naming one of this hub's own configured hosts is
-	// refused under a remote origin too, by the harness rule — it must never
-	// resolve to that source and be routed onward.
-	t.Run("refuses a preserved harness naming a configured host", func(t *testing.T) {
+	t.Run("a runtime named after a configured host stays local", func(t *testing.T) {
 		sources := appsource.NewRegistry()
 		source := &recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "remote-a"}}
 		sources.Add(source)
 
 		_, err := hubThreadStart(remoteOrigin, hubcore.WebConfig{}, sources, appwire.ThreadStartParams{Harness: "remote-a", CWD: "/tmp"})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		if !errors.Is(err, errSpawnerNotConfigured) {
+			t.Fatalf("expected local spawner only: %v", err)
+		}
 		if source.startCalls != 0 {
 			t.Fatalf("remote-originated spawn was routed to another source (%d StartThread calls), want a refusal", source.startCalls)
 		}

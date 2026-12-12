@@ -3,7 +3,7 @@
 
 import type { AppwireClient } from "@evener/appwire-client";
 import { connectJobOutputPeer, type JobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
@@ -138,7 +138,11 @@ describe("JobLog", () => {
     mountJob();
     await respond(EMPTY, jobOutputMetadata({ command: "make lint", hasOutput: false }));
     expect(jobLogCommandText(await screen.findByTestId("joblog-command"))).toBe("make lint");
-    await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["empty"]));
+    const log = screen.getByTestId("joblog-content");
+    expect(
+      Array.from(log.querySelectorAll("[data-joblog-kind]"), (row) => row.getAttribute("data-joblog-kind")),
+    ).toEqual(["command", "empty"]);
+    expect(emptyStateReasons(document.body)).toEqual([]);
   });
 
   test("renders the log with no command line when the job read is unavailable", async () => {
@@ -744,7 +748,61 @@ test("failed terminal output keeps its true status, full command and exit code",
       command: "go test ./... -run Failure -count=1",
     }),
   );
-  expect(screen.getByTestId("joblog-status").textContent).toBe("failed · Exit code 2");
+  expect(screen.getByTestId("joblog-status").textContent).toBe("failed · exit 2");
   expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("go test ./... -run Failure -count=1");
   expect(screen.getByText("FAILURE_OUTPUT")).toBeTruthy();
+});
+
+// --- the pane as one window onto the log ------------------------------
+
+test("the command is the log's scroll-away preamble inside the output's scroll surface", async () => {
+  mountJob();
+  await respond(HELLO, jobOutputMetadata({ command: "go test ./..." }));
+  const content = screen.getByTestId("joblog-content");
+  const command = screen.getByTestId("joblog-command");
+  // One scroll surface: the command rides the output's own scroller, ahead
+  // of the output rows in reading order.
+  expect(content.contains(command)).toBe(true);
+  const firstOutput = content.querySelector("[data-joblog-kind=output]");
+  expect(firstOutput).not.toBeNull();
+  expect((command.compareDocumentPosition(firstOutput as Node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+  // The command's own block renders unclipped: no max-height rule rides the
+  // preamble (the stylesheet-loaded browser suites own the scrollbar check;
+  // jsdom's computed styles stay empty).
+  expect(command.querySelector("pre")).not.toBeNull();
+  expect(jobLogCommandText(content)).toContain("go test");
+});
+
+test("a description that repeats the command is not the pane's intent band", async () => {
+  mountJob();
+  const repeated = "make lint\n# second line";
+  await respond(HELLO, jobOutputMetadata({ command: repeated, description: repeated }));
+  // The command preamble row owns the full text; no band restates it above.
+  expect(screen.queryByTestId("joblog-intent")).toBeNull();
+  expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toContain("make lint");
+  expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("make lint");
+});
+
+test("the pane body carries the full intent above the log", async () => {
+  mountJob();
+  await respond(
+    HELLO,
+    jobOutputMetadata({ description: "Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge" }),
+  );
+  const band = screen.getByTestId("joblog-intent");
+  expect(band.textContent).toBe("Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge");
+  // The intent is the body's top band, outside the log's scroll surface.
+  expect(screen.getByTestId("joblog-content").contains(band)).toBe(false);
+});
+
+test("the metadata line carries refresh, copy job id, and jump to latest", async () => {
+  mountJob();
+  await respond(textPage(0, "line\n".repeat(8)));
+  expect(screen.getByRole("button", { name: /refresh/i })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /copy job id/i })).toBeTruthy();
+  const scroller = port();
+  await act(async () => scroll(scroller, 0));
+  expect(scroller.scrollTop).toBe(0);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /jump to latest/i })));
+  expect(scroller.scrollTop).toBeGreaterThan(0);
 });

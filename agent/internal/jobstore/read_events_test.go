@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 )
 
 func TestReadEvents_RoundTrip(t *testing.T) {
@@ -513,6 +514,42 @@ func TestScanEvents_RefusesOversizedTerminatedLineViaMaxLineBytes(t *testing.T) 
 	}
 }
 
+// TestScanEvents_DefaultLineCapFitsLegitimateEvents pins the default per-line
+// cap to this journal's own record shape: a job event's strings come from tool
+// arguments (raw payload capped at 2 MiB before JSON decoding) and its
+// structured result at 1 MiB, and JSON escaping can expand those bytes 6x, so
+// a legitimate line is megabytes wide. A line past the cap is a pathological
+// or corrupt record, and the cap keeps buffering it from costing the reader
+// memory for nothing.
+func TestScanEvents_DefaultLineCapFitsLegitimateEvents(t *testing.T) {
+	dir := t.TempDir()
+	legitimate := filepath.Join(dir, "legitimate.jsonl")
+	writeScanEvents(t, legitimate, 1, func(int) Event {
+		return Event{Kind: EventJobStarted, JobID: "job_legitimate", Command: strings.Repeat("c", 3<<20)}
+	})
+	events, err := ScanEvents(context.Background(), legitimate, ScanLimits{})
+	if err != nil {
+		t.Fatalf("ScanEvents over a legitimate multi-megabyte event: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want the one legitimate event", len(events))
+	}
+
+	overCap := filepath.Join(dir, "over-cap.jsonl")
+	writeScanEvents(t, overCap, 1, func(int) Event {
+		return Event{Kind: EventJobStarted, JobID: "job_over_cap", Command: strings.Repeat("c", int(DefaultMaxLineBytes)+1)}
+	})
+	_, err = ScanEvents(context.Background(), overCap, ScanLimits{})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("ScanEvents error over a line above the default cap = %v, want ErrLineTooLong", err)
+	}
+
+	// The default is a floor a caller can raise, not an absolute refusal.
+	if _, err := ScanEvents(context.Background(), overCap, ScanLimits{MaxLineBytes: DefaultMaxLineBytes + 8<<20}); err != nil {
+		t.Fatalf("ScanEvents with an explicit higher MaxLineBytes: %v", err)
+	}
+}
+
 // TestScanEventsFrom_ReadsOnlyTheDeltaSinceOffset is the incrementality
 // contract ScanEventsFrom exists for: given the offset ScanEventsFrom
 // reported after an earlier call, a later call starting there must decode
@@ -733,5 +770,72 @@ func TestScanEvents_IsScanEventsFromAtOffsetZero(t *testing.T) {
 		if viaWrapper[i] != viaFrom[i] {
 			t.Fatalf("event %d differs: ScanEvents=%+v ScanEventsFrom=%+v", i, viaWrapper[i], viaFrom[i])
 		}
+	}
+}
+
+// TestScanEvents_DefaultLineCapAdmitsEscapedToolArguments: a legitimate tool
+// argument's raw bytes are capped before decoding, but the journal re-encodes
+// them, and JSON escaping expands <, >, and & up to 6x. The default cap must
+// admit that encoded form or a legal event is refused and the session's jobs
+// degrade.
+func TestScanEvents_DefaultLineCapAdmitsEscapedToolArguments(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jobs.jsonl")
+	event := Event{
+		Kind:    EventJobStarted,
+		Seq:     1,
+		JobID:   "job-dense-argument",
+		Command: strings.Repeat("&", tool.MaxToolArgumentBytes),
+	}
+	writeScanEvents(t, path, 1, func(int) Event { return event })
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= 8<<20 {
+		t.Fatalf("encoded event = %d bytes, want more than the old 8 MiB cap: the fixture lost its escaping", info.Size())
+	}
+	events, err := ScanEvents(context.Background(), path, ScanLimits{})
+	if err != nil {
+		t.Fatalf("ScanEvents refused a legitimate %d-byte event: %v", info.Size(), err)
+	}
+	if len(events) != 1 || events[0].Command != event.Command {
+		t.Fatalf("scanned events = %d, want the one dense-argument event intact", len(events))
+	}
+}
+
+// TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail covers the
+// default cap on the torn-tail path: a line with no trailing newline above the
+// cap must be refused, not tolerated as an in-flight partial write.
+func TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jobs.jsonl")
+	// Write the line in chunks: holding several copies of a cap-sized string
+	// would make the fixture, not the cap, the test's peak memory cost.
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(`{"kind":"job_started","seq":1,"job_id":"`); err != nil {
+		t.Fatal(err)
+	}
+	chunk := strings.Repeat("j", 64<<10)
+	remaining := int(DefaultMaxLineBytes) + 1
+	for remaining > 0 {
+		n := min(remaining, len(chunk))
+		if _, err := f.WriteString(chunk[:n]); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= n
+	}
+	if _, err := f.WriteString(`"}`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ScanEvents(context.Background(), path, ScanLimits{})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("ScanEvents error = %v, want ErrLineTooLong for an oversized unterminated tail", err)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -266,7 +265,7 @@ func parseLayer(data []byte, tag string, curated bool) (*Layer, error) {
 			keys = append(keys, k.String())
 		}
 		if len(keys) > 0 {
-			sort.Strings(keys)
+			slices.Sort(keys)
 			return nil, fmt.Errorf("%s: unknown key(s): %s", tag, strings.Join(keys, ", "))
 		}
 	}
@@ -550,7 +549,7 @@ func vocabList(m map[string]bool) string {
 		}
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return strings.Join(keys, " | ")
 }
 
@@ -570,7 +569,7 @@ func ThinkingFormats() []string {
 	for format := range thinkingFormats {
 		out = append(out, format)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

@@ -48,8 +48,8 @@ export interface ComposerProps {
 	 * and any images above); absent while the turn cannot stop. `disabled`
 	 * covers a stop already in flight. */
 	stop?: { onStop(): void; disabled: boolean };
-	onPhotoLibrary(): void;
-	onCamera(): void;
+	onPhotoLibrary?(): void;
+	onCamera?(): void;
 	/** Opens Commands and skills. Absent, + doesn't offer it. */
 	onCommands?(): void;
 	/** The model chip. Null hides the slot. */
@@ -107,8 +107,8 @@ export function Composer({
 		value.split("\n").length * lineHeight > maxHeight || contentHeight > maxHeight + 1 || fieldHeight >= maxHeight - 1;
 	function openAddMenu() {
 		const choices = [
-			{ text: "Photo library", onPress: onPhotoLibrary },
-			{ text: "Camera", onPress: onCamera },
+			...(onPhotoLibrary ? [{ text: "Photo library", onPress: onPhotoLibrary }] : []),
+			...(onCamera ? [{ text: "Camera", onPress: onCamera }] : []),
 			...(onCommands ? [{ text: "Commands and skills", onPress: onCommands }] : []),
 		];
 		if (Platform.OS === "ios")
@@ -118,7 +118,7 @@ export function Composer({
 			);
 		else Alert.alert("Add", undefined, [...choices, { text: "Cancel", style: "cancel" }]);
 	}
-	const add = (
+	const add = (onPhotoLibrary || onCamera || onCommands) && (
 		<SymbolButton label="Add" disabled={!editable} onPress={openAddMenu}>
 			<SymbolView name="plus" tintColor={palette.accentInk} size={20} />
 		</SymbolButton>

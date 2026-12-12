@@ -15,7 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -224,7 +224,7 @@ func diffModules(base, head []module) []change {
 	for path := range paths {
 		ordered = append(ordered, path)
 	}
-	sort.Strings(ordered)
+	slices.Sort(ordered)
 
 	var changes []change
 	for _, path := range ordered {

@@ -12,7 +12,7 @@ import (
 	"slices"
 	"sync"
 
-	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -43,6 +43,13 @@ type CompactionMeta struct {
 	// whose transcript could not be created has a session id but no kept
 	// transcript.
 	TranscriptKept bool
+
+	// CodeWorkspaceGenID is the latest committed code_workspace generation ID
+	// active at compaction time, when the session has persistent code workspace state.
+	CodeWorkspaceGenID string
+	// CodeWorkspaceManifest is the compact L2 variable manifest for the active
+	// code workspace generation.
+	CodeWorkspaceManifest string
 }
 
 // compactionPointer is the line a compaction artifact opens with to say that
@@ -87,7 +94,7 @@ func (m *CompactionMeta) TranscriptRecoverySentence() string {
 type Manager struct {
 	profile  *provider.Profile
 	client   *llm.Client
-	cheap    *cheapmodel.Caller
+	aux      *singlecall.Caller
 	cumUsage llm.Usage
 	mu       sync.Mutex
 
@@ -166,15 +173,15 @@ func (cm *Manager) handleCompactionTurn(ctx context.Context, turn schema.Turn) {
 	}
 }
 
-// NewManager creates a Manager with default thresholds. cheap is the session's
+// NewManager creates a Manager with default thresholds. aux is the session's
 // auxiliary caller; it must be the one the rest of the session shares, so that
 // a model the provider refuses is learned once for the whole session rather
 // than once per compaction layer.
-func NewManager(profile *provider.Profile, client *llm.Client, cheap *cheapmodel.Caller) *Manager {
+func NewManager(profile *provider.Profile, client *llm.Client, aux *singlecall.Caller) *Manager {
 	cm := &Manager{
 		profile:             profile,
 		client:              client,
-		cheap:               cheap,
+		aux:                 aux,
 		PreserveRecentTurns: 6,
 	}
 	cm.SetCompactAt(DefaultCompactAt)

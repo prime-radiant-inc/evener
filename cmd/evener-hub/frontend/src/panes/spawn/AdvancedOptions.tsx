@@ -33,6 +33,8 @@ import {
   validatePathListAdd,
 } from "@evener/appwire-client";
 import { type Dispatch, type ReactNode, type SetStateAction, useId, useRef, useState } from "react";
+import { browsablePathKind, type LaunchFormPaths, PathFieldWithPaths } from "../../launchconfig/paths";
+import { StringListEditor } from "../../launchconfig/stringList";
 import {
   Button,
   Card,
@@ -44,8 +46,6 @@ import {
   Input,
   ModelCatalog,
   type ModelCatalog as ModelCatalogEnvelope,
-  PathField,
-  type PathFieldKind,
   RadioGroup,
   Select,
 } from "../../widgets";
@@ -86,7 +86,7 @@ export interface AdvancedOptionsProps {
    * is used by an add when the caller's closure forwards it. */
   validatePath: (path: string, kind: string) => Promise<PathValidation>;
   createDirectory: (path: string) => Promise<void>;
-  resolveConfig: (overrides: LaunchConfigLayer) => Promise<LaunchConfigResolved>;
+  resolveConfig?: (overrides: LaunchConfigLayer) => Promise<LaunchConfigResolved>;
   /** Loads the model catalog for this panel's model-valued fields, scoped the
    * same way the top-level Model field is (harness + cwd). */
   loadCatalog: () => Promise<ModelCatalogEnvelope>;
@@ -176,6 +176,11 @@ export function AdvancedOptions({
     return readValues ? readValues() : valuesRef.current;
   }
 
+  // One binding for every row's path picker: the same validatePath/createDirectory/
+  // complete closures the pane receives, paired the way the launchconfig home
+  // defines, so every path control on either surface browses identically.
+  const formPaths: LaunchFormPaths = { directory: { validatePath, createDirectory }, complete };
+
   function update(wireField: string, field: AdvancedFieldValue): void {
     const next = { ...currentValues(), [wireField]: field };
     if (!readValues) valuesRef.current = next;
@@ -211,6 +216,7 @@ export function AdvancedOptions({
   }
 
   async function showResolved(): Promise<void> {
+    if (!resolveConfig) return;
     setResolveError(null);
     try {
       // Resolve from the CURRENT draft values (readValues), not the render
@@ -244,22 +250,24 @@ export function AdvancedOptions({
                     value={values[opt.wireField]}
                     error={errors[opt.wireField]}
                     loadCatalog={loadCatalog}
-                    complete={complete}
-                    validatePath={validatePath}
-                    createDirectory={createDirectory}
+                    paths={formPaths}
                     resolvedDefaults={resolvedDefaults}
                     onScalar={(v) => updateScalar(opt, v)}
                     onValue={(field) => update(opt.wireField, field)}
                   />
                 </div>
               ))}
-              <div>
-                <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
-                  Show resolved config
-                </Button>
-              </div>
-              {resolveError && <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>}
-              {resolved !== null && (
+              {resolveConfig && (
+                <div>
+                  <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
+                    Show resolved config
+                  </Button>
+                </div>
+              )}
+              {resolveConfig && resolveError && (
+                <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>
+              )}
+              {resolveConfig && resolved !== null && (
                 // biome-ignore lint/a11y/useSemanticElements: a labeled group is the accessible-name host for the CodeBlock dump, which takes no aria-label of its own
                 <div role="group" aria-label="Resolved config">
                   <CodeBlock text={resolved} language="json" fold={false} />
@@ -278,10 +286,10 @@ interface ControlProps {
   value: AdvancedFieldValue | undefined;
   error?: string;
   loadCatalog: () => Promise<ModelCatalogEnvelope>;
-  complete: (prefix: string, includeFiles: boolean) => Promise<string[]>;
-  /** Gates a pathList add (the scalar path kinds validate through onScalar). */
-  validatePath: (path: string, kind: string) => Promise<PathValidation>;
-  createDirectory: (path: string) => Promise<void>;
+  /** The path picker's helper pair for this launch (the scalar path kinds
+   * validate live through onScalar; a pathList add is gated by the pair's
+   * own validatePath through validatePathListAdd). */
+  paths: LaunchFormPaths;
   resolvedDefaults?: LaunchConfigLayer;
   onScalar: (value: string) => void;
   onValue: (field: AdvancedFieldValue) => void;
@@ -308,32 +316,16 @@ function booleanDefaultLabel(option: LaunchOption, resolvedDefaults: LaunchConfi
   return "(default)";
 }
 
-/** The schema's browsable path kinds, mapped onto the widget's. A "command"
- * pathKind names an executable to resolve on PATH and "" names no path at all,
- * so neither is browsable - those stay plain text boxes. */
-function pathFieldKind(pathKind: string | undefined): PathFieldKind | null {
-  switch (pathKind) {
-    case "dir":
-    case "file":
-    case "outputFile":
-      return pathKind;
-    default:
-      return null;
-  }
-}
-
-function Control({
-  option,
-  value,
-  error,
-  loadCatalog,
-  complete,
-  validatePath,
-  createDirectory,
-  resolvedDefaults,
-  onScalar,
-  onValue,
-}: ControlProps) {
+/** Renders one option per its kind. Deliberately NOT unified with the
+ * settings pane's ScalarField (launchShared/fields.tsx): the two switches
+ * share their skeleton, but this panel's boolean "(default)" sentinel with
+ * On/Off labels, its radios without a resolved empty choice, and its
+ * per-launch marker vocabulary are surface conventions the settings side
+ * deliberately differs on - a shared component would need a parameter bag
+ * serving two callers with disjoint needs. What the two surfaces DO share
+ * (the path-kind map, the path picker's helper pair, the string-list add
+ * ceremony) lives in the launchconfig home and is what renders below. */
+function Control({ option, value, error, loadCatalog, paths, resolvedDefaults, onScalar, onValue }: ControlProps) {
   const controlId = useId();
   const current = typeof value?.value === "string" ? value.value : "";
 
@@ -413,22 +405,21 @@ function Control({
     case "path": {
       // A path field browses; only a non-browsable pathKind (a command name, or
       // none at all) stays a plain text box.
-      const pathKind = pathFieldKind(option.pathKind);
-      if (pathKind === null) return textRow();
+      const pathKind = browsablePathKind(option.pathKind);
+      if (pathKind === undefined) return textRow();
       // PathField's trigger is a <button>, which FormRow's own <label htmlFor>
       // labels natively - so unlike the ModelCatalog rows this keeps the FormRow
       // shell, and with it the error slot carrying the submit-time
       // evener/path/validate failure.
       return (
         <FormRow label={option.label} htmlFor={controlId} help={option.description} error={error || undefined}>
-          <PathField
+          <PathFieldWithPaths
             ariaLabel={option.label}
-            directory={{ validatePath, createDirectory }}
+            paths={paths}
             id={controlId}
             value={current}
             onChange={onScalar}
             kind={pathKind}
-            complete={complete}
             // The trigger's empty face names the resolved default path the way
             // the selects' empty options do; undefined keeps its built-in
             // "(default)" when no layer sets the field.
@@ -469,9 +460,7 @@ function Control({
           <PathListControl
             option={option}
             items={Array.isArray(value?.value) ? (value.value as string[]) : []}
-            complete={complete}
-            validatePath={validatePath}
-            createDirectory={createDirectory}
+            paths={paths}
             resolvedDefaults={resolvedDefaults}
             onValue={onValue}
           />
@@ -512,6 +501,8 @@ function CollectionSection({ option, children }: { option: LaunchOption; childre
   );
 }
 
+// Narrows to the string-valued map the spawn form's defaults need; the SDK's
+// isRecord narrows to unknown values and does not type these consumers.
 function isRecord(v: unknown): v is Record<string, string> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -532,49 +523,36 @@ function isMcpList(v: unknown): v is MCPServerSpec[] {
 function PathListControl({
   option,
   items,
-  complete,
-  validatePath,
-  createDirectory,
+  paths,
   resolvedDefaults,
   onValue,
 }: {
   option: LaunchOption;
   items: string[];
-  complete: (prefix: string, includeFiles: boolean) => Promise<string[]>;
-  validatePath: (path: string, kind: string) => Promise<PathValidation>;
-  createDirectory: (path: string) => Promise<void>;
+  paths: LaunchFormPaths;
   resolvedDefaults: LaunchConfigLayer | undefined;
   onValue: (field: AdvancedFieldValue) => void;
 }) {
-  const pathKind = pathFieldKind(option.pathKind);
+  const pathKind = browsablePathKind(option.pathKind);
   return (
-    <CollectionEditor<string>
-      label={option.label}
+    <StringListEditor
+      option={option}
       items={items}
-      inheritedItems={inheritedItems(resolvedValue(option, resolvedDefaults), items, (item) => item, asStringList)}
-      getKey={(item) => item}
-      renderItem={(item) => item}
-      removeLabel={(item) => `Remove ${item}`}
-      onRemove={(item) => onValue({ value: items.filter((i) => i !== item) })}
-      emptyMessage="None."
+      onChange={(next) => onValue({ value: next })}
       addPlaceholder={option.description ?? "Add an entry"}
-      onAdd={async (entry) => {
-        const outcome = await validatePathListAdd(option, items, entry, validatePath);
-        if (!outcome.ok) return { ok: false, error: outcome.error };
-        onValue({ value: [...items, outcome.value] });
-        return { ok: true };
-      }}
+      emptyMessage="None."
+      validateAdd={(trimmed) => validatePathListAdd(option, items, trimmed, paths.directory.validatePath)}
+      inheritedItems={inheritedItems(resolvedValue(option, resolvedDefaults), items, (item) => item, asStringList)}
       // A non-browsable pathKind keeps the built-in plain-text add field.
       renderAddField={
-        pathKind === null
+        pathKind === undefined
           ? undefined
           : ({ value, onChange, disabled }) => (
-              <PathField
-                directory={{ validatePath, createDirectory }}
+              <PathFieldWithPaths
+                paths={paths}
                 value={value}
                 onChange={onChange}
                 kind={pathKind}
-                complete={complete}
                 disabled={disabled}
                 // The empty-state face, standing in for the trigger's
                 // default "(default)": an add row has no default.
@@ -612,20 +590,16 @@ function ModelListControl({
   onValue: (field: AdvancedFieldValue) => void;
 }) {
   return (
-    <CollectionEditor<string>
-      label={option.label}
+    <StringListEditor
+      option={option}
       items={items}
-      inheritedItems={inheritedItems(resolvedValue(option, resolvedDefaults), items, (item) => item, asStringList)}
-      getKey={(item) => item}
-      renderItem={(item) => item}
-      removeLabel={(item) => `Remove ${item}`}
-      onRemove={(item) => onValue({ value: items.filter((i) => i !== item) })}
+      onChange={(next) => onValue({ value: next })}
       emptyMessage="None."
-      onAdd={(entry) => {
-        if (items.includes(entry)) return { ok: false, error: "Already added." };
-        onValue({ value: [...items, entry] });
-        return { ok: true };
+      validateAdd={async (trimmed) => {
+        if (items.includes(trimmed)) return { ok: false, error: "Already added." };
+        return { ok: true, value: trimmed };
       }}
+      inheritedItems={inheritedItems(resolvedValue(option, resolvedDefaults), items, (item) => item, asStringList)}
       renderAddField={({ value, onChange }) => (
         <ModelCatalog value={value} onChange={onChange} loadCatalog={loadCatalog} />
       )}

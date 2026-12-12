@@ -2070,3 +2070,133 @@ func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
 		t.Fatal("the add did not register the entry once the gate was free")
 	}
 }
+
+// TestHostMutationsNotifyTheOneRegisteredSink pins the host store's post-commit
+// notify contract: one sink, registered once, fired at each durable host-set
+// commit (add, update, remove) — and only there. Replays return recorded
+// receipts without committing, and refusals commit nothing, so neither
+// re-notifies; the per-handler err==nil gates they replace over-notified both.
+func TestHostMutationsNotifyTheOneRegisteredSink(t *testing.T) {
+	f := newUpdateFixture(t)
+	fired := 0
+	f.m.OnCommitted(func(hostCommitted) {
+		fired++
+		if fired == 3 {
+			// The removal's derived state must already be gone when the wake
+			// fires: a scheduler reading the source registry here must not see
+			// the removed host. The host removed is the one the add registered,
+			// so its presence here is exactly what the ordering pins.
+			if _, ok := f.sources.Source("m4"); ok {
+				t.Error("the removed host's source was still registered when the sink fired")
+			}
+		}
+	})
+
+	if _, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if fired != 1 {
+		t.Fatalf("after Add: sink fired %d times, want 1", fired)
+	}
+
+	if _, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "dup.example"}}); err == nil {
+		t.Fatal("duplicate add: want a refusal")
+	}
+	if fired != 1 {
+		t.Fatalf("after a refused add: sink fired %d times, want 1", fired)
+	}
+
+	update := updateRequest(t, f.m, "side", appwire.HostEntry{Address: "edited.example"})
+	if _, err := f.m.Update(context.Background(), update); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if fired != 2 {
+		t.Fatalf("after Update: sink fired %d times, want 2", fired)
+	}
+	if _, err := f.m.Update(context.Background(), update); err != nil {
+		t.Fatalf("replayed Update: %v", err)
+	}
+	if fired != 2 {
+		t.Fatalf("after the update replay: sink fired %d times, want 2 (a replay commits nothing)", fired)
+	}
+
+	remove := removeRequest(t, f.m, "m4")
+	if _, err := f.m.Remove(context.Background(), remove); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if fired != 3 {
+		t.Fatalf("after Remove: sink fired %d times, want 3", fired)
+	}
+	if _, err := f.m.Remove(context.Background(), remove); err != nil {
+		t.Fatalf("replayed Remove: %v (a lost-response retry must not fail not-found)", err)
+	}
+	if fired != 3 {
+		t.Fatalf("after the remove replay: sink fired %d times, want 3 (a replay commits nothing)", fired)
+	}
+}
+
+// TestHostCommitSinkFiresAfterTheLivePhase pins the sink's emit ordering: the
+// sink fires only once the committed mutation's live source changes are
+// visible, so a scheduler that wakes on the invalidation can never read a
+// manifest that predates the registration the commit just made. The park
+// seams hold the mutation open inside the pre-live-phase window; the sink
+// must stay silent across it.
+func TestHostCommitSinkFiresAfterTheLivePhase(t *testing.T) {
+	addAfterStage := func(t *testing.T) {
+		f := newUpdateFixture(t)
+		var fired atomic.Int32
+		f.m.OnCommitted(func(hostCommitted) { fired.Add(1) })
+		parked := make(chan struct{})
+		release := make(chan struct{})
+		f.m.testOnlyAfterStage = func(string) {
+			close(parked)
+			<-release
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}})
+			done <- err
+		}()
+		<-parked
+		if got := fired.Load(); got != 0 {
+			t.Fatalf("add: sink fired %d times before the live phase, want 0", got)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		if got := fired.Load(); got != 1 {
+			t.Fatalf("add: sink fired %d times, want 1 after the live phase", got)
+		}
+	}
+	updateAfterCommit := func(t *testing.T) {
+		f := newUpdateFixture(t)
+		var fired atomic.Int32
+		f.m.OnCommitted(func(hostCommitted) { fired.Add(1) })
+		parked := make(chan struct{})
+		release := make(chan struct{})
+		f.m.testOnlyParkPostCommit = func(string) {
+			close(parked)
+			<-release
+		}
+		params := updateRequest(t, f.m, "side", appwire.HostEntry{Address: "edited.example"})
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.m.Update(context.Background(), params)
+			done <- err
+		}()
+		<-parked
+		if got := fired.Load(); got != 0 {
+			t.Fatalf("update: sink fired %d times before the live phase, want 0", got)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if got := fired.Load(); got != 1 {
+			t.Fatalf("update: sink fired %d times, want 1 after the live phase", got)
+		}
+	}
+	t.Run("add", addAfterStage)
+	t.Run("update", updateAfterCommit)
+}

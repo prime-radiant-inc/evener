@@ -13,7 +13,10 @@ export function levelFromState(state: string, facts: AttentionFacts = {}): Atten
   const attention = attentionState(state, facts);
   if (attentionNeedsYou(attention)) return "needs_you";
   switch (attention) {
+    // A waiting rest wakes on its own: still in flight, nothing for a person
+    // to act on.
     case "working":
+    case "waiting":
       return "working";
     case "failed":
       return "error";

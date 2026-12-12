@@ -2393,3 +2393,19 @@ test("a live frame naming another mutation leaves this record alone", async () =
 	expect(await runtime.storage.getOptimistic("mutation-1")).toMatchObject({ state: "accepted" });
 	await runtime.stop();
 });
+
+test("a parked message cannot implicitly reconnect a saved harness", async () => {
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => "mutation-1" });
+	const client = new FakeClient("ready");
+	const saved = readResponse("ref-1", { resumeRequired: true });
+	saved.thread.evener.harness = "pi";
+	client.on("thread/read", () => saved);
+	await registerAndStart(runtime, client);
+	try {
+		await runtime.submit(request("send"));
+		expect(await runtime.settleTarget("hub-1", "ref-1", client, { mayResumeFenced: async () => true })).toBe("blocked");
+		expect(client.calls.filter((call) => call.method === "thread/resume" || call.method === "turn/start")).toEqual([]);
+	} finally {
+		await runtime.stop();
+	}
+});

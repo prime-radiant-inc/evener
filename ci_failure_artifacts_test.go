@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -186,10 +187,7 @@ func TestCIFailureArtifactsSelectOnlyDiagnosticLogs(t *testing.T) {
 					selected[rel] = true
 				}
 			}
-			var got []string
-			for path := range selected {
-				got = append(got, path)
-			}
+			got := slices.Collect(maps.Keys(selected))
 			slices.Sort(got)
 			slices.Sort(wanted[job])
 			if !slices.Equal(got, wanted[job]) {

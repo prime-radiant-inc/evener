@@ -1,16 +1,17 @@
-// Live's bands on the rail: Needs you, Working, Idle, in the order the shared
-// attention model gives them (liveBands in @evener/appwire-client), so the
-// rail and the phone Board agree on who needs you. Everything that reads
-// Live's order - the rendered tree, Alt-arrow cycling and the reveal path -
-// reads it from here, so the keyboard walks the rows in the order they show.
+// Live's bands on the rail: Needs you, Working, Waiting, Idle. Needs you,
+// Working and Idle are the shared attention model's bands (liveBands in
+// @evener/appwire-client), so the rail and the phone Board agree on who
+// needs you; Waiting is the rail's own fourth band, split out of the shared
+// model's Working band, holding the rests something will wake - the class
+// itself stays the shared model's waiting class, and the rail keeps no
+// promotion rule of its own. Everything that reads Live's order - the
+// rendered tree, Alt-arrow cycling and the reveal path - reads it from here
+// (RAIL_BAND_ORDER), so the keyboard walks the rows in the order they show.
 //
-// The rail differs from the shared model in two places, both so that no row
-// the hub lists in Live goes missing and a row's band agrees with its dot:
-// a session the rail presents as working (a resting one, or one with a
-// warning that blocks nothing, whose background job still runs) sits in
-// Working; and a row the shared model bands nowhere (its host is offline, or
-// it has not loaded) rests at the end of Idle rather than dropping out of
-// Live.
+// The rail also differs from the shared model so that no row the hub lists
+// in Live goes missing: a row the shared model bands nowhere (its host is
+// offline, it has ended, or it has not loaded) rests at the end of Idle
+// rather than dropping out of Live.
 //
 // The needs-you section's rows join as the hub sends them, archived ones
 // included: the hub's tier never decays with age, and Next needs you walks
@@ -25,18 +26,16 @@ import {
   type BoardState,
   type ClassifiedRow,
   hostLabeler,
-  LIVE_BAND_ORDER,
   liveBands,
   rowClassifier,
   usualPlace,
 } from "@evener/appwire-client/state/navigation";
-import { cadenceStateFor } from "../sessionStatus";
 import {
   type BandRailNode,
   cachedBandNode,
-  effectiveSessionState,
   liveSessionNode,
   type OverflowRailNode,
+  type RailBand,
   type RailNode,
   type RailSession,
   sectionOverflowNode,
@@ -52,17 +51,12 @@ export interface RailLiveRow<Row extends NavigationSessionSummary = RailSession>
   unseen?: boolean;
 }
 
-export type RailLiveBands<Row extends NavigationSessionSummary = RailSession> = Record<Band, RailLiveRow<Row>[]>;
+export type RailLiveBands<Row extends NavigationSessionSummary = RailSession> = Record<RailBand, RailLiveRow<Row>[]>;
 
-function presentsWorking(session: NavigationSessionSummary): boolean {
-  return (
-    cadenceStateFor(effectiveSessionState(session), {
-      askPending: session.ask_pending === true,
-      approvalPending: session.approval_pending === true,
-      awaitingAnswer: session.awaiting_answer === true,
-    }) === "working"
-  );
-}
+/** Live's bands in the order the rail shows them: the shared model's three,
+ * with its Working band split - the waiting rests become the Waiting band,
+ * between work in flight and Idle. */
+export const RAIL_BAND_ORDER: readonly RailBand[] = ["needsYou", "working", "waiting", "idle"];
 
 /** Live's loaded rows, with the needs-you section's rows joined in, split
  * into the rail's bands. Every row of `live` lands in exactly one band. */
@@ -79,21 +73,22 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   const queued = new Map(needsYou.map((row) => [row.ref, row]));
   const current = live.map((row) => queued.get(row.ref) ?? row);
   const shared = liveBands<Row>(current, needsYou, isSeen);
-  const bands: RailLiveBands<Row> = { needsYou: [], working: [], idle: [] };
-  const placed = new Set<string>();
-  const presentedWorking: RailLiveRow<Row>[] = [];
-  for (const band of LIVE_BAND_ORDER) {
-    for (const item of shared[band]) {
-      placed.add(item.row.ref);
-      // Only a row with nothing else to say yields to its running work: a
-      // failure, question, approval or restart keeps its class, however the
-      // model arrived at it.
-      if ((item.state === "idle" || item.state === "warning") && presentsWorking(item.row))
-        presentedWorking.push({ session: item.row, state: "working", unseen: item.unseen });
-      else bands[band].push({ session: item.row, state: item.state, unseen: item.unseen });
-    }
-  }
-  bands.working.push(...presentedWorking);
+  // The rail's one split of the shared model: Working keeps the work in
+  // flight, and the waiting rests - the rests something will wake - park in
+  // their own band after it. The class stays the shared model's; the rail
+  // only parts the shared Working band by it.
+  const toRailRow = ({ row, state, unseen }: ClassifiedRow<Row>): RailLiveRow<Row> => ({
+    session: row,
+    state,
+    unseen,
+  });
+  const bands: RailLiveBands<Row> = {
+    needsYou: shared.needsYou.map(toRailRow),
+    working: shared.working.filter((row) => row.state !== "waiting").map(toRailRow),
+    waiting: shared.working.filter((row) => row.state === "waiting").map(toRailRow),
+    idle: shared.idle.map(toRailRow),
+  };
+  const placed = new Set(RAIL_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref)));
   for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
   return bands;
 }
@@ -118,10 +113,10 @@ export function holdLiveBands<Row extends NavigationSessionSummary>(
   next: RailLiveBands<Row>,
 ): RailLiveBands<Row> {
   const fresh = new Map<string, RailLiveRow<Row>>();
-  for (const band of LIVE_BAND_ORDER) for (const row of next[band]) fresh.set(row.session.ref, row);
+  for (const band of RAIL_BAND_ORDER) for (const row of next[band]) fresh.set(row.session.ref, row);
   const shown = new Set<string>();
-  const held: RailLiveBands<Row> = { needsYou: [], working: [], idle: [] };
-  for (const band of LIVE_BAND_ORDER) {
+  const held: RailLiveBands<Row> = { needsYou: [], working: [], waiting: [], idle: [] };
+  for (const band of RAIL_BAND_ORDER) {
     for (const row of previous[band]) {
       // A row the sections stopped supplying stays as it last was: the open
       // dialog may be its own, and it leaves when the hold releases.
@@ -129,7 +124,7 @@ export function holdLiveBands<Row extends NavigationSessionSummary>(
       held[band].push(fresh.get(row.session.ref) ?? row);
     }
   }
-  for (const band of LIVE_BAND_ORDER) {
+  for (const band of RAIL_BAND_ORDER) {
     for (const row of next[band]) if (!shown.has(row.session.ref)) held[band].push(row);
   }
   return held;
@@ -137,7 +132,7 @@ export function holdLiveBands<Row extends NavigationSessionSummary>(
 
 /** Live's refs in the order the rail shows them, band by band. */
 export function liveBandRefs(bands: RailLiveBands<NavigationSessionSummary>): string[] {
-  return LIVE_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref));
+  return RAIL_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref));
 }
 
 /** The refs the live-session chords walk: the order on screen, or nothing
@@ -152,13 +147,13 @@ export function liveCycleRefs(
   return liveBandRefs(railLiveBands(live, needsYou));
 }
 
-export function liveBandId(band: Band): string {
+export function liveBandId(band: RailBand): string {
   return `liveband:${band}`;
 }
 
 /** The band fold that holds `ref`, or undefined when Live does not show it. */
 export function liveBandFoldOf(bands: RailLiveBands<NavigationSessionSummary>, ref: string): string | undefined {
-  const band = LIVE_BAND_ORDER.find((candidate) => bands[candidate].some((row) => row.session.ref === ref));
+  const band = RAIL_BAND_ORDER.find((candidate) => bands[candidate].some((row) => row.session.ref === ref));
   return band === undefined ? undefined : liveBandId(band);
 }
 
@@ -191,11 +186,11 @@ export function liveBandNodes(
 ): RailNode[] {
   // A settled last page leaves nothing behind it: no row to offer.
   const overflow = needsYouOverflow && needsYouOverflow.remaining > 0 ? needsYouOverflow : undefined;
-  const all = LIVE_BAND_ORDER.flatMap((band) => bands[band]);
+  const all = RAIL_BAND_ORDER.flatMap((band) => bands[band]);
   const assumed = assumedHost(all.map((row) => row.session));
   const label = hostLabeler(sources);
   const offline = new Set(sources.filter((source) => !source.online).map((source) => source.id));
-  const nodes: RailNode[] = LIVE_BAND_ORDER.flatMap((band) => {
+  const nodes: RailNode[] = RAIL_BAND_ORDER.flatMap((band) => {
     const rows = bands[band];
     if (rows.length === 0) return [];
     const id = liveBandId(band);

@@ -170,7 +170,7 @@ func TestReadOutputWindowLivePath(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path — read tail (beforeBytes <= 0 reads tail).
-	win, found, err := jm.readOutputPage(rec.JobID, nil, 100)
+	win, _, found, err := jm.readOutputPage(rec.JobID, nil, 100)
 	if err != nil || !found {
 		t.Fatalf("readOutputWindow live: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestReadOutputWindowStorePath(t *testing.T) {
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	win, found, err := jm.readOutputPage(rec.JobID, nil, 100)
+	win, _, found, err := jm.readOutputPage(rec.JobID, nil, 100)
 	if err != nil || !found {
 		t.Fatalf("readOutputWindow store: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestReadOutputWindowStorePath(t *testing.T) {
 func TestReadOutputWindowNotFound(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	_, found, err := jm.readOutputPage("job_missing", nil, 100)
+	_, _, found, err := jm.readOutputPage("job_missing", nil, 100)
 	if err != nil || found {
 		t.Fatalf("missing job found=%v err=%v, want false nil", found, err)
 	}

@@ -44,8 +44,10 @@ import {
 	delegateTiming,
 	errorText,
 	formatQuoteBlock,
+	hasForeignHarness,
 	latestTurnId,
 	mergeDraftText,
+	needsHarnessReconnect,
 	type ModelListResponse,
 	type NavigationSessionSummary,
 	translateAttachmentMarkers,
@@ -53,7 +55,6 @@ import {
 import { type ConversationState, olderPageKey } from "./conversation/state/conversation";
 import type { ConversationMutationContext } from "./conversation/state/conversationMutation";
 import { useAlertedRecently, useNextUsed } from "./alerts/alertsContext";
-import type { SharedPayload } from "./share/sharePayload";
 import { ApprovalControls } from "./approvalControls";
 import { useMarkSeenInFront } from "./board/sessionSeen";
 import { openProviders } from "./board/BoardNotices";
@@ -69,7 +70,7 @@ import {
 	submitComposerCommand,
 } from "./composerCommand";
 import { canComposeFor, conversationControls, queueActionRefusal } from "./conversationControls";
-import { goalObjective, submitGoalCommand } from "./goalCommand";
+import { submitGoalCommand } from "./goalCommand";
 import type { HubRoutes } from "./hub/hubSheetContext";
 import { ImageAttachments } from "./ImageAttachments";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
@@ -99,6 +100,7 @@ import {
 import { BarFrame } from "./design/BarFrame";
 import { navBarGlassOptions, reservedUnderGlass, useSystemGlass } from "./design/systemGlass";
 import { listContentMinHeight, underBar, useBarHeight } from "./design/underBar";
+import { ACPPermissionDock } from "./session/ACPPermissionDock";
 import { ApprovalDock } from "./session/ApprovalDock";
 import { shrinkingScroller } from "./session/dockCard";
 import { answerWithText } from "./session/askDockCopy";
@@ -265,9 +267,6 @@ export type Routes = {
 		hubId: string;
 		hubName: string;
 	};
-	/** Where a share goes (spec: share intent): a modal sheet listing New
-	 * session, the hub's live sessions and search results. */
-	ShareTarget: { item: SharedPayload };
 	/** openedBy says Next opened this session (ruling 2), so Next from it
 	 * replaces it. slideFrom says the title's swipe opened it as the
 	 * previous ("left") or next ("right") session in Live order, the side it
@@ -884,7 +883,14 @@ function ConversationScreenView({
 			if (current.status !== "open" || current.error) throw new Error("Could not read the session.");
 		};
 		return new SessionControls(
-			service,
+			{
+				...service,
+				resume: () => {
+					const thread = store.getState().conversation;
+					if (thread && needsHarnessReconnect(thread)) getNativeMutationRuntime().cancelUnattempted(recovery.targetKey);
+					return service.resume();
+				},
+			},
 			refreshSession,
 			// A shut-down session stays open on its history (ruling 19); a
 			// failed read surfaces through the store's own error.
@@ -999,6 +1005,7 @@ function ConversationScreenView({
 		bindingGeneration,
 		bindingInstance,
 		document,
+		recovery.targetKey,
 	]);
 	useEffect(() => () => controls?.dispose(), [controls]);
 	const approvalControls = useMemo(
@@ -2002,15 +2009,27 @@ function ConversationScreenView({
 	// What this conversation may be asked to do now (conversationControls.ts):
 	// every affordance and submission below reads it, never a raw capability.
 	const permitted = conversation ? conversationControls(conversation) : null;
+	const foreignHarness = conversation !== null && hasForeignHarness(conversation);
+	const acceptsAttachments = conversation !== null && !foreignHarness;
+	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
+	// A failed harness generation serves a read-only transcript and names the
+	// reason in the envelope's failure title; the bar explains it in the
+	// composer's place because no input can reach that generation.
+	const harnessFailed =
+		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
 	const canCompose =
+		!reconnectHarness &&
 		(!conversation || conversation.status.type !== "restartRequired") &&
 		(!conversation || canComposeFor(conversation) || conversation.resumeRequired === true);
-	const goalCommand = goalObjective(draft.record.draft, draft.record.images?.length);
-	const command = composerCommand(draft.record.draft, draft.record.images?.length, draft.record.composer);
+	const command = foreignHarness
+		? null
+		: composerCommand(draft.record.draft, draft.record.images?.length, draft.record.composer);
+	const goalCommand = command?.command.id === "goal" ? command.argsText.trim() : null;
 	// The draft's whole shape, said once: how many images it holds. The composer
 	// can't see the attachments, so the screen answers both "may it rest" and
 	// "does Stop take the slot" from this.
 	const imageCount = draft.record.images?.length ?? 0;
+	const unsupportedImages = conversation !== null && !acceptsAttachments && imageCount > 0;
 	const hasSelections = !!(draft.record.composer?.skillNames?.length || draft.record.composer?.commandNames?.length);
 	const draftMayRest =
 		!hasSelections && composerRests({ text: draft.record.draft, images: imageCount, editable: draft.loaded });
@@ -2463,10 +2482,6 @@ function ConversationScreenView({
 		if (controls) knownCatalog.current = catalog;
 		if (catalog) namedCatalog.current = catalog;
 	}, [controls, catalog]);
-	// What takes the composer's place when the session can't take a message
-	// yet (ruling 20). A recovery-fenced session keeps the composer: Send is
-	// how it resumes, so it shows no Resume notice of its own.
-	const notice = conversation?.status.type === "restartRequired" ? "restartNeeded" : null;
 	// What an owed resume waits to change before it tries again. The store's
 	// status alone misses a read settling under it: a rehydrate keeps the status
 	// open while the service clears the thread ref a resume needs, so the refused
@@ -2536,6 +2551,7 @@ function ConversationScreenView({
 		!draft.error &&
 		!draft.submitting &&
 		unconfirmedSend === null &&
+		!unsupportedImages &&
 		!imageState.busy;
 	// While a question waits, Send answers it with your text (ruling 14).
 	const answering = questionBatch !== null;
@@ -2567,6 +2583,8 @@ function ConversationScreenView({
 						: "Clear goal"
 					: command.command.label;
 	async function send() {
+		const live = store.getState().conversation;
+		if (document.getSnapshot().record.images?.length && (!live || hasForeignHarness(live))) return;
 		if (questionBatch) {
 			await answerWithComposer(questionBatch);
 			return;
@@ -2593,6 +2611,10 @@ function ConversationScreenView({
 			// unconfirmed ghost document.submit leaves says what happened and
 			// what to do.
 		}
+	}
+	function choosePhoto(source: "library" | "camera") {
+		Keyboard.dismiss();
+		void imageSelection.choose(source);
 	}
 	// The session a durable request is fenced to: the instance this phone last
 	// read (ruling 12), for a message sent offline as for a typed /steer or
@@ -3412,8 +3434,9 @@ function ConversationScreenView({
 	useProvideSheetHost(queueHosts, sheetKey(route.params.hubId, route.params.ref), queueHost);
 	// The docks, the tray and the composer, by one rule (bottomStack.ts).
 	const approval = conversation?.pendingEscalations[0] ?? null;
+	const acpPermission = conversation?.pendingAcpPermissions?.[0];
 	const bottom = bottomStack({
-		approvalPending: approval !== null,
+		approvalPending: approval !== null || !!acpPermission,
 		questionPending: questionBatch !== null,
 		folded: questionFolded,
 		composerBack,
@@ -3426,13 +3449,23 @@ function ConversationScreenView({
 		conversation !== undefined &&
 		!conversation.capabilities.send &&
 		!conversation.capabilities.queue;
-	const composerShown = canCompose && bottom.composer && !subagentBar;
+	const showStop = composerShowsStop({
+		connected,
+		canStop,
+		text: draft.record.draft,
+		images: imageCount,
+		hasSelections,
+	});
+	// A working ACP owner can offer Stop without accepting another message.
+	const acpStop = foreignHarness && !reconnectHarness && showStop;
+	const composerShown = (canCompose || acpStop) && bottom.composer && !subagentBar;
 	// "↓ 3 new": rows that arrived below while you read above the end.
 	const newCount = follow.away ? newRowCount(timelineRows, follow.away) : 0;
 	// Next shows while someone else needs you, unless this session asks you
 	// something, or you are finding in it (spec 8.3); FloatingStack steps it
 	// aside while you type.
-	const nextTarget = approval === null && questionBatch === null && find === null ? (queue[0] ?? null) : null;
+	const nextTarget =
+		approval === null && !acpPermission && questionBatch === null && find === null ? (queue[0] ?? null) : null;
 	// What sits above the composer: failures only you can act on. While the
 	// composer is hidden (the dock is open) it sits in the composer's place.
 	const composerErrors = (
@@ -3986,6 +4019,22 @@ function ConversationScreenView({
 						    room left scrolls its body and keeps its answer controls on
 						    screen (spec 8.4); the tray and the composer keep theirs. */}
 						<View style={{ flexShrink: 1 }}>
+							{acpPermission && (
+								<ACPPermissionDock
+									key={`${route.params.ref}:${acpPermission.requestId}`}
+									card={acpPermission}
+									decide={
+										connected && client
+											? (optionId) =>
+													client.request("evener/acp/permission/resolve", {
+														ref: route.params.ref,
+														requestId: acpPermission.requestId,
+														optionId,
+													})
+											: null
+									}
+								/>
+							)}
 							{bottom.dock === "approval" && approval ? (
 								<ApprovalDock
 									// A new approval starts with nothing decided.
@@ -4048,12 +4097,11 @@ function ConversationScreenView({
 						{composerShown ? (
 							<Composer
 								value={draft.record.draft}
-								editable={draft.loaded}
+								editable={canCompose && draft.loaded}
 								mayRest={draftMayRest}
 								onChangeText={(text) => {
-									// A "/" that starts an empty draft opens Commands and
-									// skills in its place (spec 8.5).
-									if (text === "/" && draft.record.draft === "" && commandsHost) {
+									// Native drafts use "/" as a shortcut. ACP drafts keep it as text.
+									if (!foreignHarness && text === "/" && draft.record.draft === "" && commandsHost) {
 										openCommands();
 										return;
 									}
@@ -4073,13 +4121,7 @@ function ConversationScreenView({
 								// The screen owns the whole emptiness test, since only it
 								// sees the images as well as the text.
 								stop={
-									composerShowsStop({
-										connected,
-										canStop,
-										text: draft.record.draft,
-										images: imageCount,
-										hasSelections,
-									})
+									showStop
 										? {
 												onStop: () => {
 													void stop();
@@ -4091,32 +4133,39 @@ function ConversationScreenView({
 								onSend={() => {
 									void send();
 								}}
-								onPhotoLibrary={() => {
-									Keyboard.dismiss();
-									void imageSelection.choose();
-								}}
-								onCamera={() => {
-									Keyboard.dismiss();
-									void imageSelection.choose("camera");
-								}}
-								onCommands={commandsHost ? openCommands : undefined}
+								onPhotoLibrary={acceptsAttachments ? () => choosePhoto("library") : undefined}
+								onCamera={acceptsAttachments ? () => choosePhoto("camera") : undefined}
+								onCommands={canCompose && commandsHost ? openCommands : undefined}
 								settings={bottom.modelChip ? composerSettings : null}
 								above={
 									<>
 										{composerErrors}
 										<ImageAttachments document={document} selection={imageSelection} />
+										{unsupportedImages && (
+											<ErrorMessage message="This harness accepts only text. Remove the photos to send your draft." />
+										)}
 										<ErrorMessage message={imageState.error} />
 									</>
 								}
 							/>
-						) : notice ? (
+						) : conversation?.status.type === "restartRequired" ? (
 							<SessionNotice
-								kind={notice}
+								kind="restartNeeded"
 								busy={restart.busy || controlsState?.pending === "forceStop"}
 								disabled={!controls}
 								error={restart.error}
 								onPress={() => void restart.restart()}
 							/>
+						) : reconnectHarness ? (
+							<SessionNotice
+								kind="reconnectHarness"
+								busy={controlsState?.pending === "resume"}
+								disabled={!controls || !connected || !!controlsState?.pending}
+								error={controlsState?.lastAction === "resume" ? controlsState.error : null}
+								onPress={() => void controls?.resume()}
+							/>
+						) : harnessFailed ? (
+							<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
 						) : null}
 					</BarFrame>
 				</View>

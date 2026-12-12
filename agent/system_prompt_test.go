@@ -107,7 +107,7 @@ func promptConfigs() []promptConfig {
 			checkPromptInput(t, "InteractiveEntityLinks", d.InteractiveEntityLinks, true)
 			checkPromptInput(t, "UserInstructionOverride", d.UserInstructionOverride, sentinelUserInstructions)
 			checkPromptInput(t, "CLIAppends holds the append file", len(d.CLIAppends) == 1 && d.CLIAppends[0] == sentinelAppend+"\n", true)
-			checkPromptInput(t, "workspace block empty", d.WorkspaceTree == "" && d.BuildInfo == "", true)
+			checkPromptInput(t, "workspace inventory empty", d.WorkspaceTree == "" && d.BuildInfo == "", true)
 		}},
 		{"delegate that can delegate", func(t *testing.T) *Session { return buildPromptDelegate(t, 1, "") }, func(t *testing.T, d promptData) {
 			checkPromptInput(t, "BaseInstructionsOverride", d.BaseInstructionsOverride, "")
@@ -236,7 +236,7 @@ func buildRootHeadlessCoordinatorSession(t *testing.T) *Session {
 
 // buildRootWithOverridesSession is a root whose base instructions come from a
 // --system-prompt file, with one append file and a user instruction override,
-// in an empty working directory, so no workspace block renders.
+// in an empty working directory, so the file inventory is absent.
 func buildRootWithOverridesSession(t *testing.T) *Session {
 	t.Helper()
 	files := t.TempDir()
@@ -484,14 +484,29 @@ func renderPromptChecked(t *testing.T, s *Session) string {
 	return prompt
 }
 
-// operationalPromptBody returns the opening identity and operational guidance
-// bullets before the first conditional section heading or environment block.
-func operationalPromptBody(t *testing.T, prompt string) string {
+// basePromptInstructions excludes transcluded files and facts from checks of
+// the built-in guidance, just as the offline prompt evaluator does.
+func basePromptInstructions(t *testing.T, prompt string) string {
 	t.Helper()
+	if opening, context, found := strings.Cut(prompt, "\n<launch-context>\n"); found {
+		_, guidance, ok := strings.Cut(context, "\n</launch-context>\n")
+		if !ok {
+			t.Fatal("system prompt has an unclosed <launch-context>")
+		}
+		prompt = opening + "\n" + guidance
+	}
 	body, _, ok := strings.Cut(prompt, "\n<environment>\n")
 	if !ok {
 		t.Fatalf("system prompt has no <environment> block")
 	}
+	return body
+}
+
+// operationalPromptBody returns the opening identity and operational guidance
+// bullets before the first conditional section heading or environment block.
+func operationalPromptBody(t *testing.T, prompt string) string {
+	t.Helper()
+	body := basePromptInstructions(t, prompt)
 	for _, marker := range []string{"\n## ", "\nCurrent role/session:\n"} {
 		body, _, _ = strings.Cut(body, marker)
 	}

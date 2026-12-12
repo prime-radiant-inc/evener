@@ -154,14 +154,15 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 				quietNote := schema.NormalizeQuietNote(message)
 				deps.recordQuietYield()
-				inbox := drainCommunicateInbox(deps)
+				inbox, inboxKeys := drainCommunicateInbox(deps)
 				accepted := true
 				companion, _ := ctx.Value(communicateCompanionKey{}).(*communicateCompanion)
 				b, _ := json.Marshal(map[string]any{"accepted": true, "next": next, "quiet": true, "inbox": inbox})
-				return tool.StateResult{Output: string(b), State: communicateEndState{
+				output := string(b)
+				return tool.StateResult{Output: output, State: communicateEndState{
 					Accepted: &accepted, EndTurn: &accepted, Quiet: &accepted, QuietNote: quietNote,
 					QuietCommentary: companion.claim(),
-				}}, nil
+				}, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 			}
 			if message == "" {
 				if !structuredRequired {
@@ -214,13 +215,16 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// The message is already in this transcript, so delivery never
 			// fails the call; the result says where the update stands.
 			var update *delegateUpdateDelivery
-			if !endTurn && deps.postDelegateUpdate != nil {
+			// InlineOnly generations forward concise progress telemetry to the
+			// owning cell without touching PendingDeliveries.
+			if !endTurn && deps.postDelegateUpdate != nil && (deps.inlineDelegateProgress == nil || !deps.inlineDelegateProgress(ctx, message)) {
 				update = deps.postDelegateUpdate(ctx, message)
 			}
 
 			inbox := []string{}
+			var inboxKeys map[int][]string
 			if endTurn {
-				inbox = drainCommunicateInbox(deps)
+				inbox, inboxKeys = drainCommunicateInbox(deps)
 			}
 
 			// send_and_continue calls never reach the terminal capture, so they stay
@@ -266,6 +270,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 			}
 			b, _ := json.Marshal(resp)
+			output := string(b)
 			// Durable acceptance evidence belongs in typed state, not display
 			// output: the registry may truncate the latter before transcript
 			// persistence. The result remains linked to this call by ToolCallID.
@@ -276,7 +281,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			if awaitAnswer {
 				state.AwaitAnswer = &accepted
 			}
-			return tool.StateResult{Output: string(b), State: state}, nil
+			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 		},
 	}); err != nil {
 		if resultToolName != tool.DefaultResultToolName {
@@ -295,15 +300,21 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	return nil
 }
 
-// drainCommunicateInbox drains daemon-authored steering into a terminal inbox.
-// Client-authored steering remains durable for the next wake. The inbox is
-// text-only, so daemon entries with images are also carried to the next round.
-func drainCommunicateInbox(deps *toolDeps) []string {
+// Client-authored steering stays queued for the next wake. Daemon entries
+// with images also stay queued; the terminal inbox delivers only their text.
+func drainCommunicateInbox(deps *toolDeps) ([]string, map[int][]string) {
 	drained := deps.drainSteering()
 	inbox := make([]string, 0, len(drained))
 	var deferred []steeringMessage
+	var keys map[int][]string
 	for _, msg := range drained {
 		if strings.TrimSpace(msg.Text) != "" {
+			if len(msg.SchemaDisclosureKeys) > 0 {
+				if keys == nil {
+					keys = make(map[int][]string)
+				}
+				keys[len(inbox)] = msg.SchemaDisclosureKeys
+			}
 			inbox = append(inbox, msg.Text)
 		}
 		if len(msg.Images) > 0 {
@@ -311,7 +322,56 @@ func drainCommunicateInbox(deps *toolDeps) []string {
 		}
 	}
 	deps.prependSteering(deferred)
-	return inbox
+	return inbox, keys
+}
+
+// Locate each item inside its own trusted inbox entry before clipping. An
+// identical item in a different entry can never satisfy this byte range.
+func inboxSchemaSpans(output string, inbox []string, keys map[int][]string) []tool.SchemaDisclosureSpan {
+	if len(keys) == 0 {
+		return nil
+	}
+	const inboxField = `,"inbox":`
+	_, rest, ok := strings.Cut(output, inboxField)
+	if !ok {
+		return nil
+	}
+	array := len(output) - len(rest)
+	dec := json.NewDecoder(strings.NewReader(output[array:]))
+	_, _ = dec.Token() // opening bracket of the array we just marshaled
+	var spans []tool.SchemaDisclosureSpan
+	remaining := len(keys)
+	for i := range inbox {
+		if remaining == 0 {
+			break
+		}
+		var entry json.RawMessage
+		if err := dec.Decode(&entry); err != nil {
+			break
+		}
+		if len(keys[i]) == 0 {
+			continue
+		}
+		remaining--
+		items := noticeSchemaItems(inbox[i])
+		if len(items) != len(keys[i]) {
+			continue
+		}
+		start := array + int(dec.InputOffset()) - len(entry)
+		from := 0
+		for j, item := range items {
+			encoded, _ := json.Marshal(string(item))
+			itemText := encoded[1 : len(encoded)-1]
+			at := bytes.Index(entry[from:], itemText)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + len(itemText)
+			spans = append(spans, tool.SchemaDisclosureSpan{Key: keys[i][j], Start: start + at, End: start + from})
+		}
+	}
+	return spans
 }
 
 var errQuietYieldWithoutWake = errors.New("nothing can wake this turn. Start the work or arm a watch before yielding, or send your final reply with the result tool")
@@ -575,6 +635,9 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
+				if rawDoc, ok := args["doc"].(string); ok && rawDoc != "" {
+					return deps.skillLoadDoc(ctx, fmt.Sprint(args["skill_name"]), rawDoc, callIDFromContext(ctx))
+				}
 				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
 			},
 		})

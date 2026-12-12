@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -248,8 +249,21 @@ func newDirEntry(relName string, ent fs.DirEntry) DirEntry {
 func (d *DirEntry) setFileInfo(size int64, mode fs.FileMode, modTime time.Time) {
 	d.Size = size
 	d.ModTime = modTime
+	d.Mode = mode
 	d.IsRegular = mode.IsRegular()
 	d.IsExec = mode&0o111 != 0
+}
+
+// dirEntryFromStat builds the DirEntry a stat or fstatat reports: the type
+// bits name the entry and setFileInfo records its size, mode, and mod time.
+func dirEntryFromStat(name string, size int64, mode fs.FileMode, modTime time.Time) DirEntry {
+	de := DirEntry{
+		Name:      name,
+		IsDir:     mode.IsDir(),
+		IsSymlink: mode&os.ModeSymlink != 0,
+	}
+	de.setFileInfo(size, mode, modTime)
+	return de
 }
 
 // osDirEntry is newDirEntry for an entry of an os-level directory read, taking
@@ -270,47 +284,74 @@ func osDirEntry(relName string, ent fs.DirEntry) DirEntry {
 // is the caller-facing relative path its entries are named with ("" at the
 // root).
 //
-// The walk stops — unwinding without error — the moment the budget's page
-// need is met, which is the fix for #2375's unbounded walk: a small page
-// costs work proportional to the page plus one entry, not the subtree — the
-// entries an offset skips are charged and discarded rather than held, so
-// deep pages stay reachable without paying memory for their prefix, and the
-// subdirectory whose entry fills the need is never opened, so a huge one
-// beyond the page cannot fail a call whose page is already valid.
+// With a budget, the walk stops — unwinding without error — the moment the
+// budget's page need is met, which is the fix for #2375's unbounded walk: a
+// small page costs work proportional to the page plus one entry, not the
+// subtree — the entries an offset skips are charged and discarded rather than
+// held, so deep pages stay reachable without paying memory for their prefix,
+// and the subdirectory whose entry fills the need is never opened, so a huge
+// one beyond the page cannot fail a call whose page is already valid.
 // Cancellation outranks the cap, matching glob's convention, and every entry
 // passes the glob budget's per-directory and live-entry bounds on its way in.
-func listDirWalk(ctx context.Context, absDir, prefix string, depth int, out *[]DirEntry, budget *DirListBudget) error {
-	if berr := budget.glob.listing(true); berr != nil {
-		return berr
-	}
-	ents, err := listDirRead(ctx, absDir, listDirListingName(prefix), budget.glob)
-	if err != nil {
-		return err
-	}
-	budget.listings++
-	if budget.onListing != nil {
-		budget.onListing()
+// A nil budget is the legacy walk exactly — the whole-directory read through
+// the listReadDir seam, no charges, no stops — which is the path ListDirectory
+// and ListVisibleDirectory pin; visibleOnly skips dot entries, so a dot
+// directory is never read. The confined fd walk (walkDirFdBudgeted) carries
+// the same two modes over its own reader.
+func listDirWalk(ctx context.Context, absDir, prefix string, depth int, out *[]DirEntry, budget *DirListBudget, visibleOnly bool) error {
+	var ents []fs.DirEntry
+	if budget == nil {
+		var err error
+		ents, err = listReadDir(absDir)
+		if err != nil {
+			return err
+		}
+		// The seam may hand back unsorted entries (a swapped test seam need not
+		// sort), so the walk owns the order here — in place, exactly as the
+		// legacy closure sorted the seam's own slice; the budgeted reader sorts
+		// its own chunks (readDirChunked), so only this branch pays for it.
+		slices.SortStableFunc(ents, compareDirEntriesByName)
+	} else {
+		if berr := budget.glob.listing(true); berr != nil {
+			return berr
+		}
+		var err error
+		ents, err = listDirRead(ctx, absDir, listDirListingName(prefix), budget.glob)
+		if err != nil {
+			return err
+		}
+		budget.listings++
+		if budget.onListing != nil {
+			budget.onListing()
+		}
 	}
 	for _, ent := range ents {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
+		// The dot skip comes first, as the legacy walk did it: a dot subtree is
+		// never entered — not even to count it — and the skip is never charged.
+		name := ent.Name()
+		if visibleOnly && IsDotPath(name) {
+			continue
 		}
-		if !budget.room() {
-			budget.stopWalk()
-			return nil
+		if budget != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			if !budget.room() {
+				budget.stopWalk()
+				return nil
+			}
 		}
 		// A discarded entry is charged but never assembled or retained; a
 		// discarded DIRECTORY still descends, because its descendants are part
 		// of the DFS sequence the skip counts through.
-		name := ent.Name()
 		relName := name
 		if prefix != "" {
 			relName = filepath.Join(prefix, name)
 		}
-		if !budget.discard() {
+		if budget == nil || !budget.discard() {
 			de := osDirEntry(relName, ent)
 			*out = append(*out, de)
-			if budget.collect(de) {
+			if budget != nil && budget.collect(de) {
 				// The window holds the page plus its lookahead; nothing beyond
 				// it can be shown, so stop before opening any child.
 				budget.stopWalk()
@@ -318,7 +359,7 @@ func listDirWalk(ctx context.Context, absDir, prefix string, depth int, out *[]D
 			}
 		}
 		if ent.IsDir() && depth > 1 {
-			if err := listDirWalk(ctx, filepath.Join(absDir, name), relName, depth-1, out, budget); err != nil {
+			if err := listDirWalk(ctx, filepath.Join(absDir, name), relName, depth-1, out, budget, visibleOnly); err != nil {
 				return err
 			}
 		}

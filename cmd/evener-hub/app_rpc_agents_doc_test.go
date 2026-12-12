@@ -696,6 +696,63 @@ func TestHubAgentsDocPath_RefusesARelativeOrUnresolvableRoot(t *testing.T) {
 	}
 }
 
+// EVENER_LAUNCH_CONFIG_ROOT="" only suppresses the user launch layer
+// (launch.toml). The personal AGENTS.md is not a launch layer: Settings must
+// still edit it, and the handlers must resolve it rather than refuse.
+func TestHubAgentsDocPathIgnoresNoLaunchConfigUserLayer(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	want := filepath.Join(configHome, "evener", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("# mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{NoLaunchConfigUserLayer: true}
+
+	if got := hubAgentsDocPath(cfg); got != want {
+		t.Fatalf("hubAgentsDocPath = %q, want the personal doc %q", got, want)
+	}
+	// Control: the launch settings themselves still apply no user layer.
+	if got := hubLaunchConfigRoot(cfg); got != "" {
+		t.Fatalf("hubLaunchConfigRoot = %q, want no user launch layer", got)
+	}
+
+	hub, _ := startHubRPCTestServer(t, hubcore.WebConfig{
+		NoLaunchConfigUserLayer: true,
+		HubStateRoot:            t.TempDir(),
+		PluginRoot:              t.TempDir(),
+		CredsStore:              newTestCredentialsStore(t),
+	})
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+
+	var got appwire.AgentsDocResponse
+	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &got); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if wantGet := (appwire.AgentsDocResponse{Path: want, Exists: true, Content: "# mine\n"}); got != wantGet {
+		t.Fatalf("get = %+v, want %+v", got, wantGet)
+	}
+
+	const content = "saved with no user launch layer\n"
+	var saved appwire.AgentsDocResponse
+	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocSet, appwire.AgentsDocSetParams{Content: content}, &saved); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if wantSaved := (appwire.AgentsDocResponse{Path: want, Exists: true, Content: content}); saved != wantSaved {
+		t.Fatalf("set = %+v, want %+v", saved, wantSaved)
+	}
+	onDisk, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if string(onDisk) != content {
+		t.Fatalf("on disk = %q, want the saved content", onDisk)
+	}
+}
+
 // Without a path there is no file to serve, and the handlers must say so
 // rather than fall back to a repository-relative AGENTS.md.
 func TestHubRPCAgentsDocRefusesWithoutAConfigRoot(t *testing.T) {

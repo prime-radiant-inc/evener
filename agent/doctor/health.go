@@ -59,9 +59,8 @@ func classifyToolError(text string) string {
 // IdenticalRun describes the longest run of consecutive, identically
 // signatured structural tool calls in the transcript. The signature formula
 // matches the runtime's own loop detector's (agent/session_tool_round.go's
-// injectPostToolSteering: tool name + SHA256[:8]-hex of arguments —
-// agent/runtime_dir.go's shortHash and agent/internal/tool/registry.go's
-// shortHash are the identical formula under two names) — but this is only
+// injectPostToolSteering: tool name + SHA256[:8]-hex of arguments, the one
+// formula shared as internal/shorthash.Sum) — but this is only
 // the formula, not the detector: it reports period-1 (immediate) repeats
 // only, while detectLoop also fires on period-2/3 cycles and never checks
 // error status, so a session can trip the live loop-detector steering
@@ -100,6 +99,11 @@ type HealthResult struct {
 	// ToolErrors sub-keys each tool's error count by the coarse class
 	// classifyToolError assigns.
 	ToolErrors map[string]map[string]int `json:"tool_errors"`
+	// CodeNestedToolCalls, CodeNestedLLMCalls, and CodeNestedAgentCalls track
+	// nested calls inside Turn.CodeCalls separately from provider ToolCalls.
+	CodeNestedToolCalls  map[string]int `json:"code_nested_tool_calls,omitempty"`
+	CodeNestedLLMCalls   int            `json:"code_nested_llm_calls,omitempty"`
+	CodeNestedAgentCalls int            `json:"code_nested_agent_calls,omitempty"`
 
 	LongestIdenticalRun IdenticalRun `json:"longest_identical_run"`
 	// TruncationWarnings counts tool results whose content carries a marker the
@@ -152,6 +156,12 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 	if err != nil {
 		return HealthResult{}, err
 	}
+	return transcriptHealth(ctx, paths)
+}
+
+// transcriptHealth computes HealthResult for an already-resolved session, so
+// a command that also reads the session's other files resolves it once.
+func transcriptHealth(ctx context.Context, paths Paths) (HealthResult, error) {
 	doc, err := loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
 	if err != nil {
 		return HealthResult{}, err
@@ -169,7 +179,7 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 	var occurrences []toolCallOccurrence
 	resultSeen := map[string]bool{}
 	resultErrors := map[string]bool{}
-	pairedResults := pairToolResults(doc.Entries)
+	pairedResults := pairToolResultsFor(doc.Entries)
 	resolver := newSessionToolResolver(doc.Entries, resultTool)
 
 	for i, e := range doc.Entries {
@@ -227,11 +237,21 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 			}
 			res.Steering[kind]++
 		}
+		for _, cc := range e.Turn.CodeCalls.Slice() {
+			if len(cc.ToolCalls) > 0 && res.CodeNestedToolCalls == nil {
+				res.CodeNestedToolCalls = map[string]int{}
+			}
+			for _, tc := range cc.ToolCalls {
+				res.CodeNestedToolCalls[resolver.canonicalize(tc.Tool)]++
+			}
+			res.CodeNestedLLMCalls += len(cc.LLMCalls)
+			res.CodeNestedAgentCalls += len(cc.AgentCalls)
+		}
 	}
 
 	res.LongestIdenticalRun = longestIdenticalRun(occurrences, resultSeen, resultErrors)
 
-	if final := finalEndTurnIndex(doc.Entries, resultTool); final >= 0 {
+	if final := finalEndTurnIndex(doc.Entries, resultTool, pairedResults); final >= 0 {
 		for _, e := range doc.Entries[final+1:] {
 			switch e.Turn.Kind {
 			case schema.TurnUserInput:
@@ -266,11 +286,12 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 
 // toolCallSignature mirrors the runtime loop detector's own tool-call
 // signature (agent/session_tool_round.go's injectPostToolSteering:
-// call.Name+":"+shortHash(call.Arguments)). It reimplements the SHA256[:8]
-// -hex formula rather than importing the agent package: the doctor package
-// deliberately imports only durable-format packages, never the agent
-// session/runtime (see doctor.go's package doc). Hashes SentArguments so
-// distinct malformed calls get distinct signatures.
+// tool name + ':' + the first 8 bytes of SHA256(arguments) as hex, the
+// formula shared as internal/shorthash.Sum). It reimplements that formula
+// rather than importing it: the doctor package deliberately imports only
+// the durable-format packages it reads, never the agent session/runtime
+// (see doctor.go's package doc). Hashes SentArguments so distinct malformed
+// calls get distinct signatures.
 func toolCallSignature(name string, tc *llm.ToolCallData) string {
 	sum := sha256.Sum256(tc.SentArgumentsBytes())
 	return name + ":" + hex.EncodeToString(sum[:8])
@@ -309,8 +330,7 @@ func longestIdenticalRun(occ []toolCallOccurrence, resultSeen, resultErrors map[
 // finalEndTurnIndex returns the index of the last accepted terminal reply,
 // or -1 if none exists. StaleNotifications and UserCorrections measure
 // trailing activity from this boundary.
-func finalEndTurnIndex(entries []transcript.Entry, resultTool string) int {
-	results := pairToolResults(entries)
+func finalEndTurnIndex(entries []transcript.Entry, resultTool string, results map[toolCallPosition]pairedToolResult) int {
 	last := -1
 	for i, e := range entries {
 		if e.Turn.AcceptedReply {

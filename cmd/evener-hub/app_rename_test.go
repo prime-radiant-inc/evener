@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,15 +36,7 @@ func (s *renameNavigationSource) SetThreadName(_ context.Context, params appwire
 
 func dispatchThreadNameSet(t *testing.T, server *appserver.Server, params appwire.ThreadNameSetParams) error {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal thread name params: %v", err)
-	}
-	_, err = server.Router().Dispatch(t.Context(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerThreadNameSet,
-		Params: raw,
-	})
+	_, err := dispatchAppwire[appwire.EmptyResponse](t.Context(), t, server.Router(), appwire.MethodEvenerThreadNameSet, params)
 	return err
 }
 
@@ -233,6 +224,20 @@ func TestAppWireRenameReturnsBeforeNavigationRebuildCompletes(t *testing.T) {
 	assertRenameTargets(t, publications, []appwire.NavigationInvalidationTarget{{Kind: appwire.NavigationTargetProject, ProjectKey: fixture.projectKey}})
 }
 
+func TestNavigationRemoteRenameFollowsThreadCapability(t *testing.T) {
+	rename := appwire.EvenerThread{Capabilities: appwire.ThreadCapabilities{Rename: true}}
+	projection := remoteNavigationProjection(t, []appwire.Thread{
+		{ID: "live", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, Evener: rename},
+		{ID: "saved", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded}, Evener: rename},
+		{ID: "live", Source: "host-b", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+	})
+	for ref, want := range map[string]bool{"host-a:live": true, "host-a:saved": true, "host-b:live": false} {
+		if got := navigationProjectedSummary(t, projection, ref).Rename; got != want {
+			t.Errorf("%s: Rename = %v, want %v", ref, got, want)
+		}
+	}
+}
+
 func TestAppWireRenameKeepsNonLocalRefSeparateFromMatchingLocalSession(t *testing.T) {
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	root := t.TempDir()
@@ -270,8 +275,8 @@ func TestAppWireRenameKeepsNonLocalRefSeparateFromMatchingLocalSession(t *testin
 	if !ok {
 		t.Fatalf("local past session %q not found", sessionID)
 	}
-	if entry.Meta.Name != localMeta.Name {
-		t.Fatalf("local past name=%q, want preserved %q", entry.Meta.Name, localMeta.Name)
+	if entry.Row().Name != localMeta.Name {
+		t.Fatalf("local past name=%q, want preserved %q", entry.Row().Name, localMeta.Name)
 	}
 }
 

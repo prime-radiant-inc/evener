@@ -1,9 +1,12 @@
 package hub
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +15,9 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -71,18 +77,21 @@ func attachRecentModels(cfg hubcore.WebConfig, resp appwire.ModelListResponse) a
 
 func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ModelListParams) (appwire.ModelListResponse, error) {
 	harness := strings.TrimSpace(params.Harness)
-	if harness != "" && harness != "evener" && harness != "local" {
-		source, err := sourceForModelHarness(sources, harness)
-		if err != nil {
-			return appwire.ModelListResponse{}, err
+	if foreignHarness(harness) {
+		source, sourceErr := sourceForModelHarness(sources, harness)
+		if sourceErr == nil {
+			sourceParams := params
+			sourceParams.Harness = ""
+			resp, err := source.ListModels(ctx, sourceParams)
+			if err != nil {
+				return appwire.ModelListResponse{}, err
+			}
+			return sanitizeModelListResponse(resp), nil
 		}
-		sourceParams := params
-		sourceParams.Harness = ""
-		resp, err := source.ListModels(ctx, sourceParams)
-		if err != nil {
-			return appwire.ModelListResponse{}, err
+		if _, err := lookupACPProfile(harness); err == nil {
+			return appwire.ModelListResponse{}, nil
 		}
-		return sanitizeModelListResponse(resp), nil
+		return appwire.ModelListResponse{}, sourceErr
 	}
 
 	// The evener launch contract is the picker's source whenever a spawner is
@@ -121,11 +130,12 @@ func hubModelListInner(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 }
 
 func sourceForModelHarness(sources *appsource.Registry, harness string) (appsource.Source, error) {
-	source, ok := sources.Source(harness)
-	if !ok {
-		return nil, appwire.Unavailable("model list source is not available: " + harness)
+	if sources != nil {
+		if source, ok := sources.Source(harness); ok {
+			return source, nil
+		}
 	}
-	return source, nil
+	return nil, appwire.Unavailable("model list source is not available: " + harness)
 }
 
 // launchModelsCacheKey normalizes a working directory so model/list (raw CWD)
@@ -562,13 +572,13 @@ func prettifyModelDisplayName(id string) string {
 }
 
 func sortModelDescriptors(models []appwire.ModelDescriptor) {
-	sort.SliceStable(models, func(i, j int) bool {
-		if models[i].Provider != models[j].Provider {
-			return models[i].Provider < models[j].Provider
+	slices.SortStableFunc(models, func(a, b appwire.ModelDescriptor) int {
+		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
+			return c
 		}
-		datedI := isDatedSnapshotModelID(models[i].Model)
-		datedJ := isDatedSnapshotModelID(models[j].Model)
-		return datedI != datedJ && !datedI
+		datedA := isDatedSnapshotModelID(a.Model)
+		datedB := isDatedSnapshotModelID(b.Model)
+		return compareBool(datedA, datedB)
 	})
 }
 
@@ -731,8 +741,51 @@ func sanitizeModelDiagnostics(diagnostics []appwire.ModelListDiagnostic) []appwi
 	return out
 }
 
-func launchHarnessDescriptors() []appwire.HarnessDescriptor {
-	// Harnesses without a descriptor field for it cannot take file input; only
-	// the hub's own backend consumes file attachments.
-	return []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
+var errACPRegistryUnavailable = errors.New("cannot read this host's acp-harnesses.toml; check its syntax and profile settings")
+
+func lookupACPProfile(id string) (acpprofile.Profile, error) {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return acpprofile.Profile{}, err
+	}
+	profile, err := acpprofile.Lookup(root, id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return acpprofile.Profile{}, errACPRegistryUnavailable
+	}
+	return profile, err
+}
+
+func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return nil, err
+	}
+	out := []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
+	profiles, err := acpprofile.Load(root)
+	if err != nil {
+		componentlog.NewWriter("hub", hubDiagnosticOutput()).Warn(errACPRegistryUnavailable.Error())
+		return out, nil //nolint:nilerr // The built-in harness does not depend on the optional ACP registry.
+	}
+	for _, p := range profiles {
+		descriptor := appwire.HarnessDescriptor{ID: p.ID, Label: p.Label, Kind: "acp"}
+		descriptor.ConfigOptions = harnessConfigOptions(acpprofile.AdvertisedOptionsFor(root, p.ID, p.Fingerprint()))
+		out = append(out, descriptor)
+	}
+	return out, nil
+}
+
+// harnessConfigOptions projects persisted harness options onto the wire.
+func harnessConfigOptions(options []acpprofile.AdvertisedOption) []appwire.HarnessConfigOption {
+	if len(options) == 0 {
+		return nil
+	}
+	out := make([]appwire.HarnessConfigOption, 0, len(options))
+	for _, o := range options {
+		option := appwire.HarnessConfigOption{ID: o.ID, Label: o.Name, Category: o.Category, CurrentValue: o.CurrentValue}
+		for _, v := range o.Values {
+			option.Values = append(option.Values, appwire.HarnessConfigValue{Value: v.Value, Label: v.Name})
+		}
+		out = append(out, option)
+	}
+	return out
 }

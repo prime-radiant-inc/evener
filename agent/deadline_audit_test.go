@@ -7,7 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -351,7 +351,7 @@ func deadlineAuditFindings(dir string) ([]string, error) {
 		name := filepath.Base(fset.Position(file.Pos()).Filename)
 		findings = append(findings, deadlineAuditFileFindings(name, file, fset)...)
 	}
-	sort.Strings(findings)
+	slices.Sort(findings)
 	return findings, nil
 }
 

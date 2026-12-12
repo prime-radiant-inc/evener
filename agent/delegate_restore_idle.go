@@ -119,6 +119,10 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		ForceRealIO:               s.cfg.ForceRealIO,
 		artifactStore:             s.artifactStore,
 		artifactStoreInherited:    true,
+		codeWorkerPool:            s.codeWorkerPool,
+		codeWorkerPoolInherited:   true,
+		rootCodeBudget:            s.rootCodeBudget,
+		rootCodeBudgetInherited:   true,
 		deferRestoreSideEffects:   true,
 		sandboxProvisioned:        true,
 		spawn: spawnConfig{

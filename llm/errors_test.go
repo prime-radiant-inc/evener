@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,7 @@ func TestErrorFromHTTPStatus_MappingAndRetryable(t *testing.T) {
 	}{
 		{status: 400, wantType: &invalidRequestError{}, retryable: false},
 		{status: 401, wantType: &authenticationError{}, retryable: false},
+		{status: 402, wantType: &quotaExceededError{}, retryable: false},
 		{status: 403, wantType: &accessDeniedError{}, retryable: false},
 		{status: 404, wantType: &notFoundError{}, retryable: false},
 		{status: 408, wantType: &requestTimeoutError{}, retryable: true},
@@ -83,6 +85,10 @@ func TestErrorFromHTTPStatus_MappingAndRetryable(t *testing.T) {
 			}
 		case *authenticationError:
 			if _, ok := errors.AsType[*authenticationError](err); !ok {
+				t.Fatalf("status %d: got %T", tc.status, err)
+			}
+		case *quotaExceededError:
+			if _, ok := errors.AsType[*quotaExceededError](err); !ok {
 				t.Fatalf("status %d: got %T", tc.status, err)
 			}
 		case *accessDeniedError:
@@ -379,6 +385,99 @@ func TestUsageLimit403IsQuotaExceededAndNotRetryable(t *testing.T) {
 	if !strings.Contains(err.Error(), "usage limit for this billing cycle") {
 		t.Errorf("message = %q, want it to contain %q", err.Error(), "usage limit for this billing cycle")
 	}
+}
+
+func TestPaymentRequired402QuotaExceeded(t *testing.T) {
+	t.Parallel()
+
+	t.Run("minimal JSON without reset", func(t *testing.T) {
+		t.Parallel()
+		raw := rawBody(t, `{"error":{"message":"You have exceeded your monthly quota"}}`)
+		err := ErrorFromHTTPStatus("github-copilot", 402, "You have exceeded your monthly quota", raw, nil)
+		if got := Kind(err); got != KindQuotaExceeded {
+			t.Fatalf("Kind = %v, want %v", got, KindQuotaExceeded)
+		}
+		if got := Classify(err); got != ErrorClassPermanent {
+			t.Errorf("Classify = %v, want %v", got, ErrorClassPermanent)
+		}
+		var le Error
+		if !errors.As(err, &le) {
+			t.Fatalf("not an llm.Error: %T", err)
+		}
+		if le.Retryable() {
+			t.Error("Retryable = true, want false")
+		}
+		if reset, ok := UsageLimitResetAt(err); ok {
+			t.Errorf("UsageLimitResetAt = %v, want none", reset)
+		}
+	})
+
+	t.Run("structured reset timestamp preserved", func(t *testing.T) {
+		t.Parallel()
+		raw := rawBody(t, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1785258150}}`)
+		err := ErrorFromHTTPStatus("github-copilot", 402, "usage limit reached", raw, nil)
+		if got := Kind(err); got != KindQuotaExceeded {
+			t.Fatalf("Kind = %v, want %v", got, KindQuotaExceeded)
+		}
+		var le Error
+		if !errors.As(err, &le) {
+			t.Fatalf("not an llm.Error: %T", err)
+		}
+		if le.Retryable() {
+			t.Error("Retryable = true, want false")
+		}
+		reset, ok := UsageLimitResetAt(err)
+		if !ok {
+			t.Fatal("UsageLimitResetAt ok = false, want true")
+		}
+		if want := time.Unix(1785258150, 0); !reset.Equal(want) {
+			t.Errorf("UsageLimitResetAt = %v, want %v", reset, want)
+		}
+	})
+
+	t.Run("retry-after header stays non-retryable", func(t *testing.T) {
+		t.Parallel()
+		delay := 60 * time.Second
+		err := ErrorFromHTTPStatus("github-copilot", 402, "payment required", nil, &delay)
+		if got := Kind(err); got != KindQuotaExceeded {
+			t.Fatalf("Kind = %v, want %v", got, KindQuotaExceeded)
+		}
+		if got := Classify(err); got != ErrorClassPermanent {
+			t.Errorf("Classify = %v, want %v", got, ErrorClassPermanent)
+		}
+		var le Error
+		if !errors.As(err, &le) {
+			t.Fatalf("not an llm.Error: %T", err)
+		}
+		if le.Retryable() {
+			t.Error("Retryable = true, want false even when Retry-After is present")
+		}
+	})
+
+	t.Run("rewrite provider and wrap preserve kind and attribution", func(t *testing.T) {
+		t.Parallel()
+		raw := rawBody(t, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_at":1785258150}}`)
+		orig := ErrorFromHTTPStatus("github-copilot", 402, "quota exhausted", raw, nil)
+		rewritten := RewriteErrorProvider(orig, "copilot-work")
+		wrapped := fmt.Errorf("namer: %w", rewritten)
+
+		if got := Kind(wrapped); got != KindQuotaExceeded {
+			t.Fatalf("Kind(wrapped) = %v, want %v", got, KindQuotaExceeded)
+		}
+		var le Error
+		if !errors.As(wrapped, &le) {
+			t.Fatalf("not an llm.Error: %T", wrapped)
+		}
+		if le.Provider() != "copilot-work" {
+			t.Errorf("Provider = %q, want %q", le.Provider(), "copilot-work")
+		}
+		if providerOf(orig) != "github-copilot" {
+			t.Errorf("original Provider = %q, want %q", providerOf(orig), "github-copilot")
+		}
+		if reset, ok := UsageLimitResetAt(wrapped); !ok || !reset.Equal(time.Unix(1785258150, 0)) {
+			t.Errorf("UsageLimitResetAt(wrapped) = (%v, %v), want 1785258150", reset, ok)
+		}
+	})
 }
 
 func TestConfigurationError_Unwrap_ExposesCause(t *testing.T) {

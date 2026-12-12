@@ -1,0 +1,400 @@
+import AppWireTypes
+import EvenerCore
+import EvenerDesign
+import SwiftUI
+
+/// Failed, running and completed shell jobs, newest first within each group.
+struct OverviewJobs<SearchStatus: View>: View {
+    let store: SessionActivityStore
+    let query: SessionObjectQuery
+    let open: (ShellJobRow) -> Void
+    @ViewBuilder let searchStatus: (Bool) -> SearchStatus
+
+    var body: some View {
+        let rows = jobRows
+        let jobs = query.isActive ? rows.filter(query.matches) : rows
+        if !jobs.isEmpty || (!query.isActive && store.jobs.hasMore) {
+            Section {
+                ForEach(jobs) { job in
+                    JobRow(row: job, open: open)
+                        .overviewRow()
+                }
+                if !query.isActive && store.jobs.hasMore {
+                    MoreActivity(title: "More jobs", loading: store.jobs.read.loading) {
+                        await store.loadMore(.jobs)
+                    }
+                    .accessibilityIdentifier("overview.more.jobs")
+                }
+            }
+        }
+        if query.isActive { searchStatus(!jobs.isEmpty) }
+    }
+
+    private var jobRows: [ShellJobRow] {
+        guard let root = store.presentation.root else { return [] }
+        return orderedActivitySections(flattenActivity(root)).flatMap(\.rows).compactMap { row in
+            if case .job(let job) = row { return job }
+            return nil
+        }
+    }
+}
+
+struct OverviewWatches: View {
+    let scope: SessionScope
+
+    var body: some View {
+        let store = scope.activity
+        let watches = store.watches.rows.map {
+            WatchRow($0, jobs: store.jobs.rows, delegates: scope.delegates.delegates.rows)
+        }
+        ForEach(watches, id: \.id) { watch in
+            NavigationLink {
+                WatchDetail(scope: scope, receiverRef: watch.watch.receiverRef, id: watch.watch.watch.id)
+            } label: {
+                WatchRowView(row: watch)
+            }
+            .accessibilityIdentifier("overview.watch")
+            .overviewRow()
+        }
+        if store.watches.hasMore {
+            MoreActivity(title: "More watches", loading: store.watches.read.loading) {
+                await store.loadMore(.watches)
+            }
+            .accessibilityIdentifier("overview.more.watches")
+        }
+    }
+}
+
+/// One shell job: its mark, what it is, the command, and how it is going.
+private struct JobRow: View {
+    let row: ShellJobRow
+    let open: (ShellJobRow) -> Void
+
+    var body: some View {
+        Button {
+            open(row)
+        } label: {
+            MarkedRow {
+                switch row.state {
+                case .running: StatusMark(.working)
+                case .failed: StatusMark(.failed)
+                case .done: EmptyView()
+                }
+            } content: {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: row.title)
+                            .textStyle(.rowTitle)
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(3)
+                        if let command {
+                            Text(verbatim: command)
+                                .textStyle(.code)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .lineLimit(3)
+                        }
+                        JobProgress(row: row)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    PushChevron()
+                }
+            }
+            .inspectorRowPadding()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text("Opens its output.", comment: "Hint on a shell job row in the Overview."))
+        .accessibilityIdentifier("overview.job")
+    }
+
+    /// The command, when the title is a description rather than the
+    /// command's own first line.
+    private var command: String? {
+        let command = row.job.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, command != row.title else { return nil }
+        return command
+    }
+}
+
+/// How a job is going: how long a running one has run, how a failed one
+/// ended, and that a finished one finished.
+private struct JobProgress: View {
+    let row: ShellJobRow
+
+    var body: some View {
+        switch row.state {
+        case .running:
+            if let started = row.startedAt {
+                TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
+                    Duration.seconds(max(0, context.date.timeIntervalSince(started))).shortly
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkTertiary)
+                }
+            }
+        case .failed:
+            Group {
+                if let code = row.job.exitCode, code != 0 {
+                    Text("Exited with code \(code)", comment: "A shell job ended with a nonzero exit code.")
+                } else {
+                    Text("Failed", comment: "A shell job failed.")
+                }
+            }
+            .textStyle(.caption)
+            .foregroundStyle(Signal.failed.ink)
+        case .done:
+            // A symbol and a word, so the state never rests on color.
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .accessibilityHidden(true)
+                Text("Finished", comment: "A shell job ended without failing.")
+            }
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+        }
+    }
+}
+
+/// One watch: what it watches and how often it has fired.
+private struct WatchRowView: View {
+    let row: WatchRow
+    var showsOutputRule = true
+    /// Whether a watch with a note names what it watches under it; not where
+    /// a row right after it already does.
+    var showsSubject = true
+    /// Whether the note shows whole; a list row keeps it to three lines.
+    /// The transcript clips a long note, so the detail is where it reads in full.
+    var showsWholeNote = false
+
+    var body: some View {
+        MarkedRow {
+            Image(systemName: row.armed ? "eye" : "eye.slash")
+                .font(.system(.footnote, design: .default, weight: .medium))
+                .foregroundStyle(row.armed ? Theme.inkSecondary : Theme.inkTertiary)
+                .accessibilityHidden(true)
+        } content: {
+            VStack(alignment: .leading, spacing: 3) {
+                if let note = row.note {
+                    Text(verbatim: note)
+                        .textStyle(.rowTitle)
+                        .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
+                        .lineLimit(showsWholeNote ? nil : 3)
+                } else {
+                    subject
+                        .textStyle(.rowTitle)
+                        .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
+                        .lineLimit(3)
+                }
+                if row.note != nil, showsSubject {
+                    subject
+                        .textStyle(.supporting)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(2)
+                }
+                if showsOutputRule, let match = row.outputMatch {
+                    Text(verbatim: match)
+                        .textStyle(.code)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(2)
+                }
+                status
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkTertiary)
+            }
+        }
+        .inspectorRowPadding()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What the watch watches, by the name a person knows it by.
+    private var subject: Text {
+        switch row.subject {
+        case .job(let title), .agent(let title):
+            Text(verbatim: title)
+        case .thisSession:
+            Text("This session", comment: "What a watch watches: the session it belongs to.")
+        case .parentSession:
+            Text("The session that started this one", comment: "What a watch watches: the parent session.")
+        case .unlistedJobOrAgent:
+            Text(verbatim: row.watch.watch.source.isEmpty ? row.watch.watch.target : row.watch.watch.source)
+        case .unknown:
+            Text("Watch", comment: "A watch whose hub gave no name, note or source.")
+        }
+    }
+
+    private var status: Text {
+        let fired = Text(
+            "Fired ^[\(row.deliveries) time](inflect: true)", comment: "How many times a watch has delivered.")
+        if row.armed {
+            return row.deliveries > 0
+                ? Text("Watching · \(fired)", comment: "An armed watch, then how often it fired.")
+                : Text("Watching", comment: "A watch that is armed and has not fired.")
+        }
+        return row.deliveries > 0
+            ? Text("Ended · \(fired)", comment: "A watch that ended, then how often it fired.")
+            : Text("Ended", comment: "A watch that ended without firing.")
+    }
+}
+
+struct WatchDetail: View {
+    let scope: SessionScope
+    let receiverRef: String
+    let id: String
+    var recorded: WatchToolResult? = nil
+    /// The job a notification said the watch watches.
+    var watchedJob: String? = nil
+
+    var body: some View {
+        let collection = scope.activity.watches
+        let watch = collection.rows.first { $0.receiverRef == receiverRef && $0.watch.id == id }
+        PaperList(.flat) {
+            if collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty {
+                Text("Watch updates unavailable").foregroundStyle(Theme.inkSecondary)
+                    .accessibilityIdentifier("overview.watch.unavailable")
+            } else if watch == nil {
+                if collection.complete {
+                    Text("Watch no longer listed").foregroundStyle(Theme.inkSecondary)
+                        .accessibilityIdentifier("overview.watch.removed")
+                } else if collection.hasMore && !collection.read.loading {
+                    Text("Watch is outside the loaded results").foregroundStyle(Theme.inkSecondary)
+                } else {
+                    ProgressView("Loading…")
+                }
+            }
+            if let watch {
+                WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows),
+                                scope: scope, watchedJob: watchedJob)
+            } else {
+                if let recorded {
+                    Section("Recorded watch") {
+                        WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
+                    }
+                }
+                if let watchedJob {
+                    WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+                }
+            }
+        }
+        .navigationTitle(Text("Watch"))
+        .toolbarTitleDisplayMode(.inline)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("overview.watch.detail")
+        .modifier(InspectorDemand(scope: scope, section: .watches))
+        .task { await scope.activity.revealWatch(id, receiverRef: receiverRef) }
+    }
+}
+
+private struct WatchDetailRows: View {
+    let row: WatchRow
+    let scope: SessionScope
+    /// The job a notification said the watch reported on.
+    let watchedJob: String?
+
+    var body: some View {
+        Section {
+            // The job row names the job it watches, so the summary does not.
+            WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob, showsWholeNote: true)
+                .accessibilityIdentifier("overview.watch.summary")
+            if watchesAJob {
+                WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)
+            } else if let watchedJob {
+                // A watch on a session reports on that session's jobs; the
+                // notification says which one.
+                WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+            }
+            if !row.watch.receiverRef.isEmpty {
+                LabeledContent("Notifies", value: row.watch.receiverRef)
+            }
+            if let created = row.createdAt {
+                LabeledContent("Created") {
+                    Text(created, format: .dateTime.year().month().day().hour().minute())
+                }
+            }
+            if !row.watch.watch.endReason.isEmpty {
+                LabeledContent("Ended", value: row.watch.watch.endReason)
+            }
+        }
+        if let outputRule = row.outputMatch {
+            Section("Output rule") {
+                Text(verbatim: outputRule)
+                    .textStyle(.code)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("overview.watch.outputRule")
+            }
+        }
+        if !row.watch.watch.cadence.isEmpty {
+            Section("Conditions") {
+                ForEach(Array(row.watch.watch.cadence.enumerated()), id: \.offset) { _, cadence in
+                    VStack(alignment: .leading, spacing: 4) {
+                        condition(cadence)
+                        if !cadence.filter.isEmpty { Text(verbatim: cadence.filter).textStyle(.code) }
+                        if row.armed, ["after", "every", "progress"].contains(cadence.kind),
+                           let next = hubDate(cadence.derivedNextFireAt), next > Date.now {
+                            Text("Next around \(next.formatted(date: .abbreviated, time: .shortened))")
+                                .textStyle(.caption)
+                        }
+                    }
+                }
+            }
+        }
+        if !row.deliveryTimes.isEmpty {
+            Section {
+                ForEach(Array(row.deliveryTimes.reversed().enumerated()), id: \.offset) { _, time in
+                    Text(time, format: .dateTime.year().month().day().hour().minute().second())
+                }
+            } header: {
+                if row.deliveries > row.deliveryTimes.count {
+                    Text("Last \(row.deliveryTimes.count) of \(row.deliveries) deliveries")
+                } else {
+                    Text("Deliveries")
+                }
+            }
+        }
+    }
+
+    /// Whether what the watch watches is a job, listed in the session or not.
+    private var watchesAJob: Bool {
+        if case .job = row.subject { return true }
+        return row.watch.watch.source.hasPrefix("job_")
+    }
+
+    private func condition(_ cadence: EvenerWatchCadence) -> Text {
+        let period = Duration.seconds(cadence.seconds).shortly
+        switch cadence.kind {
+        case "after": return Text("After \(period)")
+        case "every", "progress": return Text("Every \(period)")
+        case "output": return Text("On output")
+        case "events":
+            let events = row.watch.watch.events.joined(separator: ", ")
+            let trigger = cadence.every > 1 ? Text("Every \(cadence.every) matching events") : Text("On matching events")
+            return events.isEmpty ? trigger : Text("\(trigger) · \(events)")
+        default: return Text(verbatim: cadence.kind)
+        }
+    }
+}
+
+/// The row on a watch's details that goes to the log of the job it watches,
+/// named as the session names the job, else by its id.
+private struct WatchedJobRow: View {
+    let scope: SessionScope
+    let id: String
+    /// The session the watch reads from, which holds the job's log when
+    /// this session does not list the job.
+    let sourceRef: String
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let name: String =
+            if case .job(let title) = scope.activity.watchSubject(id) { title } else { id }
+        DestinationRow(kind: .job, name: name, identifier: DestinationKind.job.identifier("overview.watch"), go: go)
+    }
+
+    private var go: (() -> Void)? {
+        if let owner = scope.activity.jobs.rows.first(where: { $0.jobId == id })?.ownerRef, !owner.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: owner, jobId: id)) }
+        }
+        if !sourceRef.isEmpty { return { app.router.push(.jobLog(ownerRef: sourceRef, jobId: id)) } }
+        guard let link = SessionEntityLink(id), case .job = link else { return nil }
+        return { Task { await app.router.open(link, from: scope) } }
+    }
+}

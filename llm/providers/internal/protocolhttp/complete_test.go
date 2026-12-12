@@ -83,8 +83,9 @@ func TestComplete(t *testing.T) {
 					t.Fatalf("rate limit = %+v", r.resp.RateLimit)
 				}
 				llm.WaitForPriorAPIAttempts(r.ctx)
-				if len(r.sink.attempts) != 1 || r.sink.attempts[0].Response == nil || r.sink.attempts[0].Response.StatusCode == nil || *r.sink.attempts[0].Response.StatusCode != 200 {
-					t.Fatalf("attempts = %+v", r.sink.attempts)
+				records := r.sink.records()
+				if len(records) != 1 || records[0].Response == nil || records[0].Response.StatusCode == nil || *records[0].Response.StatusCode != 200 {
+					t.Fatalf("attempts = %+v", records)
 				}
 			},
 		},
@@ -151,10 +152,11 @@ func TestComplete(t *testing.T) {
 					t.Fatalf("decode saw raw = %+v, resp = %+v", r.raw, r.resp)
 				}
 				llm.WaitForPriorAPIAttempts(r.ctx)
-				if len(r.sink.attempts) != 1 {
-					t.Fatalf("attempts = %d, want 1", len(r.sink.attempts))
+				records := r.sink.records()
+				if len(records) != 1 {
+					t.Fatalf("attempts = %d, want 1", len(records))
 				}
-				rec := r.sink.attempts[0]
+				rec := records[0]
 				if rec.Outcome != apilog.AttemptDecodeFail || rec.ErrorMessage == "" {
 					t.Fatalf("attempt = %+v, want an observed decode failure", rec)
 				}

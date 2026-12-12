@@ -1,20 +1,12 @@
 import "fake-indexeddb/auto";
-import type {
-  CachedItemBody,
-  InitializeResponse,
-  OutlineCacheWrite,
-  ThreadItem,
-  ThreadReadResponse,
-  Turn,
-} from "@evener/appwire-client";
-import { itemIsIdentityOnly, WireError, wireItemToModel } from "@evener/appwire-client";
+import type { CachedItemBody, InitializeResponse, OutlineCacheWrite, ThreadItem, Turn } from "@evener/appwire-client";
+import { itemIsIdentityOnly, pruneBackgroundHistoryBodies, WireError, wireItemToModel } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, render, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
-import { type TestThreadOverrides, testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
@@ -25,6 +17,7 @@ import {
   settleOutlineWritesForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
+import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import { backgroundHolds, foregroundHolds } from "./threadOwners";
 import {
   acquireBackgroundThread,
@@ -32,22 +25,13 @@ import {
   installHydrationRetrySchedulerForTests,
   markCacheSessionsDeleted,
   previewCachedThread,
+  putThreadModel,
   releaseCachedThreadPreview,
   resetThreadsStoreForTests,
   threadsStore,
   useOutlineHydrator,
 } from "./threads";
 import { useThreadClaim } from "./useThreadModel";
-
-function readResponse(ref: string, overrides: TestThreadOverrides = {}, requestGeneration = 1): ThreadReadResponse {
-  return {
-    thread: testThread(ref, overrides),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
-  };
-}
 
 function ClaimingSession({ ref }: { ref: string }) {
   useThreadClaim(ref);
@@ -641,6 +625,8 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
 
     retryMode = "terminal";
     retries[0]?.();
+    await waitFor(() => expect(ensureSettled || retries.length > 1).toBe(true));
+    expect(retries).toHaveLength(1);
     await ensuring;
     expect(ensureRejected).toBe(false);
     expect(foregroundHolds(retryRef)).toBe(1);
@@ -651,7 +637,6 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
         .threads.get(retryRef)
         ?.turns[0]?.items.some((i) => i.transcriptKey === "tk_1"),
     ).toBe(true);
-    expect(retries).toHaveLength(1);
 
     // Next ready pass refreshes the still-owned model.
     retryMode = "ok";
@@ -724,6 +709,14 @@ test("opening a background-pruned cached Live session before reconnect completes
     await settleOutlineWritesForTests();
     expect(backgroundHolds(ref)).toBe(1);
     expect(foregroundHolds(ref)).toBe(0);
+    const background = threadsStore.getState().threads.get(ref);
+    expect(background?.history?.turns[0]?.items[0] && itemIsIdentityOnly(background.history.turns[0].items[0])).toBe(
+      false,
+    );
+    // Seed the identity-only projection an earlier background pass left behind
+    // so the pre-ready cache recovery path stays covered.
+    if (background === undefined) throw new Error("missing background model");
+    putThreadModel(ref, pruneBackgroundHistoryBodies(background));
     const pruned = threadsStore.getState().threads.get(ref);
     expect(pruned?.history?.turns[0]?.items[0] && itemIsIdentityOnly(pruned.history.turns[0].items[0])).toBe(true);
     expect(pruned?.turns.flatMap((t) => t.items)).toHaveLength(0);
@@ -854,6 +847,46 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
     Object.defineProperty(globalThis, "indexedDB", { value: savedIDB, configurable: true });
     setTranscriptCachePortForTests(cache);
   }
+});
+
+test("aborted clearCachedSessions preserves already-painted pre-ready previews while invalidating in-flight lookups", async () => {
+  const paintedRef = "ref_preview_abort_painted";
+  const inflightRef = "ref_preview_abort_inflight";
+  await seedCachedOutlineWithBody(cache, paintedRef);
+  await seedCachedOutlineWithBody(cache, inflightRef);
+
+  const client = new FakeClient("connecting");
+  connectionStore.getState().connect(client);
+
+  const paintedView = render(<ClaimingSession ref={paintedRef} />);
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has(paintedRef)).toBe(true));
+  expect(outlineSessionForTests(paintedRef)).toBeDefined();
+
+  const origGet = cache.getSessionByRef.bind(cache);
+  const gate = deferred<Awaited<ReturnType<typeof origGet>>>();
+  const getSpy = vi.spyOn(cache, "getSessionByRef").mockImplementationOnce(() => gate.promise);
+  const inflightView = render(<ClaimingSession ref={inflightRef} />);
+  await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
+  const staleResult = await origGet(HUB, inflightRef);
+
+  const clearSpy = vi.spyOn(cache, "clear").mockResolvedValueOnce({ committed: false, epoch: 0 });
+  expect(await clearCachedSessions()).toEqual({ committed: false });
+  clearSpy.mockRestore();
+
+  // Already-painted preview survived the aborted Clear.
+  expect(threadsStore.getState().threads.has(paintedRef)).toBe(true);
+  expect(outlineSessionForTests(paintedRef)).toBeDefined();
+
+  // In-flight pre-Clear lookup token was still invalidated.
+  gate.resolve(staleResult);
+  await flushUntil(() => false, 10);
+  expect(threadsStore.getState().threads.has(inflightRef)).toBe(false);
+  getSpy.mockRestore();
+
+  act(() => {
+    paintedView.unmount();
+    inflightView.unmount();
+  });
 });
 
 test("a reader mounted during reconnect and unmounted before readiness releases nothing", async () => {

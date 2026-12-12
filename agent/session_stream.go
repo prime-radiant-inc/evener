@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +40,7 @@ func sortedPreviewCallIDs(calls map[string]struct{}) []string {
 	for id := range calls {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -228,24 +227,32 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
+		finishBudget, rbErr := s.beginModelBudget(ctx)
+		if rbErr != nil {
+			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
+			return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
+		}
 		conversation := s.freezeConversationRequest()
 		st, err := s.client.Stream(ctx, dispatchReq)
 		if streamUnavailable(err) || (err == nil && st == nil) {
 			// Nothing was attempted against the provider: the call falls
 			// through to the non-streaming path below, so no attempt is
 			// recorded for it.
+			finishBudget(llm.Usage{})
 			streamUnavailableForProfile = true
 			return llm.AttemptReport{}, nil
 		}
 		if err != nil {
 			// Rejected before or at stream open — open-phase by definition;
 			// consumeModelStream never runs, so it cannot classify this one.
+			finishBudget(llm.Usage{})
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, err
 		}
 		var obs attemptObservation
 		var consumeErr error
 		result, obs, consumeErr = s.consumeModelStream(ctx, req, st)
+		finishBudget(result.Response.Usage)
 		result.conversation = conversation
 		rememberPreviewCalls(result.CommunicatePreviewCallIDs)
 		if sessionCallModelAfterConsumeHook != nil {
@@ -289,13 +296,36 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
+		finishBudget, rbErr := s.beginModelBudget(ctx)
+		if rbErr != nil {
+			return llm.Response{}, rbErr
+		}
 		conversation = s.freezeConversationRequest()
-		return s.client.Complete(ctx, dispatchReq)
+		resp, compErr := s.client.Complete(ctx, dispatchReq)
+		finishBudget(resp.Usage)
+		return resp, compErr
 	})
 	if err != nil {
 		return sessionModelResponse{}, err
 	}
 	return sessionModelResponse{Response: resp, conversation: conversation}, nil
+}
+
+// beginModelBudget prepares RootCodeBudget accounting for one outbound model
+// dispatch: gated sessions refuse once the tree's recorded token spend has
+// reached the cap, while ungated root turns never refuse. Every dispatch
+// records its actual usage afterward; the request itself is never altered.
+func (s *Session) beginModelBudget(ctx context.Context) (func(llm.Usage), error) {
+	rootBudget := s.effectiveRootCodeBudget(ctx)
+	if rootBudget == nil {
+		return func(llm.Usage) {}, nil
+	}
+	if s.shouldGateRootCodeBudget(ctx) {
+		if err := rootBudget.CheckTokens(); err != nil {
+			return nil, err
+		}
+	}
+	return rootBudget.RecordUsage, nil
 }
 
 func isTurnCancellation(ctx context.Context, err error) bool {

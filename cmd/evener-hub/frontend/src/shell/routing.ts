@@ -87,6 +87,7 @@ function assertNever(x: never): never {
 export function urlToPane(pathname: string): { type: PaneTypeId; params: unknown } | null {
   if (pathname === "/") return { type: "welcome", params: {} };
   if (pathname === "/new") return { type: "spawn", params: {} };
+  if (pathname === "/schedules") return { type: "schedules", params: {} };
   if (pathname === "/settings") return { type: "settings", params: {} };
   // Dedicated top-level alias (Global Constraints lists /credentials as its
   // own deep link, distinct from the generic /settings/{section} pattern
@@ -145,6 +146,8 @@ export function paneToURL(type: PaneTypeId, params: unknown): string | null {
       // No deep link yet - doc panes open contextually from a session, not
       // via a standalone URL. Revisit if/when a wave needs one.
       return null;
+    case "schedules":
+      return "/schedules";
     case "sessionTasks":
     case "sessionDetails":
       // Session panel panes are contextual surfaces opened beside a session;

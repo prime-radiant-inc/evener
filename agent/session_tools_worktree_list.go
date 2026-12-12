@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,51 +56,61 @@ func worktreeUnmanagedEntryToMap(e WorktreeListEntry) map[string]any {
 	}
 }
 
+const (
+	// Page limits for the list operation.
+	defaultWorktreeListLimit = 15
+	maxWorktreeListLimit     = 15
+	// Digest caps for the list message: the most items the one-line summary
+	// names before folding the rest into "; and N more".
+	maxSummaryItemsUnpaged = 10
+	maxSummaryItemsPaged   = 5
+)
+
+// cappedJoin renders the digest of a list: up to maxItems items, one string
+// each, joined with "; ". When the list is longer, the digest keeps the first
+// maxItems and closes with "; and N more" so a truncated digest still tells
+// the reader how much was elided.
+func cappedJoin[T any](items []T, maxItems int, render func(T) string) string {
+	capped := len(items) > maxItems
+	limit := min(len(items), maxItems)
+	parts := make([]string, limit)
+	for i := range parts {
+		parts[i] = render(items[i])
+	}
+	joined := strings.Join(parts, "; ")
+	if capped {
+		joined += fmt.Sprintf("; and %d more", len(items)-maxItems)
+	}
+	return joined
+}
+
+// worktreeUnmanagedItem renders one unmanaged worktree for the list digest:
+// path and branch, with a branchless lane shown as detached.
+func worktreeUnmanagedItem(e WorktreeListEntry) string {
+	branch := e.Branch
+	if branch == "" {
+		branch = "detached HEAD"
+	}
+	return fmt.Sprintf("%s (%s)", e.Path, branch)
+}
+
 // worktreeUnmanagedSummary renders the unmanaged section's digest, naming the
 // operation that converts one and stating exactly how far evener's hands-off
 // treatment goes meanwhile — the two facts a reader needs to act. The digest
 // promises only what remove step 5 delivers: an unmanaged worktree is never
 // pruned, and never removed unless the caller passes force.
-const (
-	defaultWorktreeListLimit = 15
-	maxWorktreeListLimit     = 15
-	maxSummaryItemsUnpaged   = 10
-	maxSummaryItemsPaged     = 5
-)
-
-// worktreeUnmanagedSummary renders the unmanaged section's digest, naming the
-// operation that converts one and stating exactly how far evener's hands-off
-// treatment goes meanwhile — the two facts a reader needs to act. The digest
-// promises only what remove step 5 delivers: an unmanaged worktree is never
-// pruned, and never removes unless the caller passes force.
 func worktreeUnmanagedSummary(unmanaged []WorktreeListEntry) string {
 	if len(unmanaged) == 0 {
 		return ""
 	}
-	limit := len(unmanaged)
-	capped := false
-	if limit > maxSummaryItemsUnpaged {
-		limit = maxSummaryItemsUnpaged
-		capped = true
-	}
-	parts := make([]string, limit)
-	for i := 0; i < limit; i++ {
-		e := unmanaged[i]
-		branch := e.Branch
-		if branch == "" {
-			branch = "detached HEAD"
-		}
-		parts[i] = fmt.Sprintf("%s (%s)", e.Path, branch)
-	}
-	joined := strings.Join(parts, "; ")
-	if capped {
-		joined += fmt.Sprintf("; and %d more", len(unmanaged)-maxSummaryItemsUnpaged)
-	}
+	joined := cappedJoin(unmanaged, maxSummaryItemsUnpaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
 		" %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), joined)
 }
 
+// worktreeUnmanagedSummaryPaged renders the same digest for a paged list,
+// naming the items on this page against the section total.
 func worktreeUnmanagedSummaryPaged(unmanaged []WorktreeListEntry, totalUnmanaged int) string {
 	if totalUnmanaged == 0 {
 		return ""
@@ -109,28 +118,32 @@ func worktreeUnmanagedSummaryPaged(unmanaged []WorktreeListEntry, totalUnmanaged
 	if len(unmanaged) == 0 {
 		return fmt.Sprintf(" 0 of %d unmanaged worktree(s) under the managed root.", totalUnmanaged)
 	}
-	limit := len(unmanaged)
-	capped := false
-	if limit > maxSummaryItemsPaged {
-		limit = maxSummaryItemsPaged
-		capped = true
-	}
-	parts := make([]string, limit)
-	for i := 0; i < limit; i++ {
-		e := unmanaged[i]
-		branch := e.Branch
-		if branch == "" {
-			branch = "detached HEAD"
-		}
-		parts[i] = fmt.Sprintf("%s (%s)", e.Path, branch)
-	}
-	joined := strings.Join(parts, "; ")
-	if capped {
-		joined += fmt.Sprintf("; and %d more", len(unmanaged)-maxSummaryItemsPaged)
-	}
+	joined := cappedJoin(unmanaged, maxSummaryItemsPaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
 		" %d of %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), totalUnmanaged, joined)
+}
+
+// worktreeManagedItem renders one managed lane for the list digest: name,
+// commits ahead, dirty state, and merge state — the facts that tell a reader
+// whether the lane still holds work.
+func worktreeManagedItem(e WorktreeListEntry) string {
+	ahead := fmt.Sprintf("%d ahead", e.AheadCommits)
+	if e.AheadUnknown {
+		ahead = "ahead unknown"
+	}
+	state := "clean"
+	switch {
+	case e.DirtyUnknown:
+		state = "dirty unknown"
+	case e.Dirty:
+		state = "dirty"
+	}
+	merged := "unmerged"
+	if e.Merged {
+		merged = "merged"
+	}
+	return fmt.Sprintf("%s (%s, %s, %s)", e.Name, ahead, state, merged)
 }
 
 // worktreeListSummary builds the human-readable list message: a count plus a
@@ -157,72 +170,14 @@ func worktreeListSummaryPagedWithTotals(entries, unmanaged []WorktreeListEntry, 
 		if len(entries) == 0 {
 			msg = "0 managed worktree(s)." + worktreeUnmanagedSummary(unmanaged)
 		} else {
-			limit := len(entries)
-			capped := false
-			if limit > maxSummaryItemsUnpaged {
-				limit = maxSummaryItemsUnpaged
-				capped = true
-			}
-			parts := make([]string, limit)
-			for i := 0; i < limit; i++ {
-				e := entries[i]
-				ahead := fmt.Sprintf("%d ahead", e.AheadCommits)
-				if e.AheadUnknown {
-					ahead = "ahead unknown"
-				}
-				state := "clean"
-				switch {
-				case e.DirtyUnknown:
-					state = "dirty unknown"
-				case e.Dirty:
-					state = "dirty"
-				}
-				merged := "unmerged"
-				if e.Merged {
-					merged = "merged"
-				}
-				parts[i] = fmt.Sprintf("%s (%s, %s, %s)", e.Name, ahead, state, merged)
-			}
-			joined := strings.Join(parts, "; ")
-			if capped {
-				joined += fmt.Sprintf("; and %d more", len(entries)-maxSummaryItemsUnpaged)
-			}
+			joined := cappedJoin(entries, maxSummaryItemsUnpaged, worktreeManagedItem)
 			msg = fmt.Sprintf("%d managed worktree(s): %s.", len(entries), joined) + worktreeUnmanagedSummary(unmanaged)
 		}
 	} else {
 		if len(entries) == 0 {
 			msg = fmt.Sprintf("0 of %d managed worktree(s).", totalEntries) + worktreeUnmanagedSummaryPaged(unmanaged, totalUnmanaged)
 		} else {
-			limit := len(entries)
-			capped := false
-			if limit > maxSummaryItemsPaged {
-				limit = maxSummaryItemsPaged
-				capped = true
-			}
-			parts := make([]string, limit)
-			for i := 0; i < limit; i++ {
-				e := entries[i]
-				ahead := fmt.Sprintf("%d ahead", e.AheadCommits)
-				if e.AheadUnknown {
-					ahead = "ahead unknown"
-				}
-				state := "clean"
-				switch {
-				case e.DirtyUnknown:
-					state = "dirty unknown"
-				case e.Dirty:
-					state = "dirty"
-				}
-				merged := "unmerged"
-				if e.Merged {
-					merged = "merged"
-				}
-				parts[i] = fmt.Sprintf("%s (%s, %s, %s)", e.Name, ahead, state, merged)
-			}
-			joined := strings.Join(parts, "; ")
-			if capped {
-				joined += fmt.Sprintf("; and %d more", len(entries)-maxSummaryItemsPaged)
-			}
+			joined := cappedJoin(entries, maxSummaryItemsPaged, worktreeManagedItem)
 			msg = fmt.Sprintf("%d of %d managed worktree(s): %s.", len(entries), totalEntries, joined) + worktreeUnmanagedSummaryPaged(unmanaged, totalUnmanaged)
 		}
 		if truncated {
@@ -296,15 +251,9 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	// (issue #4671): the lanes that still exist are still enumerated, and the
 	// dead lane is simply absent from git's registry (or reported prunable when
 	// only its directory was removed).
-	st := s.worktreeStateSnapshotWith(true)
-	if err := st.resolutionError("list"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("list", true)
+	if err != nil {
 		return WorktreeListResult{}, err
-	}
-	if st.env == nil {
-		return WorktreeListResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreeListResult{}, errors.New("manage_worktree list: not in a git repository")
 	}
 	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {

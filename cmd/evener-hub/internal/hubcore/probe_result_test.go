@@ -9,6 +9,20 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func TestProbeIgnoresStaleApprovalFlags(t *testing.T) {
+	for _, row := range []appwire.Thread{
+		{Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+		{Status: appwire.ThreadStatus{Type: appwire.ThreadStatusSystemError}},
+		{Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, Evener: appwire.EvenerThread{ProbeState: appwire.ThreadProbeStateRetained}},
+		{Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, Evener: appwire.EvenerThread{Crashed: true}},
+	} {
+		row.Status.ActiveFlags = []string{"waitingOnApproval"}
+		if ProbeResultFromThread(row).PendingEscalation {
+			t.Errorf("approval on %s row: probe=%s crashed=%t", row.Status.Type, row.Evener.ProbeState, row.Evener.Crashed)
+		}
+	}
+}
+
 // The spawned-thread read and the full probe build a ProbeResult from one
 // thread row, so every field a row reads from that row must survive both
 // (#2962). These are the fields the probe already carried and the spawned read

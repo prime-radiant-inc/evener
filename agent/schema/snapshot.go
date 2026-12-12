@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -140,9 +140,18 @@ func sessionMetaWriteLock(sessionID string) *sync.Mutex {
 // SessionMeta holds session metadata without the full conversation history.
 // The history is always recovered from the transcript JSONL file.
 type SessionMeta struct {
-	ID        string `json:"id"`         // session identifier
-	ProfileID string `json:"profile_id"` // ID of the provider profile in use
-	Model     string `json:"model"`      // model name the session is driving
+	ID         string `json:"id"`                    // session identifier
+	ProfileID  string `json:"profile_id"`            // ID of the provider profile in use
+	ACPHarness string `json:"acp_harness,omitempty"` // foreign owner, independent of its receipt journal
+	// MCPToolsEnabled is a nonsecret marker recording that this ACP session
+	// started with its MCP surface tools opted in. It is set once at session
+	// start and persists so a resume keeps the session's surfaces.
+	MCPToolsEnabled bool `json:"mcp_tools_enabled,omitempty"`
+	// MCPChildrenEnabled is a nonsecret marker recording the harness ids whose
+	// MCP child surfaces this ACP session supplied. It is set once at session
+	// start and persists so a resume keeps the same curated child set.
+	MCPChildrenEnabled []string `json:"mcp_children_enabled,omitempty"`
+	Model              string   `json:"model"` // model name the session is driving
 	// CheapModel is the configured cheap/fast model for side calls, as a
 	// WithCheapModel ref ("provider/model" when cross-provider, else bare model).
 	// Empty when none is configured. Persisted so the cheap routing survives
@@ -366,19 +375,35 @@ type CumulativeUsage struct {
 	TotalTokens     int64 `json:"total_tokens,omitzero"`
 }
 
+// GoalStallIntervention is the wire form of a goal.StallIntervention persisted
+// inside GoalSnapshot so a pending stall intervention survives restart.
+type GoalStallIntervention struct {
+	Evidence      string `json:"evidence,omitempty"`
+	NextStep      string `json:"next_step,omitempty"`
+	ImpedimentKey string `json:"impediment_key,omitempty"`
+	IterationAt   int    `json:"iteration_at,omitempty"`
+	Count         int    `json:"count,omitempty"`
+}
+
 // GoalSnapshot is the wire form of a goal.Goal persisted inside SessionMeta.
-// It captures full fidelity (including madeProgressOnce and timestamps) so a
-// restored session can continue exactly where it left off. The "reported" flag
+// It captures full fidelity (including progress evaluation cadence state, any
+// pending stall intervention, and timestamps) so a restored session can
+// continue exactly where it left off. MadeProgressOnce is retained as a retired
+// wire field so older meta.json files deserialize cleanly. The "reported" flag
 // is intentionally omitted — it is runtime-only and always starts false on load.
 type GoalSnapshot struct {
-	Objective        string    `json:"objective"`
-	Status           string    `json:"status"`
-	Iterations       int       `json:"iterations,omitempty"`
-	NoProgressStreak int       `json:"no_progress_streak,omitempty"`
-	MadeProgressOnce bool      `json:"made_progress_once,omitempty"`
-	StopReason       string    `json:"stop_reason,omitempty"`
-	CreatedAt        time.Time `json:"created_at,omitzero"`
-	UpdatedAt        time.Time `json:"updated_at,omitzero"`
+	Objective         string                 `json:"objective"`
+	Status            string                 `json:"status"`
+	Iterations        int                    `json:"iterations,omitempty"`
+	NoProgressStreak  int                    `json:"no_progress_streak,omitempty"`
+	TurnsSinceEval    int                    `json:"turns_since_eval,omitempty"`
+	EvalDue           bool                   `json:"eval_due,omitempty"`
+	EvalLoopDetected  bool                   `json:"eval_loop_detected,omitempty"`
+	MadeProgressOnce  bool                   `json:"made_progress_once,omitempty"`
+	StallIntervention *GoalStallIntervention `json:"stall_intervention,omitempty"`
+	StopReason        string                 `json:"stop_reason,omitempty"`
+	CreatedAt         time.Time              `json:"created_at,omitzero"`
+	UpdatedAt         time.Time              `json:"updated_at,omitzero"`
 }
 
 // SessionURL is one entry in a session's shared-notes URL list.
@@ -441,6 +466,17 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // error on a rename — but none may retry the save, because a retry is refused
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
+
+// SessionMetaTombstoned reports whether a session under dir carries a durable
+// deletion marker. A caller that would otherwise reopen and repair a session's
+// archive checks this first, so reconciliation never resurrects a deleted
+// session's directory or metadata.
+func SessionMetaTombstoned(dir, id string) (bool, error) {
+	if err := ValidateSessionID(id); err != nil {
+		return false, err
+	}
+	return afero.Exists(sessionMetaFS, filepath.Join(dir, SessionsSubdir, id+SessionMetaTombstoneSuffix))
+}
 
 // TombstoneSessionMeta writes a session's deletion marker while holding the same
 // in-process and cross-process locks every writer takes. A writer that acquires
@@ -616,6 +652,69 @@ func ListSessionMetasWithErrors(ctx context.Context, dir string) ([]SessionMeta,
 func ListSessionMetas(dir string) ([]SessionMeta, error) {
 	metas, _, err := listSessionMetasFSWithErrors(context.Background(), sessionMetaFS, dir)
 	return metas, err
+}
+
+// SessionMetaFile is one meta-suffixed, non-directory entry in a sessions
+// directory: the id its filename names, the directory listing's FileInfo
+// (Lstat-based on the OS filesystem, so a symlink is never followed), and
+// whether the entry is eligible to decode.
+type SessionMetaFile struct {
+	ID       string
+	Info     os.FileInfo
+	Eligible bool
+}
+
+// ListSessionMetaFiles lists dir's session meta entries with the directory
+// listing's FileInfo, without reading or decoding any meta. Eligible is the
+// same filter ListSessionMetas applies, so decoding exactly the eligible
+// entries yields the sessions that listing returns; the refused entries stay
+// listed so a caller can name the paths the listing dropped. A directory
+// named like a meta is not a meta entry: both listings leave it out.
+func ListSessionMetaFiles(dir string) ([]SessionMetaFile, error) {
+	return listSessionMetaFilesFS(sessionMetaFS, dir)
+}
+
+func listSessionMetaFilesFS(fs afero.Fs, dir string) ([]SessionMetaFile, error) {
+	entries, err := afero.ReadDir(fs, SessionsDir(dir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions dir: %w", err)
+	}
+	files := make([]SessionMetaFile, 0, len(entries))
+	for _, e := range entries {
+		id, isMeta, eligible, _ := classifySessionMetaEntry(e)
+		if !isMeta {
+			continue
+		}
+		files = append(files, SessionMetaFile{ID: id, Info: e, Eligible: eligible})
+	}
+	return files, nil
+}
+
+// classifySessionMetaEntry is the one definition of a session meta entry both
+// listings share: the meta suffix, a valid session id, and a regular file
+// (a symlinked meta would be read through its link). A directory named like a
+// meta is not an entry at all, so neither listing refuses or reports one.
+// nonRegular reports a valid-id entry refused only for its file type, the
+// refusal the forensic listing names instead of dropping the session silently.
+func classifySessionMetaEntry(info os.FileInfo) (id string, isMeta, eligible, nonRegular bool) {
+	name := info.Name()
+	if !strings.HasSuffix(name, SessionMetaSuffix) {
+		return "", false, false, false
+	}
+	if info.IsDir() {
+		return "", false, false, false
+	}
+	id = strings.TrimSuffix(name, SessionMetaSuffix)
+	if identifier.ValidateSessionID(id) != nil {
+		return id, true, false, false
+	}
+	if !info.Mode().IsRegular() {
+		return id, true, false, true
+	}
+	return id, true, true, false
 }
 
 // saveSessionMetaLocked performs the write with the session's write lock already
@@ -920,13 +1019,8 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if !strings.HasSuffix(e.Name(), SessionMetaSuffix) {
-			continue
-		}
-		id := strings.TrimSuffix(e.Name(), SessionMetaSuffix)
-		// A filename that is not a valid session identity is not a session this
-		// sweep can name or address, so both listings skip it.
-		if identifier.ValidateSessionID(id) != nil {
+		id, isMeta, eligible, nonRegular := classifySessionMetaEntry(e)
+		if !isMeta {
 			continue
 		}
 		// Reject non-regular files: a symlinked .meta.json pointing outside the
@@ -935,8 +1029,13 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		// symlinks carry ModeSymlink and IsRegular returns false. Never open the
 		// leaf here; record the refusal so the forensic sweep names the session
 		// instead of silently dropping it.
-		if !e.Mode().IsRegular() {
+		if nonRegular {
 			failures = append(failures, SessionMetaLoadError{ID: id, Error: fmt.Errorf("session meta %s is not a regular file", id)})
+			continue
+		}
+		// A filename that is not a valid session identity is not a session this
+		// sweep can name or address, so both listings skip it.
+		if !eligible {
 			continue
 		}
 		meta, err := loadSessionMetaFS(fs, dir, id)
@@ -949,9 +1048,7 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		metas = append(metas, meta)
 	}
 
-	sort.Slice(metas, func(i, j int) bool {
-		return metas[i].UpdatedAt.After(metas[j].UpdatedAt)
-	})
+	slices.SortFunc(metas, func(a, b SessionMeta) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 
 	return metas, failures, nil
 }

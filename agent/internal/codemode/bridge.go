@@ -1,0 +1,2679 @@
+package codemode
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+//go:embed bootstrap.js
+var embeddedBootstrapJS string
+
+const (
+	// DefaultMaxUncompressedOutputBytes caps total streamed cell_output bytes
+	// accepted per cell before dropping excess output with a truncation marker (8 MiB).
+	DefaultMaxUncompressedOutputBytes = 8 << 20
+
+	// DefaultMaxNestedToolCalls caps nested tools.* and artifacts.* calls per cell.
+	DefaultMaxNestedToolCalls = 128
+
+	// DefaultMaxLLMQueries caps single-shot llm.query calls per cell.
+	DefaultMaxLLMQueries = 64
+
+	// DefaultMaxLLMConcurrency caps concurrent in-flight llm.query calls per cell.
+	DefaultMaxLLMConcurrency = 16
+
+	// DefaultMaxLLMPromptChars caps the prompt length (in runes) of one llm.query call.
+	DefaultMaxLLMPromptChars = 120_000
+
+	// DefaultMaxAgentRuns caps agents.run / agents.spawn calls per cell.
+	DefaultMaxAgentRuns = 64
+
+	// DefaultMaxAgentConcurrency caps simultaneous in-flight agent calls per cell.
+	DefaultMaxAgentConcurrency = 8
+
+	// DefaultOutputTokens is the default projected output token budget for run_code.
+	DefaultOutputTokens = 4_000
+
+	// MaxCellOutputTokens is the hard ceiling for per-cell max_output_tokens so
+	// callers cannot bypass output projection caps into conversation context.
+	MaxCellOutputTokens = 16_000
+
+	// DefaultTimeoutMS is the default per-cell execution timeout (5 minutes).
+	DefaultTimeoutMS = 300_000
+
+	// MaxTimeoutMS is the upper bound for per-cell execution timeout (30 minutes).
+	MaxTimeoutMS = 1_800_000
+
+	// MaxSleepMS caps a single host-backed sleep/setTimeout delay (10 minutes).
+	MaxSleepMS = 600_000
+
+	// DefaultCancelDrainTimeout bounds how long the host waits for a worker to
+	// settle after cancel_cell before discarding the worker.
+	DefaultCancelDrainTimeout = 500 * time.Millisecond
+
+	// ManifestMaxChars bounds the compact L2 variable manifest footer appended
+	// to run_code outputs.
+	ManifestMaxChars = 500
+
+	// maxRecordedPhases caps in-memory phase records retained per cell so
+	// repeated phase() calls in a loop cannot grow host RAM unboundedly.
+	maxRecordedPhases = 256
+
+	// maxPhaseLabelBytes caps each recorded phase label in UTF-8 bytes.
+	maxPhaseLabelBytes = 256
+)
+
+// ErrAgentsUnavailable is returned when agents.* is invoked on a host without
+// inline delegate support wired.
+var ErrAgentsUnavailable = errors.New("codemode: agents runtime unavailable")
+
+// CellLimits configures per-cell execution and ingress bounds. Zero fields
+// fall back to Default* constants.
+type CellLimits struct {
+	MaxOutstandingHostCalls    int
+	MaxUncompressedOutputBytes int64
+	MaxNestedToolCalls         int
+	MaxLLMQueries              int
+	MaxLLMConcurrency          int
+	MaxLLMPromptChars          int
+	MaxAgentRuns               int
+	MaxAgentConcurrency        int
+	DefaultOutputTokens        int
+	MaxOutputTokens            int
+	DefaultTimeoutMS           int
+	MaxTimeoutMS               int
+	CancelDrainTimeout         time.Duration
+}
+
+func (l CellLimits) withDefaults() CellLimits {
+	if l.MaxOutstandingHostCalls <= 0 {
+		l.MaxOutstandingHostCalls = codemodewire.MaxOutstandingHostCalls
+	}
+	if l.MaxUncompressedOutputBytes <= 0 {
+		l.MaxUncompressedOutputBytes = DefaultMaxUncompressedOutputBytes
+	}
+	if l.MaxNestedToolCalls <= 0 {
+		l.MaxNestedToolCalls = DefaultMaxNestedToolCalls
+	}
+	if l.MaxLLMQueries <= 0 {
+		l.MaxLLMQueries = DefaultMaxLLMQueries
+	}
+	if l.MaxLLMConcurrency <= 0 {
+		l.MaxLLMConcurrency = DefaultMaxLLMConcurrency
+	}
+	if l.MaxLLMPromptChars <= 0 {
+		l.MaxLLMPromptChars = DefaultMaxLLMPromptChars
+	}
+	if l.MaxAgentRuns <= 0 {
+		l.MaxAgentRuns = DefaultMaxAgentRuns
+	}
+	if l.MaxAgentConcurrency <= 0 {
+		l.MaxAgentConcurrency = DefaultMaxAgentConcurrency
+	}
+	if l.DefaultOutputTokens <= 0 {
+		l.DefaultOutputTokens = DefaultOutputTokens
+	}
+	if l.MaxOutputTokens <= 0 {
+		l.MaxOutputTokens = MaxCellOutputTokens
+	}
+	if l.DefaultTimeoutMS <= 0 {
+		l.DefaultTimeoutMS = DefaultTimeoutMS
+	}
+	if l.MaxTimeoutMS <= 0 {
+		l.MaxTimeoutMS = MaxTimeoutMS
+	}
+	if l.CancelDrainTimeout <= 0 {
+		l.CancelDrainTimeout = DefaultCancelDrainTimeout
+	}
+	return l
+}
+
+// FSHostError is one Node-shaped fs failure: Code is the errno name the JS
+// runtime surfaces as err.code (ENOENT, ENOTDIR, EISDIR, EACCES, ...) and
+// Message the full human-readable line.
+type FSHostError struct {
+	Code    string
+	Message string
+}
+
+func (e *FSHostError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// BridgeMedia carries a binary image or PDF attachment returned by a nested
+// tool call (such as read_file) for single-attachment forwarding via image().
+type BridgeMedia struct {
+	Data       []byte
+	MediaType  string
+	Prompt     string
+	SourcePath string
+}
+
+// BridgeSettledJob records a terminal job observation surfaced by a nested
+// tool call for conservative outer-round settlement.
+type BridgeSettledJob struct {
+	JobID  string `json:"job_id"`
+	Status string `json:"status"`
+}
+
+// BridgeToolRequest describes one tools.<name>(args) host RPC.
+type BridgeToolRequest struct {
+	CallID        string
+	Name          string
+	Args          json.RawMessage
+	Phase         string
+	OrderTicket   any
+	PauseTimer    func(bool)
+	ExtendTimeout func(minRemaining time.Duration)
+	OnHookStop    func(reason string)
+}
+
+// ToolOrderEnqueuer may optionally be implemented by a BridgeHost to reserve
+// FIFO read/write scheduling slots synchronously in host_call frame arrival order.
+type ToolOrderEnqueuer interface {
+	EnqueueTool(canonicalName string) any
+}
+
+// BridgeToolResult holds the settled outcome of one nested tool invocation.
+type BridgeToolResult struct {
+	OK              bool
+	Value           any
+	ErrorCode       string
+	ErrorMessage    string
+	StructuredError any
+	ArtifactRef     string
+	BreakerHint     string
+	SettledJob      *BridgeSettledJob
+	LaunchedHandle  string
+	Media           *BridgeMedia
+	HookStopped     bool
+	HookStopReason  string
+	Record          schema.CodeToolCallRecord
+}
+
+type artifactWireArgs struct {
+	Op           string `json:"op"`
+	Ref          string `json:"ref"`
+	OffsetBytes  *int64 `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	MaxBytes     int    `json:"maxBytes"`    //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	StartLine    int    `json:"startLine"`   //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	Count        int    `json:"count"`
+	Pattern      string `json:"pattern"`
+	Limit        int    `json:"limit"`
+	IgnoreCase   bool   `json:"ignoreCase"`   //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	ContextLines int    `json:"contextLines"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	Phase        string `json:"phase"`
+}
+
+func decodeArtifactArgs(data []byte) (artifactWireArgs, error) {
+	var raw artifactWireArgs
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return artifactWireArgs{}, err
+	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return artifactWireArgs{}, errors.New("unexpected trailing JSON value")
+		}
+		return artifactWireArgs{}, err
+	}
+	return raw, nil
+}
+
+// BridgeArtifactRequest describes one artifacts.* host RPC.
+type BridgeArtifactRequest struct {
+	CallID       string
+	Op           string // "stat" | "read" | "lines" | "search" | "list" | "last"
+	Ref          string
+	OffsetBytes  int64
+	OffsetSet    bool
+	MaxBytes     int
+	StartLine    int
+	Count        int
+	Pattern      string
+	Limit        int
+	IgnoreCase   bool
+	ContextLines int
+	Phase        string
+	OrderTicket  any
+	OnHookStop   func(reason string)
+}
+
+// BridgeFSRequest describes one confined Node fs.* host RPC.
+type BridgeFSRequest struct {
+	CallID      string
+	Payload     codemodewire.FSCallPayload
+	OrderTicket any
+	OnHookStop  func(reason string)
+}
+
+// ArtifactHostError allows BridgeHost.ArtifactOp implementations to report a
+// structured ToolError code (e.g., "rejected" for PreToolUse hook denial).
+type ArtifactHostError struct {
+	Code    string
+	Message string
+}
+
+func (e *ArtifactHostError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// BridgeLLMRequest describes one llm.query host RPC.
+type BridgeLLMRequest struct {
+	QueryID         string
+	Prompt          string
+	System          string
+	Model           string
+	ReasoningEffort string
+	Schema          map[string]any
+	MaxTokens       int
+	Repair          *bool
+	Intent          string
+	Phase           string
+}
+
+// BridgeLLMResult holds the settled outcome of one llm.query call.
+type BridgeLLMResult struct {
+	Text           string
+	Data           any
+	HasSchema      bool
+	RequestedRoute string
+	ActualRoute    string
+	AttemptGroupID string
+	Usage          llm.Usage
+	DurationMS     int64
+	Err            error
+}
+
+// BridgeAgentRunRequest describes one agents.run or agents.spawn host RPC.
+type BridgeAgentRunRequest struct {
+	Prompt              string              `json:"prompt"`
+	AgentType           string              `json:"agent_type,omitempty"`
+	Model               string              `json:"model,omitempty"`
+	ReasoningEffort     string              `json:"reasoning_effort,omitempty"`
+	DelegationAllowance *int                `json:"delegation_allowance,omitempty"`
+	Schema              map[string]any      `json:"schema,omitempty"`
+	Isolation           string              `json:"isolation,omitempty"`
+	Tools               []string            `json:"tools,omitempty"`
+	Sandbox             string              `json:"sandbox,omitempty"`
+	TimeoutMS           int                 `json:"timeout_ms,omitempty"`
+	Intent              string              `json:"intent,omitempty"`
+	Phase               string              `json:"phase,omitempty"`
+	OnHookStop          func(reason string) `json:"-"`
+}
+
+// BridgeAgentSendRequest describes one agents.send host RPC resuming a settled
+// inline delegate with a follow-up message.
+type BridgeAgentSendRequest struct {
+	DelegateID string              `json:"delegate_id"`
+	Message    string              `json:"message"`
+	TimeoutMS  int                 `json:"timeout_ms,omitempty"`
+	Intent     string              `json:"intent,omitempty"`
+	Phase      string              `json:"phase,omitempty"`
+	OnHookStop func(reason string) `json:"-"`
+}
+
+// BridgeAgentSpawnResult is returned by BridgeHost.AgentSpawn.
+type BridgeAgentSpawnResult struct {
+	ID            string `json:"id"`
+	TranscriptRef string `json:"transcript_ref"`
+}
+
+// BridgeAgentResult is returned by BridgeHost.AgentRun and BridgeHost.AgentWait.
+type BridgeAgentResult struct {
+	DelegateID      string                      `json:"delegate_id"`
+	Status          string                      `json:"status"`
+	Text            string                      `json:"text"`
+	Data            any                         `json:"data,omitempty"`
+	StructuredValid bool                        `json:"structured_valid,omitempty"`
+	ArtifactsDir    string                      `json:"artifacts_dir,omitempty"`
+	TranscriptRef   string                      `json:"transcript_ref,omitempty"`
+	Worktree        string                      `json:"worktree,omitempty"`
+	Usage           llm.Usage                   `json:"usage"`
+	Warnings        []string                    `json:"warnings,omitempty"`
+	DurationMS      int64                       `json:"-"`
+	Record          *schema.CodeAgentCallRecord `json:"-"`
+}
+
+// BridgeHost provides the session-side callbacks invoked by ExecuteCell.
+type BridgeHost interface {
+	ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult
+	ArtifactOp(ctx context.Context, req BridgeArtifactRequest) (any, error)
+	LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
+	AgentRun(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error)
+	AgentSpawn(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentSpawnResult, error)
+	AgentSend(ctx context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error)
+	AgentWait(ctx context.Context, id string) (BridgeAgentResult, error)
+	AgentStop(ctx context.Context, id string) (any, error)
+	OnPhase(phase string, timestampMS int64)
+	OnLog(message, phase string)
+	RetainArtifact(data []byte) (string, error)
+	FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
+}
+
+// CellRequest configures one run_code cell execution over an acquired WorkerLease.
+type CellRequest struct {
+	CellID          string
+	OuterCallID     string
+	CellGen         uint64
+	Code            string
+	TimeoutMS       int
+	MaxOutputTokens int
+	OutputLimit     schema.ToolOutputLimit
+
+	Lease     *WorkerLease
+	Host      BridgeHost
+	Catalog   *Catalog
+	Budget    *RootCodeBudget
+	Workspace *WorkspaceStore
+	Limits    CellLimits
+	Clock     clock.Clock
+}
+
+// CellResult carries the projected output, structured execution evidence,
+// workspace checkpoint generation, and worker disposition produced by
+// ExecuteCell.
+type CellResult struct {
+	OK                    bool
+	Status                string // "completed" | "error" | "timeout" | "canceled"
+	Output                string
+	FullOutput            string
+	ErrorCode             string
+	ErrorMessage          string
+	WorkspaceGenID        string
+	WorkspaceManifest     string
+	DurationMS            int64
+	DiscardWorker         bool
+	HookStopped           bool
+	HookStopReason        string
+	OutputCappedAtIngress bool
+	Truncated             bool
+	TruncatedBy           tool.TruncationReason
+	RetentionFailed       bool
+	RetainedArtifactRef   string
+	ForwardedMedia        *BridgeMedia
+	SettledJobs           []BridgeSettledJob
+	LaunchedHandles       []string
+	Evidence              schema.CodeCallEvidence
+}
+
+// BuildInitOptions constructs cold-worker InitOptions containing the embedded
+// bootstrap JS and, when store holds an active head, its workspace snapshot
+// and streaming blob restoration closure.
+func BuildInitOptions(store *WorkspaceStore) (InitOptions, error) {
+	opts := InitOptions{
+		Payload: codemodewire.InitPayload{
+			BootstrapJS: embeddedBootstrapJS,
+		},
+	}
+	if store == nil {
+		return opts, nil
+	}
+	genID, snap, err := store.ActiveHead()
+	if err != nil {
+		return InitOptions{}, err
+	}
+	if genID == "" || len(snap) == 0 {
+		return opts, nil
+	}
+	refs := extractSnapshotBlobRefs(snap)
+	opts.Payload.WorkspaceSnapshot = snap
+	if len(refs) == 0 {
+		return opts, nil
+	}
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.ID
+	}
+	opts.Payload.BlobIDs = ids
+	opts.StreamBlobs = func(ctx context.Context, writeFrame func(codemodewire.Frame) error, epoch uint64) error {
+		for _, ref := range refs {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			data, err := store.ReadBlob(ref.ID)
+			if err != nil {
+				return err
+			}
+			total := len(data)
+			seq := 0
+			for offset := 0; offset < total || seq == 0; {
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				end := min(offset+codemodewire.MaxBlobChunkBytes, total)
+				chunk := data[offset:end]
+				offset = end
+				frame, err := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, 0, "", codemodewire.BlobChunkPayload{
+					BlobID:     ref.ID,
+					Kind:       ref.Kind,
+					Seq:        seq,
+					DataBase64: base64.StdEncoding.EncodeToString(chunk),
+					TotalBytes: total,
+					EOF:        offset >= total,
+				})
+				if err != nil {
+					return err
+				}
+				if err := writeFrame(frame); err != nil {
+					return err
+				}
+				seq++
+			}
+		}
+		return nil
+	}
+	return opts, nil
+}
+
+type blobRestoreRef struct {
+	ID   string
+	Kind string
+}
+
+func extractSnapshotBlobRefs(snap []byte) []blobRestoreRef {
+	var env struct {
+		Blobs []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"blobs"`
+	}
+	if json.Unmarshal(snap, &env) != nil || len(env.Blobs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(env.Blobs))
+	refs := make([]blobRestoreRef, 0, len(env.Blobs))
+	for _, b := range env.Blobs {
+		if b.ID == "" || seen[b.ID] {
+			continue
+		}
+		kind := b.Kind
+		if kind == "" {
+			kind = "string"
+		}
+		seen[b.ID] = true
+		refs = append(refs, blobRestoreRef{ID: b.ID, Kind: kind})
+	}
+	return refs
+}
+
+// rewriteSnapshotBlobIDs replaces worker-local blob IDs in the structured-clone
+// snapshot envelope with daemon-computed SHA-256 hashes using encoding/json and
+// json.RawMessage so user strings and tuple keys stay raw JSON (preserving
+// unpaired UTF-16 surrogate escapes like \ud83d emitted by QuickJS).
+func rewriteSnapshotBlobIDs(snap []byte, idToHash map[string]string) ([]byte, error) {
+	if len(idToHash) == 0 {
+		return snap, nil
+	}
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(snap, &env); err != nil {
+		return nil, fmt.Errorf("decode snapshot for blob hash rewrite: %w", err)
+	}
+	changed := false
+
+	if rawBlobs, ok := env["blobs"]; ok {
+		var blobs []map[string]json.RawMessage
+		if err := json.Unmarshal(rawBlobs, &blobs); err != nil {
+			return nil, fmt.Errorf("decode snapshot blobs for blob hash rewrite: %w", err)
+		}
+		blobsChanged := false
+		for i := range blobs {
+			if rewriteRawStringID(blobs[i], "id", idToHash) {
+				blobsChanged = true
+			}
+		}
+		if blobsChanged {
+			enc, err := codemodewire.MarshalNoEscapeHTML(blobs)
+			if err != nil {
+				return nil, fmt.Errorf("encode snapshot blobs for blob hash rewrite: %w", err)
+			}
+			env["blobs"] = enc
+			changed = true
+		}
+	}
+
+	if rawBindings, ok := env["bindings"]; ok {
+		var bindings [][]json.RawMessage
+		if err := json.Unmarshal(rawBindings, &bindings); err != nil {
+			return nil, fmt.Errorf("decode snapshot bindings for blob hash rewrite: %w", err)
+		}
+		bindingsChanged := false
+		for i := range bindings {
+			if len(bindings[i]) < 2 {
+				continue
+			}
+			rewritten, valChanged, err := rewriteEncodedCloneValue(bindings[i][1], idToHash)
+			if err != nil {
+				return nil, fmt.Errorf("decode snapshot binding for blob hash rewrite: %w", err)
+			}
+			if valChanged {
+				bindings[i][1] = rewritten
+				bindingsChanged = true
+			}
+		}
+		if bindingsChanged {
+			enc, err := codemodewire.MarshalNoEscapeHTML(bindings)
+			if err != nil {
+				return nil, fmt.Errorf("encode snapshot bindings for blob hash rewrite: %w", err)
+			}
+			env["bindings"] = enc
+			changed = true
+		}
+	}
+
+	if !changed {
+		return snap, nil
+	}
+	out, err := codemodewire.MarshalNoEscapeHTML(env)
+	if err != nil {
+		return nil, fmt.Errorf("encode snapshot for blob hash rewrite: %w", err)
+	}
+	return out, nil
+}
+
+func rewriteRawStringID(obj map[string]json.RawMessage, key string, idToHash map[string]string) bool {
+	rawVal, ok := obj[key]
+	if !ok {
+		return false
+	}
+	var id string
+	if json.Unmarshal(rawVal, &id) != nil {
+		return false
+	}
+	hash, mapped := idToHash[id]
+	if !mapped {
+		return false
+	}
+	enc, err := json.Marshal(hash)
+	if err != nil {
+		return false
+	}
+	obj[key] = enc
+	return true
+}
+
+func rewriteEncodedCloneValue(raw json.RawMessage, idToHash map[string]string) (json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return raw, false, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, false, err
+	}
+	rawTag, hasTag := obj["$t"]
+	if !hasTag {
+		return raw, false, nil
+	}
+	var tag string
+	if err := json.Unmarshal(rawTag, &tag); err != nil {
+		return nil, false, err
+	}
+
+	changed := false
+	switch tag {
+	case "blob":
+		if rewriteRawStringID(obj, "blob_id", idToHash) {
+			changed = true
+		}
+		if rewriteRawStringID(obj, "id", idToHash) {
+			changed = true
+		}
+	case "arr", "set":
+		rawElems, ok := obj["v"]
+		if !ok {
+			return raw, false, nil
+		}
+		var elems []json.RawMessage
+		if err := json.Unmarshal(rawElems, &elems); err != nil {
+			return nil, false, err
+		}
+		for i := range elems {
+			rewritten, elemChanged, err := rewriteEncodedCloneValue(elems[i], idToHash)
+			if err != nil {
+				return nil, false, err
+			}
+			if elemChanged {
+				elems[i] = rewritten
+				changed = true
+			}
+		}
+		if changed {
+			enc, err := codemodewire.MarshalNoEscapeHTML(elems)
+			if err != nil {
+				return nil, false, err
+			}
+			obj["v"] = enc
+		}
+	case "obj", "map", "sarr":
+		rawEntries, ok := obj["e"]
+		if !ok {
+			return raw, false, nil
+		}
+		var entries [][]json.RawMessage
+		if err := json.Unmarshal(rawEntries, &entries); err != nil {
+			return nil, false, err
+		}
+		for i := range entries {
+			if tag == "map" && len(entries[i]) >= 1 {
+				rewritten, keyChanged, err := rewriteEncodedCloneValue(entries[i][0], idToHash)
+				if err != nil {
+					return nil, false, err
+				}
+				if keyChanged {
+					entries[i][0] = rewritten
+					changed = true
+				}
+			}
+			if len(entries[i]) >= 2 {
+				rewritten, valChanged, err := rewriteEncodedCloneValue(entries[i][1], idToHash)
+				if err != nil {
+					return nil, false, err
+				}
+				if valChanged {
+					entries[i][1] = rewritten
+					changed = true
+				}
+			}
+		}
+		if changed {
+			enc, err := codemodewire.MarshalNoEscapeHTML(entries)
+			if err != nil {
+				return nil, false, err
+			}
+			obj["e"] = enc
+		}
+	case "u8v":
+		rawBuf, ok := obj["buf"]
+		if !ok {
+			return raw, false, nil
+		}
+		rewritten, bufChanged, err := rewriteEncodedCloneValue(rawBuf, idToHash)
+		if err != nil {
+			return nil, false, err
+		}
+		if bufChanged {
+			obj["buf"] = rewritten
+			changed = true
+		}
+	default:
+		return raw, false, nil
+	}
+
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := codemodewire.MarshalNoEscapeHTML(obj)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+type pauseableTimer struct {
+	clk         clock.Clock
+	mu          sync.Mutex
+	remaining   time.Duration
+	startedAt   time.Time
+	running     bool
+	stopped     bool
+	pausedCount int
+	gen         uint64
+	timer       clock.Timer
+	onExpire    func()
+}
+
+func newPauseableTimer(clk clock.Clock, d time.Duration, onExpire func()) *pauseableTimer {
+	t := &pauseableTimer{
+		clk:       clk,
+		remaining: d,
+		onExpire:  onExpire,
+	}
+	t.Start()
+	return t
+}
+
+func (t *pauseableTimer) Start() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.running || t.pausedCount > 0 {
+		return
+	}
+	t.armLocked()
+}
+
+func (t *pauseableTimer) armLocked() {
+	if t.remaining <= 0 {
+		t.stopped = true
+		go t.onExpire()
+		return
+	}
+	t.running = true
+	t.startedAt = t.clk.Now()
+	t.gen++
+	gen := t.gen
+	t.timer = t.clk.AfterFunc(t.remaining, func() {
+		t.mu.Lock()
+		if t.stopped || !t.running || t.gen != gen {
+			t.mu.Unlock()
+			return
+		}
+		t.stopped = true
+		t.running = false
+		t.remaining = 0
+		t.mu.Unlock()
+		t.onExpire()
+	})
+}
+
+func (t *pauseableTimer) Pause(pause bool) {
+	if t == nil {
+		return
+	}
+	var fireNow func()
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		return
+	}
+	if pause {
+		t.pausedCount++
+		if t.pausedCount == 1 && t.running {
+			t.gen++
+			if t.timer != nil {
+				t.timer.Stop()
+				t.timer = nil
+			}
+			elapsed := max(t.clk.Now().Sub(t.startedAt), 0)
+			t.remaining = max(t.remaining-elapsed, 0)
+			t.running = false
+		}
+	} else if t.pausedCount > 0 {
+		t.pausedCount--
+		if t.pausedCount == 0 && !t.running {
+			if t.remaining <= 0 {
+				t.stopped = true
+				fireNow = t.onExpire
+			} else {
+				t.armLocked()
+			}
+		}
+	}
+	t.mu.Unlock()
+	if fireNow != nil {
+		fireNow()
+	}
+}
+
+func (t *pauseableTimer) Stop() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.stopped = true
+	t.running = false
+	t.gen++
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.mu.Unlock()
+}
+
+func (t *pauseableTimer) ExtendToAtLeast(minRemaining, maxRemaining time.Duration) (bool, time.Duration) {
+	if t == nil || minRemaining <= 0 || maxRemaining <= 0 {
+		return false, 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return false, 0
+	}
+	target := min(minRemaining, maxRemaining)
+	curRem := t.remaining
+	if t.running {
+		elapsed := max(t.clk.Now().Sub(t.startedAt), 0)
+		curRem = max(t.remaining-elapsed, 0)
+	}
+	if target <= curRem {
+		return false, curRem
+	}
+	t.remaining = target
+	if t.running {
+		t.gen++
+		if t.timer != nil {
+			t.timer.Stop()
+			t.timer = nil
+		}
+		t.armLocked()
+	}
+	return true, target
+}
+
+type frameRead struct {
+	frame codemodewire.Frame
+	err   error
+}
+
+type hostReply struct {
+	reqID       string
+	toolName    string
+	artifactRef string
+	payload     codemodewire.HostResponsePayload
+}
+
+type blobUploadResult struct {
+	hash    string
+	bytes   int64
+	created bool
+	err     error
+}
+
+type inboundBlobStream struct {
+	pw      *io.PipeWriter
+	done    chan blobUploadResult
+	nextSeq int
+	closed  bool
+}
+
+// ExecuteCell runs one JavaScript cell on req.Lease, multiplexing streamed
+// output, blob uploads, and host calls (`phase`, `log`, `sleep`), then stages
+// the resulting workspace generation and projects the output within budget.
+func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
+	if outerTurnCtx == nil {
+		outerTurnCtx = context.Background()
+	}
+	clk := req.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	limits := req.Limits.withDefaults()
+	startTime := clk.Now()
+
+	res := CellResult{
+		Evidence: schema.CodeCallEvidence{
+			OuterCallID: req.OuterCallID,
+			CellID:      req.CellID,
+		},
+	}
+	failCell := func(code, msg string, discard bool) CellResult {
+		res.Status = "error"
+		res.DiscardWorker = discard
+		res.ErrorCode = code
+		res.ErrorMessage = msg
+		res.Output = msg
+		res.FullOutput = msg
+		res.Evidence.Status = res.Status
+		return res
+	}
+	if req.Lease == nil || req.Host == nil {
+		return failCell("unavailable", "code worker lease or bridge host unavailable", false)
+	}
+
+	explicitTimeout := req.TimeoutMS > 0
+	timeoutMS := req.TimeoutMS
+	if timeoutMS <= 0 {
+		timeoutMS = limits.DefaultTimeoutMS
+	}
+	timeoutMS = min(timeoutMS, limits.MaxTimeoutMS)
+	var effectiveTimeoutMS atomic.Int64
+	effectiveTimeoutMS.Store(int64(timeoutMS))
+
+	maxOutputTokens := req.MaxOutputTokens
+	if maxOutputTokens <= 0 {
+		maxOutputTokens = limits.DefaultOutputTokens
+	}
+	maxOutputTokens = min(maxOutputTokens, limits.MaxOutputTokens)
+
+	cellGen := req.CellGen
+	if cellGen == 0 {
+		cellGen = 1
+	}
+	epoch := req.Lease.WorkerEpoch()
+	evalReqID := fmt.Sprintf("cell_%d_%d", epoch, cellGen)
+
+	cellCtx, cellCancel := context.WithCancel(outerTurnCtx)
+	if req.Budget != nil {
+		cellCtx = WithRootBudget(cellCtx, req.Budget)
+	}
+	// reacquireCtx wakes a goroutine blocked reacquiring the CPU permit as soon
+	// as the cell stops, times out, or a hook asks it to stop.
+	reacquireCtx, reacquireCancel := context.WithCancel(cellCtx)
+	defer reacquireCancel()
+
+	hookStopCh := make(chan string, 1)
+	var hookStopOnce sync.Once
+	var hookStoppedFlag atomic.Bool
+	var hookStopReasonMu sync.Mutex
+	var hookStopReasonText string
+	notifyHookStop := func(reason string) {
+		hookStopOnce.Do(func() {
+			hookStopReasonMu.Lock()
+			hookStopReasonText = reason
+			hookStopReasonMu.Unlock()
+			hookStoppedFlag.Store(true)
+			reacquireCancel()
+			hookStopCh <- reason
+		})
+	}
+	readHookStopReason := func() string {
+		hookStopReasonMu.Lock()
+		defer hookStopReasonMu.Unlock()
+		return hookStopReasonText
+	}
+
+	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, epoch, cellGen, evalReqID, codemodewire.EvalCellPayload{
+		Code: req.Code,
+	})
+	if err != nil {
+		cellCancel()
+		return failCell("protocol_error", err.Error(), false)
+	}
+	if err := req.Lease.WriteFrame(evalFrame); err != nil {
+		cellCancel()
+		return failCell(classifyLeaseError(err), err.Error(), true)
+	}
+
+	var timedOutFlag atomic.Bool
+	timeoutCh := make(chan struct{})
+	var timeoutOnce sync.Once
+	timer := newPauseableTimer(clk, time.Duration(timeoutMS)*time.Millisecond, func() {
+		timedOutFlag.Store(true)
+		reacquireCancel()
+		timeoutOnce.Do(func() {
+			close(timeoutCh)
+		})
+	})
+
+	frameCh := make(chan frameRead, 32)
+	stopRead := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			f, readErr := req.Lease.ReadFrame()
+			if readErr != nil {
+				select {
+				case frameCh <- frameRead{err: readErr}:
+				case <-stopRead:
+				}
+				return
+			}
+			select {
+			case frameCh <- frameRead{frame: f}:
+			case <-stopRead:
+				return
+			}
+			if f.Type == codemodewire.FrameCellDone && f.WorkerEpoch == epoch && f.CellGen == cellGen {
+				return
+			}
+		}
+	}()
+
+	replyCh := make(chan hostReply, limits.MaxOutstandingHostCalls+8)
+	loopDone := make(chan struct{})
+	var hostCallWG sync.WaitGroup
+	var blobWG sync.WaitGroup
+
+	var stateMu sync.Mutex
+	phaseRing := make([]schema.CodePhaseRecord, 0, maxRecordedPhases)
+	phaseHead := 0
+	omittedPhases := 0
+	var toolCalls []schema.CodeToolCallRecord
+	var llmCalls []schema.CodeLLMCallRecord
+	var agentCalls []schema.CodeAgentCallRecord
+	var settledJobs []BridgeSettledJob
+	var launchedHandles []string
+	mediaHandles := make(map[string]*BridgeMedia)
+	var chosenMedia *BridgeMedia
+	var mediaSeq atomic.Uint64
+	var querySeq atomic.Uint64
+	nestedToolCount := 0
+	llmQueryCount := 0
+	agentRunCount := 0
+	llmSem := make(chan struct{}, limits.MaxLLMConcurrency)
+	agentSem := make(chan struct{}, limits.MaxAgentConcurrency)
+	recordPhase := func(phase string, tsMS int64) {
+		rec := schema.CodePhaseRecord{
+			Phase:       clampPhaseLabel(phase),
+			TimestampMS: tsMS,
+		}
+		stateMu.Lock()
+		if len(phaseRing) < maxRecordedPhases {
+			phaseRing = append(phaseRing, rec)
+		} else {
+			phaseRing[phaseHead] = rec
+			phaseHead = (phaseHead + 1) % maxRecordedPhases
+			omittedPhases++
+		}
+		stateMu.Unlock()
+	}
+	snapshotPhases := func() ([]schema.CodePhaseRecord, int) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if len(phaseRing) == 0 {
+			return nil, omittedPhases
+		}
+		out := make([]schema.CodePhaseRecord, 0, len(phaseRing))
+		if phaseHead == 0 {
+			out = append(out, phaseRing...)
+		} else {
+			out = append(out, phaseRing[phaseHead:]...)
+			out = append(out, phaseRing[:phaseHead]...)
+		}
+		return out, omittedPhases
+	}
+	inFlightLabels := make(map[string]string)
+	var agentWaitCalls atomic.Int32
+	trackInFlight := func(reqID, label string) func() {
+		stateMu.Lock()
+		inFlightLabels[reqID] = label
+		stateMu.Unlock()
+		return func() {
+			stateMu.Lock()
+			delete(inFlightLabels, reqID)
+			stateMu.Unlock()
+		}
+	}
+	// trackAgentWaitCall counts agent_run and agent_wait host calls: both pause
+	// the cell timer while waiting on a child delegate that may itself need a
+	// CPU permit from the shared worker pool.
+	trackAgentWaitCall := func(reqID, label string) func() {
+		agentWaitCalls.Add(1)
+		untrack := trackInFlight(reqID, label)
+		return func() {
+			untrack()
+			agentWaitCalls.Add(-1)
+		}
+	}
+	snapshotInFlightLabels := func() []string {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		out := make([]string, 0, len(inFlightLabels))
+		for _, label := range inFlightLabels {
+			out = append(out, label)
+		}
+		return out
+	}
+
+	var outputBuf strings.Builder
+	var outputBytes int64
+	var outputCapped bool
+	var inFlight int
+
+	blobStreams := make(map[string]*inboundBlobStream)
+	completedBlobs := make(map[string]string) // workerBlobID -> daemon SHA-256 hex
+	var newlyPublishedBlobs []string
+	var totalBlobBytes int64
+	var blobUploadErr error
+
+	closeAllBlobStreams := func(abortErr error) {
+		for _, bs := range blobStreams {
+			if !bs.closed {
+				bs.closed = true
+				_ = bs.pw.CloseWithError(abortErr)
+			}
+		}
+		blobWG.Wait()
+		// Drain any upload goroutines that finished publishing before abort so
+		// orphaned blobs from aborted cells are still cleaned up.
+		for _, bs := range blobStreams {
+			select {
+			case upload := <-bs.done:
+				if upload.err == nil && upload.created && upload.hash != "" {
+					newlyPublishedBlobs = append(newlyPublishedBlobs, upload.hash)
+				}
+			default:
+			}
+		}
+	}
+
+	sendHostReply := func(rep hostReply) {
+		if hookStoppedFlag.Load() {
+			return
+		}
+		select {
+		case replyCh <- rep:
+		case <-cellCtx.Done():
+		case <-loopDone:
+		}
+	}
+
+	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+		sendHostReply(hostReply{reqID: reqID, payload: payload})
+	}
+
+	sendToolReply := func(reqID, toolName, artifactRef string, payload codemodewire.HostResponsePayload) {
+		sendHostReply(hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload})
+	}
+
+	writeHostResponse := func(rep hostReply) error {
+		if !req.Lease.HasCPUPermit() {
+			if err := req.Lease.AcquireCPUPermit(reacquireCtx); err != nil {
+				return err
+			}
+		}
+		frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, rep.payload)
+		if err != nil {
+			return err
+		}
+		err = req.Lease.WriteFrame(frame)
+		if errors.Is(err, codemodewire.ErrFrameTooLarge) {
+			msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
+			if rep.artifactRef != "" {
+				msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
+			}
+			fallback := toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
+			frame, err = codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, fallback)
+			if err != nil {
+				return err
+			}
+			return req.Lease.WriteFrame(frame)
+		}
+		return err
+	}
+
+	handleBlobChunk := func(ch codemodewire.BlobChunkPayload) {
+		if blobUploadErr != nil || req.Workspace == nil {
+			return
+		}
+		if ch.BlobID == "" {
+			blobUploadErr = errors.New("codemode: empty blob_id in blob_chunk")
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
+		if err != nil {
+			blobUploadErr = fmt.Errorf("decode blob %q chunk %d: %w", ch.BlobID, ch.Seq, err)
+			return
+		}
+		totalBlobBytes += int64(len(raw))
+		if totalBlobBytes > req.Workspace.effectiveSessionQuota() {
+			blobUploadErr = ErrBlobQuotaExceeded
+			return
+		}
+		bs, ok := blobStreams[ch.BlobID]
+		if !ok {
+			if ch.Seq != 0 {
+				blobUploadErr = fmt.Errorf("out-of-order blob %q chunk seq %d", ch.BlobID, ch.Seq)
+				return
+			}
+			pr, pw := io.Pipe()
+			done := make(chan blobUploadResult, 1)
+			bs = &inboundBlobStream{pw: pw, done: done}
+			blobStreams[ch.BlobID] = bs
+			blobWG.Go(func() {
+				hash, written, created, putErr := req.Workspace.putBlobStreamTracked(pr, MaxBlobBytes)
+				_ = pr.Close()
+				done <- blobUploadResult{hash: hash, bytes: written, created: created, err: putErr}
+			})
+		}
+		if ch.Seq != bs.nextSeq {
+			blobUploadErr = fmt.Errorf("out-of-order blob %q chunk seq %d want %d", ch.BlobID, ch.Seq, bs.nextSeq)
+			return
+		}
+		bs.nextSeq++
+		if len(raw) > 0 {
+			if _, err := bs.pw.Write(raw); err != nil {
+				blobUploadErr = err
+				return
+			}
+		}
+		if ch.EOF {
+			bs.closed = true
+			_ = bs.pw.Close()
+			upload := <-bs.done
+			if upload.err != nil {
+				blobUploadErr = upload.err
+				return
+			}
+			completedBlobs[ch.BlobID] = upload.hash
+			if upload.created {
+				newlyPublishedBlobs = append(newlyPublishedBlobs, upload.hash)
+			}
+		}
+	}
+
+	dispatchHostCall := func(frame codemodewire.Frame) {
+		var hc codemodewire.HostCallPayload
+		if err := codemodewire.DecodePayload(frame, &hc); err != nil {
+			_ = writeHostResponse(hostReply{
+				reqID: frame.ReqID,
+				payload: codemodewire.HostResponsePayload{
+					OK:    false,
+					Error: &codemodewire.HostError{Name: "HostError", Code: "bad_request", Message: err.Error()},
+				},
+			})
+			return
+		}
+
+		// Synchronous, non-blocking metadata/control methods execute immediately
+		// without consuming an in-flight goroutine slot.
+		switch hc.Method {
+		case "tools_list":
+			items := []CatalogListItem{}
+			if req.Catalog != nil {
+				items = req.Catalog.List()
+			}
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(items)})
+			return
+		case "tools_search":
+			var args struct {
+				Query     string `json:"query"`
+				Limit     int    `json:"limit"`
+				Namespace string `json:"namespace"`
+			}
+			_ = json.Unmarshal(hc.Args, &args)
+			items := []CatalogListItem{}
+			if req.Catalog != nil {
+				items = req.Catalog.Search(args.Query, args.Limit, args.Namespace)
+			}
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(items)})
+			return
+		case "tools_describe":
+			var args struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(hc.Args, &args)
+			if req.Catalog == nil {
+				_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: toolErrorResponse(args.Name, "not_found", ErrToolNotFound.Error(), nil, "")})
+				return
+			}
+			dts, err := req.Catalog.Describe(args.Name)
+			if err != nil {
+				_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: toolErrorResponse(args.Name, "not_found", err.Error(), nil, "")})
+				return
+			}
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(dts)})
+			return
+		case "budget":
+			var snap BudgetSnapshot
+			if req.Budget != nil {
+				snap = req.Budget.Snapshot()
+			}
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(snap)})
+			return
+		case "phase":
+			var args struct {
+				Phase string `json:"phase"`
+			}
+			_ = json.Unmarshal(hc.Args, &args)
+			tsMS := clk.Now().UnixMilli()
+			recordPhase(args.Phase, tsMS)
+			req.Host.OnPhase(args.Phase, tsMS)
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(map[string]any{"phase": args.Phase})})
+			return
+		case "log":
+			var args struct {
+				Message string `json:"message"`
+				Phase   string `json:"phase"`
+			}
+			_ = json.Unmarshal(hc.Args, &args)
+			req.Host.OnLog(args.Message, args.Phase)
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(true)})
+			return
+		case "image":
+			var args struct {
+				MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS image(mediaRef) API contract is camelCase
+			}
+			_ = json.Unmarshal(hc.Args, &args)
+			stateMu.Lock()
+			if chosenMedia != nil {
+				stateMu.Unlock()
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("image_limit", "at most 1 image or PDF attachment may be forwarded per run_code cell"),
+				})
+				return
+			}
+			media, ok := mediaHandles[args.MediaRef]
+			if !ok || media == nil {
+				stateMu.Unlock()
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("image", "not_found", fmt.Sprintf("unknown mediaRef %q (mediaRef handles are scoped to the run_code cell that called tools.read_file; call tools.read_file and await globalThis.image(r) in the same cell)", args.MediaRef), nil, ""),
+				})
+				return
+			}
+			chosenMedia = media
+			stateMu.Unlock()
+			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(map[string]any{"attached": true, "mediaRef": args.MediaRef})})
+			return
+		}
+
+		// Enforce max_outstanding_host_calls BEFORE spawning any async goroutine.
+		if inFlight >= limits.MaxOutstandingHostCalls {
+			_ = writeHostResponse(hostReply{
+				reqID:   frame.ReqID,
+				payload: limitErrorResponse("max_outstanding_host_calls", fmt.Sprintf("max outstanding host calls (%d) exceeded", limits.MaxOutstandingHostCalls)),
+			})
+			return
+		}
+
+		// Fence any new nested call once a PostToolUse hook has requested stop.
+		if hookStoppedFlag.Load() {
+			_ = writeHostResponse(hostReply{
+				reqID:   frame.ReqID,
+				payload: toolErrorResponse(hc.Method, "hook_stopped", "nested call fenced after post-tool hook requested stop", nil, ""),
+			})
+			return
+		}
+
+		switch hc.Method {
+		case "tool":
+			if nestedToolCount >= limits.MaxNestedToolCalls {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_nested_tool_calls", fmt.Sprintf("max nested tool calls (%d) exceeded", limits.MaxNestedToolCalls)),
+				})
+				return
+			}
+			var args struct {
+				Name  string          `json:"name"`
+				Args  json.RawMessage `json:"args"`
+				Phase string          `json:"phase"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			canonical := args.Name
+			resolvedInCatalog := false
+			if req.Catalog != nil {
+				if entry, ok := req.Catalog.Resolve(args.Name); ok {
+					canonical = entry.CanonicalName
+					resolvedInCatalog = true
+				}
+			}
+			var orderTicket any
+			if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+				orderTicket = enqueuer.EnqueueTool(canonical)
+			}
+			nestedToolCount++
+			inFlight++
+			extendTimeout := func(minRemaining time.Duration) {
+				if explicitTimeout || minRemaining <= 0 {
+					return
+				}
+				elapsed := max(clk.Now().Sub(startTime), 0)
+				maxRemaining := max(time.Duration(limits.MaxTimeoutMS)*time.Millisecond-elapsed, 0)
+				if extended, newRem := timer.ExtendToAtLeast(minRemaining, maxRemaining); extended {
+					newTotal := min(int64((elapsed+newRem)/time.Millisecond), int64(limits.MaxTimeoutMS))
+					for {
+						cur := effectiveTimeoutMS.Load()
+						if newTotal <= cur || effectiveTimeoutMS.CompareAndSwap(cur, newTotal) {
+							break
+						}
+					}
+				}
+			}
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "tool:"+canonical)
+				defer untrack()
+				out := req.Host.ExecTool(cellCtx, BridgeToolRequest{
+					CallID:        frame.ReqID,
+					Name:          canonical,
+					Args:          args.Args,
+					Phase:         args.Phase,
+					OrderTicket:   orderTicket,
+					PauseTimer:    timer.Pause,
+					ExtendTimeout: extendTimeout,
+					OnHookStop:    notifyHookStop,
+				})
+				if out.HookStopped {
+					notifyHookStop(out.HookStopReason)
+				}
+				stateMu.Lock()
+				if out.Record.Tool != "" {
+					toolCalls = append(toolCalls, out.Record)
+				}
+				if out.SettledJob != nil && out.SettledJob.JobID != "" {
+					settledJobs = append(settledJobs, *out.SettledJob)
+				}
+				if out.LaunchedHandle != "" {
+					launchedHandles = append(launchedHandles, out.LaunchedHandle)
+				}
+				var mediaDesc map[string]any
+				if out.OK && out.Media != nil && len(out.Media.Data) > 0 {
+					ref := fmt.Sprintf("media_%d_%d", cellGen, mediaSeq.Add(1))
+					mediaHandles[ref] = out.Media
+					kind := "image"
+					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(out.Media.MediaType)), "application/pdf") {
+						kind = "pdf"
+					}
+					textSummary := ""
+					if m, ok := out.Value.(map[string]any); ok {
+						textSummary, _ = m["text"].(string)
+					}
+					mediaDesc = map[string]any{
+						"kind":      kind,
+						"mediaRef":  ref,
+						"mediaType": out.Media.MediaType,
+						"bytes":     len(out.Media.Data),
+						"text":      textSummary,
+					}
+				}
+				stateMu.Unlock()
+
+				if !out.OK {
+					errMsg := out.ErrorMessage
+					structuredErr := out.StructuredError
+					if !resolvedInCatalog && out.ErrorCode == "rejected" && req.Catalog != nil {
+						var suggestions []string
+						errMsg, suggestions = EnrichUnknownToolError(req.Catalog, args.Name, errMsg)
+						if len(suggestions) > 0 && structuredErr == nil {
+							structuredErr = map[string]any{"suggestions": suggestions}
+						}
+					} else if out.ErrorCode == "validation" && req.Catalog != nil {
+						var dts string
+						lookupName := canonical
+						if !resolvedInCatalog && out.Record.Tool != "" {
+							lookupName = out.Record.Tool
+						}
+						errMsg, dts = EnrichValidationToolError(req.Catalog, lookupName, errMsg)
+						if dts != "" && structuredErr == nil {
+							structuredErr = map[string]any{"signature": dts}
+						}
+					}
+					sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, toolErrorResponse(args.Name, out.ErrorCode, errMsg, structuredErr, out.ArtifactRef))
+					return
+				}
+				if mediaDesc != nil {
+					sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, okJSONResponse(mediaDesc))
+					return
+				}
+				val := out.Value
+				if out.BreakerHint != "" {
+					if m, ok := val.(map[string]any); ok {
+						cloned := maps.Clone(m)
+						cloned["breakerHint"] = out.BreakerHint
+						val = cloned
+					}
+				}
+				sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, okJSONResponse(val))
+			})
+
+		case "artifact":
+			if nestedToolCount >= limits.MaxNestedToolCalls {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_nested_tool_calls", fmt.Sprintf("max nested tool calls (%d) exceeded", limits.MaxNestedToolCalls)),
+				})
+				return
+			}
+			raw, err := decodeArtifactArgs(hc.Args)
+			if err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("read_transcript", "validation", err.Error()+" (artifacts.* options use camelCase: offsetBytes, maxBytes, startLine, count, limit, ignoreCase, contextLines)", nil, ""),
+				})
+				return
+			}
+			var orderTicket any
+			if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+				orderTicket = enqueuer.EnqueueTool("read_transcript")
+			}
+			nestedToolCount++
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "artifact:"+raw.Op)
+				defer untrack()
+				artStart := clk.Now()
+				var offsetBytes int64
+				if raw.OffsetBytes != nil {
+					offsetBytes = *raw.OffsetBytes
+				}
+				val, err := req.Host.ArtifactOp(cellCtx, BridgeArtifactRequest{
+					CallID:       frame.ReqID,
+					Op:           raw.Op,
+					Ref:          raw.Ref,
+					OffsetBytes:  offsetBytes,
+					OffsetSet:    raw.OffsetBytes != nil,
+					MaxBytes:     raw.MaxBytes,
+					StartLine:    raw.StartLine,
+					Count:        raw.Count,
+					Pattern:      raw.Pattern,
+					Limit:        raw.Limit,
+					IgnoreCase:   raw.IgnoreCase,
+					ContextLines: raw.ContextLines,
+					Phase:        raw.Phase,
+					OrderTicket:  orderTicket,
+					OnHookStop:   notifyHookStop,
+				})
+				durMS := max(clk.Now().Sub(artStart).Milliseconds(), 0)
+				rec := schema.CodeToolCallRecord{
+					CallID:     frame.ReqID,
+					Tool:       "read_transcript",
+					Phase:      raw.Phase,
+					OK:         err == nil,
+					DurationMS: durMS,
+				}
+				errCode := ""
+				if err != nil {
+					errCode = "tool_error"
+					if te, ok := errors.AsType[*ArtifactHostError](err); ok && te.Code != "" {
+						errCode = te.Code
+					}
+					rec.ErrorCode = errCode
+				}
+				stateMu.Lock()
+				toolCalls = append(toolCalls, rec)
+				stateMu.Unlock()
+				if err != nil {
+					sendReply(frame.ReqID, toolErrorResponse("read_transcript", errCode, err.Error(), nil, ""))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(val))
+			})
+
+		case "llm_query":
+			if llmQueryCount >= limits.MaxLLMQueries {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_llm_queries", fmt.Sprintf("max llm queries (%d) exceeded for cell", limits.MaxLLMQueries)),
+				})
+				return
+			}
+			var raw struct {
+				Prompt          string         `json:"prompt"`
+				System          string         `json:"system"`
+				Model           string         `json:"model"`
+				ReasoningEffort string         `json:"reasoning_effort"`
+				Schema          map[string]any `json:"schema"`
+				MaxTokens       int            `json:"max_tokens"`
+				Repair          *bool          `json:"repair"`
+				Intent          string         `json:"intent"`
+				Phase           string         `json:"phase"`
+			}
+			if err := json.Unmarshal(hc.Args, &raw); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("llm.query", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			if utf8.RuneCountInString(raw.Prompt) > limits.MaxLLMPromptChars {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_llm_prompt_chars", fmt.Sprintf("llm.query prompt exceeds %d characters", limits.MaxLLMPromptChars)),
+				})
+				return
+			}
+			llmQueryCount++
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "llm.query")
+				defer untrack()
+				select {
+				case llmSem <- struct{}{}:
+					defer func() { <-llmSem }()
+				case <-cellCtx.Done():
+					sendReply(frame.ReqID, toolErrorResponse("llm.query", "canceled", cellCtx.Err().Error(), nil, ""))
+					return
+				}
+				qid := fmt.Sprintf("q_%s_%d", req.CellID, querySeq.Add(1))
+				qRes := req.Host.LLMQuery(cellCtx, BridgeLLMRequest{
+					QueryID:         qid,
+					Prompt:          raw.Prompt,
+					System:          raw.System,
+					Model:           raw.Model,
+					ReasoningEffort: raw.ReasoningEffort,
+					Schema:          raw.Schema,
+					MaxTokens:       raw.MaxTokens,
+					Repair:          raw.Repair,
+					Intent:          raw.Intent,
+					Phase:           raw.Phase,
+				})
+				rec := buildCodeLLMRecord(qid, raw.Intent, raw.Phase, qRes)
+				stateMu.Lock()
+				llmCalls = append(llmCalls, rec)
+				stateMu.Unlock()
+
+				if qRes.Err != nil {
+					sendReply(frame.ReqID, classifyLLMErrorResponse(qRes.Err, qRes.Text))
+					return
+				}
+				if raw.Schema != nil || qRes.HasSchema {
+					sendReply(frame.ReqID, okJSONResponse(qRes.Data))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(qRes.Text))
+			})
+
+		case "agent_run", "agent_spawn", "agent_send":
+			isSpawn := hc.Method == "agent_spawn"
+			isSend := hc.Method == "agent_send"
+			opName := "agents.run"
+			if isSpawn {
+				opName = "agents.spawn"
+			} else if isSend {
+				opName = "agents.send"
+			}
+			if agentRunCount >= limits.MaxAgentRuns {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_agent_runs", fmt.Sprintf("max agent runs (%d) exceeded for cell", limits.MaxAgentRuns)),
+				})
+				return
+			}
+			var (
+				agentReq BridgeAgentRunRequest
+				sendReq  BridgeAgentSendRequest
+			)
+			if isSend {
+				if err := json.Unmarshal(hc.Args, &sendReq); err != nil {
+					_ = writeHostResponse(hostReply{
+						reqID:   frame.ReqID,
+						payload: toolErrorResponse(opName, "validation", err.Error(), nil, ""),
+					})
+					return
+				}
+				if strings.TrimSpace(sendReq.DelegateID) == "" || strings.TrimSpace(sendReq.Message) == "" {
+					_ = writeHostResponse(hostReply{
+						reqID:   frame.ReqID,
+						payload: toolErrorResponse(opName, "validation", "delegate_id and message are required", nil, ""),
+					})
+					return
+				}
+			} else if err := json.Unmarshal(hc.Args, &agentReq); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse(opName, "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			agentRunCount++
+			inFlight++
+			var untrack func()
+			if isSpawn {
+				untrack = trackInFlight(frame.ReqID, opName)
+			} else {
+				untrack = trackAgentWaitCall(frame.ReqID, opName)
+			}
+			hostCallWG.Go(func() {
+				defer untrack()
+				select {
+				case agentSem <- struct{}{}:
+					defer func() { <-agentSem }()
+				case <-cellCtx.Done():
+					sendReply(frame.ReqID, toolErrorResponse(opName, "canceled", cellCtx.Err().Error(), nil, ""))
+					return
+				}
+				if isSpawn {
+					agentReq.OnHookStop = notifyHookStop
+					spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
+					if err != nil {
+						if !hookStoppedFlag.Load() {
+							sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
+						}
+						return
+					}
+					if spawned.ID != "" {
+						stateMu.Lock()
+						launchedHandles = append(launchedHandles, spawned.ID)
+						stateMu.Unlock()
+					}
+					if hookStoppedFlag.Load() {
+						return
+					}
+					sendReply(frame.ReqID, okJSONResponse(spawned))
+					return
+				}
+				timer.Pause(true)
+				defer timer.Pause(false)
+				var (
+					aRes BridgeAgentResult
+					err  error
+				)
+				if isSend {
+					sendReq.OnHookStop = notifyHookStop
+					aRes, err = req.Host.AgentSend(cellCtx, sendReq)
+				} else {
+					agentReq.OnHookStop = notifyHookStop
+					aRes, err = req.Host.AgentRun(cellCtx, agentReq)
+				}
+				if err != nil {
+					if !hookStoppedFlag.Load() {
+						sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
+					}
+					return
+				}
+				if rec, ok := agentCallRecord(aRes); ok {
+					stateMu.Lock()
+					agentCalls = append(agentCalls, rec)
+					stateMu.Unlock()
+				}
+				if hookStoppedFlag.Load() {
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(aRes))
+			})
+
+		case "agent_wait":
+			var args struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("agents.wait", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			inFlight++
+			untrack := trackAgentWaitCall(frame.ReqID, "agents.wait")
+			hostCallWG.Go(func() {
+				defer untrack()
+				timer.Pause(true)
+				defer timer.Pause(false)
+				aRes, err := req.Host.AgentWait(cellCtx, args.ID)
+				if err != nil {
+					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.wait", err))
+					return
+				}
+				if rec, ok := agentCallRecord(aRes); ok {
+					stateMu.Lock()
+					agentCalls = append(agentCalls, rec)
+					stateMu.Unlock()
+				}
+				sendReply(frame.ReqID, okJSONResponse(aRes))
+			})
+
+		case "agent_stop":
+			var args struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("agents.stop", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			inFlight++
+			untrack := trackInFlight(frame.ReqID, "agents.stop")
+			hostCallWG.Go(func() {
+				defer untrack()
+				timer.Pause(true)
+				defer timer.Pause(false)
+				out, err := req.Host.AgentStop(cellCtx, args.ID)
+				if err != nil {
+					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.stop", err))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(out))
+			})
+
+		case "sleep":
+			var args struct {
+				MS float64 `json:"ms"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("sleep", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			if math.IsNaN(args.MS) || math.IsInf(args.MS, 0) || args.MS < 0 || args.MS > MaxSleepMS {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("sleep", "validation", fmt.Sprintf("sleep ms must be between 0 and %d", MaxSleepMS), nil, ""),
+				})
+				return
+			}
+			delayMS := int64(args.MS)
+			if delayMS == 0 {
+				_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(map[string]any{"slept_ms": 0})})
+				return
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "sleep")
+				defer untrack()
+				t := clk.NewTimer(time.Duration(delayMS) * time.Millisecond)
+				defer t.Stop()
+				select {
+				case <-t.C():
+					sendReply(frame.ReqID, okJSONResponse(map[string]any{"slept_ms": delayMS}))
+				case <-cellCtx.Done():
+					sendReply(frame.ReqID, toolErrorResponse("sleep", "canceled", cellCtx.Err().Error(), nil, ""))
+				}
+			})
+
+		case codemodewire.MethodFS:
+			var fsReq codemodewire.FSCallPayload
+			if err := json.Unmarshal(hc.Args, &fsReq); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("fs", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			var orderTicket any
+			if fsClass, ok := codemodewire.FSClass(fsReq.Op); ok && fsClass != "" {
+				if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+					orderTicket = enqueuer.EnqueueTool(fsClass)
+				}
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
+				defer untrack()
+				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
+					CallID:      frame.ReqID,
+					Payload:     fsReq,
+					OrderTicket: orderTicket,
+					OnHookStop:  notifyHookStop,
+				})
+				if err != nil {
+					sendReply(frame.ReqID, fsErrorResponse(err))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(val))
+			})
+
+		default:
+			_ = writeHostResponse(hostReply{
+				reqID: frame.ReqID,
+				payload: codemodewire.HostResponsePayload{
+					OK:    false,
+					Error: &codemodewire.HostError{Name: "HostError", Code: "unknown_method", Message: fmt.Sprintf("unknown host method %q", hc.Method)},
+				},
+			})
+		}
+	}
+
+	var (
+		donePayload   codemodewire.CellDonePayload
+		gotCellDone   bool
+		pipeErr       error
+		timedOut      bool
+		outerCanceled bool
+		hookStopped   bool
+		hookReason    string
+	)
+
+loop:
+	for {
+		// Release the CPU permit while the worker VM is suspended awaiting an
+		// agent_run or agent_wait reply and no inbound/outbound frames are
+		// immediately ready, so a recursive run_code child on the same pool can
+		// acquire it instead of deadlocking.
+		if agentWaitCalls.Load() > 0 && inFlight > 0 && len(frameCh) == 0 && len(replyCh) == 0 && req.Lease.HasCPUPermit() {
+			req.Lease.ReleaseCPUPermit()
+		}
+
+		select {
+		case fr := <-frameCh:
+			if fr.err != nil {
+				pipeErr = fr.err
+				break loop
+			}
+			f := fr.frame
+			if f.WorkerEpoch != epoch || f.CellGen != cellGen {
+				continue
+			}
+			switch f.Type {
+			case codemodewire.FrameCellOutput:
+				var out codemodewire.CellOutputPayload
+				if codemodewire.DecodePayload(f, &out) == nil {
+					appendBoundedOutput(&outputBuf, &outputBytes, &outputCapped, limits.MaxUncompressedOutputBytes, out.Data, out.Continuation)
+				}
+			case codemodewire.FrameBlobChunk:
+				var ch codemodewire.BlobChunkPayload
+				if err := codemodewire.DecodePayload(f, &ch); err != nil {
+					blobUploadErr = err
+				} else {
+					handleBlobChunk(ch)
+				}
+			case codemodewire.FrameHostCall:
+				dispatchHostCall(f)
+			case codemodewire.FrameCellDone:
+				if hookStoppedFlag.Load() {
+					hookStopped = true
+					hookReason = readHookStopReason()
+					break loop
+				}
+				if err := codemodewire.DecodePayload(f, &donePayload); err != nil {
+					pipeErr = err
+				} else {
+					gotCellDone = true
+				}
+				break loop
+			}
+
+		case rep := <-replyCh:
+			if inFlight > 0 {
+				inFlight--
+			}
+			if hookStoppedFlag.Load() {
+				hookStopped = true
+				hookReason = readHookStopReason()
+				break loop
+			}
+			if err := writeHostResponse(rep); err != nil {
+				switch {
+				case hookStoppedFlag.Load():
+					hookStopped = true
+					hookReason = readHookStopReason()
+				case timedOutFlag.Load():
+					timedOut = true
+				case outerTurnCtx.Err() != nil:
+					outerCanceled = true
+				default:
+					pipeErr = err
+				}
+				break loop
+			}
+
+		case reason := <-hookStopCh:
+			hookStopped = true
+			hookReason = reason
+			break loop
+
+		case <-timeoutCh:
+			timedOut = true
+			break loop
+
+		case <-outerTurnCtx.Done():
+			outerCanceled = true
+			break loop
+		}
+	}
+
+	// Settlement fence: immediately cancel all in-flight host calls and close
+	// the loop signal so host-call goroutines cannot block on replyCh.
+	cancelledInFlight := snapshotInFlightLabels()
+	close(loopDone)
+	timer.Stop()
+	cellCancel()
+
+	// If the worker has not yet sent cell_done (timeout, cancel, or hookStop),
+	// send cancel_cell and drain up to CancelDrainTimeout; discard the worker on
+	// any timeout/cancel/hookStop so partial mutations to pre-existing workspace
+	// keys can never leak into a later cell.
+	discardWorker := timedOut || outerCanceled || hookStopped
+	var cancelWriteDone chan struct{}
+	if !gotCellDone && pipeErr == nil {
+		reason := "canceled"
+		if timedOut {
+			reason = "timeout"
+		} else if hookStopped {
+			reason = "hook_stopped"
+		}
+		if cancelFrame, err := codemodewire.NewFrame(codemodewire.FrameCancelCell, epoch, cellGen, evalReqID, codemodewire.CancelCellPayload{Reason: reason}); err == nil {
+			cancelWriteDone = make(chan struct{})
+			go func() {
+				defer close(cancelWriteDone)
+				_ = req.Lease.WriteFrame(cancelFrame)
+			}()
+		}
+		drainTimer := clk.NewTimer(limits.CancelDrainTimeout)
+	drain:
+		for {
+			select {
+			case fr := <-frameCh:
+				if fr.err != nil {
+					discardWorker = true
+					break drain
+				}
+				if fr.frame.Type == codemodewire.FrameCellDone && fr.frame.WorkerEpoch == epoch && fr.frame.CellGen == cellGen {
+					_ = codemodewire.DecodePayload(fr.frame, &donePayload)
+					gotCellDone = true
+					break drain
+				}
+			case <-drainTimer.C():
+				discardWorker = true
+				break drain
+			}
+		}
+		drainTimer.Stop()
+	}
+
+	// Stop accepting frames from the reader goroutine before discarding so a
+	// full frameCh can never deadlock the reader during teardown.
+	close(stopRead)
+
+	if pipeErr != nil || req.Lease.RSSKilled() || !gotCellDone {
+		discardWorker = true
+	}
+
+	// Unblock reader goroutine (stdout) and any blocked cancel_cell write (stdin)
+	// by discarding the worker before joining.
+	if discardWorker {
+		req.Lease.Discard()
+	}
+
+	// Join every goroutine before returning.
+	if cancelWriteDone != nil {
+		<-cancelWriteDone
+	}
+	closeAllBlobStreams(context.Canceled)
+	hostCallWG.Wait()
+	<-readerDone
+	if !hookStopped && hookStoppedFlag.Load() {
+		hookStopped = true
+		hookReason = readHookStopReason()
+		if !discardWorker {
+			discardWorker = true
+			req.Lease.Discard()
+		}
+	}
+
+	durMS := max(clk.Now().Sub(startTime).Milliseconds(), 0)
+	res.DurationMS = durMS
+	res.DiscardWorker = discardWorker
+	res.HookStopped = hookStopped
+	res.HookStopReason = hookReason
+	res.OutputCappedAtIngress = outputCapped
+
+	res.Evidence.Phases, res.Evidence.OmittedCalls = snapshotPhases()
+	stateMu.Lock()
+	res.ForwardedMedia = chosenMedia
+	res.SettledJobs = slices.Clone(settledJobs)
+	res.LaunchedHandles = slices.Clone(launchedHandles)
+	res.Evidence.ToolCalls = slices.Clone(toolCalls)
+	res.Evidence.LLMCalls = slices.Clone(llmCalls)
+	res.Evidence.AgentCalls = slices.Clone(agentCalls)
+	stateMu.Unlock()
+
+	finalTimeoutMS := int(effectiveTimeoutMS.Load())
+	switch {
+	case timedOut:
+		res.OK = false
+		res.Status = "timeout"
+		res.ErrorCode = "timeout"
+		res.ErrorMessage = fmt.Sprintf("code cell timed out after %d ms", finalTimeoutMS)
+	case outerCanceled:
+		res.OK = false
+		res.Status = "canceled"
+		res.ErrorCode = "canceled"
+		if err := outerTurnCtx.Err(); err != nil {
+			res.ErrorMessage = err.Error()
+		} else {
+			res.ErrorMessage = "code cell canceled"
+		}
+	case hookStopped:
+		res.OK = false
+		res.Status = "canceled"
+		res.ErrorCode = "hook_stopped"
+		if hookReason != "" {
+			res.ErrorMessage = hookReason
+		} else {
+			res.ErrorMessage = "post-tool hook requested stop"
+		}
+	case pipeErr != nil:
+		res.OK = false
+		res.Status = "error"
+		res.ErrorCode = classifyLeaseError(pipeErr)
+		res.ErrorMessage = pipeErr.Error()
+		if stderrTail := strings.TrimSpace(req.Lease.StderrTail()); stderrTail != "" {
+			res.ErrorMessage += "\nworker stderr:\n" + stderrTail
+		}
+	case !donePayload.OK:
+		res.OK = false
+		res.Status = "error"
+		res.ErrorCode = donePayload.ErrorCode
+		if res.ErrorCode == "" {
+			res.ErrorCode = codemodewire.ErrCodeRuntime
+		}
+		res.ErrorMessage = donePayload.Error
+		if res.ErrorMessage == "" {
+			res.ErrorMessage = "code cell failed"
+		}
+	default:
+		res.OK = true
+		res.Status = "completed"
+	}
+
+	if !res.OK {
+		res.ErrorMessage = FormatCellError(CellErrorContext{
+			Code:              req.Code,
+			ErrorCode:         res.ErrorCode,
+			ErrorMessage:      res.ErrorMessage,
+			TimeoutMS:         finalTimeoutMS,
+			Budget:            req.Budget,
+			CancelledInFlight: cancelledInFlight,
+		})
+	}
+
+	// Stage immutable workspace generation on clean success.
+	var checkpointWarning string
+	if res.OK && req.Workspace != nil && len(donePayload.WorkspaceSnapshot) > 0 {
+		if blobUploadErr != nil {
+			checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", blobUploadErr)
+		} else {
+			var hashes []string
+			missingBlob := false
+			for _, workerID := range donePayload.BlobIDs {
+				hash, ok := completedBlobs[workerID]
+				if !ok {
+					missingBlob = true
+					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: missing uploaded blob %q]", workerID)
+					break
+				}
+				hashes = append(hashes, hash)
+			}
+			if !missingBlob {
+				rewritten, err := rewriteSnapshotBlobIDs(donePayload.WorkspaceSnapshot, completedBlobs)
+				if err != nil {
+					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", err)
+				} else if genID, err := req.Workspace.StageGeneration(rewritten, hashes); err != nil {
+					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", err)
+				} else {
+					res.WorkspaceGenID = genID
+				}
+			}
+		}
+	} else if donePayload.CheckpointError != "" {
+		checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %s]", donePayload.CheckpointError)
+	}
+	if res.WorkspaceGenID == "" && req.Workspace != nil && len(newlyPublishedBlobs) > 0 {
+		req.Workspace.cleanupUnstagedBlobs(newlyPublishedBlobs)
+	}
+
+	rawOutput, wasCapped := buildRawCellOutput(outputBuf.String(), donePayload, res, outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)
+	res.OutputCappedAtIngress = wasCapped
+	res.FullOutput = rawOutput
+
+	manifestText := FormatWorkspaceManifest(donePayload.Manifest, ManifestMaxChars)
+	res.WorkspaceManifest = manifestText
+
+	maxChars := maxOutputTokens * 4
+	if req.OutputLimit.MaxChars > 0 && req.OutputLimit.MaxChars < maxChars {
+		maxChars = req.OutputLimit.MaxChars
+	}
+	projected, retainedRef, retentionFailed, truncatedBy := projectCellOutput(rawOutput, maxChars, req.OutputLimit, manifestText, req.Host.RetainArtifact)
+	res.RetainedArtifactRef = retainedRef
+	res.RetentionFailed = retentionFailed
+	res.Truncated = truncatedBy != "" || wasCapped
+	if truncatedBy != "" {
+		res.TruncatedBy = truncatedBy
+	} else if wasCapped {
+		res.TruncatedBy = tool.TruncatedByChars
+	}
+	res.Output = projected
+
+	res.Evidence.DurationMS = durMS
+	res.Evidence.Status = res.Status
+	res.Evidence.WorkspaceGenID = res.WorkspaceGenID
+	res.Evidence.WorkspaceManifest = manifestText
+	return res
+}
+
+func clampPhaseLabel(phase string) string {
+	cut := runetrim.Cut(phase, maxPhaseLabelBytes)
+	if len(cut) < len(phase) {
+		return strings.Clone(cut)
+	}
+	return cut
+}
+
+func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, maxBytes int64, chunk string, continuation bool) {
+	if len(chunk) == 0 {
+		return
+	}
+	if buf.Len() > 0 && !continuation {
+		if *current+1 <= maxBytes {
+			buf.WriteByte('\n')
+			*current++
+		} else {
+			*capped = true
+			return
+		}
+	}
+	if *current >= maxBytes {
+		*capped = true
+		return
+	}
+	rem := maxBytes - *current
+	if int64(len(chunk)) <= rem {
+		buf.WriteString(chunk)
+		*current += int64(len(chunk))
+		return
+	}
+	trimmed := runetrim.Cut(chunk, int(rem))
+	buf.WriteString(trimmed)
+	*current += int64(len(trimmed))
+	*capped = true
+}
+
+const ingressCapMarker = "[cell output capped at 8 MiB ingress limit; excess output dropped]"
+
+func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res CellResult, capped bool, checkpointWarning string, maxBytes int64) (string, bool) {
+	var tailParts []string
+	if res.OK {
+		if len(done.Result) > 0 {
+			tailParts = append(tailParts, string(done.Result))
+		} else if done.ResultText != "" && done.ResultText != "undefined" {
+			tailParts = append(tailParts, done.ResultText)
+		}
+	} else if res.ErrorMessage != "" {
+		tailParts = append(tailParts, res.ErrorMessage)
+	}
+	if !res.OK && len(res.LaunchedHandles) > 0 {
+		tailParts = append(tailParts, "[launched_handles] "+strings.Join(res.LaunchedHandles, ", "))
+	}
+	if checkpointWarning != "" {
+		tailParts = append(tailParts, checkpointWarning)
+	}
+
+	parts := make([]string, 0, 2+len(tailParts))
+	if streamed != "" {
+		parts = append(parts, streamed)
+	}
+	if capped {
+		parts = append(parts, ingressCapMarker)
+	}
+	parts = append(parts, tailParts...)
+
+	totalLen := 0
+	for i, p := range parts {
+		if i > 0 {
+			totalLen++
+		}
+		totalLen += len(p)
+	}
+	if maxBytes > 0 && int64(totalLen) > maxBytes {
+		trailerParts := make([]string, 0, 1+len(tailParts))
+		trailerParts = append(trailerParts, ingressCapMarker)
+		trailerParts = append(trailerParts, tailParts...)
+		trailerStr := strings.Join(trailerParts, "\n")
+		if streamed == "" {
+			return runetrim.Cut(trailerStr, int(maxBytes)), true
+		}
+		trailer := "\n" + trailerStr
+		if len(trailer) >= int(maxBytes) {
+			return runetrim.Cut(trailerStr, int(maxBytes)), true
+		}
+		bodyBudget := int(maxBytes) - len(trailer)
+		return runetrim.Cut(streamed, bodyBudget) + trailer, true
+	}
+	return strings.Join(parts, "\n"), capped
+}
+
+func appendLine(body, line string) string {
+	if line == "" {
+		return body
+	}
+	if body == "" {
+		return line
+	}
+	if strings.HasSuffix(body, "\n") {
+		return body + line
+	}
+	return body + "\n" + line
+}
+
+func splitPreviewPieces(source string, strategy schema.TruncationStrategy, previewBudget int) (head, tail string) {
+	if previewBudget <= 0 || source == "" {
+		return "", ""
+	}
+	switch strategy {
+	case schema.TruncTail:
+		tailStart := max(len(source)-previewBudget, 0)
+		return "", runetrim.TrimLeadingPartialString(source[tailStart:])
+	case schema.TruncHead, schema.TruncHeadCount:
+		return runetrim.Cut(source, previewBudget), ""
+	default:
+		if previewBudget < 2 {
+			return runetrim.Cut(source, previewBudget), ""
+		}
+		headLen := max((previewBudget*6)/10, 1)
+		tailLen := previewBudget - headLen
+		head = runetrim.Cut(source, headLen)
+		tailStart := max(len(source)-tailLen, len(head))
+		tail = runetrim.TrimLeadingPartialString(source[tailStart:])
+		return head, tail
+	}
+}
+
+func joinPreview(head, marker, tail string) string {
+	switch {
+	case head != "" && tail != "":
+		return head + "\n" + marker + "\n" + tail
+	case head != "":
+		return head + "\n" + marker
+	case tail != "":
+		return marker + "\n" + tail
+	default:
+		return marker
+	}
+}
+
+func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit, manifestText string, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool, truncatedBy tool.TruncationReason) {
+	if maxChars <= 0 {
+		maxChars = DefaultOutputTokens * 4
+	}
+
+	needsLineLimit := outLimit.MaxLines > 0 && strings.Count(raw, "\n")+1 > outLimit.MaxLines
+	if !needsLineLimit {
+		if manifestText != "" {
+			sepLen := 0
+			if raw != "" && !strings.HasSuffix(raw, "\n") {
+				sepLen = 1
+			}
+			if len(raw)+sepLen+len(manifestText) <= maxChars {
+				return appendLine(raw, manifestText), "", false, ""
+			}
+		}
+		if len(raw) <= maxChars && (manifestText == "" || maxChars <= len(manifestText)+160) {
+			return raw, "", false, ""
+		}
+	}
+
+	// Reserve the workspace manifest footer and one mandatory newline separator
+	// up front so any body <= bodyLimit guarantees len(projected) <= maxChars.
+	footer := ""
+	bodyLimit := maxChars
+	if manifestText != "" && maxChars > len(manifestText)+160 {
+		footer = manifestText
+		bodyLimit = maxChars - 1 - len(footer)
+	}
+
+	var retentionNote string
+	var compactNotice string
+	if retain != nil {
+		ref, err := retain([]byte(raw))
+		if err != nil {
+			retentionFailed = true
+			retentionNote = fmt.Sprintf("[retention_failed: %v]", err)
+			compactNotice = "[truncated; retention_failed]"
+		} else if ref != "" {
+			artifactRef = ref
+			retentionNote = fmt.Sprintf("[full output retained: %s]", ref)
+			compactNotice = fmt.Sprintf("[truncated; %s]", ref)
+		}
+	}
+	if compactNotice == "" {
+		compactNotice = "[truncated]"
+	}
+
+	source := raw
+	reason := tool.TruncatedByChars
+	if needsLineLimit {
+		if cut, lineReason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
+			MaxLines: outLimit.MaxLines,
+			Strategy: outLimit.Strategy,
+		}); lineReason != "" {
+			source = cut
+			reason = lineReason
+		}
+		if body := appendLine(source, retentionNote); len(body) <= bodyLimit {
+			return appendLine(body, footer), artifactRef, retentionFailed, reason
+		}
+		if body := appendLine(source, compactNotice); len(body) <= bodyLimit {
+			return appendLine(body, footer), artifactRef, retentionFailed, reason
+		}
+		reason = tool.TruncatedByChars
+	}
+
+	sepBytes := 2
+	if outLimit.Strategy == schema.TruncTail || outLimit.Strategy == schema.TruncHead || outLimit.Strategy == schema.TruncHeadCount {
+		sepBytes = 1
+	}
+
+	formatDetailed := func(omitted int) string {
+		marker := fmt.Sprintf("... [%d bytes omitted] ...", omitted)
+		if retentionNote != "" {
+			return marker + "\n" + retentionNote
+		}
+		return marker
+	}
+	maxDetailed := formatDetailed(len(source))
+	if previewBudget := bodyLimit - len(maxDetailed) - sepBytes; previewBudget >= 24 {
+		head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
+		marker := formatDetailed(max(len(source)-len(head)-len(tail), 0))
+		return appendLine(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
+	}
+
+	// Space is tight: drop detailed byte counts and use the compact notice (or
+	// a bare "[truncated]" if even the inline artifact ref cannot fit; the ref
+	// still rides on the tool completion event).
+	for _, marker := range []string{compactNotice, "[truncated]"} {
+		if previewBudget := bodyLimit - len(marker) - sepBytes; previewBudget >= 2 {
+			head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
+			return appendLine(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
+		}
+		if len(marker) <= bodyLimit {
+			return appendLine(marker, footer), artifactRef, retentionFailed, reason
+		}
+	}
+	return appendLine(runetrim.Cut("[truncated]", bodyLimit), footer), artifactRef, retentionFailed, reason
+}
+
+// FormatWorkspaceManifest renders a compact L2 variable manifest footer capped
+// at maxChars, marking functions/closures/promises as live-only.
+func FormatWorkspaceManifest(entries []codemodewire.ManifestEntry, maxChars int) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	if maxChars <= 0 {
+		maxChars = ManifestMaxChars
+	}
+	var b strings.Builder
+	b.WriteString("[workspace] ")
+	for i, e := range entries {
+		var item string
+		if e.LiveOnly {
+			item = fmt.Sprintf("%s:%s(live-only)", e.Name, e.Type)
+		} else if e.Preview != "" {
+			prev := e.Preview
+			if len(prev) > 40 {
+				prev = runetrim.Cut(prev, 40) + "..."
+			}
+			item = fmt.Sprintf("%s:%s=%s", e.Name, e.Type, prev)
+		} else {
+			item = fmt.Sprintf("%s:%s", e.Name, e.Type)
+		}
+		sep := ""
+		if i > 0 {
+			sep = ", "
+		}
+		if b.Len()+len(sep)+len(item) > maxChars-16 {
+			fmt.Fprintf(&b, ", +%d more", len(entries)-i)
+			break
+		}
+		b.WriteString(sep)
+		b.WriteString(item)
+	}
+	return b.String()
+}
+
+func okJSONResponse(val any) codemodewire.HostResponsePayload {
+	if raw, ok := val.(json.RawMessage); ok && len(raw) > 0 {
+		return codemodewire.HostResponsePayload{OK: true, Result: raw}
+	}
+	// The cell decodes with JSON.parse, so '<'/'>'/'&' stay raw: escaping each
+	// to a six-byte \u00XX form multiplies markup-heavy results past the frame
+	// cap the raw bytes fit.
+	raw, err := codemodewire.MarshalNoEscapeHTML(val)
+	if err != nil {
+		return codemodewire.HostResponsePayload{
+			OK:    false,
+			Error: &codemodewire.HostError{Name: "HostError", Code: "marshal_error", Message: err.Error()},
+		}
+	}
+	return codemodewire.HostResponsePayload{OK: true, Result: raw}
+}
+
+// fsErrorResponse maps an FSOp failure onto the wire as a Node-shaped error
+// so bootstrap.js rebuilds it with its errno on err.code.
+func fsErrorResponse(err error) codemodewire.HostResponsePayload {
+	if fsErr, ok := errors.AsType[*FSHostError](err); ok {
+		return codemodewire.HostResponsePayload{
+			OK:    false,
+			Error: &codemodewire.HostError{Name: "Error", Code: fsErr.Code, Message: fsErr.Message},
+		}
+	}
+	return toolErrorResponse("fs", "io_error", err.Error(), nil, "")
+}
+
+func toolErrorResponse(toolName, code, msg string, structured any, artifactRef string) codemodewire.HostResponsePayload {
+	if code == "" {
+		code = "tool_error"
+	}
+	env := map[string]any{
+		"__evener_tool_error__": true,
+		"tool":                  toolName,
+	}
+	if structured != nil {
+		env["structuredContent"] = structured
+	}
+	if artifactRef != "" {
+		env["artifactRef"] = artifactRef
+	}
+	raw, _ := json.Marshal(env)
+	return codemodewire.HostResponsePayload{
+		OK: false,
+		Error: &codemodewire.HostError{
+			Name:              "ToolError",
+			Code:              code,
+			Message:           msg,
+			StructuredContent: raw,
+		},
+	}
+}
+
+func limitErrorResponse(code, msg string) codemodewire.HostResponsePayload {
+	return codemodewire.HostResponsePayload{
+		OK: false,
+		Error: &codemodewire.HostError{
+			Name:    "LimitError",
+			Code:    code,
+			Message: msg,
+		},
+	}
+}
+
+func agentCallRecord(aRes BridgeAgentResult) (schema.CodeAgentCallRecord, bool) {
+	if aRes.Record == nil {
+		return schema.CodeAgentCallRecord{}, false
+	}
+	return *aRes.Record, true
+}
+
+func classifyCommonCallError(err error, rawReply string) (codemodewire.HostResponsePayload, bool) {
+	if errors.Is(err, ErrBudgetExceeded) {
+		return limitErrorResponse("budget_exceeded", err.Error()), true
+	}
+	if sv, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
+		msg, structured := EnrichSchemaValidationError(sv, rawReply)
+		return codemodewire.HostResponsePayload{
+			OK: false,
+			Error: &codemodewire.HostError{
+				Name:              "SchemaValidationError",
+				Code:              sv.Stage,
+				Message:           msg,
+				StructuredContent: structured,
+			},
+		}, true
+	}
+	return codemodewire.HostResponsePayload{}, false
+}
+
+func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostResponsePayload {
+	if errors.Is(err, singlecall.ErrOutputTruncated) {
+		return toolErrorResponse("llm.query", "output_truncated", err.Error(), map[string]any{"partial_text": rawReply}, "")
+	}
+	if payload, ok := classifyCommonCallError(err, rawReply); ok {
+		return payload
+	}
+	code := "llm_error"
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		code = "canceled"
+	}
+	return toolErrorResponse("llm.query", code, err.Error(), nil, "")
+}
+
+func classifyAgentErrorResponse(op string, err error) codemodewire.HostResponsePayload {
+	if payload, ok := classifyCommonCallError(err, ""); ok {
+		return payload
+	}
+	if errors.Is(err, ErrAgentsUnavailable) {
+		return toolErrorResponse(op, "unavailable", err.Error(), nil, "")
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return toolErrorResponse(op, "canceled", err.Error(), nil, "")
+	}
+	return toolErrorResponse(op, "agent_error", err.Error(), nil, "")
+}
+
+func buildCodeLLMRecord(queryID, intent, phase string, res BridgeLLMResult) schema.CodeLLMCallRecord {
+	errMsg := ""
+	if res.Err != nil {
+		errMsg = res.Err.Error()
+	}
+	rec := schema.CodeLLMCallRecord{
+		QueryID:        queryID,
+		AttemptGroupID: res.AttemptGroupID,
+		Intent:         intent,
+		Phase:          phase,
+		RequestedRoute: res.RequestedRoute,
+		ActualRoute:    res.ActualRoute,
+		InputTokens:    res.Usage.InputTokens,
+		OutputTokens:   res.Usage.OutputTokens,
+		TotalTokens:    int(UsageTotalTokens(res.Usage)),
+		DurationMS:     res.DurationMS,
+		Status:         singlecall.StatusForError(res.Err),
+		Error:          errMsg,
+	}
+	if res.Usage.CacheReadTokens != nil {
+		rec.CacheReadTokens = *res.Usage.CacheReadTokens
+	}
+	if res.Usage.CacheWriteTokens != nil {
+		rec.CacheWriteTokens = *res.Usage.CacheWriteTokens
+	}
+	if res.Usage.ReasoningTokens != nil {
+		rec.ReasoningTokens = *res.Usage.ReasoningTokens
+	}
+	return rec
+}
+
+func classifyLeaseError(err error) string {
+	switch {
+	case errors.Is(err, ErrWorkerRSSExceeded):
+		return "rss_exceeded"
+	case errors.Is(err, codemodewire.ErrFrameTooLarge):
+		return "frame_too_large"
+	case errors.Is(err, ErrDaemonRestartRequired):
+		return "daemon_restart_required"
+	default:
+		return "worker_error"
+	}
+}

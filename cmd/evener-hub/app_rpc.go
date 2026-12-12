@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,8 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/plugin"
@@ -79,9 +81,8 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 	registry := appsource.NewRegistry()
 	roster := cfg.Roster
 	if roster != nil {
-		local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-			return localDaemonEntriesFromRoster(roster.List())
-		}, http.DefaultClient)
+		localEntries := newLocalRosterEntriesView(roster)
+		local := appsource.NewLocalDaemonSourceWithEntries("local", localEntries.get, http.DefaultClient)
 		// A daemon that leaves for good is announced by the roster, the one place
 		// that sees its process or its file go; the relay tells that daemon's
 		// subscribers to re-read.
@@ -122,6 +123,46 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// localRosterEntriesView is the local source's shared display view of the
+// roster. It builds the entries once per roster publication, so the source's
+// readers - thread/list, every forwarded call's ref lookup, the relay
+// reservation and the session-tools reconcile - derive from one snapshot
+// instead of rebuilding the projection per call.
+type localRosterEntriesView struct {
+	roster *hubcore.Roster
+
+	mu      sync.Mutex
+	gen     uint64
+	built   bool
+	entries []appsource.LocalDaemonEntry
+	builds  int
+}
+
+func newLocalRosterEntriesView(roster *hubcore.Roster) *localRosterEntriesView {
+	return &localRosterEntriesView{roster: roster}
+}
+
+// get answers the source's entries from the roster's current publication.
+//
+// The publication and its listing are read together under the roster lock, so
+// the generation never names a publication older than the entries served with
+// it: a newer publication always rebuilds, and a reader that lost a race with
+// the builder serves the entries of the publication it recorded. The entries
+// are read-only to every caller.
+func (v *localRosterEntriesView) get() []appsource.LocalDaemonEntry {
+	live, gen := v.roster.ListSnapshot()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.built && v.gen == gen {
+		return v.entries
+	}
+	v.entries = localDaemonEntriesFromRoster(live)
+	v.gen = gen
+	v.built = true
+	v.builds++
+	return v.entries
 }
 
 // localDaemonEntriesFromRoster is the local source's display view of a roster's
@@ -213,8 +254,8 @@ var (
 // a session without a resume obligation is unchanged. See
 // turnStartResumeExplicit and sessionAdmitsResumeRequired (app_sources.go).
 func resumeTurnStartThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	if turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
-		return hubThreadResume(ctx, cfg, sources, params)
+	if !params.Automatic && turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
+		return resumeThread(ctx, cfg, sources, params, resumeBeforeSend, "")
 	}
 	return hubThreadAutoResume(ctx, cfg, sources, params)
 }
@@ -978,6 +1019,12 @@ func allowsPastFallbackAfterLiveReadFailure(source appsource.Source, params appw
 // repository control the hub's launch config. An empty result means "no user
 // config root": launchconfig then applies no user-level layers.
 func hubLaunchConfigRoot(cfg hubcore.WebConfig) string {
+	if cfg.NoLaunchConfigUserLayer {
+		// An explicitly empty root applies no user-level layer; do not fall
+		// back to the default root and read a launch.toml the spawned worker
+		// never applies.
+		return ""
+	}
 	root := cfg.LaunchConfigRoot
 	if root == "" {
 		// userdirs, not cmdutil: this one reports an unresolvable root as
@@ -1058,6 +1105,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 		return pool, true
 	}
 	if pool, ok := forwardedFilesSearch(method, params); ok {
+		return pool, true
+	}
+	if pool, ok := forwardedHarnessOptions(method, params); ok {
 		return pool, true
 	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
@@ -1151,6 +1201,21 @@ func forwardedFilesSearch(method string, params json.RawMessage) (string, bool) 
 	return parsed.SourceID, true
 }
 
+// forwardedHarnessOptions admits direct ACP harness option discovery into the
+// local concurrent pool so an uncached probe cannot block thread/start or other
+// ordered requests on the browser connection's serial worker. Malformed or
+// native-harness params stay inline so validation error ordering is unchanged.
+func forwardedHarnessOptions(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerHarnessOptions {
+		return "", false
+	}
+	var opts appwire.HarnessOptionsParams
+	if json.Unmarshal(params, &opts) != nil || !foreignHarness(strings.TrimSpace(opts.Harness)) {
+		return "", false
+	}
+	return appwire.LocalSourceID, true
+}
+
 func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appserver.Server {
 	return newHubAppServerWithNavigation(cfg, sources, nil, nil)
 }
@@ -1169,6 +1234,11 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
 func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
+	server, hostAdmin, hostManage, notices, authController, pairings, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	return server, hostAdmin, hostManage, notices, authController, pairings
+}
+
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1245,7 +1315,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 					return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionInvalid}
 				}
 				if threadRead && params.Subscribe {
-					if past, ok := pastEntryForRead(cfg, params); ok && past.ID != "" {
+					if past, ok := pastEntryForRead(cfg, params); ok && past.Row().ID != "" {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
@@ -1260,7 +1330,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
-					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.ID != "" {
+					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.Row().ID != "" {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
@@ -1373,9 +1443,15 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
-	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	schedules := newHubSchedules(cfg, sources, relay, operations, server)
+	operations.schedules = schedules
+	registerScheduleHandlers(server, schedules)
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
+	h := &harnessAdmin{cfg: cfg}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
 	// The instance CRUD/list surface belongs to the editable user layer, the
 	// same shape it had when a path-less hub built no controller at all. The
 	// controller above is still constructed whenever a registry is wired: the
@@ -1399,11 +1475,12 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	// The notices read the same answers evener/auth/list and evener/plugin/list
 	// give, through the controllers those methods use (S11).
 	notices := &hubNotices{
-		auth:    func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
-		plugins: pluginsController.ListPlugins,
-		sources: sources,
-		roster:  cfg.Roster,
-		remote:  cfg.RemoteThreadCache,
+		auth:        func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
+		plugins:     pluginsController.ListPlugins,
+		pluginStamp: pluginsController.RegistryStamp,
+		sources:     sources,
+		roster:      cfg.Roster,
+		remote:      cfg.RemoteThreadCache,
 	}
 	if instancesController != nil {
 		notices.refreshProviders = instancesController.refreshProviderFile
@@ -1453,6 +1530,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			instances:  instancesController,
 			plugins:    pluginsController,
 			agentsDoc:  agentsDocStore,
+			userRoot:   hubUserConfigRoot(cfg),
 		})
 	}
 	registerSkillDirsHandlers(server, hubLaunchConfigRoot(cfg))
@@ -1499,8 +1577,9 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 		creds:      credsStore,
 		credsErr:   credsErr,
 		configRoot: hubLaunchConfigRoot(cfg),
+		userRoot:   hubUserConfigRoot(cfg),
 	})
-	return server, hostAdmin, hostManage, notices, authController, pairings
+	return server, hostAdmin, hostManage, notices, authController, pairings, schedules
 }
 
 func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
@@ -1529,7 +1608,7 @@ func registerThreadHandlers(
 	relays *hubRelay,
 	log *slog.Logger,
 	owners ...sessionControlOwners,
-) {
+) *sessionOperations {
 	// evener/session/image is the AppWire counterpart of the local image routes:
 	// the controller's host-qualified image routes proxy through it to the hub
 	// that owns the session (multi-host component 05). It resolves only against
@@ -1754,7 +1833,15 @@ func registerThreadHandlers(
 		return resp, nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadResume, func(ctx context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-		resp, err := hubThreadResume(ctx, cfg, sources, params)
+		var (
+			resp appwire.ThreadResumeResponse
+			err  error
+		)
+		if params.Automatic {
+			resp, err = hubThreadAutoResume(ctx, cfg, sources, params)
+		} else {
+			resp, err = hubThreadResume(ctx, cfg, sources, params)
+		}
 		if err != nil {
 			return appwire.ThreadResumeResponse{}, err
 		}
@@ -1794,6 +1881,7 @@ func registerThreadHandlers(
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
 		return resp, err
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
@@ -1895,6 +1983,7 @@ func registerThreadHandlers(
 		resp, err := removeURLWithResume(ctx, cfg, sources, params)
 		return resp, adoptFailureClientMutationID(err, params.ClientMutationID)
 	})
+	return operations
 }
 
 // registerAuthHandlers registers the evener/auth/* RPC handlers, routed to the
@@ -2278,7 +2367,11 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 		return hubGitHead(ctx, cfg, params), nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessesList, func(context.Context, appwire.HarnessListParams) (appwire.HarnessListResponse, error) {
-		return appwire.HarnessListResponse{Data: launchHarnessDescriptors()}, nil
+		list, err := launchHarnessDescriptors()
+		return appwire.HarnessListResponse{Data: list}, err
+	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessOptions, func(ctx context.Context, params appwire.HarnessOptionsParams) (appwire.HarnessOptionsResponse, error) {
+		return hubHarnessOptions(ctx, cfg, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerCommandList, func(ctx context.Context, _ appwire.EmptyParams) (appwire.CommandListResponse, error) {
 		return hubCommandList(ctx, cfg)
@@ -2332,14 +2425,14 @@ func hubCommandList(ctx context.Context, cfg hubcore.WebConfig) (appwire.Command
 // It is stable so rows with equal keys keep their discovery order instead of
 // shuffling nondeterministically under sort.Slice's unstable pdqsort.
 func sortCommandDescriptors(commands []appwire.CommandDescriptor) {
-	sort.SliceStable(commands, func(i, j int) bool {
-		if commands[i].Name != commands[j].Name {
-			return commands[i].Name < commands[j].Name
+	slices.SortStableFunc(commands, func(a, b appwire.CommandDescriptor) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
 		}
-		if commands[i].PluginName != commands[j].PluginName {
-			return commands[i].PluginName < commands[j].PluginName
+		if c := cmp.Compare(a.PluginName, b.PluginName); c != 0 {
+			return c
 		}
-		return commands[i].Source < commands[j].Source
+		return cmp.Compare(a.Source, b.Source)
 	})
 }
 

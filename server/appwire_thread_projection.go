@@ -116,6 +116,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	if threadPreview == "" {
 		threadPreview = status.SessionID
 	}
+	var awaitingAnswerTurnID string
+	if envelope.AwaitingAnswer {
+		awaitingAnswerTurnID = envelope.AwaitingAnswerTurnID
+	}
 	return appwire.Thread{
 		ID:            threadID,
 		SessionID:     status.SessionID,
@@ -127,6 +131,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 		Path:          filepath.Base(workingDir),
 		Source:        sourceID,
 		Evener: appwire.EvenerThread{
+			Harness:                s.acpHarness,
 			LatestExecutionTurnID:  envelope.LatestExecutionTurnID,
 			ConversationProvenance: appwire.CloneConversationProvenance(envelope.ConversationProvenance),
 			PendingAsk:             projectPendingAsk(envelope.PendingAsk),
@@ -160,9 +165,11 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			FailedToolCalls:        failedToolCalls,
 			AskPending:             askPending,
 			AwaitingAnswer:         envelope.AwaitingAnswer,
+			AwaitingAnswerTurnID:   awaitingAnswerTurnID,
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
 			PendingEscalations:     pendingEscalations,
+			PendingACPPermissions:  s.acpPermissions,
 			ReasoningEffort:        reasoningEffort,
 			ReasoningEffortLevels:  reasoningEffortLevels,
 			SupportsReasoning:      supportsReasoning,
@@ -486,6 +493,25 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 	status := appStatus(state, processing)
 	active := status == appwire.ThreadStatusActive
 	closed := status == appwire.ThreadStatusClosed
+	if s.acpHarness != "" {
+		live := !closed && s.appEnvelope.Failure == nil
+		return appwire.ThreadCapabilities{
+			Send:      s.retrySafeTurns.Start != nil && !active && live,
+			Interrupt: s.retrySafeTurns.Interrupt != nil && live,
+			// The stop verbs are installed only for a bound delegate
+			// controller, so their presence, not the persisted delegation
+			// opt-in, is what makes the control real here. The controller
+			// outlives its harness: after the parent harness exits it can
+			// still cancel the child, so only a closed root withholds it.
+			StopSubagent: s.delegateStopFunc != nil && !closed,
+			// Saved notes stay readable and human-editable after a harness
+			// failure, so only a closed root withholds the surface; the
+			// failure leg belongs to input controls, not the whiteboard.
+			SharedNotes: s.notesHumanSetFunc != nil && s.urlsRemoveFunc != nil && !closed,
+			Shutdown:    s.shutdownFunc != nil,
+			WindowRead:  true,
+		}
+	}
 	// steerAvailable reads the retry-safe callback because that is the seam
 	// handleAppTurnSteer dispatches through.
 	steerAvailable := s.retrySafeTurns.Steer != nil

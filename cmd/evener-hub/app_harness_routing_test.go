@@ -1,0 +1,74 @@
+package hub
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
+)
+
+func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
+	const token = "receiver-test-capability"
+	acpTestHost(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	receiver := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, LocalHostName: "recipe-receiver"})
+	handler := receiver.Handler()
+	unauthenticated := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+	unauthenticated.Header.Set(bridgeOriginHeader, "1")
+	denied := httptest.NewRecorder()
+	handler.ServeHTTP(denied, unauthenticated)
+	if denied.Code != http.StatusUnauthorized {
+		t.Fatalf("unguarded bridge handshake: HTTP %d", denied.Code)
+	}
+	wire := httptest.NewServer(handler)
+	t.Cleanup(wire.Close)
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	local := dialHubRPCWithHeaders(t, wire, header)
+	t.Cleanup(func() { _ = local.Close() })
+	mustInitializeHubClient(t, local)
+	header.Set(bridgeOriginHeader, "1")
+	bridge := dialHubRPCWithHeaders(t, wire, header)
+	t.Cleanup(func() { _ = bridge.Close() })
+	mustInitializeHubClient(t, bridge)
+	sources, hosts := scriptedRemoteHost(t, bridge, true)
+	controller := newHubAppServer(testWebConfig(t, hubcore.WebConfig{RemoteHostRegistry: hosts}), sources)
+	controllerWire := httptest.NewServer(http.HandlerFunc(controller.ServeWebSocket))
+	t.Cleanup(controllerWire.Close)
+	selected := dialHubRPCInitialized(t, controllerWire)
+	forward := func(method, raw string, out any) error {
+		return selected.Request(t.Context(), appwire.MethodEvenerHostRequest, appwire.HostRequestParams{Host: "m4", Method: method, Params: json.RawMessage(raw)}, out)
+	}
+	var inventory appwire.HarnessInventoryResponse
+	if err := forward(appwire.MethodEvenerHarnessList, "{}", &inventory); err != nil {
+		t.Fatal(err)
+	}
+	if inventory.Host != "recipe-receiver" || inventory.Account == "" || len(inventory.Entries) == 0 {
+		t.Fatalf("selected host inventory = %+v", inventory)
+	}
+	var accepted appwire.HarnessActionResponse
+	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"opencode","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
+		t.Fatalf("remote enable = %+v, %v", accepted, err)
+	}
+	testwait.Until(t, "receiver to record the forwarded enable", func() bool {
+		var actual appwire.HarnessInventoryResponse
+		if err := local.Request(t.Context(), appwire.MethodEvenerHarnessList, appwire.EmptyParams{}, &actual); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range actual.Entries {
+			if e.ID == "opencode" && e.Operation != nil && e.Operation.ID == accepted.Operation.ID && e.Operation.Stage == "complete" && e.Registered {
+				return true
+			}
+		}
+		return false
+	})
+}

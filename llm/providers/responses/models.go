@@ -1,11 +1,12 @@
 package responses
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -14,71 +15,26 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// openAIModelListEntry is one /v1/models row from the public OpenAI API or
-// an OpenAI-compatible gateway, which publishes the reasoning and limit
-// spellings the public API omits.
-type openAIModelListEntry struct {
-	ID                       string                            `json:"id"`
-	OwnedBy                  string                            `json:"owned_by"`
-	ContextWindow            int                               `json:"context_window"`
-	MaxContext               int                               `json:"max_context_window"`
-	ContextLength            int                               `json:"context_length"`
-	MaxInputTokens           int                               `json:"max_input_tokens"`
-	InputTokenLimit          int                               `json:"input_token_limit"`
-	MaxOutputTokens          int                               `json:"max_output_tokens"`
-	OutputTokens             int                               `json:"output_token_limit"`
-	Architecture             requestutil.GatewayArchitecture   `json:"architecture"`
-	Capabilities             requestutil.GatewayCapabilities   `json:"capabilities"`
-	ClientCompat             requestutil.GatewayClientCompat   `json:"client_compat"`
-	Reasoning                requestutil.ListedReasoning       `json:"reasoning"`
-	SupportedReasoningLevels requestutil.ListedReasoningLevels `json:"supported_reasoning_levels"`
-	DefaultReasoningLevel    string                            `json:"default_reasoning_level"`
-	Limits                   requestutil.ListedLimits          `json:"limits"`
-}
-
-// row keeps only advertised facts (registry.Model carries no field this
-// entry doesn't report).
-func (m openAIModelListEntry) row() registry.Model {
+// openAIRow keeps only advertised facts for a data[] row (registry.Model
+// carries no field the row doesn't report): the limit chains the union row
+// shares with every route, the listed reasoning facts, and a gateway's own
+// per-model facts.
+func openAIRow(m requestutil.ModelListEntry) registry.Model {
 	caps := registry.Caps{}
-	if w := requestutil.FirstPositiveInt(m.ContextWindow, m.MaxContext, m.ContextLength); w > 0 {
-		caps.ContextWindow = new(w)
-	}
-	if i := requestutil.FirstPositiveInt(m.MaxInputTokens, m.InputTokenLimit); i > 0 {
-		caps.MaxInputTokens = new(i)
-	}
-	if o := requestutil.FirstPositiveInt(m.MaxOutputTokens, m.OutputTokens, m.Limits.MaxOutputTokens); o > 0 {
-		caps.MaxOutputTokens = new(o)
-	}
+	m.ApplyLimitCaps(&caps)
 	// A gateway row's listed reasoning facts fill the capability, ladder and
 	// default a bare OpenAI listing never states: without them an
 	// uncatalogued gateway model resolves with no ladder and no default.
 	requestutil.ApplyListedReasoningFacts(&caps, m.Reasoning, m.SupportedReasoningLevels, m.DefaultReasoningLevel)
 	// A gateway's own per-model facts (lunaroute's shape) fill the tool
 	// verdict and wire dialect.
-	requestutil.ApplyGatewayFacts(&caps, m.Architecture, m.Capabilities, m.ClientCompat)
+	requestutil.ApplyGatewayFacts(&caps, m.Architecture, m.Capabilities.GatewayCapabilities, m.ClientCompat)
 	return registry.Model{ID: m.ID, Caps: caps}
 }
 
-// codexModelListEntry is one /models row from the Codex backend, narrowed
-// to the fields row() advertises.
-type codexModelListEntry struct {
-	Slug                     string                            `json:"slug"`
-	ID                       string                            `json:"id"`
-	Model                    string                            `json:"model"`
-	ContextWindow            int                               `json:"context_window"`
-	MaxContextWindow         int                               `json:"max_context_window"`
-	MaxInputTokens           int                               `json:"max_input_tokens"`
-	InputTokenLimit          int                               `json:"input_token_limit"`
-	MaxOutputTokens          int                               `json:"max_output_tokens"`
-	OutputTokenLimit         int                               `json:"output_token_limit"`
-	SupportedReasoningLevels requestutil.ListedReasoningLevels `json:"supported_reasoning_levels"`
-	DefaultReasoningLevel    string                            `json:"default_reasoning_level"`
-	InputModalities          []string                          `json:"input_modalities"`
-}
-
-// id is the row's identifier: the Codex backend reports it under any of
-// three keys, in this order of preference.
-func (m codexModelListEntry) id() string {
+// codexRowID returns the row's identifier: the Codex backend reports it
+// under any of three keys, in this order of preference.
+func codexRowID(m requestutil.ModelListEntry) string {
 	for _, candidate := range []string{m.Slug, m.ID, m.Model} {
 		if strings.TrimSpace(candidate) != "" {
 			return candidate
@@ -87,25 +43,19 @@ func (m codexModelListEntry) id() string {
 	return ""
 }
 
-// row keeps only advertised facts (registry.Model carries no field this
-// entry doesn't report).
-func (m codexModelListEntry) row() registry.Model {
+// codexRow keeps only advertised facts for a models[] row: the limit chains
+// the union row shares with every route, the listed reasoning facts, and
+// the modalities the backend states per model.
+func codexRow(m requestutil.ModelListEntry) registry.Model {
 	caps := registry.Caps{}
-	if w := requestutil.FirstPositiveInt(m.ContextWindow, m.MaxContextWindow); w > 0 {
-		caps.ContextWindow = new(w)
-	}
-	if i := requestutil.FirstPositiveInt(m.MaxInputTokens, m.InputTokenLimit); i > 0 {
-		caps.MaxInputTokens = new(i)
-	}
-	if o := requestutil.FirstPositiveInt(m.MaxOutputTokens, m.OutputTokenLimit); o > 0 {
-		caps.MaxOutputTokens = new(o)
-	}
-	// The Codex backend states no reasoning object: its rows carry the
+	m.ApplyLimitCaps(&caps)
+	// The Codex backend's own rows state no reasoning object; one that does
+	// publish the fact is read like any other row's. Its rows carry the
 	// ladder and, alone among listings, the effort a model runs at when
 	// the request omits one (spec §7.4).
-	requestutil.ApplyListedReasoningFacts(&caps, requestutil.ListedReasoning{}, m.SupportedReasoningLevels, m.DefaultReasoningLevel)
+	requestutil.ApplyListedReasoningFacts(&caps, m.Reasoning, m.SupportedReasoningLevels, m.DefaultReasoningLevel)
 	caps.InputModalities = requestutil.DedupStrings(m.InputModalities)
-	return registry.Model{ID: m.id(), Caps: caps}
+	return registry.Model{ID: codexRowID(m), Caps: caps}
 }
 
 // ListModels implements llm.Protocol. The platform API answers with data[]
@@ -135,16 +85,16 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		}
 		// Rows decode independently; the guard below fails only a listing
 		// with no usable row, wrapping the row's own decode error.
-		openAIRows, dataErr := requestutil.DecodeListingRows[openAIModelListEntry](payload.Data)
-		codexRows, modelsErr := requestutil.DecodeListingRows[codexModelListEntry](payload.Models)
+		openAIRows, dataErr := requestutil.DecodeListingRows[requestutil.ModelListEntry](payload.Data)
+		codexRows, modelsErr := requestutil.DecodeListingRows[requestutil.ModelListEntry](payload.Models)
 		for _, e := range openAIRows {
 			if registry.IsChatModelID(e.ID) {
-				rows = append(rows, e.row())
+				rows = append(rows, openAIRow(e))
 			}
 		}
 		for _, e := range codexRows {
-			if id := e.id(); registry.IsChatModelID(id) {
-				rows = append(rows, e.row())
+			if id := codexRowID(e); registry.IsChatModelID(id) {
+				rows = append(rows, codexRow(e))
 			}
 		}
 		rowErr := dataErr
@@ -154,7 +104,7 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		if rowErr != nil && len(rows) == 0 {
 			return nil, fmt.Errorf("models.list: %w", rowErr)
 		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+		slices.SortFunc(rows, func(a, b registry.Model) int { return cmp.Compare(a.ID, b.ID) })
 		return nil, nil
 	})
 	return rows, err

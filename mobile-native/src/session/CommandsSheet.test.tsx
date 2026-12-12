@@ -190,6 +190,14 @@ describe("the Commands and skills sheet (spec 8.5)", () => {
 		expect(listed(tree).slice(0, 4)).toEqual(["Commands", "Compact context", "Tasks", "Effort"]);
 	});
 
+	it("offers the ACP session's catalog without native built-ins", async () => {
+		const acp = { ...session({ send: true }), harness: "pi" };
+		provide({ session: acp });
+		const tree = await sheet();
+		expect(commandRows(tree)).toHaveLength(0);
+		expect(pressable(tree, COMMANDS[0].name)).toBeDefined();
+	});
+
 	it("groups skills and plugin commands under their plugin's name, in Menlo as typed, and your own last", async () => {
 		provide();
 		const tree = await sheet();

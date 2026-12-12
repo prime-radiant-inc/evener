@@ -23,8 +23,8 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/e2ecap"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/rendezvous"
 )
 

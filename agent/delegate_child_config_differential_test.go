@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -119,7 +118,7 @@ func TestRestoredDelegateChildConfigMatchesFreshChild(t *testing.T) {
 			diffs = slices.DeleteFunc(diffs, func(path string) bool {
 				return slices.Contains(freshVersusRestoredChildConfigExemptions, path)
 			})
-			sort.Strings(diffs)
+			slices.Sort(diffs)
 			if len(diffs) != 0 {
 				t.Fatalf("restored child config differs from the fresh child's at:\n%v", diffs)
 			}

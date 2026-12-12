@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mountinfo"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -59,10 +60,11 @@ type cgroupMembership struct {
 	v2          bool
 }
 
-// CapsFromEnv reads only process-visible resource metadata. A Linux
-// cgroup mount is authoritative for that resource: a missing or malformed
-// controller file remains unknown instead of falling back to /proc host data.
-// Host fallbacks are used only when no cgroup hierarchy is visible, or when a
+// CapsFromEnv reads only process-visible resource metadata. A visible Linux
+// cgroup is authoritative for that resource: a positively parsed membership
+// with no owning hierarchy is absent, an owning hierarchy that cannot be
+// read is unknown, and neither falls back to /proc host data. Host
+// fallbacks are used only when no cgroup hierarchy is visible, or when a
 // visible controller explicitly says it is unlimited.
 func CapsFromEnv(env execenv.ExecutionEnvironment) *schema.ResourceCaps {
 	if env == nil || strings.ToLower(strings.TrimSpace(env.Platform())) != "linux" {
@@ -83,9 +85,10 @@ func CapsFromEnv(env execenv.ExecutionEnvironment) *schema.ResourceCaps {
 
 	// A readable root membership without a visible cgroup mount is the normal
 	// bare-host shape on systems where mountinfo is unavailable to the process.
-	// Missing cgroup metadata is instead unknown. A non-root membership is
-	// evidence of a container/cgroup even if its mount metadata cannot be read,
-	// so it must not be represented by host facts.
+	// Missing mount metadata is unknown rather than absent: the membership
+	// positively owns a hierarchy, so no definite-absence verdict is available.
+	// A non-root membership is evidence of a container/cgroup even if its mount
+	// metadata cannot be read, so it must not be represented by host facts.
 	if len(mounts) == 0 {
 		if cgroupMembershipIsRootOnly(memberships) {
 			return hostResourceCaps(read)
@@ -134,82 +137,67 @@ func effectiveCPU(read resourceFileReader, mounts []cgroupMount, memberships []c
 func effectiveMemory(read resourceFileReader, mounts []cgroupMount, memberships []cgroupMembership) resourceReading {
 	membership, ownedByV1 := membershipForV1Controller(memberships, "memory")
 	if ownedByV1 {
-		reading := resourceReading{state: resourceAbsent}
-		found := false
-		for _, mount := range mounts {
-			if mount.v2 || !mount.controllers["memory"] {
-				continue
-			}
-			found = true
-			path, ok := cgroupPathForMount(mount, membership.path)
-			if !ok {
-				return resourceReading{state: resourceUnknown}
-			}
-			candidate := readMemoryLimit(read, filepath.Join(path, "memory.limit_in_bytes"), false)
-			reading = moreRestrictiveReading(reading, candidate)
-		}
-		if !found {
-			return resourceReading{state: resourceUnknown}
-		}
-		return reading
+		return effectiveV1Reading(mounts, membership.path, "memory", func(path string) resourceReading {
+			return readMemoryLimit(read, filepath.Join(path, "memory.limit_in_bytes"), false)
+		})
 	}
-
-	membership, ok := v2Membership(memberships)
-	if !ok {
-		return resourceReading{state: resourceUnknown}
-	}
-	reading := resourceReading{state: resourceAbsent}
-	found := false
-	for _, mount := range mounts {
-		if !mount.v2 {
-			continue
-		}
-		found = true
-		candidate := readV2MemoryHierarchy(read, mount, membership.path)
-		reading = moreRestrictiveReading(reading, candidate)
-	}
-	if !found {
-		return resourceReading{state: resourceUnknown}
-	}
-	return reading
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		return readV2MemoryHierarchy(read, mount, membershipPath)
+	})
 }
 
 func effectiveCPUQuota(read resourceFileReader, mounts []cgroupMount, memberships []cgroupMembership) resourceReading {
 	membership, ownedByV1 := membershipForV1Controller(memberships, "cpu")
 	if ownedByV1 {
-		reading := resourceReading{state: resourceAbsent}
-		found := false
-		for _, mount := range mounts {
-			if mount.v2 || !mount.controllers["cpu"] {
-				continue
+		return effectiveV1Reading(mounts, membership.path, "cpu", func(path string) resourceReading {
+			return readV1CPU(read, filepath.Join(path, "cpu.cfs_quota_us"), filepath.Join(path, "cpu.cfs_period_us"))
+		})
+	}
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		return readV2CPUHierarchy(read, mount, membershipPath)
+	})
+}
+
+func effectiveCPUSet(read resourceFileReader, mounts []cgroupMount, memberships []cgroupMembership) resourceReading {
+	membership, ownedByV1 := membershipForV1Controller(memberships, "cpuset")
+	if ownedByV1 {
+		return effectiveV1Reading(mounts, membership.path, "cpuset", func(path string) resourceReading {
+			// An unreadable v1 cpuset file is unknown, not absent: absent
+			// would let the quota verdict stand alone, unknown drops the
+			// CPU report instead.
+			candidate := readCPUSet(read, filepath.Join(path, "cpuset.cpus"))
+			if candidate.state == resourceAbsent {
+				candidate.state = resourceUnknown
 			}
-			found = true
-			path, ok := cgroupPathForMount(mount, membership.path)
-			if !ok {
-				return resourceReading{state: resourceUnknown}
-			}
-			candidate := readV1CPU(read, filepath.Join(path, "cpu.cfs_quota_us"), filepath.Join(path, "cpu.cfs_period_us"))
-			reading = moreRestrictiveReading(reading, candidate)
-		}
-		if !found {
+			return candidate
+		})
+	}
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		path, ok := cgroupPathForMount(mount, membershipPath)
+		if !ok {
 			return resourceReading{state: resourceUnknown}
 		}
-		return reading
-	}
+		return readCPUSet(read, filepath.Join(path, "cpuset.cpus.effective"))
+	})
+}
 
-	membership, ok := v2Membership(memberships)
-	if !ok {
-		return resourceReading{state: resourceAbsent}
-	}
+// effectiveV1Reading folds the v1 mounts exposing controller into the most
+// restrictive limit for the membership's cgroup. An owned controller with no
+// visible mount, or a membership path that escapes a mount, is unknown;
+// readLimit resolves the controller files under one mount-resolved path.
+func effectiveV1Reading(mounts []cgroupMount, membershipPath, controller string, readLimit func(path string) resourceReading) resourceReading {
 	reading := resourceReading{state: resourceAbsent}
 	found := false
 	for _, mount := range mounts {
-		if !mount.v2 {
+		if mount.v2 || !mount.controllers[controller] {
 			continue
 		}
 		found = true
-		candidate := readV2CPUHierarchy(read, mount, membership.path)
-		reading = moreRestrictiveReading(reading, candidate)
+		path, ok := cgroupPathForMount(mount, membershipPath)
+		if !ok {
+			return resourceReading{state: resourceUnknown}
+		}
+		reading = moreRestrictiveReading(reading, readLimit(path))
 	}
 	if !found {
 		return resourceReading{state: resourceUnknown}
@@ -217,32 +205,11 @@ func effectiveCPUQuota(read resourceFileReader, mounts []cgroupMount, membership
 	return reading
 }
 
-func effectiveCPUSet(read resourceFileReader, mounts []cgroupMount, memberships []cgroupMembership) resourceReading {
-	membership, ownedByV1 := membershipForV1Controller(memberships, "cpuset")
-	if ownedByV1 {
-		reading := resourceReading{state: resourceAbsent}
-		found := false
-		for _, mount := range mounts {
-			if mount.v2 || !mount.controllers["cpuset"] {
-				continue
-			}
-			found = true
-			path, ok := cgroupPathForMount(mount, membership.path)
-			if !ok {
-				return resourceReading{state: resourceUnknown}
-			}
-			candidate := readCPUSet(read, filepath.Join(path, "cpuset.cpus"))
-			if candidate.state == resourceAbsent {
-				candidate.state = resourceUnknown
-			}
-			reading = moreRestrictiveReading(reading, candidate)
-		}
-		if !found {
-			return resourceReading{state: resourceUnknown}
-		}
-		return reading
-	}
-
+// effectiveV2Reading folds the unified hierarchy's reading across every
+// visible v2 mount. A process with no v2 membership is definitively
+// ungoverned by that hierarchy (absent); a membership without a visible v2
+// mount is an owned but unreadable hierarchy (unknown).
+func effectiveV2Reading(mounts []cgroupMount, memberships []cgroupMembership, readLimit func(mount cgroupMount, membershipPath string) resourceReading) resourceReading {
 	membership, ok := v2Membership(memberships)
 	if !ok {
 		return resourceReading{state: resourceAbsent}
@@ -254,12 +221,7 @@ func effectiveCPUSet(read resourceFileReader, mounts []cgroupMount, memberships 
 			continue
 		}
 		found = true
-		path, pathOK := cgroupPathForMount(mount, membership.path)
-		if !pathOK {
-			return resourceReading{state: resourceUnknown}
-		}
-		candidate := readCPUSet(read, filepath.Join(path, "cpuset.cpus.effective"))
-		reading = moreRestrictiveReading(reading, candidate)
+		reading = moreRestrictiveReading(reading, readLimit(mount, membership.path))
 	}
 	if !found {
 		return resourceReading{state: resourceUnknown}
@@ -307,26 +269,28 @@ func moreRestrictiveReading(current, candidate resourceReading) resourceReading 
 	return resourceReading{state: resourceLimited, value: minPositive(current.value, candidate.value)}
 }
 
-func readV2CPUHierarchy(read resourceFileReader, mount cgroupMount, membership string) resourceReading {
-	paths, ok := cgroupPathsToMountRoot(mount, membership)
+// readV2Hierarchy walks one v2 mount from the process's own cgroup toward
+// the mount root, folding the most restrictive limit via readLimit. An
+// absent controller file leaves the hierarchy unread, with two exceptions:
+// an absent file at the process's own cgroup is the reading itself when
+// leafAbsentDefinitive is set (cpu.max, not memory.max), and the final
+// mount-root file is skipped once a descendant was resolved (some process
+// views omit the global hierarchy root, but a present mount-root file is
+// never skipped: a private cgroup namespace rewrites its delegated root
+// to "/").
+func readV2Hierarchy(mount cgroupMount, membershipPath string, leafAbsentDefinitive bool, readLimit func(path string) resourceReading) resourceReading {
+	paths, ok := cgroupPathsToMountRoot(mount, membershipPath)
 	if !ok {
 		return resourceReading{state: resourceUnknown}
 	}
-	if len(paths) == 0 {
-		return resourceReading{state: resourceUnlimited, value: float64(runtime.NumCPU())}
-	}
 	reading := resourceReading{state: resourceAbsent}
 	for i, path := range paths {
-		candidate := readV2CPU(read, filepath.Join(path, "cpu.max"))
+		candidate := readLimit(path)
 		if candidate.state == resourceAbsent {
-			// Some process views expose descendant controller files but omit the
-			// global hierarchy root. Preserve that shape after a descendant was
-			// resolved, but do not skip a present mount-root file: a private cgroup
-			// namespace rewrites its delegated root to "/".
 			if mount.root == "/" && i == len(paths)-1 && len(paths) > 1 {
 				continue
 			}
-			if i == 0 {
+			if leafAbsentDefinitive && i == 0 {
 				return candidate
 			}
 			return resourceReading{state: resourceUnknown}
@@ -336,26 +300,16 @@ func readV2CPUHierarchy(read resourceFileReader, mount cgroupMount, membership s
 	return reading
 }
 
+func readV2CPUHierarchy(read resourceFileReader, mount cgroupMount, membership string) resourceReading {
+	return readV2Hierarchy(mount, membership, true, func(path string) resourceReading {
+		return readV2CPU(read, filepath.Join(path, "cpu.max"))
+	})
+}
+
 func readV2MemoryHierarchy(read resourceFileReader, mount cgroupMount, membership string) resourceReading {
-	paths, ok := cgroupPathsToMountRoot(mount, membership)
-	if !ok {
-		return resourceReading{state: resourceUnknown}
-	}
-	if len(paths) == 0 {
-		return resourceReading{state: resourceUnlimited, value: float64(hostMemoryMB(read))}
-	}
-	reading := resourceReading{state: resourceAbsent}
-	for i, path := range paths {
-		candidate := readMemoryLimit(read, filepath.Join(path, "memory.max"), true)
-		if candidate.state == resourceAbsent {
-			if mount.root == "/" && i == len(paths)-1 && len(paths) > 1 {
-				continue
-			}
-			return resourceReading{state: resourceUnknown}
-		}
-		reading = moreRestrictiveReading(reading, candidate)
-	}
-	return reading
+	return readV2Hierarchy(mount, membership, false, func(path string) resourceReading {
+		return readMemoryLimit(read, filepath.Join(path, "memory.max"), true)
+	})
 }
 
 func readV2CPU(read resourceFileReader, path string) resourceReading {
@@ -609,8 +563,8 @@ func parseCgroupMounts(text string) []cgroupMount {
 		}
 		mounts = append(mounts, cgroupMount{
 			v2:          fsType == "cgroup2",
-			root:        cleanAbsolute(unescapeMountInfo(pre[3])),
-			mountPoint:  cleanAbsolute(unescapeMountInfo(pre[4])),
+			root:        cleanAbsolute(mountinfo.Unescape(pre[3])),
+			mountPoint:  cleanAbsolute(mountinfo.Unescape(pre[4])),
 			controllers: controllers,
 		})
 	}
@@ -748,18 +702,6 @@ func cleanAbsolute(path string) string {
 		path = "/" + path
 	}
 	return filepath.Clean(path)
-}
-
-func unescapeMountInfo(path string) string {
-	for _, replacement := range []struct{ escaped, value string }{
-		{`\040`, " "},
-		{`\011`, "\t"},
-		{`\012`, "\n"},
-		{`\134`, `\`},
-	} {
-		path = strings.ReplaceAll(path, replacement.escaped, replacement.value)
-	}
-	return path
 }
 
 func countCPUSet(text string) (int, bool) {

@@ -28,9 +28,16 @@ func (s *Server) handleAppThreadShutdown(ctx context.Context, params appwire.Thr
 	}
 	s.mu.RLock()
 	fn := s.shutdownFunc
+	pre := s.preShutdownFunc
 	s.mu.RUnlock()
 	if fn == nil {
 		return appwire.EmptyResponse{}, appwire.Unavailable("shutdown not available")
+	}
+	// The fence and the drain run before the reply so a caller that has its
+	// shutdown answer already sees the session closed: a repeat call finds
+	// nothing left to stop.
+	if pre != nil {
+		pre()
 	}
 	// The shutdown ends the process, which closes this socket, so the reply
 	// this handler owes has to reach the transport first: a reply still queued

@@ -14,16 +14,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -54,6 +57,25 @@ func wrapPreExecSpawnError(err error) error {
 		return err
 	}
 	return preExecSpawnError{err: err}
+}
+
+func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
+	if _, pre := errors.AsType[preExecSpawnError](err); pre {
+		return true
+	}
+	if acpHarness == "" || !errors.Is(err, errExitedBeforeRendezvous) {
+		return false
+	}
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && acpStartRefusalExitCode(exit.ExitCode())
+}
+
+// The worker reserves these exit codes for starts the harness provably never
+// reached session/new with: its fresh binding was refused, or its process
+// never started at all. Either way the launch is refused rather than uncertain,
+// so the person's draft stays retryable after repair.
+func acpStartRefusalExitCode(code int) bool {
+	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartFailed
 }
 
 var (
@@ -93,6 +115,10 @@ type HubSpawner struct {
 	ProvidersConfigPath string                    // providers.toml the child reads as its user layer
 	CredentialsPath     string                    // credentials.toml the child resolves keys from
 	NoUserLayer         bool                      // the tri-state from EVENER_PROVIDERS_CONFIG: present and empty means no user layer (spec §10)
+	// LaunchConfigRoot and NoLaunchConfigUserLayer are the normalized paired
+	// tri-state forwarded to every child as EVENER_LAUNCH_CONFIG_ROOT.
+	LaunchConfigRoot        string
+	NoLaunchConfigUserLayer bool
 }
 
 type EvenerLaunchModelLister interface {
@@ -127,14 +153,16 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 	defer childConfig.cleanup()
 	parentEnv := os.Environ()
 	env := childConfig.environment(launchconfig.EnvInputs{
-		Resolved:            launchconfig.Resolved{},
-		RunDir:              h.RunDir,
-		StateDir:            stateDir,
-		HubToken:            h.HubToken,
-		ParentEnv:           parentEnv,
-		ProvidersConfigPath: childConfig.path,
-		NoUserLayer:         childConfig.noUserLayer,
-		CredentialsPath:     h.CredentialsPath,
+		Resolved:                launchconfig.Resolved{},
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		ParentEnv:               parentEnv,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	return listEvenerLaunchModelContractFn(ctx, h.EvenerBinary, env)
 }
@@ -166,14 +194,16 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 	defer childConfig.cleanup()
 	parentEnv := os.Environ()
 	env := childConfig.environment(launchconfig.EnvInputs{
-		Resolved:            launchconfig.Resolved{},
-		RunDir:              h.RunDir,
-		StateDir:            stateDir,
-		HubToken:            h.HubToken,
-		ParentEnv:           parentEnv,
-		ProvidersConfigPath: childConfig.path,
-		NoUserLayer:         childConfig.noUserLayer,
-		CredentialsPath:     h.CredentialsPath,
+		Resolved:                launchconfig.Resolved{},
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		ParentEnv:               parentEnv,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	return listEvenerLaunchModelContractFn(ctx, h.EvenerBinary, env)
 }
@@ -255,6 +285,20 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		children, err := h.acpChildProfiles(profile, profile.MCPChildren())
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		req.RunDir = h.RunDir
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		preExec = false
+		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	resolved, cleanup, err := prepareResolvedForSpawn(req.StateDir, req.Resolved)
 	if err != nil {
 		return rendezvous.Entry{}, err
@@ -286,15 +330,17 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
-		Resolved:             req.Resolved,
-		ParentEnv:            parentEnv,
-		RunDir:               h.RunDir,
-		StateDir:             req.StateDir,
-		HubToken:             h.HubToken,
-		ProvidersConfigPath:  childConfig.path,
-		NoUserLayer:          childConfig.noUserLayer,
-		CredentialsPath:      h.CredentialsPath,
-		ProjectEnvExclusions: projectEnvExclusions,
+		Resolved:                req.Resolved,
+		ParentEnv:               parentEnv,
+		RunDir:                  h.RunDir,
+		StateDir:                req.StateDir,
+		HubToken:                h.HubToken,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		ProjectEnvExclusions:    projectEnvExclusions,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	if err := validateProviderCredentials(req.Provider, req.Resolved.Effective.Model, h.Registry); err != nil {
 		return rendezvous.Entry{}, err
@@ -311,10 +357,84 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
 }
 
+// acpOwnerEnvironment is the environment of the evener serve owner of an ACP
+// session. Only that owner receives the hub token; the vendor process receives
+// the profile's filtered environment plus the declared env of the allowlisted
+// child harnesses from it.
+func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []acpprofile.Profile, stateDir string) []string {
+	return launchconfig.ToEnv(launchconfig.EnvInputs{
+		ParentEnv:               acpprofile.OwnerEnvironment(os.Environ(), profile, children),
+		RunDir:                  h.RunDir,
+		StateDir:                stateDir,
+		HubToken:                h.HubToken,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
+	})
+}
+
+// acpChildProfiles resolves the parent profile's allowlisted child harnesses.
+// An uninstalled or launch-blocked child contributes nothing and never fails
+// the parent's launch. Pi suppresses parent child binding on this pin.
+func (h *HubSpawner) acpChildProfiles(parent acpprofile.Profile, allowlist []string) ([]acpprofile.Profile, error) {
+	if parent.ID == "pi" || len(allowlist) == 0 {
+		return nil, nil
+	}
+	out := make([]acpprofile.Profile, 0, len(allowlist))
+	for _, id := range allowlist {
+		child, err := lookupACPProfile(id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, child)
+	}
+	return out, nil
+}
+
+// acpResumeChildren intersects the allowlist the session recorded as enabled
+// with the current profile's allowlist: a narrowed session meta and a profile
+// that has since revoked a child both drop it. A missing meta contributes no
+// enabled children rather than failing the resume of an already-started ACP
+// session.
+func (h *HubSpawner) acpResumeChildren(profile acpprofile.Profile, req hubcore.ResumeRequest) ([]acpprofile.Profile, error) {
+	if profile.ID == "pi" {
+		return nil, nil
+	}
+	var enabled []string
+	if req.StateDir != "" && req.SessionID != "" {
+		if meta, err := schema.LoadSessionMeta(req.StateDir, req.SessionID); err == nil {
+			enabled = meta.MCPChildrenEnabled
+		}
+	}
+	allow := profile.MCPChildren()
+	var ids []string
+	for _, id := range enabled {
+		if slices.Contains(allow, id) {
+			ids = append(ids, id)
+		}
+	}
+	return h.acpChildProfiles(profile, ids)
+}
+
 func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 	// The rendezvous wait must cover the daemon's whole state restore, not
 	// just process startup; resumeRendezvousTimeout carries the rationale.
 	timeout := resumeRendezvousTimeout
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		children, err := h.acpResumeChildren(profile, req)
+		if err != nil {
+			return rendezvous.Entry{}, err
+		}
+		req.RunDir = h.RunDir
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	if req.StateDir == "" {
 		var err error
 		if req.Project.ID != "" {
@@ -354,15 +474,17 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	}
 	parentEnv := os.Environ()
 	req.Env = childConfig.environment(launchconfig.EnvInputs{
-		Resolved:             req.Resolved,
-		ParentEnv:            parentEnv,
-		RunDir:               h.RunDir,
-		StateDir:             req.StateDir,
-		HubToken:             h.HubToken,
-		ProvidersConfigPath:  childConfig.path,
-		NoUserLayer:          childConfig.noUserLayer,
-		CredentialsPath:      h.CredentialsPath,
-		ProjectEnvExclusions: projectEnvExclusions,
+		Resolved:                req.Resolved,
+		ParentEnv:               parentEnv,
+		RunDir:                  h.RunDir,
+		StateDir:                req.StateDir,
+		HubToken:                h.HubToken,
+		ProvidersConfigPath:     childConfig.path,
+		NoUserLayer:             childConfig.noUserLayer,
+		CredentialsPath:         h.CredentialsPath,
+		ProjectEnvExclusions:    projectEnvExclusions,
+		LaunchConfigRoot:        h.LaunchConfigRoot,
+		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
 	if req.Provider != "" {
 		// The resume request carries the model the session persisted
@@ -480,6 +602,13 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
 	}
+	if req.ACPHarness != "" {
+		args = append(args, "--acp-harness", req.ACPHarness)
+		for _, choice := range req.ConfigOptions {
+			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
+		}
+		return args
+	}
 	if req.PluginRoot != "" {
 		args = append(args, "--plugin-root", req.PluginRoot)
 	}
@@ -503,6 +632,9 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	}
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
+	}
+	if req.ACPHarness != "" {
+		return append(args, "--acp-harness", req.ACPHarness)
 	}
 	if req.AgentsDocPath != "" {
 		args = append(args, "--agents-doc", req.AgentsDocPath)
@@ -602,7 +734,31 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	defer cancel()
 	entry, err = waitForRendezvousOrExit(waitCtx, runDir, cmd.Process.Pid, exited, WithStartedAfter(startedAt))
 	if err != nil {
-		_ = cmd.Process.Kill()
+		if errors.Is(err, errExitedBeforeRendezvous) {
+			// The worker already exited and the wait goroutine reaped it: there
+			// is nothing to signal and nothing left to grant grace to, so the
+			// failure must not sit through the teardown wait.
+			tail := dlog.tail(daemonLaunchOutputLimit)
+			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
+			dlog.removeIfPending()
+			return rendezvous.Entry{}, failure
+		}
+		// Cancel the worker instead of killing it outright: its own teardown
+		// ends the harness process group and retires the vendor claim, which a
+		// forced kill skips — and an ACP worker still negotiating has not
+		// written that claim yet. A worker that does not answer cancellation
+		// gets the forced kill after the bounded grace.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case exitErr := <-exited:
+			// The worker's own exit cause is the one account of how it answered
+			// the signal, so it joins the rendezvous failure the caller reads.
+			if exitErr != nil {
+				err = errors.Join(err, exitErr)
+			}
+		case <-time.After(spawnStopGrace):
+			_ = cmd.Process.Kill()
+		}
 		// Take the tail FIRST: it is the only account of this failure anyone
 		// gets. Then drop the file, because the session id that would have
 		// named it only ever arrives with the rendezvous entry this launch did
@@ -631,6 +787,12 @@ type waitConfig struct {
 // (10m), and bounds callers with no deadline of their own. A var so tests can
 // shrink it.
 var resumeRendezvousTimeout = 10 * time.Minute
+
+// spawnStopGrace bounds how long a worker that missed its rendezvous gets to
+// finish its own teardown after the hub cancels it: an ACP worker's teardown
+// ends the harness process group and retires its claim, and a worker that
+// answers cancellation needs well under its harness close limit to do so.
+const spawnStopGrace = 5 * time.Second
 
 // withRendezvousTimeout applies the production startup budget when it is
 // positive. A non-positive timeout leaves the caller's context as the only

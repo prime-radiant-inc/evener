@@ -2,7 +2,7 @@ package hub
 
 import (
 	"maps"
-	"sort"
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/appwire"
@@ -89,7 +89,7 @@ func sortedRosterIDs(entries map[string]appwire.AttentionEntry) []string {
 	for id := range entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -98,7 +98,9 @@ func initialRosterUpdate(revision uint64, entries map[string]appwire.AttentionEn
 	for _, id := range sortedRosterIDs(entries) {
 		entry := entries[id]
 		kind := entry.Level
-		if kind == "working" {
+		// The vocabulary has no waiting kind: a waiting row rides the
+		// snapshot's idle state, its level carrying waiting.
+		if kind == "working" || kind == "waiting" {
 			kind = "idle"
 		}
 		update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: entry, Kind: kind})
@@ -115,6 +117,23 @@ func (b *attentionBroker) filtered(sub *rosterSubscription) map[string]appwire.A
 		}
 	}
 	return current
+}
+
+// Republish publishes the last published view again. A disappeared row is
+// confirmed on the publish after the one that marked it missing, so a wake
+// that skips rebuilding still calls this: the second publish of the same
+// absence is what confirms it.
+func (b *attentionBroker) Republish() {
+	b.mu.Lock()
+	entries, identities := b.latest, b.identities
+	b.mu.Unlock()
+	// Publish replaces latest and identities before it consults the
+	// identity lookup, so the closure must read the maps captured above,
+	// not the broker's own.
+	b.Publish(entries, func(id string) (rosterIdentity, bool) {
+		ident, ok := identities[id]
+		return ident, ok
+	})
 }
 
 // Publish advances each subscriber's baseline even when no actionable delta is sent.

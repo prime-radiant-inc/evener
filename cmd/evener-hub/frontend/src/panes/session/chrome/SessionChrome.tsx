@@ -48,6 +48,7 @@ import { useWorkspaceStore } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../../stores/navigation/store";
+import { syncOutlineCacheArchived } from "../../../stores/outlineTranscriptSync";
 import { ownerRetainedRef } from "../../../stores/recoveryFence";
 import { useSessionActivity, useSubagentCounts } from "../../../stores/sessionActivity";
 import { threadsStore, useThreadsStore } from "../../../stores/threads";
@@ -162,6 +163,7 @@ export function SessionChrome({
           session_id: fallbackSession.session_id,
           kind: fallbackSession.kind,
           failure: fallbackSession.failure,
+          deletes_children: fallbackSession.deletes_children,
           top_level: location?.top_level ?? eligibleFallback,
           tier: location?.tier,
           pin_section_id: location?.pin_section_id,
@@ -249,6 +251,7 @@ export function SessionChrome({
       // consults. "local:<id>" refs normalize server-side to the bare ID.
       const result = await setArchived("session", menuSession.ref, menuSession.tier !== "archived");
       if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
+      void syncOutlineCacheArchived(menuSession.ref, menuSession.tier !== "archived");
     } catch (err) {
       toasts.push("error", sessionActionError("Couldn't update archive state", err));
       throw err;
@@ -256,7 +259,9 @@ export function SessionChrome({
   };
   const deleteAction = async () => {
     try {
-      const result = await deleteSession(client, sessionRef);
+      const result = await deleteSession(client, sessionRef, {
+        includeChildren: Boolean(menuSession?.deletes_children),
+      });
       if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
       closePanesForDeletedSessions(result.deleted);
       if (result.skipped.length > 0) {

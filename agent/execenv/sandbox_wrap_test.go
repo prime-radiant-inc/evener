@@ -159,3 +159,36 @@ func TestStreamWrappedConfinesSecret(t *testing.T) {
 		t.Errorf("credential leaked through a sandboxed StreamCommand:\n%s", buf.String())
 	}
 }
+
+func TestStreamWrappedOversizedScriptRunsAndCleansTempFile(t *testing.T) {
+	bwrapPath := realBwrapPath(t)
+	home := t.TempDir()
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	sessionTmp := t.TempDir()
+	env := kernelWrappedEnv(t, bwrapPath, home, cwd, sessionTmp, sandbox.ModeWorkspaceWrite, true)
+
+	const body = "stdin_data=$(cat)\nprintf 'SANDBOX_STDIN=%d AFTER=ok\\n' \"${#stdin_data}\"\n"
+	largeCmd := "# " + strings.Repeat("p", 140<<10) + "\n" + body
+
+	var buf strings.Builder
+	h, err := env.StreamCommand(context.Background(), largeCmd, cwd, nil, &buf)
+	if err != nil {
+		t.Fatalf("sandboxed StreamCommand (>128 KiB): %v", err)
+	}
+	exitCode, waitErr := h.Wait()
+	if waitErr != nil || exitCode != 0 {
+		t.Fatalf("sandboxed StreamCommand wait = (exit:%d err:%v) out=%q", exitCode, waitErr, buf.String())
+	}
+	if buf.String() != "SANDBOX_STDIN=0 AFTER=ok\n" {
+		t.Fatalf("sandboxed oversized output = %q, want %q", buf.String(), "SANDBOX_STDIN=0 AFTER=ok\n")
+	}
+	entries, err := os.ReadDir(sessionTmp)
+	if err != nil {
+		t.Fatalf("ReadDir(sessionTmp): %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".evener-cmd-") {
+			t.Fatalf("leftover oversized script file in sandbox sessionTmp: %s", e.Name())
+		}
+	}
+}

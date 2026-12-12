@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -226,8 +229,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	tPhaseStart = s.sclock().Now()
 
 	// Establish the in-flight-turn boundary (spec N4 exemption) for the
-	// paths that published no fold above — no strategy configured, or both
-	// fold attempts lost the race. Initialize round zero's boundary under
+	// paths that published no fold above — no strategy configured, the pass
+	// found nothing to install, or both fold attempts lost the race. Initialize
+	// round zero's boundary under
 	// the history lock before the notes refresh; the final snapshot below
 	// captures history and its boundary together. A winning fold already
 	// initialized the boundary atomically with publication. Round > 0 has
@@ -309,9 +313,22 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	for id := range s.pendingToolResultDocuments {
 		suppressedDocuments[id] = struct{}{}
 	}
+	var evictedImages map[string]struct{}
+	if len(s.evictedToolResultImages) > 0 {
+		evictedImages = make(map[string]struct{}, len(s.evictedToolResultImages))
+		for id := range s.evictedToolResultImages {
+			evictedImages[id] = struct{}{}
+		}
+	}
+	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
+	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+	if hydrateErr != nil {
+		return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+	}
+	historyTurns = hydrated
 	if afterSnapshot != nil {
 		afterSnapshot()
 	}
@@ -331,6 +348,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
 			return rejected
+		},
+		evictsToolResultImage: func(tr *llm.ToolResultData) bool {
+			_, evicted := evictedImages[tr.ToolCallID]
+			return evicted
 		},
 		// A dropped document was rejected for delivery, not read successfully;
 		// the request copy says so and the transcript keeps the payload (#4465).
@@ -386,6 +407,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			projection = s.delegateModelHistorySnapshotWithCoverage()
 		}
 		snapshot := projection.turns
+		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
+		if hydrateErr != nil {
+			_ = s.delegateController.AbortModelRequest(claim)
+			return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+		}
+		snapshot = hydrated
 		historyCoverage = projection.coverage
 		scope.InFlightFrom = projection.inFlightFrom
 		// The boundary is the unfiltered snapshot's length: the skill-rebuild
@@ -461,13 +488,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
 	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+	baseReq := req
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
 	// initial admission, the continuation shadow, continuation planning, the
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 	var budget llm.TokenBudget
 	if req, budget, err = route.admit(req); err != nil {
 		return profile, sys, history, req, nil, reasoningEffort, err
@@ -532,6 +560,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if len(appended) == 0 {
 			return false, nil
 		}
+		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+		if hydrateErr != nil {
+			return true, hydrateErr
+		}
+		historyTurns = hydrated
 		// The rebuild projects the resident history anew, so it obeys the same
 		// withholding rule as the request it replaces: a still-pending watch row
 		// that landed after this request's snapshot must not ride in through the
@@ -545,6 +578,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			boundary = shiftBoundaryForDrops(boundary, droppedAt)
 			historyTurns = filtered
 			appended = filtered[boundary:]
+		} else {
+			// Hydration preserves length and part positions; the appended tail
+			// must name the hydrated elements, not the stub copies captured above.
+			appended = historyTurns[boundary:]
 		}
 		// The tail also obeys the late-steer predicate (#7205): a steer that
 		// landed after the claim completed is in no claim, so CompleteModelRequest
@@ -580,8 +617,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
@@ -632,6 +670,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
 			return profile, sys, history, req, fullHistory, reasoningEffort, err
 		}
+	}
+	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
+		req, fullHistory, deltaTurns, budget = ovReq, nil, nil, ovBudget
+		s.warnOutputReduction(profile, budget)
 	}
 	// Stage the mid-turn attention this round's request presents. The guard
 	// inside is the single gate, whichever path built the history; staging
@@ -685,8 +727,17 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			historyTurns := append([]schema.Turn{}, s.history...)
 			preManageLen := len(historyTurns)
 			snapRevision := s.historyRevision
-			snapAppends := s.persistedAppendLogBase + len(s.persistedAppendLog)
+			snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
 			s.mu.Unlock()
+			// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
+			// before it is folded. A failed read abandons this fold: the round's own
+			// request hydration reports the damaged transcript with its error.
+			hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+			if hydrateErr != nil {
+				s.emit(bareWarningDataFromError("hydrate history for compaction", hydrateErr))
+				return false
+			}
+			historyTurns = hydrated
 
 			// Compaction is an auxiliary provider call made on an UNLEASED
 			// turn too, so its input obeys THE RULE as well (LIFE-01, #2340):
@@ -752,13 +803,32 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// publication claims exactly that generation, note generation
 			// included — even for an empty note. A FORCED operation is never
 			// captured here; only its round-tail dispatch claims it.
-			compactionCtx, emitFn, commit, foldInjectedCount := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
+			compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
 			commit.captured = s.capturableAutomaticCompaction()
 			if err := s.strategy.ManageContext(compactionCtx, &historyTurns, sysLen, emitFn); err != nil {
 				s.emit(bareWarningDataFromError("context strategy error", err))
 			}
 			managedLen := len(historyTurns)
-			injectedTurns := foldInjectedCount()
+			injectedTurns, strategyReported := foldInjected()
+
+			// A pass that found nothing to fold publishes nothing. The resident
+			// history keeps the stubs the sweep installed — the memory the
+			// session holds between requests — and this round's request hydrates
+			// its own clone from them. Publication installs a rewrite and claims
+			// the compaction operation that staged it; with no staged
+			// EventContextCompaction (and no attention turn dropped or steering
+			// turn injected) there is neither a rewrite to install nor an
+			// operation to claim, so the only thing publishing would do is
+			// replace an unchanged history and advance historyRevision, which
+			// invalidates the request measurement and the estimate memo keyed on
+			// it. A strategy that rewrites history stages the event that marks it
+			// actual compaction, so an empty stage plus an unchanged length is
+			// exactly "nothing folded". A strategy that replaced turns in place
+			// (ooda's orientation banner) reports a zero net delta but still
+			// changed history, so its report alone forces a publication.
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && !strategyReported && managedLen == filteredPreLen {
+				return baselineSynced
+			}
 
 			// publishFoldTransaction commits publish + baseline + note claim
 			// + transcript entries + flush as one transaction (see its
@@ -1557,11 +1627,12 @@ func isProviderTerminalError(err error) bool {
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system  string
-	history []llm.Message
-	turns   []schema.Turn
-	scope   replayScope
-	route   roundRoute
+	system   string
+	history  []llm.Message
+	turns    []schema.Turn
+	scope    replayScope
+	route    roundRoute
+	previews map[string]string
 }
 
 // setRoundFallbackSource records the source the fallback chain lays its own
@@ -1569,8 +1640,12 @@ type roundFallbackSource struct {
 // the primary's projections replace the slice they return rather than the
 // messages it holds, so this remains the unprojected input either way.
 func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
+	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
+}
+
+func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
 	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route}
+	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
 	s.roundFallbackSourceSet = true
 	s.mu.Unlock()
 }
@@ -1684,6 +1759,11 @@ func isUnsupportedImageRejection(err error) bool {
 		return false
 	}
 	haystack := sanitizedProviderErrorText(err)
+	// A per-request image-count cap is not a capability statement: the model
+	// does see images, it just cannot take this many at once (#8569).
+	if _, limited := imageCountLimitText(haystack); limited {
+		return false
+	}
 	containsAny := func(needles []string) bool {
 		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
 	}
@@ -1695,6 +1775,70 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
+}
+
+// evictToolResultImages records tool-call IDs whose image bytes Evener evicted
+// to fit a provider's per-request image cap (#8569). Request assembly omits
+// those bytes silently while keeping the result text and transcript intact.
+func (s *Session) evictToolResultImages(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.evictedToolResultImages == nil {
+		s.evictedToolResultImages = map[string]struct{}{}
+	}
+	for _, id := range ids {
+		s.evictedToolResultImages[id] = struct{}{}
+	}
+}
+
+// imageCountLimitPattern matches a stated per-request image cap, either
+// "max 16 images"/"at most 16 images"/"limit of 16 images" or
+// "maximum number of images: 16"/"max_images=16". Every branch requires an
+// explicit limit keyword so unrelated errors like "invalid image: 400" never
+// match.
+var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|no more than)(?:\s+(?:number|count|of|allowed|per|request|is))*\s*[:=]?\s*(\d+)\s+images?|(?:max(?:imum)?|limit)(?:[\s_]+(?:number|count|of|allowed|per|request))*[\s_]+images?\s*(?:is\s*)?[:=]\s*(\d+))`)
+
+// imageCountLimitPhrases name a per-request image cap without a number.
+var imageCountLimitPhrases = []string{
+	"too many images",
+	"too_many_images",
+	"maximum number of images",
+	"image limit exceeded",
+	"exceeded the image limit",
+	"exceeds the image limit",
+}
+
+// imageCountLimitText reports whether provider error text rejects a request for
+// carrying more images than the endpoint accepts, returning a stated cap.
+func imageCountLimitText(text string) (maxImages int, ok bool) {
+	if !strings.Contains(text, "image") {
+		return 0, false
+	}
+	if m := imageCountLimitPattern.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.Atoi(cmp.Or(m[1], m[2])); err == nil && n > 0 {
+			maxImages = n
+		}
+		return maxImages, true
+	}
+	return 0, slices.ContainsFunc(imageCountLimitPhrases, func(p string) bool { return strings.Contains(text, p) })
+}
+
+// imageCountLimit reports a provider 4xx rejecting a request for carrying too
+// many images, and the stated per-request cap when there is one.
+func imageCountLimit(err error) (int, bool) {
+	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
+		return 0, false
+	}
+	return imageCountLimitText(sanitizedProviderErrorText(err))
+}
+
+// isImageCountLimitRejection reports a provider 4xx rejecting too many images.
+func isImageCountLimitRejection(err error) bool {
+	_, ok := imageCountLimit(err)
+	return ok
 }
 
 type rejectedToolResultImage struct {
@@ -1792,6 +1936,84 @@ func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error,
 	return true, nil
 }
 
+// maxImageCapRecoveryRetries bounds same-round image-cap retries. Each retry
+// evicts at least one tool-result image and stops when none remain, so the
+// bound backs up a malformed rejection rather than defining termination.
+const maxImageCapRecoveryRetries = 64
+
+// hasToolResultImage reports whether req carries at least one tool-result
+// raster image payload, short-circuiting on the first match.
+func hasToolResultImage(req llm.Request) bool {
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil &&
+				len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requestImageSummary counts every image req carries (user ContentImage parts
+// and tool-result raster payloads) and collects deduplicated non-empty
+// tool-result image call IDs in chronological request order in a single pass.
+func requestImageSummary(req llm.Request) (total int, toolIDs []string) {
+	var seen map[string]struct{}
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			switch p.Kind {
+			case llm.ContentImage:
+				if p.Image != nil {
+					total++
+				}
+			case llm.ContentToolResult:
+				if p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
+					continue
+				}
+				total++
+				id := p.ToolResult.ToolCallID
+				if id == "" {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				if seen == nil {
+					seen = map[string]struct{}{}
+				}
+				seen[id] = struct{}{}
+				toolIDs = append(toolIDs, id)
+			}
+		}
+	}
+	return total, toolIDs
+}
+
+// recoverToolResultImageCap evicts the oldest tool-result image payloads when a
+// provider rejects a request for carrying more images than its per-request cap
+// (#8569). The results' text stays, the transcript keeps the bytes, and the
+// evicted IDs are suppressed for the rest of the session.
+func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
+	maxImages, ok := imageCountLimit(err)
+	if !ok {
+		return false
+	}
+	total, toolIDs := requestImageSummary(req)
+	if len(toolIDs) == 0 {
+		return false
+	}
+	drop := max(1, len(toolIDs)/2)
+	if maxImages > 0 {
+		// A stated cap leaves room for exactly maxImages images; evict at least
+		// one so a provider counting differently still makes progress.
+		drop = max(1, total-maxImages)
+	}
+	s.evictToolResultImages(toolIDs[:min(drop, len(toolIDs))])
+	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
+	return true
+}
+
 // isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
 // its error code). Compaction cannot recover one caused by the newest tool
 // results, because compaction preserves that tail (#4465).
@@ -1880,7 +2102,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 	tokens, record := effectiveRecordedInputTokens(
 		resp.Usage,
 		req.FullHistoryInputTokensEstimate,
-		responseHasServerWebSearch(resp.Message.Content),
+		responseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
 	)
 	if record {
 		// The check and the recording are one critical section: a publication
@@ -2035,6 +2257,9 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 		s.emit(textEndData)
 		s.mu.Lock()
 		s.modelResponses++
+		if !skipHistory && resp.Finish.Reason != llm.FinishReasonPauseTurn && (len(resp.ToolCalls()) > 0 || acceptedReply || quietYield) {
+			s.clearPendingToolPreviewsLocked()
+		}
 		s.mu.Unlock()
 	}); err != nil {
 		return err
@@ -2053,6 +2278,9 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 // capability through unchanged — byte-identical to before the flag exists.
 func (s *Session) providerWebSearchEnabled(profile *provider.Profile) bool {
 	if !profile.SupportsWebSearch() {
+		return false
+	}
+	if s.isCodeModeOnlySurface() {
 		return false
 	}
 	if w := s.sandboxWrapper(); w != nil && !w.Policy().Network {
@@ -2092,8 +2320,9 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// advance. The result-tool contract is enforced in software instead —
 		// decideNoToolCalls steers bare text back, and a delegate that ends
 		// without communicating gets communicateNudge.
-		ToolChoice: &llm.ToolChoice{Mode: "auto"},
-		WebSearch:  s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
+		WebSearch:          s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		AuthoritativeTools: s.isCodeModeOnlySurface(),
 		AdapterTimeout: &llm.AdapterTimeout{
 			Connect:    10 * time.Second,
 			StreamRead: idleTimeout,
@@ -2287,6 +2516,11 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	s.roundIDForModelCall()
 	group := llm.NewAPIAttemptGroup(attempt.AttemptGroupID)
 	callCtx := llm.WithAPIAttemptGroup(ctx, group)
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(callCtx); budget != nil {
+			callCtx = codemode.WithRootBudget(callCtx, budget)
+		}
+	}
 	// Each callModel invocation is one retry group; the round's recorder keeps
 	// them all so settlement can see the largest partial the round produced,
 	// whichever group produced it. Groups are appended whole (never held by
@@ -2367,7 +2601,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// model_fallbacks: latching and retrying the primary stripped avoids falling
 	// back on every subsequent round while preserving fallback order for other
 	// failures.
-	if err != nil && isUnsupportedImageRejection(err) && len(toolResultImagesInRequest(req)) > 0 {
+	if err != nil && (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req) {
 		group.SettleResult(callCtx, err)
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
@@ -2396,6 +2630,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
 			// test that seeds no turns keeps the round's history.
+			fbBaseReq := req
 			if len(fallbackSource.turns) > 0 {
 				scope := fallbackSource.scope
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
@@ -2403,14 +2638,18 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
 				fallbackHistory = s.requestMessages(fallbackSource.system,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
+				fbBaseReq.UncachedTailMessages = 0
 			}
-			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, req, fallbackHistory, origEffort)
+			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, fbBaseReq, fallbackHistory, origEffort)
 			if !ok {
 				break
 			}
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
 			if budgetErr == nil {
+				if ovReq, ovBudget, ovOK := s.tryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
+					fbReq, budget = ovReq, ovBudget
+				}
 				s.warnOutputReduction(fbProfile, budget)
 			}
 			// Group-transition reset (spec: "Group-transition reset"): OnReset
@@ -2454,7 +2693,11 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						}
 						s.mu.Unlock()
 						if len(appended) > 0 {
-							fbReq.Messages = append(fbReq.Messages, expandHistory(appended, replayScope{})...)
+							extra := expandHistory(appended, replayScope{})
+							fbReq.Messages = append(fbReq.Messages, extra...)
+							if fbReq.UncachedTailMessages > 0 {
+								fbReq.UncachedTailMessages += len(extra)
+							}
 						}
 						var retryRecord groupRecord
 						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)
@@ -2467,7 +2710,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					usedProfile = fbProfile
 				}
 			}
-			if err != nil && isProviderContextLengthError(err) {
+			if err != nil && (isProviderContextLengthError(err) || (isImageCountLimitRejection(err) && hasToolResultImage(fbReq))) {
 				req = fbReq
 				usedProfile = fbProfile
 				group.SettleResult(callCtx, err)
@@ -2768,6 +3011,10 @@ type replayScope struct {
 	// result's media payload — a document the provider already rejected this
 	// session (#4465). Nil keeps every payload.
 	dropsToolResult func(*llm.ToolResultData) bool
+	// evictsToolResultImage reports whether the outgoing request must omit this
+	// tool result's image bytes silently after a per-request image-cap eviction
+	// (#8569). Nil keeps every payload.
+	evictsToolResultImage func(*llm.ToolResultData) bool
 	// annotateDroppedToolResult marks a request copy of a dropped tool result
 	// as a delivery failure the model can see; the transcript keeps the
 	// original payload and its success state (#4465).
@@ -3176,19 +3423,24 @@ func escapeTurnFrames(t schema.Turn, msg llm.Message) llm.Message {
 // when the scope says the request must omit them (#4465); the result's text
 // stays. It returns msg unchanged when nothing drops.
 func (rs replayScope) stripToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResult == nil {
+	if rs.dropsToolResult == nil && rs.evictsToolResultImage == nil {
 		return msg
 	}
 	changed := false
 	parts := make([]llm.ContentPart, len(msg.Content))
 	for i, p := range msg.Content {
 		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !rs.dropsToolResult(p.ToolResult) {
+		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+			continue
+		}
+		droppedDocument := rs.dropsToolResult != nil && rs.dropsToolResult(p.ToolResult)
+		evictedImage := rs.evictsToolResultImage != nil && rs.evictsToolResultImage(p.ToolResult)
+		if !droppedDocument && !evictedImage {
 			continue
 		}
 		tr := *p.ToolResult
 		tr.ImageData, tr.ImageMediaType = nil, ""
-		if rs.annotateDroppedToolResult {
+		if rs.annotateDroppedToolResult && droppedDocument {
 			annotateSuppressedToolResult(&tr)
 		}
 		parts[i].ToolResult = &tr
@@ -3292,12 +3544,15 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 						tr.Content = omittedWebSearchToolOutputText
 					}
 					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
-					if len(tr.ImageData) > 0 && (droppedDocument || scope.dropsMedia(tr.ImageMediaType)) {
+					evictedImage := len(tr.ImageData) > 0 && scope.evictsToolResultImage != nil && scope.evictsToolResultImage(p.ToolResult)
+					if len(tr.ImageData) > 0 && (droppedDocument || evictedImage || scope.dropsMedia(tr.ImageMediaType)) {
 						// The target cannot see this payload (or the provider
-						// rejected its document bytes), so the bytes are dropped
-						// rather than sent and rejected (#4217, #4465). The text
-						// form of the result stays; a switch that orphans earlier
-						// images says so in its persisted marker.
+						// rejected its document bytes / Evener evicted older
+						// images to fit a per-request image cap), so the bytes
+						// are dropped rather than sent and rejected (#4217,
+						// #4465, #8569). The text form of the result stays; a
+						// switch that orphans earlier images says so in its
+						// persisted marker.
 						tr.ImageData, tr.ImageMediaType = nil, ""
 					}
 					if droppedDocument && scope.annotateDroppedToolResult {

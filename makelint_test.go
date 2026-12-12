@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -210,7 +209,7 @@ func TestMakeLintRunsEveryGateInLintTargets(t *testing.T) {
 			missing = append(missing, fmt.Sprintf("%s (no %q in the dry run)", name, fragment))
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		t.Fatalf("`make lint` does not run these gates. They are in LINT_TARGETS and their rules "+
 			"still work standing alone, but make's own expansion of `lint` never reaches them — "+
@@ -329,7 +328,7 @@ func goWorkUseDirs(t *testing.T) []string {
 	for _, use := range work.Use {
 		dirs = append(dirs, path.Clean(strings.TrimPrefix(use.Path, "./")))
 	}
-	sort.Strings(dirs)
+	slices.Sort(dirs)
 	return dirs
 }
 
@@ -369,7 +368,7 @@ func TestGoWorkModulesMatchMakeModuleLists(t *testing.T) {
 				continue
 			}
 			dirs := strings.Fields(rest)
-			sort.Strings(dirs)
+			slices.Sort(dirs)
 			return dirs
 		}
 		t.Fatalf("make -pn printed no %s assignment", name)

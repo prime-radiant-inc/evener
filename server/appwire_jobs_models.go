@@ -13,7 +13,11 @@ func (s *Server) handleAppTasksList(context.Context, appwire.TaskListParams) (ap
 	if fn == nil {
 		return appwire.TaskListResponse{}, nil
 	}
-	return appwire.TaskListResponse{Data: fn()}, nil
+	data, err := fn()
+	if err != nil {
+		return appwire.TaskListResponse{}, err
+	}
+	return appwire.TaskListResponse{Data: data}, nil
 }
 
 func (s *Server) handleAppJobsList(ctx context.Context, params appwire.JobsListParams) (appwire.JobsListResponse, error) {

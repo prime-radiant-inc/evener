@@ -196,6 +196,9 @@ func EffectiveToolsJSONBytes(req Request, res registry.Resolved, override bool) 
 // an additional_tools item, and a top-level tools value is not the catalog that
 // endpoint reads.
 func providerToolsReplacement(req Request, res registry.Resolved) (any, bool) {
+	if req.AuthoritativeTools {
+		return nil, false
+	}
 	switch res.Protocol {
 	case registry.ProtocolOpenAIChat, registry.ProtocolOpenAIResponses,
 		registry.ProtocolAnthropic, registry.ProtocolGoogle:
@@ -444,7 +447,14 @@ func estimateMessageInputParts(t targetInfo, m Message) (int, int) {
 			chars += len(p.Text)
 		case ContentImage:
 			if p.Image != nil {
-				tokens += estimateImageTokens(t, p.Image)
+				if (t.protocol == registry.ProtocolOpenAIChat || t.namedChat) && ChatRendersImageAsMarker(p.Image) {
+					// The chat wire renders a local-path image as a text marker
+					// naming it (LocalImagePathMarker), so the budget bills the
+					// marker, not an image the request never carries.
+					chars += len(LocalImagePathMarker(p.Image.URL))
+				} else {
+					tokens += estimateImageTokens(t, p.Image)
+				}
 			}
 		case ContentAudio:
 			tokens += fallbackMediaTokens

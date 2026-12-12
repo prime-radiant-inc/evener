@@ -711,19 +711,7 @@ func dispatchNavigationReadRaw(t *testing.T, server *appserver.Server, raw strin
 
 func dispatchNavigationReadRawContext(ctx context.Context, t *testing.T, server *appserver.Server, raw string) (appwire.NavigationReadResponse, error) {
 	t.Helper()
-	result, err := server.Router().Dispatch(ctx, appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerNavigationRead,
-		Params: json.RawMessage(raw),
-	})
-	if err != nil {
-		return appwire.NavigationReadResponse{}, err
-	}
-	response, ok := result.(appwire.NavigationReadResponse)
-	if !ok {
-		t.Fatalf("response type = %T, want appwire.NavigationReadResponse", result)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.NavigationReadResponse](ctx, t, server.Router(), appwire.MethodEvenerNavigationRead, json.RawMessage(raw))
 }
 
 func assertNavigationWireError(t *testing.T, err error, wantCode int, wantInfo appwire.ErrorInfo) {

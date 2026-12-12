@@ -52,8 +52,8 @@ func requireAwaiting(t *testing.T, s *Session) {
 	if got := s.State(); got != SessionAwaiting {
 		t.Fatalf("state = %q, want %q", got, SessionAwaiting)
 	}
-	if !s.AwaitingAnswer() {
-		t.Fatalf("AwaitingAnswer() = false, want true")
+	if awaiting, turnID := s.AwaitingAnswerState(); !awaiting || turnID == "" {
+		t.Fatalf("AwaitingAnswerState() = (%v, %q), want (true, non-empty)", awaiting, turnID)
 	}
 	if s.HasPendingAsk() {
 		t.Fatalf("HasPendingAsk() = true, want false")

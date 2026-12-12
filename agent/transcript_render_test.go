@@ -1159,6 +1159,17 @@ func TestToolInputSummary(t *testing.T) {
 	})
 }
 
+func TestToolInputSummaryUseSkillCompanionDoc(t *testing.T) {
+	withDoc := toolInputSummary("use_skill", []byte(`{"skill_name":"doctoring-evener","doc":"references/data-model.md"}`))
+	if !strings.Contains(withDoc, "doctoring-evener") || !strings.Contains(withDoc, "references/data-model.md") {
+		t.Fatalf("summary = %q, want skill name and doc", withDoc)
+	}
+	withoutDoc := toolInputSummary("use_skill", []byte(`{"skill_name":"doctoring-evener"}`))
+	if withoutDoc != "doctoring-evener" {
+		t.Fatalf("summary without doc = %q, want only the skill name", withoutDoc)
+	}
+}
+
 // TestTranscriptRenderEditFileSummary pins the one-line edit_file summary for
 // canonical edits[], the historical top-level old_string/new_string call, and
 // malformed edits values.
