@@ -46,14 +46,15 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	if sqliteHasTable(t, durable, "past_sessions_fts") {
 		t.Fatalf("durable index %q contains a session-search FTS table", durable)
 	}
-	if !sqliteHasTable(t, r.pastSearchDB, "past_sessions_fts") {
-		t.Fatalf("session-search mirror %q has no FTS table", r.pastSearchDB)
+	searchDB := sessionSearchDBPath(r.pastIndexDB)
+	if !sqliteHasTable(t, searchDB, "past_sessions_fts") {
+		t.Fatalf("session-search mirror %q has no FTS table", searchDB)
 	}
-	if r.pastSearchDB != mirror {
-		t.Fatalf("resolved session-search path = %q, want %q", r.pastSearchDB, mirror)
+	if searchDB != mirror {
+		t.Fatalf("resolved session-search path = %q, want %q", searchDB, mirror)
 	}
 
-	holder, err := sql.Open("sqlite", "file:"+r.pastSearchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	holder, err := sql.Open("sqlite", "file:"+searchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")
 	if err != nil {
 		t.Fatalf("open session-search lock holder: %v", err)
 	}
@@ -69,16 +70,16 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 
 	key := hubcore.ArchiveKey{Kind: "session", ID: "during-rebuild"}
 	if err := r.archive.Set("", key.Kind, key.ID, true, time.Unix(1, 0)); err != nil {
-		t.Fatalf("archive Set while session search held %q: %v", r.pastSearchDB, err)
+		t.Fatalf("archive Set while session search held %q: %v", searchDB, err)
 	}
-	overview := settingsHubOverview(hubcore.WebConfig{PastIndexPath: r.pastSearchDB, Past: r.past})
+	overview := settingsHubOverview(hubcore.WebConfig{PastIndexPath: searchDB, Past: r.past})
 	if overview == nil || overview.PastIndex == nil ||
 		overview.PastIndex.Path != tildeHome(mirror) || overview.PastIndex.Size == "" {
 		t.Fatalf("settings past index = %+v, want path %q with a size", overview, tildeHome(mirror))
 	}
 	decisions, err := r.archive.Decisions()
 	if err != nil {
-		t.Fatalf("archive Decisions while session search held %q: %v", r.pastSearchDB, err)
+		t.Fatalf("archive Decisions while session search held %q: %v", searchDB, err)
 	}
 	if !decisions[key] {
 		t.Fatalf("archive decision %+v = false, want true", key)

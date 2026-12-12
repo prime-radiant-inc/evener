@@ -155,7 +155,6 @@ type hubRuntime struct {
 	runDir            string
 	stateGlob         string
 	pastIndexDB       string
-	pastSearchDB      string
 	hubStateRoot      string
 	stateDir          string
 	authToken         string
@@ -415,8 +414,7 @@ func (r *hubRuntime) openStores() (func(), error) {
 		}
 	}
 
-	r.pastSearchDB = sessionSearchDBPath(r.pastIndexDB)
-	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, r.pastSearchDB)
+	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, sessionSearchDBPath(r.pastIndexDB))
 	if _, err := r.past.Rebuild(); err != nil {
 		r.logf("past index rebuild: %v", err)
 	}
@@ -783,7 +781,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RunDir:                    r.runDir,
 		SpawnTimeout:              cfg.SpawnTimeout,
 		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
-		PastIndexPath:             r.pastSearchDB,
+		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
 		Roster:                    r.roster,
 		Past:                      r.past,
 		ProjectMapCache:           hubcore.NewProjectMapCache(),
