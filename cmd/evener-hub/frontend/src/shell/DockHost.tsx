@@ -9,9 +9,10 @@
 import type { DockviewApi } from "dockview-core";
 import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import "dockview-react/dist/styles/dockview.css";
 import "./dockview-theme.css";
-import { navigationSummaryFor, resolveThreadName } from "../panes/session/threadTitle";
+import { navigationSummaryFor } from "../panes/session/threadTitle";
 import { returnFromAgentCascade } from "../panes/zoom/actions";
 import { parseZoomParams, zoomIntentOf } from "../panes/zoom/intent";
 import {
@@ -20,7 +21,7 @@ import {
   restrictConversationHandoff,
 } from "../stores/conversationClaimHandoff";
 import { readStorageJSON, writeStorageJSON } from "../stores/localStoragePort";
-import { useNavigationStore } from "../stores/navigation/store";
+import { type NavigationStoreState, useNavigationStore } from "../stores/navigation/store";
 import { threadsStore, useThreadsStore } from "../stores/threads";
 import { Skeleton } from "../widgets";
 import { attentionPanelAnchor, attentionPanelApplied } from "./attentionPlacement";
@@ -304,13 +305,27 @@ function restoredPaneSlots(api: DockviewApi): Map<string, PaneSlot> {
   return new Map(api.panels.map((panel, index) => [panel.id, index === 0 ? "main" : "secondary"]));
 }
 
+function dockThreadName(ref: string, liveName: string | undefined, navigation?: NavigationStoreState) {
+  return liveName ?? navigationSummaryFor(ref, navigation)?.title;
+}
+
 export function DockHost() {
   const [api, setApi] = useState<DockviewApi | null>(null);
   const livingPanes = useWorkspaceStore((s) => s.panes);
   const panes = useMemo(() => presentedPanes(livingPanes), [livingPanes]);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
   const paneTitles = useChromeStore((s) => s.paneTitles);
-  const threads = useThreadsStore((s) => s.threads);
+  const titleRefs = useMemo(
+    () => new Set(panes.map((pane) => refParam(pane.params)).filter((ref) => ref !== null)),
+    [panes],
+  );
+  const liveNames = useThreadsStore(
+    useShallow((s) => {
+      const names = new Map<string, string | undefined>();
+      for (const ref of titleRefs) names.set(ref, s.threads.get(ref)?.name);
+      return names;
+    }),
+  );
   const navigation = useNavigationStore();
   // A pane can change type while retaining its exact params object. Track
   // both values pushed into the existing panel, without a deep-equal pass.
@@ -436,7 +451,7 @@ export function DockHost() {
     syncingSlots.current = true;
     const currentIds = new Set(api.panels.map((p) => p.id));
     const bootTitleCtx: PaneTitleCtx = {
-      threadName: (ref) => resolveThreadName(threadsStore.getState().threads, navigationSummaryFor(ref), ref),
+      threadName: (ref) => dockThreadName(ref, threadsStore.getState().threads.get(ref)?.name),
     };
 
     for (const pane of panes) {
@@ -561,7 +576,7 @@ export function DockHost() {
       let missingName = false;
       const ctx: PaneTitleCtx = {
         threadName: (ref) => {
-          const name = resolveThreadName(threads, navigationSummaryFor(ref, navigation), ref);
+          const name = dockThreadName(ref, liveNames.get(ref), navigation);
           if (name === undefined) missingName = true;
           return name;
         },
@@ -573,7 +588,7 @@ export function DockHost() {
       if (missingName && title === registeredTitle) continue;
       if (panel.title !== title) panel.setTitle(title);
     }
-  }, [api, panes, threads, navigation, paneTitles]);
+  }, [api, panes, liveNames, navigation, paneTitles]);
 
   // Registers the api and runs the restore-or-fallback boot sequence
   // BEFORE exposing `api` to this component's own state (setApi, last) -
