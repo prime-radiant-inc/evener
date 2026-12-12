@@ -548,3 +548,57 @@ func TestParseCgroupMounts_DecodesEscapedPath(t *testing.T) {
 		t.Errorf("mountPoint = %q, want /sys/fs/cgroup/tenant one", got)
 	}
 }
+
+// A membership table that positively parses without any memory ownership
+// (no v2 membership, no v1 memory controller) is a definite absence, the
+// same verdict the cpu readers already give; only an owned but unreadable
+// hierarchy reads as unknown.
+func TestEffectiveMemoryWithoutOwningHierarchyIsAbsent(t *testing.T) {
+	t.Parallel()
+	mounts := []cgroupMount{{root: "/", mountPoint: "/sys/fs/cgroup/cpu", controllers: map[string]bool{"cpu": true}}}
+	memberships := []cgroupMembership{{path: "/workload", controllers: map[string]bool{"cpu": true}}}
+	reading := effectiveMemory(func(string) ([]byte, error) { return nil, fs.ErrNotExist }, mounts, memberships)
+	if reading.state != resourceAbsent {
+		t.Errorf("effectiveMemory() = %+v, want state resourceAbsent", reading)
+	}
+}
+
+// A v1 memory membership with no mount carrying the controller owns a
+// hierarchy that cannot be read: unknown, never absent.
+func TestEffectiveMemoryOwnedHierarchyWithoutMountIsUnknown(t *testing.T) {
+	t.Parallel()
+	mounts := []cgroupMount{{v2: true, root: "/", mountPoint: "/sys/fs/cgroup"}}
+	memberships := []cgroupMembership{{path: "/workload", controllers: map[string]bool{"memory": true}}}
+	reading := effectiveMemory(func(string) ([]byte, error) { return nil, fs.ErrNotExist }, mounts, memberships)
+	if reading.state != resourceUnknown {
+		t.Errorf("effectiveMemory() = %+v, want state resourceUnknown", reading)
+	}
+}
+
+// A v2 membership with no visible v2 mount is an owned but unreadable
+// hierarchy, distinct from having no v2 membership at all.
+func TestEffectiveMemoryV2MembershipWithoutV2MountIsUnknown(t *testing.T) {
+	t.Parallel()
+	mounts := []cgroupMount{{root: "/", mountPoint: "/sys/fs/cgroup/memory", controllers: map[string]bool{"memory": true}}}
+	memberships := []cgroupMembership{{path: "/workload", v2: true}}
+	reading := effectiveMemory(func(string) ([]byte, error) { return nil, fs.ErrNotExist }, mounts, memberships)
+	if reading.state != resourceUnknown {
+		t.Errorf("effectiveMemory() = %+v, want state resourceUnknown", reading)
+	}
+}
+
+// No controller file exists anywhere in the hierarchy, so the walk's first
+// (deepest) path is the process's own cgroup: cpu.max absent there is the
+// reading itself, while memory.max absent there leaves the hierarchy
+// unread.
+func TestReadV2HierarchyLeafAbsentPolicies(t *testing.T) {
+	t.Parallel()
+	read := func(string) ([]byte, error) { return nil, fs.ErrNotExist }
+	mount := cgroupMount{v2: true, root: "/", mountPoint: "/sys/fs/cgroup"}
+	if got := readV2CPUHierarchy(read, mount, "/workload"); got.state != resourceAbsent {
+		t.Errorf("readV2CPUHierarchy() = %+v, want state resourceAbsent", got)
+	}
+	if got := readV2MemoryHierarchy(read, mount, "/workload"); got.state != resourceUnknown {
+		t.Errorf("readV2MemoryHierarchy() = %+v, want state resourceUnknown", got)
+	}
+}

@@ -261,6 +261,7 @@ private struct ReplyRowView: View {
                 trailsCaret: prose.isLast && prose.reply.isStreaming
             )
                 .equatable()
+                .drawsMermaidDiagrams()
                 .contextMenu {
                     MessageQuoteMenu(passage: passage, source: { prose.messageText })
                     ReplyMenu(reply: prose.reply)

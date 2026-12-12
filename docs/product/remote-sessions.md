@@ -29,6 +29,9 @@ controller has an implemented forwarder and the compatible peer serves the
 route. PageBefore stays masked: the controller cannot yet join a remote page to
 its paging window.
 
+The session sidebar offers Rename for live and saved remote rows when the
+owning hub is online and its `thread/list` row advertises Rename.
+
 The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/resume`, `thread/fork`, `thread/clear`, and the
 `thread/status/changed` notification, so a status frame cannot re-enable an

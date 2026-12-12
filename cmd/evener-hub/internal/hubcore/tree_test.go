@@ -171,6 +171,38 @@ func TestBuildTreeDoesNotUseCrossSourceWorkspaceRef(t *testing.T) {
 	}
 }
 
+func TestBuildTreeLiveAndNeedsYouUseCanonicalProjectName(t *testing.T) {
+	const workingDir = "/srv/evener/cmd"
+	project := identifier.Project{ID: "project-evener", CanonicalPath: "/srv/evener"}
+	resolved := map[string]identifier.Project{workingDir: project}
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{
+		{ID: "live", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}},
+		{ID: "needs", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}},
+	}
+	live := []LiveEntry{
+		{SessionID: "live", WorkingDir: workingDir, Project: project, Status: appwire.ThreadStatusIdle},
+		{SessionID: "needs", WorkingDir: workingDir, Project: project, Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+	}
+
+	tree := BuildTreeAt(metas, live, map[ArchiveKey]bool{}, now, resolved)
+
+	liveRow, ok := findNode(tree.Live, "live")
+	if !ok {
+		t.Fatal("live row missing from the Live tier")
+	}
+	if liveRow.Project != "evener" {
+		t.Errorf("Live project = %q, want the canonical checkout name %q", liveRow.Project, "evener")
+	}
+	needsRow, ok := findNode(tree.NeedsYou, "needs")
+	if !ok {
+		t.Fatal("needs row missing from the Needs-you tier")
+	}
+	if needsRow.Project != "evener" {
+		t.Errorf("Needs-you project = %q, want the canonical checkout name %q", needsRow.Project, "evener")
+	}
+}
+
 // A remote project's archive decision is stored under (source, project ID). The
 // tree must consult the owning source when it decides whether the project is
 // archived, or the decision is written but never read back and the archived

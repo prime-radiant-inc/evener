@@ -237,6 +237,10 @@ public enum DemoSessionAlias: String, Sendable, CaseIterable {
     case long
     /// A stopped top-level conversation in the project's recent history.
     case ended
+    /// A reply with a mermaid flowchart that draws.
+    case diagram
+    /// A reply with a mermaid diagram that does not parse.
+    case brokenDiagram
 
     /// The project and title the session is created with, which make its id.
     var identity: (project: DemoProject, title: String) {
@@ -248,6 +252,8 @@ public enum DemoSessionAlias: String, Sendable, CaseIterable {
         case .failed: (DemoProjects.orchard, "Move the scheduler onto the new job queue")
         case .long: (DemoProjects.harbor, "Fix dead-letter replays that drop signatures")
         case .ended: (DemoProjects.harbor, "Write the receiver signing guide")
+        case .diagram: (DemoProjects.harbor, "Chart the webhook retry flow")
+        case .brokenDiagram: (DemoProjects.harbor, "Chart the signing handshake")
         }
     }
 }
@@ -300,7 +306,10 @@ public enum DemoScenario: Sendable, CaseIterable {
     case queuedApproval
     /// An idle conversation with its delegates split across pages.
     case pagedActivity
-    /// An ended parent with one ended child and one live child: its tree
-    /// delete removes the ended child and the parent, and skips the live one.
+    /// An ended parent with two ended children: a tree delete removes one
+    /// child and returns the other child and the parent as skipped.
     case partialDelete
+    /// The idle demo plus one session whose transcript has the uneven rows a
+    /// real hub's has (`DemoHub.transcriptRowsRef`).
+    case transcriptRows
 }

@@ -64,6 +64,7 @@ type navigationSnapshot struct {
 	// the path-keyed projects map cannot say which host's project a row
 	// belongs to.
 	reportedProjects    map[string]identifier.Project
+	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership
 	remoteRoots         *hubcore.RootIndex
 	remoteSources       map[string]hubcore.RemoteSourceSnapshot
@@ -493,6 +494,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	carriedProjectCandidates := make(map[string]map[string]identifier.Project)
 	reportedProjects := make(map[string]identifier.Project)
 	var remoteMetas []schema.SessionMeta
+	var remoteRenameable []string
 	for _, thread := range fetch.threads {
 		meta, entry, ok := appThreadTreeEntries(thread)
 		if !ok {
@@ -523,7 +525,13 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		// active rows straight back to live (spec 08 §15 names exactly that
 		// defect). The row keeps its metadata for display; only liveness and
 		// capabilities are withheld.
-		if !tombstoned(thread.Source) && appThreadTreeLive(thread) && s.sourceOnline(thread.Source) {
+		if tombstoned(thread.Source) || !s.sourceOnline(thread.Source) {
+			continue
+		}
+		if thread.Evener.Capabilities.Rename {
+			remoteRenameable = append(remoteRenameable, meta.ID)
+		}
+		if appThreadTreeLive(thread) {
 			live = append(live, entry)
 		}
 	}
@@ -598,6 +606,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		projectIdentities:   projectIdentities,
 		projectConflicts:    projectConflicts,
 		reportedProjects:    reportedProjects,
+		remoteRenameable:    remoteRenameable,
 		remoteOwnership:     favoriteRemoteOwnerships(fetch.threads),
 		remoteRoots:         hubcore.NewRootIndex(remoteMetas),
 		remoteSources:       fetch.sources,
