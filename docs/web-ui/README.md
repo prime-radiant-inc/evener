@@ -359,8 +359,9 @@ when their summary suffix matches. History capture reuses an outline and
 body size only for the same immutable object. A new object with the same
 key and version can carry a newly available body.
 
-DockHost tracks names for open tabs. A live name takes precedence over
-loaded navigation. If neither has a name, an inactive pane keeps its saved
+DockHost tracks names for open tabs. Tabs, session headings and the document
+title consult loaded navigation only when the live name is missing.
+If neither has a name, an inactive pane keeps its saved
 label. Changing the pane's type or session ref retires the old title hint.
 Hydrated panes can publish their own tab titles without extra resource reads.
 The cascade tab keeps its registered selected-leaf title; its whole-view heading

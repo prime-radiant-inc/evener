@@ -12,7 +12,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import "dockview-react/dist/styles/dockview.css";
 import "./dockview-theme.css";
-import { navigationSummaryFor } from "../panes/session/threadTitle";
+import { resolveThreadName } from "../panes/session/threadTitle";
 import { returnFromAgentCascade } from "../panes/zoom/actions";
 import { parseZoomParams, zoomIntentOf } from "../panes/zoom/intent";
 import {
@@ -21,7 +21,7 @@ import {
   restrictConversationHandoff,
 } from "../stores/conversationClaimHandoff";
 import { readStorageJSON, writeStorageJSON } from "../stores/localStoragePort";
-import { type NavigationStoreState, useNavigationStore } from "../stores/navigation/store";
+import { useNavigationStore } from "../stores/navigation/store";
 import { threadsStore, useThreadsStore } from "../stores/threads";
 import { Skeleton } from "../widgets";
 import { attentionPanelAnchor, attentionPanelApplied } from "./attentionPlacement";
@@ -305,10 +305,6 @@ function restoredPaneSlots(api: DockviewApi): Map<string, PaneSlot> {
   return new Map(api.panels.map((panel, index) => [panel.id, index === 0 ? "main" : "secondary"]));
 }
 
-function dockThreadName(ref: string, liveName: string | undefined, navigation?: NavigationStoreState) {
-  return liveName ?? navigationSummaryFor(ref, navigation)?.title;
-}
-
 export function DockHost() {
   const [api, setApi] = useState<DockviewApi | null>(null);
   const livingPanes = useWorkspaceStore((s) => s.panes);
@@ -448,7 +444,7 @@ export function DockHost() {
     syncingSlots.current = true;
     const currentIds = new Set(api.panels.map((p) => p.id));
     const bootTitleCtx: PaneTitleCtx = {
-      threadName: (ref) => dockThreadName(ref, threadsStore.getState().threads.get(ref)?.name),
+      threadName: (ref) => resolveThreadName(ref, threadsStore.getState().threads.get(ref)?.name),
     };
 
     for (const pane of panes) {
@@ -573,7 +569,7 @@ export function DockHost() {
       let missingName = false;
       const ctx: PaneTitleCtx = {
         threadName: (ref) => {
-          const name = dockThreadName(ref, liveNames.get(ref), navigation);
+          const name = resolveThreadName(ref, liveNames.get(ref), navigation);
           if (name === undefined) missingName = true;
           return name;
         },

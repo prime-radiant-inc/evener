@@ -8,6 +8,7 @@ import type { SerializedDockview } from "dockview-core";
 import { lazy } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../motion";
+import { baseTitle } from "../notifications/title";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { replaceEditorText } from "../panes/session/testing/editor";
@@ -1217,11 +1218,13 @@ test("a session pane's tab title falls back to the navigation location title whe
   const fallback = "Fix the flaky CI job";
   setNavigationTitle("ref_tree", fallback, () => navigationReads++);
   workspaceStore.getState().openPane("session", { ref: "ref_tree" });
-  render(
-    <ClientProvider client={new FakeClient("ready")}>
-      <DockHost />
-    </ClientProvider>,
-  );
+  await act(async () => {
+    render(
+      <ClientProvider client={new FakeClient("ready")}>
+        <DockHost />
+      </ClientProvider>,
+    );
+  });
 
   // The pane body is up on its pre-hydration loading status.
   await vi.waitFor(() => {
@@ -1269,7 +1272,7 @@ test("a session pane's tab title live-updates when the thread is renamed, with n
   expect(await sessionBodyEmptyState()).toBe(body);
 });
 
-test("a task tab with a live name opens and renames without reading the navigation fallback", async () => {
+test("the task tab and document titles use live names without reading the navigation fallback", async () => {
   const thread = fixtureThread("ref_tasks");
   let navigationReads = 0;
   setNavigationTitle(thread.ref, "Earlier name", () => navigationReads++);
@@ -1284,12 +1287,14 @@ test("a task tab with a live name opens and renames without reading the navigati
   });
   const panel = getDockviewApi()?.getPanel(id);
   expect(panel?.title).toContain(thread.name);
+  expect(baseTitle()).toContain(thread.name);
   expect(navigationReads).toBe(0);
   const renamed = { ...thread, name: "Updated task owner" };
   await act(async () => {
     threadsStore.setState({ threads: new Map([[thread.ref, renamed]]) });
   });
   expect(panel?.title).toContain(renamed.name);
+  expect(baseTitle()).toContain(renamed.name);
   expect(navigationReads).toBe(0);
 });
 
