@@ -2226,8 +2226,13 @@ function handleDiscoveredMutations(
     const now = performance.now();
     targetRefs = targetRefs.filter((ref) => {
       const key = idleKeys?.get(ref);
-      if (key === undefined || pendingThreadHydrations.has(ref) || pendingMutationReconciliations.has(ref)) return true;
+      if (key === undefined) return true;
       const last = previous.get(ref);
+      if (pendingThreadHydrations.has(ref) || pendingMutationReconciliations.has(ref)) {
+        // A read spanning a tick still covers its original key, not later work.
+        if (last) runtime.idleRecovery.set(ref, last);
+        return last?.key !== key;
+      }
       if (
         last?.key === key &&
         now < last.retryAt &&

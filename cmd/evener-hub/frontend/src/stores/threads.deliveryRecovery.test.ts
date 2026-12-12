@@ -836,8 +836,17 @@ test.each(["focus", "interval", "peer", "authority", "storage", "failed focus"])
         });
         fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
       } else await peer.cancelUnattempted("ref_a");
+      const slowRead = wake === "peer" ? deferred<ThreadReadResponse>() : undefined;
+      if (slowRead) fake.on("thread/read", () => slowRead.promise);
       await tick();
       expect(reads()).toBe(before + 1);
+      if (slowRead) {
+        // A successful history read can span the next discovery tick.
+        await tick();
+        await vi.advanceTimersByTimeAsync(1000);
+        slowRead.resolve(readResponse("ref_a"));
+        await flushPendingTurnsProjectionForTests();
+      }
       expect((await peer.getOutbox(clientMutationId))?.state).toBe("blockedUnknown");
       if (!follower) expect((await peer.getOutbox(clientMutationId))?.stopFenced).toBe(true);
       const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
