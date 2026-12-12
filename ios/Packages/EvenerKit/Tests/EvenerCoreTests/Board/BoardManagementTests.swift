@@ -93,6 +93,7 @@ struct BoardManagementTests {
         let cache = ConversationCache(persistence: storage)
         let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
                                settings: AppSettings(persistence: storage), conversationCache: cache)
+        defer { hub.shutDown() }
         let access = cache.bind(saved)
         await cache.save(ConversationFixtures.checkpoint("local:removedChild"), for: access)
         await cache.save(ConversationFixtures.checkpoint("local:cleanupChild"), for: access)
@@ -121,6 +122,7 @@ struct BoardManagementTests {
         #expect(!remaining.contains("local:removedChild"))
         #expect(remaining.contains("local:cleanupChild"))
         #expect(remaining.contains("local:parent"))
+        await harness.close()
     }
 
     @Test func anIdempotentEmptyDeleteForgetsTheRequestedConversation() async throws {
@@ -130,6 +132,7 @@ struct BoardManagementTests {
         let cache = ConversationCache(persistence: storage)
         let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
                                settings: AppSettings(persistence: storage), conversationCache: cache)
+        defer { hub.shutDown() }
         let access = cache.bind(saved)
         await cache.save(ConversationFixtures.checkpoint("local:gone"), for: access)
         #expect(await hub.savedConversations().map(\.ref).contains("local:gone"))
@@ -144,6 +147,7 @@ struct BoardManagementTests {
 
         let remaining = await hub.savedConversations().map(\.ref)
         #expect(!remaining.contains("local:gone"))
+        await harness.close()
     }
 
     @Test func aSkipOnlyDeleteKeepsTheSkippedConversationAndReturnsTheSkip() async throws {
@@ -153,6 +157,7 @@ struct BoardManagementTests {
         let cache = ConversationCache(persistence: storage)
         let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
                                settings: AppSettings(persistence: storage), conversationCache: cache)
+        defer { hub.shutDown() }
         let access = cache.bind(saved)
         await cache.save(ConversationFixtures.checkpoint("local:live"), for: access)
         #expect(await hub.savedConversations().map(\.ref).contains("local:live"))
@@ -167,6 +172,7 @@ struct BoardManagementTests {
 
         let remaining = await hub.savedConversations().map(\.ref)
         #expect(remaining.contains("local:live"))
+        await harness.close()
     }
 
     @Test func forceShutdownReachesTheHubWithThePrimaryConnectionSuspended() async throws {
