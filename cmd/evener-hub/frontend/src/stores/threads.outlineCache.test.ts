@@ -1430,7 +1430,10 @@ describe("outline live history", () => {
     );
     const target = itemFixture({ id: "target", turnId, position: { entry: 2, item: 0 } });
     // With 199 retained rows and the target, this oldest row falls outside the 200-body cache.
-    const oldest = count === 199 ? itemFixture({ id: "oldest", turnId, position: { entry: 0, item: 0 } }) : undefined;
+    const oldest =
+      count === 199
+        ? itemFixture({ id: "oldest", turnId, position: { entry: 0, item: 0 }, text: "COLD_SENTINEL" })
+        : undefined;
     const items = [...retained, target];
     if (oldest) items.unshift(oldest);
     const fake = connectOutlineClient((client) => {
@@ -1476,6 +1479,12 @@ describe("outline live history", () => {
       if (oldest) {
         expect.soft(repeated()).toBe(0);
         expect(hydrator.bodyFor(oldest)?.text).toBe(oldest.text);
+        hydrator.evictUnpinned();
+        expect(hydrator.bodyFor(oldest)).toBeUndefined();
+        encode.mockClear();
+        expect(await deliver(full, 42)).toBe(1);
+        expect(hydrator.bodyFor(full)?.text).toBe(full.text);
+        expect(encode.mock.calls.filter(([text]) => text?.includes("COLD_SENTINEL"))).toHaveLength(0);
         return;
       }
       expect.soft(await deliver({ ...full, bodyOmitted: true, text: "" }, 42)).toBe(0);

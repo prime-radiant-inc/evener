@@ -339,6 +339,9 @@ export interface OutlineSession {
 }
 
 const sessions = new Map<string, OutlineSession>();
+// An immutable outline can outlive its hydrator entry. A new object at the
+// same key and version can still carry a body or new observation evidence.
+const capturedOutlines = new WeakSet<ItemModel>();
 const inFlightWrites = new Set<Promise<unknown>>();
 const refWriteChains = new Map<string, Promise<unknown>>();
 // A session adopted without a cache lookup has no fence to write under; an
@@ -1179,7 +1182,7 @@ export function captureOutlineHistory(
       // fetch that should fill it. Omitted text alone is not a skeleton: a
       // tool item routinely carries its output and arguments without text.
       const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
-      const outline = normalizeItemToOutline(item);
+      const outline = capturedOutlines.has(item) ? item : normalizeItemToOutline(item);
       if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
         // Live bodies stay resident for this session's readers; the reader's
         // disclosure persists the optional ones.
@@ -1189,7 +1192,10 @@ export function captureOutlineHistory(
           session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : outline);
         }
       }
-      if (outline !== item) turnChanged = true;
+      if (outline !== item) {
+        capturedOutlines.add(outline);
+        turnChanged = true;
+      }
       return outline;
     });
     if (turnChanged) changed = true;
