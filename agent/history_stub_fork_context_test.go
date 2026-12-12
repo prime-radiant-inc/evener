@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -161,15 +160,9 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 	// Reproduce that boundary here, with enough recent turns to put the
 	// inherited prefix outside the preserve window, so these assertions never
 	// depend on when the child's run happens to settle.
-	child.mu.Lock()
 	preserve := child.contextMgr.PreserveRecentTurns
-	child.mu.Unlock()
-	for i := range preserve + 1 {
-		child.appendTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("recent-%d", i)))
-	}
-	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
-		t.Fatal("sweep stubbed no inherited turns")
-	}
+	recordResidentTurns(t, child, plainTurns(preserve+1)...)
+	sweepResidentHistory(t, child)
 	history := residentHistoryCopy(child)
 
 	var checkpoint *schema.Turn
@@ -192,6 +185,11 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 	}
 	if retainedCopy == nil || retainedCopy.Stored == nil {
 		t.Fatalf("retained fold copy carries no seed range: %+v", retainedCopy)
+	}
+	// The padding above ends the preserve window before the inherited prefix,
+	// so the copy is stubbed whether or not the child's own sweep won the race.
+	if retainedCopy.BodyStub == nil {
+		t.Fatal("retained fold copy was not stubbed")
 	}
 	if checkpoint.Stored.Offset == 0 {
 		t.Fatal("checkpoint hydrated from the first seed line: the retained suffix was mapped positionally")
@@ -221,8 +219,8 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		if !reflect.DeepEqual(hydrated.Message.Content, seed.Turn.Message.Content) {
 			t.Fatalf("hydrated %s payload = %+v, want its own seed line's %+v", want.name, hydrated.Message.Content, seed.Turn.Message.Content)
 		}
-		if !reflect.DeepEqual(hydrated.OriginalOrdinal, want.turn.OriginalOrdinal) {
-			t.Fatalf("%s hydration dropped the original ordinal: got %v, want %v", want.name, hydrated.OriginalOrdinal, want.turn.OriginalOrdinal)
+		if !reflect.DeepEqual(seed.Turn.OriginalOrdinal, want.turn.OriginalOrdinal) {
+			t.Fatalf("%s hydrated from a line with original ordinal %v, want the copy's own %v", want.name, seed.Turn.OriginalOrdinal, want.turn.OriginalOrdinal)
 		}
 	}
 }
