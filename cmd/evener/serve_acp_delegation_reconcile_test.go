@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -182,35 +184,73 @@ func TestACPDelegateResumeChildLeavesDeletedChildDeleted(t *testing.T) {
 	}
 }
 
-// seedDepartedVendorGroup starts a process group whose leader exits while a
-// descendant keeps the group alive, records its claim for sessionID, and
-// returns the group id once the leader is reaped.
-func seedDepartedVendorGroup(t *testing.T, stateDir, sessionID string) int {
+// seedDepartedVendorGroup starts a process group made of two direct children,
+// records its claim for sessionID, and reaps the leader, leaving the survivor
+// as the only group member. Both children are reaped by this process, so a
+// container whose PID 1 does not reap orphans cannot leave a zombie that keeps
+// answering the group probe.
+func seedDepartedVendorGroup(t *testing.T, stateDir, sessionID string) (pgid int, survivorDone <-chan struct{}) {
 	t.Helper()
 	if !procgroup.ProcessGroupsSupported {
 		t.Skip("process groups are unsupported on this platform")
 	}
-	cmd := exec.Command("sh", "-c", "sleep 300 & sleep 1")
-	cmd.SysProcAttr = procgroup.SysProcAttr()
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start the departed vendor group: %v", err)
+	leader := exec.Command("sleep", "300")
+	leader.SysProcAttr = procgroup.SysProcAttr()
+	if err := leader.Start(); err != nil {
+		t.Fatalf("start the departed vendor leader: %v", err)
 	}
-	pgid := cmd.Process.Pid
-	t.Cleanup(func() {
-		procgroup.Kill(pgid)
-		_, _ = cmd.Process.Wait()
-	})
+	pgid = leader.Process.Pid
 	started, ok := procgroup.ProcessStartTime(pgid)
 	if !ok {
-		t.Fatal("the departed vendor group has no process identity")
+		procgroup.Kill(pgid)
+		_ = leader.Wait()
+		t.Fatal("the departed vendor leader has no process identity")
 	}
+	survivor := exec.Command("sleep", "300")
+	survivor.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := survivor.Start(); err != nil {
+		procgroup.Kill(pgid)
+		_ = leader.Wait()
+		t.Fatalf("start the surviving vendor member: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = survivor.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		procgroup.Kill(pgid)
+		select {
+		case <-done:
+		case <-time.After(testwait.Budget(t)):
+			t.Errorf("the surviving vendor member did not exit")
+		}
+	})
 	if err := acpbridge.SaveVendorGroup(stateDir, sessionID, pgid, started); err != nil {
+		procgroup.Kill(pgid)
+		<-done
+		_ = leader.Wait()
 		t.Fatalf("save the vendor group claim: %v", err)
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("wait for the vendor leader to exit: %v", err)
+	// Reap the leader before reconciliation, leaving the survivor as the only
+	// group member the claim's probe can see.
+	_ = leader.Process.Kill()
+	_ = leader.Wait()
+	return pgid, done
+}
+
+// assertDepartedVendorGroupEnds pins that reconciliation ended the group and
+// this process reaped its surviving member.
+func assertDepartedVendorGroupEnds(t *testing.T, pgid int, survivorDone <-chan struct{}) {
+	t.Helper()
+	testwait.Until(t, "the departed vendor group to end", func() bool {
+		return procgroup.GroupProbe(pgid) != nil
+	})
+	select {
+	case <-survivorDone:
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("the surviving vendor member did not exit")
 	}
-	return pgid
 }
 
 // TestACPDelegateDriverReconcileChildReapsPriorVendorGroup pins that a child
@@ -220,7 +260,7 @@ func TestACPDelegateDriverReconcileChildReapsPriorVendorGroup(t *testing.T) {
 	stateDir, workingDir := t.TempDir(), t.TempDir()
 	child := seedReconcilableChild(t, stateDir, workingDir, true)
 
-	pgid := seedDepartedVendorGroup(t, stateDir, child.ChildSessionID)
+	pgid, survivorDone := seedDepartedVendorGroup(t, stateDir, child.ChildSessionID)
 
 	driver := newACPDelegateDriver(stateDir, workingDir)
 	canResume, err := driver.ReconcileChild(t.Context(), child, false)
@@ -230,9 +270,7 @@ func TestACPDelegateDriverReconcileChildReapsPriorVendorGroup(t *testing.T) {
 	if !canResume {
 		t.Fatal("reconcile dropped a child whose archive supports resume")
 	}
-	testwait.Until(t, "the departed vendor group to end", func() bool {
-		return procgroup.GroupProbe(pgid) != nil
-	})
+	assertDepartedVendorGroupEnds(t, pgid, survivorDone)
 }
 
 // TestACPDelegateDriverReconcileChildReapsVendorGroupForTombstonedChild pins
@@ -244,7 +282,7 @@ func TestACPDelegateDriverReconcileChildReapsVendorGroupForTombstonedChild(t *te
 	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID); err != nil {
 		t.Fatalf("tombstone the deleted child: %v", err)
 	}
-	pgid := seedDepartedVendorGroup(t, stateDir, child.ChildSessionID)
+	pgid, survivorDone := seedDepartedVendorGroup(t, stateDir, child.ChildSessionID)
 	sessionDir, err := schema.SessionDir(stateDir, child.ChildSessionID)
 	if err != nil {
 		t.Fatalf("child session dir: %v", err)
@@ -261,7 +299,5 @@ func TestACPDelegateDriverReconcileChildReapsVendorGroupForTombstonedChild(t *te
 	if _, err := os.Stat(sessionDir); err != nil {
 		t.Fatalf("reconciliation removed the deleted child's session dir: %v", err)
 	}
-	testwait.Until(t, "the deleted child's departed vendor group to end", func() bool {
-		return procgroup.GroupProbe(pgid) != nil
-	})
+	assertDepartedVendorGroupEnds(t, pgid, survivorDone)
 }
