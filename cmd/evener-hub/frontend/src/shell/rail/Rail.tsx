@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { LIVE_BAND_ORDER, type ProjectSortKey } from "@evener/appwire-client/state/navigation";
+import type { ProjectSortKey } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -79,7 +79,7 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-import { holdLiveBands, liveBandNodes, railLiveBands, railUnreadClassifier } from "./liveBands";
+import { holdLiveBands, liveBandNodes, RAIL_BAND_ORDER, railLiveBands, railUnreadClassifier } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
@@ -1234,7 +1234,7 @@ function NavigationRail({
     (navigationMode === "error" ? "Navigation resources are unavailable" : null);
   // A row the bands are holding for its open dialog keeps the tree mounted
   // even when it was the last thing the sections supplied.
-  const displayed = nonEmpty(resources) || LIVE_BAND_ORDER.some((band) => liveBands[band].length > 0);
+  const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;

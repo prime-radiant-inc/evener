@@ -3784,6 +3784,7 @@ describe("band row counts", () => {
   test.each([
     { band: "needsYou" as const, count: 2 },
     { band: "working" as const, count: 6 },
+    { band: "waiting" as const, count: 3 },
     { band: "idle" as const, count: 1 },
   ])("renders an uncolored inline count beside the label for $band", ({ band, count }) => {
     render(<RailRow node={bandNode(band, count)} info={info({ hasChildren: true })} actions={actions()} />);

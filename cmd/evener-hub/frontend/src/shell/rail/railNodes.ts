@@ -112,6 +112,11 @@ export interface SessionRailNode extends WidgetTreeNode {
   liveHost?: { label: string; online: boolean };
 }
 
+/** Live's bands as the rail shows them: the shared attention model's three,
+ * plus the Waiting band the rail splits out of the shared Working band
+ * (liveBands.ts). */
+export type RailBand = Band | "waiting";
+
 /** One of Live's bands as a tree branch (liveBands.ts). The band is a fold:
  * collapsing it hides its rows and keeps its count. Usually session rows; the
  * Needs-you band also holds its own "+N older" row while the tier holds more
@@ -119,7 +124,7 @@ export interface SessionRailNode extends WidgetTreeNode {
  * rows it speaks for. */
 export interface BandRailNode extends WidgetTreeNode {
   kind: "band";
-  band: Band;
+  band: RailBand;
   children: RailNode[];
 }
 
@@ -431,7 +436,7 @@ export function liveSessionNode(
 
 type BandNodeCacheEntry = Readonly<{ expanded: boolean; children: RailNode[]; value: BandRailNode }>;
 const bandNodeCache = new Map<string, BandNodeCacheEntry>();
-export function cachedBandNode(id: string, band: Band, expanded: boolean, children: RailNode[]): BandRailNode {
+export function cachedBandNode(id: string, band: RailBand, expanded: boolean, children: RailNode[]): BandRailNode {
   const cached = bandNodeCache.get(id);
   if (
     cached &&

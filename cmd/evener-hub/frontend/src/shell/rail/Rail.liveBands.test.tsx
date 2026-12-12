@@ -230,13 +230,13 @@ async function mountRail(
   return { hub, announce, dropConnection, view };
 }
 
-function band(name: "needsYou" | "working" | "idle"): HTMLElement | null {
+function band(name: "needsYou" | "working" | "waiting" | "idle"): HTMLElement | null {
   const header = document.querySelector<HTMLElement>(`[data-testid="rail-row-band"][data-band="${name}"]`);
   return header?.closest<HTMLElement>('[role="treeitem"]') ?? null;
 }
 // The Tree widget renders a branch's rows in a group that follows its
 // treeitem, so a band's rows are the refs inside that group.
-function rowsOf(name: "needsYou" | "working" | "idle"): string[] {
+function rowsOf(name: "needsYou" | "working" | "waiting" | "idle"): string[] {
   const group = band(name)?.nextElementSibling;
   return group?.getAttribute("role") === "group" ? refsIn(group) : [];
 }
@@ -268,12 +268,12 @@ function bandNames(): string[] {
 // The overflow row a band holds stands for rows beyond it, not for one of
 // them, so it sits inside the band's own group: folding the band hides it
 // with the rows it speaks for.
-function overflowInBand(name: "needsYou" | "working" | "idle"): HTMLElement | null {
+function overflowInBand(name: "needsYou" | "working" | "waiting" | "idle"): HTMLElement | null {
   const group = band(name)?.nextElementSibling;
   if (group?.getAttribute("role") !== "group") return null;
   return group.querySelector<HTMLElement>('[data-testid="rail-row-overflow"]');
 }
-function bandCount(name: "needsYou" | "working" | "idle"): string | null {
+function bandCount(name: "needsYou" | "working" | "waiting" | "idle"): string | null {
   const header = band(name);
   return header ? within(header).getByTestId("rail-row-band-count").textContent : null;
 }
@@ -284,6 +284,7 @@ const fleet = () => ({
     session("asking", { state: "awaiting", ask_pending: true }),
     session("working", { state: "active" }),
     session("building", { state: "active", running_job_command: "make test" }),
+    session("waking", { state: "idle", wake_pending: true }),
     session("idle"),
   ],
   // The hub's needs-you section also holds a session Live's loaded page
@@ -291,12 +292,13 @@ const fleet = () => ({
   needsYou: [session("approving", { state: "active", approval_pending: true })],
 });
 
-test("Live reads top to bottom as who needs you, who is working, and who is resting", async () => {
+test("Live reads top to bottom as who needs you, who is working, who is waiting, and who is resting", async () => {
   const { hub } = await mountRail(fleet());
-  expect(bandNames()).toEqual(["needsYou", "working", "idle"]);
+  expect(bandNames()).toEqual(["needsYou", "working", "waiting", "idle"]);
   expect([...rowsOf("needsYou")].sort()).toEqual(["local:approving", "local:asking", "local:failed"]);
   expect(rowsOf("needsYou")[0]).toBe("local:failed");
   expect(rowsOf("working")).toEqual(["local:working", "local:building"]);
+  expect(rowsOf("waiting")).toEqual(["local:waking"]);
   expect(rowsOf("idle")).toEqual(["local:idle"]);
   // The keyboard's Live order is the order on screen.
   expect(liveBandRefs(railLiveBands(hub.live, hub.needsYou))).toEqual(refsIn(document));
@@ -331,7 +333,7 @@ test("a working row's second line names the intent the hub's activity read repor
   expect(whyText("local:working")).toBe(intent);
 });
 
-test("a rest that will wake sits in Working after the running turn, saying what will wake it", async () => {
+test("a rest that will wake waits in its own band after the running turn, saying what will wake it", async () => {
   await mountRail({
     live: [
       session("building", { state: "idle", running_job_count: 1, running_job_command: "make test" }),
@@ -342,9 +344,11 @@ test("a rest that will wake sits in Working after the running turn, saying what 
       session("dead", { state: "idle" }),
     ],
   });
-  // The mid-turn row leads Working; the waking rests follow it, each with the
-  // line that says what stands ready to wake it. Idle keeps only the dead rest.
-  expect(rowsOf("working")).toEqual(["local:turn", "local:agents", "local:building", "local:flagged", "local:watched"]);
+  // The mid-turn row leads Working; the waking rests follow it in their own
+  // band, each with the line that says what stands ready to wake it. Idle
+  // keeps only the dead rest.
+  expect(rowsOf("working")).toEqual(["local:turn"]);
+  expect(rowsOf("waiting")).toEqual(["local:agents", "local:building", "local:flagged", "local:watched"]);
   expect(rowsOf("idle")).toEqual(["local:dead"]);
   expect(whyFor("local:agents").dataset.whyKind).toBe("subagents");
   expect(whyFor("local:building").dataset.whyKind).toBe("job");
@@ -359,6 +363,25 @@ test("a rest that will wake sits in Working after the running turn, saying what 
   expect(signal("local:agents")).toBe("working");
   expect(signal("local:building")).toBeUndefined();
   expect(signal("local:watched")).toBeUndefined();
+});
+
+test("a waiting rest renders in its own band between Working and Idle, counted", async () => {
+  await mountRail({
+    live: [
+      session("turn", { state: "active" }),
+      session("watch", { state: "idle", wake_pending: true }),
+      session("dead", { state: "idle" }),
+    ],
+  });
+  expect(bandNames()).toEqual(["working", "waiting", "idle"]);
+  expect(rowsOf("waiting")).toEqual(["local:watch"]);
+  expect(rowsOf("idle")).toEqual(["local:dead"]);
+  expect(bandCount("waiting")).toBe("1");
+});
+
+test("a Live population with no waiting rows renders no Waiting band", async () => {
+  await mountRail({ live: [session("turn", { state: "active" }), session("dead", { state: "idle" })] });
+  expect(bandNames()).toEqual(["working", "idle"]);
 });
 
 // The same Live rows at either width: a question with usable words, one whose
