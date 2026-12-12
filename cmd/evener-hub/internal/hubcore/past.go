@@ -161,6 +161,11 @@ type PastIndex struct {
 	// Instance-scoped test seam so a caller can pin that its fetch stays
 	// bounded however the index grows; nil in production.
 	searchProbe func(limit, offset int)
+	// residentProbe, when non-nil, observes each resident substring comparison
+	// a search path runs. Instance-scoped test seam so a caller can pin that a
+	// healthy mirror answer runs none and a short-term query still runs them;
+	// nil in production.
+	residentProbe func()
 
 	// rootIndex caches RootIndex's build for generation rootIndexGen. Guarded
 	// by mu.
@@ -237,6 +242,12 @@ func (i *PastIndex) SetOnRootChange(fn func()) { i.hook.Set(fn) }
 // stays bounded (never math.MaxInt32) however the index grows. nil in
 // production.
 func (i *PastIndex) SetSearchProbeForTest(fn func(limit, offset int)) { i.searchProbe = fn }
+
+// SetResidentScanProbeForTest installs an observer for each resident substring
+// comparison a search path performs. It is a test-only seam: a caller can pin
+// that a healthy mirror answer runs no resident comparison, and that a
+// short-term query or an absent mirror still does. nil in production.
+func (i *PastIndex) SetResidentScanProbeForTest(fn func()) { i.residentProbe = fn }
 
 // SetBeforeRebuildSwapForTest installs fn to run after Rebuild's unlocked disk
 // scan and before it takes the lock to swap. It is a test-only seam: a caller
@@ -826,12 +837,14 @@ func (i *PastIndex) Search(q string, limit, offset int) []PastEntry {
 // satisfy admit, in the Hub session ordering. Unlike Search it applies admit
 // before the limit cuts, so the whole match set never lands in the caller's
 // hands: hubSearch uses it so the Past group's scope filter runs over the whole
-// index while the returned page stays bounded to limit entries (#2873). The FTS
-// path resolves only the FTS match id set (not the substring set, which it
-// re-checks per entry while streaming); fully bounding that last set is the
-// indexed-query design pass #2873 calls for. A nil admit admits everything.
-// admit runs under the index's read lock and must not call back into the index;
-// it may collect its own side effects.
+// index while the returned page stays bounded to limit entries (#2873).
+//
+// A successful FTS answer is authoritative, as it is for Search: the page is
+// the mirror's match set admitted in index order, and the resident fields are
+// compared only when the mirror cannot answer (a term too short to tokenize, or
+// an unavailable mirror). A nil admit admits everything. admit runs under the
+// index's read lock and must not call back into the index; it may collect its
+// own side effects.
 func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bool) []PastEntry {
 	if limit <= 0 {
 		return nil
@@ -843,7 +856,6 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
 		if fts, ok := i.searchFTS(q); ok {
-			lower := strings.ToLower(strings.TrimSpace(q))
 			ftsIDs := make(map[string]struct{}, len(fts))
 			for _, e := range fts {
 				ftsIDs[e.row.ID] = struct{}{}
@@ -855,13 +867,10 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 				if len(out) == limit {
 					break
 				}
-				if _, ok := ftsIDs[e.row.ID]; ok {
-					if admit(e) {
-						out = append(out, e)
-					}
+				if _, ok := ftsIDs[e.row.ID]; !ok {
 					continue
 				}
-				if matches(e.row, lower) && admit(e) {
+				if admit(e) {
 					out = append(out, e)
 				}
 			}
@@ -876,6 +885,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 		if len(out) == limit {
 			break
 		}
+		i.residentProbeNotify()
 		if (lower == "" || matches(e.row, lower)) && admit(e) {
 			out = append(out, e)
 		}
@@ -887,6 +897,14 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 func (i *PastIndex) searchProbeNotify(limit, offset int) {
 	if i.searchProbe != nil {
 		i.searchProbe(limit, offset)
+	}
+}
+
+// residentProbeNotify reports a resident substring comparison to the test
+// probe, if installed.
+func (i *PastIndex) residentProbeNotify() {
+	if i.residentProbe != nil {
+		i.residentProbe()
 	}
 }
 
@@ -919,6 +937,7 @@ func (i *PastIndex) searchMemoryMatches(q string) []PastEntry {
 	q = strings.ToLower(strings.TrimSpace(q))
 	out := []PastEntry{}
 	for _, e := range i.all {
+		i.residentProbeNotify()
 		if matches(e.row, q) {
 			out = append(out, e)
 		}
@@ -1654,40 +1673,46 @@ func matches(row PastRow, query string) bool {
 }
 
 // MatchIDs returns the subset of ids whose indexed entry matches q by the same
-// rules Search applies — the in-memory substring scan unioned with SQLite FTS —
-// resolved for all ids in one pass. hubSearch uses it to answer every live
-// session's own prompt match with a single lookup, rather than fetching the
-// whole match set or querying once per session (#2873). An id absent from the
-// index cannot appear in Search's results, so it never matches. A nil index
-// matches nothing.
+// rules Search applies: a successful FTS answer is authoritative, and the
+// resident substring scan answers only when the mirror cannot (a term too short
+// to tokenize, an unavailable mirror, or an empty query). It resolves all ids
+// in one pass; hubSearch uses it to answer every live session's own prompt
+// match with a single lookup, rather than fetching the whole match set or
+// querying once per session (#2873). An id absent from the index cannot appear
+// in Search's results, so it never matches. A nil index matches nothing.
 func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 	out := map[string]bool{}
 	if i == nil || len(ids) == 0 {
 		return out
 	}
 	lower := strings.ToLower(strings.TrimSpace(q))
-	var ftsCandidates []string
+	candidates := make([]PastEntry, 0, len(ids))
+	candidateIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		e, ok := i.Find(id)
 		if !ok {
 			continue
 		}
-		if lower == "" || matches(e.row, lower) {
-			out[id] = true
-			continue
-		}
-		ftsCandidates = append(ftsCandidates, id)
+		candidates = append(candidates, e)
+		candidateIDs = append(candidateIDs, id)
 	}
-	if ftsIDs, ok := i.ftsMatchIDs(lower, ftsCandidates); ok {
+	if ftsIDs, ok := i.ftsMatchIDs(lower, candidateIDs); ok {
 		for _, id := range ftsIDs {
 			out[id] = true
+		}
+		return out
+	}
+	for _, e := range candidates {
+		i.residentProbeNotify()
+		if lower == "" || matches(e.row, lower) {
+			out[e.row.ID] = true
 		}
 	}
 	return out
 }
 
 // ftsMatchIDs returns the ids among ids the FTS mirror holds as matches for q,
-// the same token-prefix rule Search's FTS path applies. It chunks the id list
+// the same query rule Search's FTS path applies. It chunks the id list
 // the way writeFTSTx chunks deletes, so a large live roster cannot exceed
 // SQLite's bound-parameter ceiling. A partial read is not authoritative — it
 // would silently drop live sessions whose match is discoverable only through
