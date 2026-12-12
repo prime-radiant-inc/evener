@@ -182,7 +182,7 @@ Update `ConversationRefresher.ordered`, `ConversationRefresher.row(_:in:)`, `Hub
 
 Wire EvenerUI explicitly; non-exhaustive switches and tuple lists will not all produce compiler errors:
 
-- `BoardView.swift`: include `bands.waiting.count` in `BoardIndex`, mount `BoardBandSection(hub:destination:rows:)` for `.working` and `.waiting` with their `.id(BoardDestination...)` anchors, and keep `BoardRecentSection` after Waiting with `.id(BoardDestination.recent)`.
+- `BoardView.swift`: include `bands.waiting.isEmpty` in `hasLive` alongside the other three bands, so `BoardInvitation` appears only when Needs you, Working, Waiting, and Idle are all empty; pass `bands.waiting.count` to `BoardIndex`; mount `BoardBandSection(hub:destination:rows:)` for `.working` and `.waiting` with their `.id(BoardDestination...)` anchors; and keep `BoardRecentSection` after Waiting with `.id(BoardDestination.recent)`.
 - `BoardIndex.swift`: add `.waiting` to `BoardDestination`, the section/count inputs, the section list between Working and Recent, and the compact jump menu. `\(destination.title)` supplies each label and `board.jump.\(destination.rawValue)` the accessibility identifier.
 - `BoardSearchResults.swift`: include `bands.waiting` in `boardRows` so a found Waiting session carries its Board metadata.
 - `AppShell.swift`: include `bands.waiting` in `orderedLiveRefs` so previous/next session cycling reaches Waiting rows.
