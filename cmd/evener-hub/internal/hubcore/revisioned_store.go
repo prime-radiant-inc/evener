@@ -78,8 +78,9 @@ func revisionedView[S, P, T any](s *revisionedStore[S, P], fn func(S) T) T {
 // loadRevisionedSnapshot reads one store's persisted state: no root, no
 // file, or a blank file yields the fallback with no error; a present file
 // must strictly decode and pass the store's validation, else the fallback
-// returns with the diagnostic.
-func loadRevisionedSnapshot[S any](fs afero.Fs, root string, label string, path func(string) string, fallback func() S, validate func(raw []byte, state S) error) (S, error) {
+// returns with the diagnostic. validate may repair the decoded state in
+// place (a legacy-schema fixup does).
+func loadRevisionedSnapshot[S any](fs afero.Fs, root string, label string, path func(string) string, fallback func() S, validate func(raw []byte, state *S) error) (S, error) {
 	empty := fallback()
 	if root == "" {
 		return empty, nil
@@ -95,7 +96,7 @@ func loadRevisionedSnapshot[S any](fs afero.Fs, root string, label string, path 
 	if err := decodeStateFileStrict(data, label, &state); err != nil {
 		return empty, err
 	}
-	if err := validate(data, state); err != nil {
+	if err := validate(data, &state); err != nil {
 		return empty, err
 	}
 	return state, nil

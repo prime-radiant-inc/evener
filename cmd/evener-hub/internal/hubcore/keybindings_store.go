@@ -180,11 +180,11 @@ func loadKeybindingsSnapshotFS(fs afero.Fs, stateRoot string) (keybindingsSnapsh
 	return loadRevisionedSnapshot(fs, stateRoot, "keybindings", keybindingsStatePath, keybindingsShippedSnapshot, validateLoadedKeybindingsSnapshot)
 }
 
-func validateLoadedKeybindingsSnapshot(raw []byte, state keybindingsSnapshot) error {
+func validateLoadedKeybindingsSnapshot(raw []byte, state *keybindingsSnapshot) error {
 	if err := validateKeybindingsSnapshotShape(raw); err != nil {
 		return fmt.Errorf("validate keybindings state shape: %w", err)
 	}
-	if err := validateKeybindingsSnapshot(state); err != nil {
+	if err := validateKeybindingsSnapshot(*state); err != nil {
 		return fmt.Errorf("validate keybindings state: %w", err)
 	}
 	return nil

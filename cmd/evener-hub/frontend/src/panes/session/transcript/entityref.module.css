@@ -46,13 +46,17 @@
   outline-offset: 2px;
 }
 
+/* The glyph sits inside the link's prose anchor, so `inherit` makes it wear
+ * the words' ink exactly: the prose colour at rest, and the accent the words
+ * themselves take on hover or focus. It is a sign FOR the link, not a second
+ * signal. */
 .linkGlyph {
   position: absolute;
   inset-inline-start: 0;
   top: 0.32em;
   width: 12px;
   height: 12px;
-  color: var(--markdown-link, var(--accent-ink));
+  color: inherit;
 }
 
 .watchGlyph {
