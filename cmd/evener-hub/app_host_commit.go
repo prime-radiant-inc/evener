@@ -162,6 +162,10 @@ func (m *hubHostManager) stageCommit(plan *hostCommitPlan, now time.Time) error 
 	}
 	plan.Marker = marker
 	plan.lastFingerprint, _ = hubTOMLFingerprintAt(m.cfg.configPath)
+	// The commit has landed: notify the registered sink under the mutation
+	// lock, the way agentsDoc emits inside its own — the sink busts a
+	// navigation memo and cannot re-enter the manager.
+	m.hook.EmitCommitted(hostCommitted{})
 	if m.testOnlyAfterStage != nil {
 		// The seam opens the staged-write→flip window deterministically, so a
 		// test can prove what the compensation does with the marker and the

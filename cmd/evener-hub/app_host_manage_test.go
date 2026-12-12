@@ -2070,3 +2070,56 @@ func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
 		t.Fatal("the add did not register the entry once the gate was free")
 	}
 }
+
+// TestHostMutationsNotifyTheOneRegisteredSink pins the host store's post-commit
+// notify contract: one sink, registered once, fired at each durable host-set
+// commit (add, update, remove) — and only there. Replays return recorded
+// receipts without committing, and refusals commit nothing, so neither
+// re-notifies; the per-handler err==nil gates they replace over-notified both.
+func TestHostMutationsNotifyTheOneRegisteredSink(t *testing.T) {
+	f := newUpdateFixture(t)
+	fired := 0
+	f.m.OnCommitted(func(hostCommitted) { fired++ })
+
+	if _, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if fired != 1 {
+		t.Fatalf("after Add: sink fired %d times, want 1", fired)
+	}
+
+	if _, err := f.m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "dup.example"}}); err == nil {
+		t.Fatal("duplicate add: want a refusal")
+	}
+	if fired != 1 {
+		t.Fatalf("after a refused add: sink fired %d times, want 1", fired)
+	}
+
+	update := updateRequest(t, f.m, "side", appwire.HostEntry{Address: "edited.example"})
+	if _, err := f.m.Update(context.Background(), update); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if fired != 2 {
+		t.Fatalf("after Update: sink fired %d times, want 2", fired)
+	}
+	if _, err := f.m.Update(context.Background(), update); err != nil {
+		t.Fatalf("replayed Update: %v", err)
+	}
+	if fired != 2 {
+		t.Fatalf("after the update replay: sink fired %d times, want 2 (a replay commits nothing)", fired)
+	}
+
+	remove := removeRequest(t, f.m, "side")
+	if _, err := f.m.Remove(context.Background(), remove); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if fired != 3 {
+		t.Fatalf("after Remove: sink fired %d times, want 3", fired)
+	}
+	if _, err := f.m.Remove(context.Background(), remove); err != nil {
+		t.Fatalf("replayed Remove: %v (a lost-response retry must not fail not-found)", err)
+	}
+	if fired != 3 {
+		t.Fatalf("after the remove replay: sink fired %d times, want 3 (a replay commits nothing)", fired)
+	}
+}
