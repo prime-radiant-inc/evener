@@ -1662,6 +1662,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 	}
 
+	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
+	// of the session that answered, not the session that minted the ref.
+	savedParams := params
+	if source.ID() == appwire.LocalSourceID && strings.TrimSpace(params.ThreadID) == "" {
+		savedParams.ThreadID = resp.Thread.SessionID
+	}
+
 	// A past session (a daemon that does not own the ref answers with an
 	// empty live thread) gets its turns from the windowed past item page,
 	// so that page runs BEFORE the merge and the merge never asks for the
@@ -1671,7 +1678,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// discarded in the same request.
 	var pastPage *appwire.ThreadReadResponse
 	if !params.LiveOnly && params.IncludeTurns && liveItemCandidatesEmpty && !resp.DeltaOnly {
-		fallbackParams := savedFallbackReadParams(params)
+		fallbackParams := savedFallbackReadParams(savedParams)
 		past, ok, pastErr := pastThreadItemReadResponseOwned(ctx, cfg, fallbackParams, func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
 		})
@@ -1708,7 +1715,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	if savedPageMerged {
 		resp.Thread = mergeSavedPastThreadForRead(resp.Thread, *pastPage, wantPastTurns)
 	} else {
-		resp.Thread, err = mergePastThreadForRead(ctx, cfg, params, resp.Thread, wantPastTurns)
+		resp.Thread, err = mergePastThreadForRead(ctx, cfg, savedParams, resp.Thread, wantPastTurns)
 	}
 	resp.Thread = applyThreadResumeRequirement(ctx, cfg, params.Ref, params.ThreadID, resp.Thread)
 	if err != nil {
