@@ -49,6 +49,28 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 		f.delegationChildHarness(runningHarness, runningDir, "block") +
 		f.delegationChildHarness(idleHarness, idleDir, "resume-capable") +
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q]\n", runningHarness, idleHarness))
+	// The idle child's close cannot confirm exit during the shutdown's first
+	// pass. The drain's driver close confirms it, and the journal must record
+	// that closure instead of leaving the child resumable.
+	var idlePID atomic.Int64
+	var failed atomic.Bool
+	f.depsHook = func(deps serveDeps) serveDeps {
+		deps.newDelegateDriver = func(stateDir, workingDir string) *acpDelegateDriver {
+			driver := newACPDelegateDriver(stateDir, workingDir)
+			driver.closeSession = func(session *acpclient.Session) error {
+				pgid, _, ok := session.ProcessIdentity()
+				if !ok {
+					return errors.New("probe session has no process identity")
+				}
+				if int64(pgid) == idlePID.Load() && !failed.Swap(true) {
+					return errors.New("probe harness has not exited yet")
+				}
+				return session.Close()
+			}
+			return driver
+		}
+		return deps
+	}
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 	_ = f.startHeldTurn(client, entry)
@@ -70,27 +92,11 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 		t.Fatalf("idle child outcome = %q, want %q", settled.Outcome, appwire.DelegateOutcomeCompleted)
 	}
 	waitDelegationChildRecord(t, runningDir, "prompt-seen.json")
-
-	// The idle child's close cannot confirm exit during the shutdown's first
-	// pass. The drain's driver close confirms it, and the journal must record
-	// that closure instead of leaving the child resumable.
-	realClose := closeACPDelegateSession
-	t.Cleanup(func() { closeACPDelegateSession = realClose })
-	var idlePID int
-	if err := json.Unmarshal(waitDelegationChildRecord(t, idleDir, "peer-pid"), &idlePID); err != nil {
+	var pid int
+	if err := json.Unmarshal(waitDelegationChildRecord(t, idleDir, "peer-pid"), &pid); err != nil {
 		t.Fatalf("idle child peer pid: %v", err)
 	}
-	var failed atomic.Bool
-	closeACPDelegateSession = func(session *acpclient.Session) error {
-		pgid, _, ok := session.ProcessIdentity()
-		if !ok {
-			return errors.New("probe session has no process identity")
-		}
-		if pgid == idlePID && !failed.Swap(true) {
-			return errors.New("probe harness has not exited yet")
-		}
-		return realClose(session)
-	}
+	idlePID.Store(int64(pid))
 
 	shutdownDone := make(chan error, 1)
 	go func() {

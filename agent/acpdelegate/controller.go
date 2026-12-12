@@ -411,20 +411,15 @@ func (c *Controller) Send(ctx context.Context, req SendRequest) (Receipt, error)
 	if resumeErr != nil || !resumed {
 		c.mu.Lock()
 		delete(c.resuming, req.ChildID)
-		if c.childLiveLocked(req.ChildID) {
-			c.closeFailed[req.ChildID] = true
-		}
+		// The driver owns teardown: a later stop asks it, and a driver holding
+		// nothing answers nil and clears this failure.
+		c.closeFailed[req.ChildID] = true
 		_ = c.closeResumabilityLocked(req.ChildID, "resume_failed")
 		c.mu.Unlock()
 		return Receipt{}, &RefusalError{Code: RefusalNotResumable, Message: fmt.Sprintf("child %q could not resume its vendor session", req.ChildID)}
 	}
 	receipt, closeResumed, err := c.commitSend(req, digest, plan)
 	if closeResumed {
-		// Mark the resumed child live so the cleanup close is serialized and
-		// recorded like any other teardown; a later stop retries a failure.
-		c.mu.Lock()
-		c.live[req.ChildID] = true
-		c.mu.Unlock()
 		_ = c.closeLiveChild(req.ChildID)
 	}
 	return receipt, err

@@ -33,6 +33,9 @@ type gatedStopDriver struct {
 	closeFailures map[string]int
 	// resident names the children whose vendor session the driver holds.
 	resident map[string]bool
+	// stale names the children whose transport ended while the driver still
+	// retains the handle whose close must be attempted.
+	stale map[string]bool
 	// sends counts the follow-up generations the driver was asked to run.
 	sends   map[string]int
 	seen    []string
@@ -52,6 +55,7 @@ func newGatedStopDriver() *gatedStopDriver {
 		endings:       make(map[string]Ending),
 		closeFailures: make(map[string]int),
 		resident:      make(map[string]bool),
+		stale:         make(map[string]bool),
 		sends:         make(map[string]int),
 		spawned:       make(chan string, 8),
 		closing:       make(chan string, 8),
@@ -107,11 +111,17 @@ func (d *gatedStopDriver) Cancel(_ context.Context, childID string) error {
 func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
 	gate := d.gate(d.closes, childID)
 	d.mu.Lock()
-	d.order = append(d.order, childID)
 	fail := d.closeFailures[childID] > 0
 	if fail {
 		d.closeFailures[childID]--
 	}
+	resident := d.resident[childID]
+	if !resident && !fail {
+		d.mu.Unlock()
+		// The driver holds nothing, so the close is a confirmed no-op.
+		return nil
+	}
+	d.order = append(d.order, childID)
 	d.mu.Unlock()
 	d.closing <- childID
 	if fail {
@@ -132,7 +142,7 @@ func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
 func (d *gatedStopDriver) ChildLive(childID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.resident[childID]
+	return d.resident[childID] && !d.stale[childID]
 }
 
 func (d *gatedStopDriver) ReconcileChild(context.Context, Child, bool) (bool, error) {
@@ -169,6 +179,14 @@ func (d *gatedStopDriver) markExited(childID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.resident, childID)
+}
+
+// markStale makes the driver report the child's transport has ended while it
+// still retains the handle whose close was never confirmed.
+func (d *gatedStopDriver) markStale(childID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.stale[childID] = true
 }
 
 // setEnding makes a child's parked run answer with the configured ending once
@@ -1146,8 +1164,58 @@ func TestStopChildClearsAStaleCloseFailureAfterTheChildExits(t *testing.T) {
 	if closeFailed {
 		t.Fatalf("retried stop kept the close failure for a child that exited")
 	}
-	if closes := d.closesFor(child.ChildID); closes != 2 {
-		t.Fatalf("driver closes = %d after the transport exited, want the failed attempt and the retry", closes)
+	// The retry asks the driver again, but the driver holds nothing after the
+	// exit, so only the failed attempt was an actual teardown.
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("driver closes = %d after the transport exited, want the failed attempt", closes)
+	}
+}
+
+// TestStopChildAsksTheDriverForAHandleItNoLongerReportsLive pins the driver's
+// teardown authority: a child the controller never marked live, whose driver
+// transport ended while the handle remains, must still be closed by the driver
+// rather than reported stopped on the controller's own bookkeeping.
+func TestStopChildAsksTheDriverForAHandleItNoLongerReportsLive(t *testing.T) {
+	d := newGatedStopDriver()
+	c := newStopTestController(t, d)
+	t.Cleanup(d.releaseAll)
+	child := startGated(t, c, d, "req-fence-driver-authority")
+	d.releaseRun(child.ChildID)
+	waitChildPhase(t, c, child.ChildID, delegatestore.PhaseIdle)
+	c.mu.Lock()
+	delete(c.live, child.ChildID)
+	c.mu.Unlock()
+	d.markStale(child.ChildID)
+
+	type stopResult struct {
+		stop ChildStop
+		err  error
+	}
+	result := make(chan stopResult, 1)
+	go func() {
+		stop, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
+		result <- stopResult{stop: stop, err: err}
+	}()
+	select {
+	case <-d.closing:
+		d.release(child.ChildID)
+	case <-time.After(2 * time.Second):
+	}
+	got := <-result
+	if got.err != nil {
+		t.Fatalf("StopChild(%s): %v", child.ChildID, got.err)
+	}
+	if closes := d.closesFor(child.ChildID); closes != 1 {
+		t.Fatalf("driver closes = %d for a retained handle, want the stop to ask the driver", closes)
+	}
+	if got.stop.Status != string(delegatestore.PhaseClosed) || got.stop.Outcome != StopOutcomeClosed {
+		t.Fatalf("stop = %+v, want the closed answer", got.stop)
+	}
+	c.mu.Lock()
+	closeFailed := c.closeFailed[child.ChildID]
+	c.mu.Unlock()
+	if closeFailed {
+		t.Fatalf("stop kept the close failure after the driver confirmed the close")
 	}
 }
 

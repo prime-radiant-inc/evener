@@ -59,6 +59,9 @@ type acpDelegateDriver struct {
 	// reasons records a closure a completed run requires, keyed by child, so
 	// the controller can put it in the settlement batch.
 	reasons map[string]string
+	// closeSession confirms one child's vendor harness exited. Nil means
+	// (*acpclient.Session).Close; a test can hold a close unconfirmed.
+	closeSession func(session *acpclient.Session) error
 }
 
 // acpDelegateSpawn is one child's in-flight first binding; Close waits on done.
@@ -95,10 +98,6 @@ func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
 
 // errSpawnCancelled is the pre-bind stop's refusal: no prompt was sent.
 var errSpawnCancelled = errors.New("acpdelegate: the child was stopped while binding")
-
-// closeACPDelegateSession confirms one child's vendor harness exited. A close
-// that cannot confirm exit leaves the child resident so a later stop retries.
-var closeACPDelegateSession = func(session *acpclient.Session) error { return session.Close() }
 
 // bindWorker names the root that hosts this driver's children, so their rows
 // and live history project onto it.
@@ -744,7 +743,11 @@ func (d *acpDelegateDriver) retireWhenDone(ctx context.Context, childID string, 
 func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error {
 	live.retireMu.Lock()
 	defer live.retireMu.Unlock()
-	closeErr := closeACPDelegateSession(live.session)
+	closeSession := d.closeSession
+	if closeSession == nil {
+		closeSession = (*acpclient.Session).Close
+	}
+	closeErr := closeSession(live.session)
 	if closeErr == nil {
 		acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
 		d.mu.Lock()

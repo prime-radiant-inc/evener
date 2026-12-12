@@ -107,10 +107,8 @@ func TestACPDelegateRetireRetriesAFailedSessionClose(t *testing.T) {
 	}
 	claimPath := filepath.Join(sessionDir, "acp-vendor-group.json")
 
-	restore := closeACPDelegateSession
-	t.Cleanup(func() { closeACPDelegateSession = restore })
 	attempts := 0
-	closeACPDelegateSession = func(*acpclient.Session) error {
+	driver.closeSession = func(*acpclient.Session) error {
 		attempts++
 		if attempts == 1 {
 			return errors.New("probe harness has not exited")
@@ -233,8 +231,6 @@ func bindAbortFixture(t *testing.T, sessionID string) (*acpDelegateDriver, *acpD
 	if err != nil {
 		t.Fatalf("schema.SessionDir: %v", err)
 	}
-	restore := closeACPDelegateSession
-	t.Cleanup(func() { closeACPDelegateSession = restore })
 	return newACPDelegateDriver(stateDir, workingDir), &acpDelegateChild{sessionID: sessionID, session: session, store: store}, filepath.Join(sessionDir, "acp-vendor-group.json")
 }
 
@@ -248,7 +244,7 @@ func TestACPDelegateBindAbortRetainsAFailedClose(t *testing.T) {
 	)
 	driver, live, claimPath := bindAbortFixture(t, sessionID)
 	attempts := 0
-	closeACPDelegateSession = func(*acpclient.Session) error {
+	driver.closeSession = func(*acpclient.Session) error {
 		attempts++
 		if attempts == 1 {
 			return errors.New("probe harness has not exited")
@@ -291,7 +287,7 @@ func TestACPDelegateCloseRetriesAHandleABindAbortKept(t *testing.T) {
 	)
 	driver, live, claimPath := bindAbortFixture(t, sessionID)
 	attempts := 0
-	closeACPDelegateSession = func(*acpclient.Session) error {
+	driver.closeSession = func(*acpclient.Session) error {
 		attempts++
 		if attempts == 1 {
 			return errors.New("probe harness has not exited")

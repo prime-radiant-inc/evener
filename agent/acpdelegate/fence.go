@@ -358,33 +358,16 @@ func (c *Controller) cancelAndSettleRun(rec *runRecord, status delegatestore.Out
 	c.mu.Unlock()
 }
 
-// closeLiveChild retires one child's runtime when the live index holds it. The
-// liveness bit clears only once the driver confirms the close, so a failed
-// teardown leaves the child claimable by a later stop or send.
+// closeLiveChild retires one child's runtime. The driver owns teardown: it
+// answers nil when it holds nothing and retries a handle whose earlier close
+// could not confirm exit, so the controller asks on every stop. The liveness
+// bit clears only once the driver confirms the close, so a failed teardown
+// leaves the child claimable by a later stop or send.
 func (c *Controller) closeLiveChild(childID string) error {
 	c.closeMu.Lock()
 	defer c.closeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
 	defer cancel()
-	c.mu.Lock()
-	// A recorded liveness bit or a failed close means a handle may still own an
-	// unreaped process: close it even when the transport already ended. The
-	// driver probe covers a child bound by a resume the controller has not
-	// marked live yet.
-	needsClose := c.live[childID] || c.closeFailed[childID]
-	if !needsClose {
-		needsClose = c.childLiveLocked(childID)
-	}
-	if !needsClose {
-		// The harness exited on its own: clear stale bookkeeping so a later
-		// stop or shutdown does not reselect a child that is already gone.
-		delete(c.live, childID)
-		delete(c.closeFailed, childID)
-	}
-	c.mu.Unlock()
-	if !needsClose {
-		return nil
-	}
 	if err := c.driver.Close(ctx, childID); err != nil {
 		c.reportError(err)
 		c.mu.Lock()

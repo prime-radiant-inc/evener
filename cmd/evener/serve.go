@@ -259,6 +259,10 @@ type serveDeps struct {
 	// the controller's own Commit runs; a test injects a failure to drive the
 	// pre-commit rollback that must abort the claim and reopen the exit.
 	retirementCommit func(*agent.RetirementController, *agent.RetirementClaim) error
+	// newDelegateDriver builds the delegate runtime a serve session hosts. A
+	// test substitutes a driver whose close can be held unconfirmed; production
+	// uses newACPDelegateDriver.
+	newDelegateDriver func(stateDir, workingDir string) *acpDelegateDriver
 }
 
 type serveCallbackObserver struct {
@@ -299,7 +303,8 @@ func defaultServeDeps() serveDeps {
 			var lc net.ListenConfig
 			return lc.Listen(ctx, network, addr)
 		},
-		newServer: func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
+		newServer:         func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
+		newDelegateDriver: newACPDelegateDriver,
 		// The daemon registers as the session's AUTHORITATIVE consumer rather
 		// than ranging over Events(): its projection is the sole authority for
 		// turn reads, so an event it misses is absent from every thread/read

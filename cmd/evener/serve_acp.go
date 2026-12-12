@@ -299,7 +299,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if surfaces != nil && delegationEver {
 		// The controller is bound before the surface commits, beside the store
 		// the surface reads: a committed delegation call never finds it nil.
-		driver := newACPDelegateDriver(stateDir, cwd).bindWorker(w)
+		driver := deps.newDelegateDriver(stateDir, cwd).bindWorker(w)
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
 			OwnerSessionID: id,
