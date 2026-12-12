@@ -2,6 +2,22 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    /// Whether a fenced `mermaid` block is drawn as a diagram. Markdown set
+    /// anywhere else, such as a file preview that builds every block at once,
+    /// shows it as source.
+    @Entry var drawsMermaidDiagrams = false
+}
+
+extension View {
+    /// Draws the `mermaid` blocks of the Markdown in this view as diagrams.
+    /// For a lazy list of an agent's replies, whose blocks are built only
+    /// when they come on screen.
+    public func drawsMermaidDiagrams() -> some View {
+        environment(\.drawsMermaidDiagrams, true)
+    }
+}
+
 /// A fenced `mermaid` block: the diagram as a picture once it is drawn,
 /// and the source, as any code block shows it, until then and whenever it
 /// cannot be drawn.

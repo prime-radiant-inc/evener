@@ -14,6 +14,11 @@ final class DiagramTests: EvenerUITestCase {
         shot("mermaid-full-screen")
         tap("markdown.diagram.close")
         waitFor("markdown.diagram.picture")
+        // The toggle swaps the picture for the source and back.
+        tap("markdown.diagram.toggle")
+        waitUntilGone(element("markdown.diagram.picture"))
+        tap("markdown.diagram.toggle")
+        waitFor("markdown.diagram.picture")
     }
 
     func testADiagramMermaidRejectsStaysSource() {

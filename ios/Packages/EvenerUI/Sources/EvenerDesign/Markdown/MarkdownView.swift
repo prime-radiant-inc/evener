@@ -99,6 +99,7 @@ public struct MarkdownRowView: View, Equatable {
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.quietMarkdown) private var quiet
+    @Environment(\.drawsMermaidDiagrams) private var drawsMermaidDiagrams
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
 
     /// - Parameter trailsCaret: Whether this is the last row of a reply
@@ -124,7 +125,7 @@ public struct MarkdownRowView: View, Equatable {
             case .codeBlock(let code):
                 if let diff = code.diff {
                     DiffView(diff)
-                } else if MermaidDiagram.isDiagram(language: code.language) {
+                } else if drawsMermaidDiagrams, MermaidDiagram.isDiagram(language: code.language) {
                     MermaidBlockView(block: code, endsStreamingReply: trailsCaret)
                 } else {
                     CodeBlockView(code: code.code, language: code.language, isStreaming: trailsCaret)
