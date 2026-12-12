@@ -368,6 +368,59 @@ func TestEnsureManifestFallback_BinEscapesDir_NoteSkip(t *testing.T) {
 	}
 }
 
+// TestEnsureManifestFallback_BinThroughDirectoryLink pins a bin path reached
+// through a directory link, which a staged tree keeps as a link: a link that
+// stays inside the plugin dir is followed and its script wired, and one that
+// leaves it, absolute or relative, is never wired although the script it names
+// exists, and gets a skip note instead.
+func TestEnsureManifestFallback_BinThroughDirectoryLink(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "index.js"), []byte("#!/usr/bin/env node\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		link  func(t *testing.T, dir string) string // the target written for dir/bin
+		wired bool
+	}{
+		{"inside", func(*testing.T, string) string { return "dist" }, true},
+		{"outside-absolute", func(*testing.T, string) string { return outside }, false},
+		{"outside-relative", func(t *testing.T, dir string) string {
+			rel, err := filepath.Rel(dir, outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rel
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeBinPlugin(t, dir, "journal", `{"journal":"./bin/index.js"}`, "dist/index.js")
+			if err := os.Symlink(tc.link(t, dir), filepath.Join(dir, "bin")); err != nil {
+				t.Fatal(err)
+			}
+
+			inst, note := fallbackAndLoad(t, dir, CatalogPlugin{Name: "journal"})
+			if !tc.wired {
+				if len(inst.MCPConfigs) != 0 {
+					t.Errorf("MCPConfigs = %+v, want none for a bin reached through a link leaving the plugin dir", inst.MCPConfigs)
+				}
+				if note == "" {
+					t.Errorf("note = %q, want a skip note", note)
+				}
+				return
+			}
+			if note != "" {
+				t.Errorf("note = %q, want none on the wired path", note)
+			}
+			want := filepath.Join(inst.Dir, "bin", "index.js")
+			if len(inst.MCPConfigs) != 1 || len(inst.MCPConfigs[0].Args) != 1 || inst.MCPConfigs[0].Args[0] != want {
+				t.Fatalf("MCPConfigs = %+v, want one server running %s", inst.MCPConfigs, want)
+			}
+		})
+	}
+}
+
 // TestEnsureManifestFallback_MalformedPackageJSON: junk package.json must not
 // fail the install — Claude Code installs the plugin regardless; we just skip
 // auto-wiring silently (nothing MCP-shaped was detectable).
