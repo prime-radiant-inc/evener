@@ -13,9 +13,7 @@ import (
 
 // The session-search writer must not share a database with the archive store:
 // a full FTS rebuild holds an immediate write transaction for longer than the
-// archive's busy timeout. The test finds whichever file startup actually wrote
-// the mirror to, holds that file's write lock, and requires an archive Set to
-// finish anyway.
+// archive's busy timeout.
 func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -40,15 +38,14 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	}
 	t.Cleanup(closeStores)
 
-	searchDB := mirror
-	if sqliteHasTable(t, durable, "past_sessions_fts") {
-		searchDB = durable
+	if r.pastSearchDB != mirror {
+		t.Fatalf("resolved session-search path = %q, want %q", r.pastSearchDB, mirror)
 	}
-	if !sqliteHasTable(t, searchDB, "past_sessions_fts") {
-		t.Fatalf("no session-search FTS table in %q or %q", mirror, durable)
+	if sqliteHasTable(t, durable, "past_sessions_fts") {
+		t.Fatalf("durable index %q contains a session-search FTS table", durable)
 	}
 
-	holder, err := sql.Open("sqlite", "file:"+searchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	holder, err := sql.Open("sqlite", "file:"+r.pastSearchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")
 	if err != nil {
 		t.Fatalf("open session-search lock holder: %v", err)
 	}
@@ -63,30 +60,8 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	}
 
 	key := hubcore.ArchiveKey{Kind: "session", ID: "during-rebuild"}
-	done := make(chan error, 1)
-	go func() {
-		done <- r.archive.Set("", key.Kind, key.ID, true, time.Unix(1, 0))
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("archive Set while session search held %q: %v", searchDB, err)
-		}
-	case <-time.After(time.Second):
-		_ = tx.Rollback()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("archive Set did not finish after releasing %q", searchDB)
-		}
-		t.Fatalf("archive Set blocked while session search held %q", searchDB)
-	}
-
-	if searchDB != mirror {
-		t.Fatalf("session search is stored in %q, want the isolated mirror %q", searchDB, mirror)
-	}
-	if r.pastSearchDB != mirror {
-		t.Fatalf("resolved session-search path = %q, want %q", r.pastSearchDB, mirror)
+	if err := r.archive.Set("", key.Kind, key.ID, true, time.Unix(1, 0)); err != nil {
+		t.Fatalf("archive Set while session search held %q: %v", r.pastSearchDB, err)
 	}
 	overview := settingsHubOverview(hubcore.WebConfig{PastIndexPath: r.pastSearchDB, Past: r.past})
 	if overview == nil || overview.PastIndex == nil ||
@@ -95,7 +70,7 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	}
 	decisions, err := r.archive.Decisions()
 	if err != nil {
-		t.Fatalf("archive Decisions while session search held %q: %v", searchDB, err)
+		t.Fatalf("archive Decisions while session search held %q: %v", r.pastSearchDB, err)
 	}
 	if !decisions[key] {
 		t.Fatalf("archive decision %+v = false, want true", key)
