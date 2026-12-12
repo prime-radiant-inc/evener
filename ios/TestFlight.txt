@@ -1,11 +1,9 @@
-In a conversation, messages from jobs, watches and agents are now one quiet row each. The row says what happened and names the job, watch or agent, with a line of its output or a few lines of the agent's report underneath. Tap it once to go where it lives: a job's log, a watch's details, or an agent's conversation. A watch is named by the note the agent gave it. Reminders from the system, such as jobs still running, fold to one line the way "Goal restated" does; tap to read them.
+A mermaid diagram in a reply is now drawn as a picture instead of shown as its source. Tap it to open it full screen, where you can zoom in. The source is still one tap away. Diagrams inside file previews still show as source.
 
-A folded thought now shows its opening words in italics and a rough token count. Tap it to read the whole thought in place.
+The jump to latest button now sits at the trailing edge, above the message box, so it no longer covers your text.
 
-While a conversation waits for your approval, the approval card is the last thing on screen, and the Stop and Needs you buttons step aside until you decide. To stop the turn, Deny, then Stop. Stop stays under the card when the hub or the session's host can't be reached, and on an iPhone Duo folded like a laptop it stays in the lower half.
+Links in replies are tidier. A background job named in a reply now reads as the job's title, and tapping it opens the job. Things that aren't files, such as a model's name, are no longer linked as if they were.
 
-A session that has finished its turn but is still waiting on its subagents, a background job or a watch stays under Working on the Board instead of dropping into Recent. If it's waiting on subagents, it shows the working pulse, and its conversation shows "Waiting on N agents" above the composer.
-
-We still want to hear how notifications behave while Evener is closed. On your iPhone, allow notifications, keep Background App Refresh on for Evener in iOS Settings, and turn Low Power Mode off. Start a session that will need you in a while, then leave Evener. Tell us whether the notification came, how long after the session needed you, and whether you had swiped Evener away.
+Small things in a conversation are tidier too. A step that failed says so on the step. A hook that failed is one quiet line that opens to show the detail. Runs of short notices sit closer together. A long job, watch or agent name is kept to two lines.
 
 Evener requires iOS 27.1 or later.
