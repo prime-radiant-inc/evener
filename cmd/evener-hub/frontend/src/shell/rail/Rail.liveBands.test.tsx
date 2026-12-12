@@ -543,9 +543,11 @@ test("folding a band hides its rows, leaves the others alone, and survives a rem
 
 test("revealing a session inside a folded band opens the band", async () => {
   const first = await mountRail(fleet());
-  const header = document.querySelector<HTMLElement>('[data-testid="rail-row-band"][data-band="idle"]');
-  if (!header) throw new Error("no Idle band");
-  fireEvent.click(within(header).getByTestId("rail-chevron"));
+  for (const name of ["idle", "waiting"] as const) {
+    const header = document.querySelector<HTMLElement>(`[data-testid="rail-row-band"][data-band="${name}"]`);
+    if (!header) throw new Error(`no ${name} band`);
+    fireEvent.click(within(header).getByTestId("rail-chevron"));
+  }
   first.view.unmount();
 
   const scrolled = vi.fn();
@@ -556,12 +558,19 @@ test("revealing a session inside a folded band opens the band", async () => {
     value: scrolled,
   });
   try {
-    const consumed = vi.fn();
-    await mountRail(fleet(), { revealTarget: "local:idle", onRevealConsumed: consumed });
-    await waitFor(() => expect(consumed).toHaveBeenCalled());
-    expect(band("idle")?.getAttribute("aria-expanded")).toBe("true");
-    expect(rowFor("local:idle")).toBeTruthy();
-    expect(scrolled).toHaveBeenCalled();
+    for (const [ref, name] of [
+      ["local:idle", "idle"],
+      ["local:waking", "waiting"],
+    ] as const) {
+      scrolled.mockClear();
+      const consumed = vi.fn();
+      const mounted = await mountRail(fleet(), { revealTarget: ref, onRevealConsumed: consumed });
+      await waitFor(() => expect(consumed).toHaveBeenCalled());
+      expect(band(name)?.getAttribute("aria-expanded")).toBe("true");
+      expect(rowFor(ref)).toBeTruthy();
+      expect(scrolled).toHaveBeenCalled();
+      mounted.view.unmount();
+    }
   } finally {
     if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
     else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
