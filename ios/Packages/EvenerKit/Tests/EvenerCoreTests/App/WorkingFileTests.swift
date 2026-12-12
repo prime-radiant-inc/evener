@@ -100,7 +100,7 @@ struct WorkingFileTests {
         }
         let prose = WorkingFile.linkingPaths(in: AttributedString("Tail logs/server.log.1 for it."), model: model)
         #expect(prose.runs.contains { $0.link != nil })
-        for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "cmd/evener-hub", "ios/Makefile"] {
+        for notFile in ["lunaroute/deepseek-4.1-flash", "anthropic/claude-3.5-sonnet", "z-ai/glm-4.6v","cmd/evener-hub", "ios/Makefile"] {
             #expect(WorkingFile.linkingPaths(in: codeSpan(notFile), model: model).runs.allSatisfy { $0.link == nil })
         }
     }
