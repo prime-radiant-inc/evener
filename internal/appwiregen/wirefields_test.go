@@ -105,26 +105,19 @@ func TestWireFieldsDropsCanceledFields(t *testing.T) {
 	}
 }
 
-// A tag name encoding/json would not accept falls back to the field's Go
-// name, exactly as encoding/json does.
+// A tag name the walker's validator rejects falls back to the field's Go
+// name. The repo's go1.27 encoding/json (jsonv2-backed) instead keeps such
+// names verbatim on the wire, so a marshal oracle cannot pin this rule here;
+// the walker keeps the v1 behavior it inherited from the Swift generator, and
+// #8792 tracks the semantics decision (no appwire tag name is affected
+// today).
 func TestWireFieldsFallsBackOverInvalidTagName(t *testing.T) {
 	type invalid struct {
-		Value string `json:"two words"` //nolint:tagliatelle // invalid on purpose: encoding/json falls back to the field name.
+		Value string `json:"two\twords"` //nolint:tagliatelle // rejected on purpose (the backslash): the walker falls back to the field name.
 	}
-	data, err := json.Marshal(invalid{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, f := range WireFields(reflect.TypeFor[invalid]()) {
-		got = append(got, f.Name)
-	}
-	if !slices.Equal(got, slices.Sorted(maps.Keys(members))) {
-		t.Fatalf("WireFields = %v, encoding/json writes %v", got, members)
+	fields := WireFields(reflect.TypeFor[invalid]())
+	if len(fields) != 1 || fields[0].Name != "Value" {
+		t.Fatalf("WireFields = %+v, want the rejected tag name to fall back to the field name", fields)
 	}
 }
 
@@ -165,4 +158,21 @@ func TestWireFieldsRejectsEmbeddedPointerField(t *testing.T) {
 		}
 	}()
 	WireFields(reflect.TypeFor[viaPointer]())
+}
+
+// A pointer-path field that loses conflict resolution drops with the loss:
+// the outer field hides it, as encoding/json hides it, so the pointer
+// refusal spares shapes the wire resolves to the outer field.
+func TestWireFieldsOuterFieldHidesPointerPathField(t *testing.T) {
+	type inner struct {
+		Same string
+	}
+	type outer struct {
+		*inner
+		Same int
+	}
+	fields := WireFields(reflect.TypeFor[outer]())
+	if len(fields) != 1 || fields[0].Name != "Same" || fields[0].Field.Type.Kind() != reflect.Int {
+		t.Fatalf("WireFields = %+v, want only the outer Same int", fields)
+	}
 }

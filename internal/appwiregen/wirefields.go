@@ -18,8 +18,11 @@ type WireField struct {
 	// tagged marks a field named by its json tag, which outranks untagged
 	// fields at equal depth; only the walker's ranking reads it.
 	tagged bool
-	Index  []int
-	Field  reflect.StructField
+	// viaPointer marks a field reached through an embedded pointer; only the
+	// walker's refusal reads it.
+	viaPointer bool
+	Index      []int
+	Field      reflect.StructField
 	// Owner is the struct that declares the field, where its doc comment is.
 	Owner reflect.Type
 }
@@ -29,10 +32,13 @@ type WireField struct {
 // first (exported fields of an unexported embedded struct included), a name
 // declared at a shallower depth hides deeper ones, and at equal depth a
 // tagged field beats untagged ones while two equally ranked fields cancel
-// each other out. A field reached through an embedded pointer struct is
-// refused outright: encoding/json drops every such field while the pointer is
-// nil, which no generated client models, so both emitters fail generation on
-// it here rather than invent per-emitter rules. Embedding the same type
+// each other out. A field that survives conflict resolution but is reached
+// through an embedded pointer struct is refused: encoding/json drops every
+// such field while the pointer is nil, which no generated client models, so
+// both emitters fail generation on it here rather than invent per-emitter
+// rules. A pointer-path field that loses conflict resolution is dropped like
+// any other loser; the refusal spares shapes the wire resolves to another
+// field. Embedding the same type
 // twice at one depth is refused the same way: encoding/json annihilates
 // every field that reaches through it, a rule this walker does not model.
 func WireFields(t reflect.Type) []WireField {
@@ -84,10 +90,7 @@ func WireFields(t reflect.Type) []WireField {
 					if name == "" {
 						name = sf.Name
 					}
-					if l.viaPointer {
-						panic(fmt.Sprintf("appwiregen: %s reaches field %q through an embedded pointer; encoding/json drops every such field while the pointer is nil, which no generated client models", TypeIdentity(t), name))
-					}
-					fields = append(fields, WireField{Name: name, Opts: opts, tagged: tagged, Index: index, Field: sf, Owner: l.typ})
+					fields = append(fields, WireField{Name: name, Opts: opts, tagged: tagged, viaPointer: l.viaPointer, Index: index, Field: sf, Owner: l.typ})
 					continue
 				}
 				if queued[ft] {
@@ -125,6 +128,11 @@ func WireFields(t reflect.Type) []WireField {
 			dominant = append(dominant, group[0])
 		}
 		i = j
+	}
+	for _, f := range dominant {
+		if f.viaPointer {
+			panic(fmt.Sprintf("appwiregen: %s reaches field %q through an embedded pointer; encoding/json drops every such field while the pointer is nil, which no generated client models", TypeIdentity(t), f.Name))
+		}
 	}
 	slices.SortFunc(dominant, func(a, b WireField) int { return slices.Compare(a.Index, b.Index) })
 	return dominant
