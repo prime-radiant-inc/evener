@@ -66,7 +66,7 @@ export type ToolIconKind =
 /** How one kind draws: a glyph from the icon family, or - for the product
  * mark alone - path data of its own. A brand mark must not change when the
  * icon family does. */
-export type ToolIconDrawing = { icon: LucideIcon } | { path: string };
+type ToolIconDrawing = { icon: LucideIcon } | { path: string };
 
 // Two level bars (an equals sign) on the family's 24-unit grid: the rail's
 // brand tile and the transcript's agent avatar both draw the evener mark from

@@ -31,8 +31,8 @@ const CLASS = {
 // bare number with no attachment, so a turn with ONLY "Round timings" on
 // (the other two segments are each their own separate opt-in) rendered as
 // a lone "10s" sitting on the line with nothing marking it as a duration.
-// A small clock face (currentColor, same hand-drawn-SVG idiom as
-// UserMessageItem's ForkGlyph) attaches it - contributing nothing to the
+// A small clock face (the icon family's timer glyph, currentColor, as
+// UserMessageItem's fork is the family's split glyph) attaches it - contributing nothing to the
 // row's own .textContent, so every wire-format assertion on this row's
 // text stays exactly what it already was.
 function DurationGlyph() {

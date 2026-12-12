@@ -81,7 +81,17 @@ test("a caller's class and test id reach the svg", () => {
   expect(svg.getAttribute("data-testid")).toBe("watch-glyph");
 });
 
+// Lucide always emits `lucide lucide-<name>`, so the class being present proves
+// nothing. The box class is the token beyond those two, and it is the same
+// token the other rail glyphs carry: without it the host glyph would paint at
+// the 16px attribute and shrink out of the action-symbol box.
+function boxClasses(svg: Element): string[] {
+  return [...svg.classList].filter((name) => !name.startsWith("lucide")).sort();
+}
+
 test("a host glyph defaults to the shared action-symbol box", () => {
-  const svg = svgOf(render(<HostGlyph testId="host" />).container);
-  expect(svg.getAttribute("class")).toBeTruthy();
+  const host = svgOf(render(<HostGlyph testId="host" />).container);
+  const gear = svgOf(render(<GearIcon />).container);
+  expect(boxClasses(host)).toHaveLength(1);
+  expect(boxClasses(host)).toEqual(boxClasses(gear));
 });

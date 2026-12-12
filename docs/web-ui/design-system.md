@@ -106,8 +106,9 @@ in `/dev/widgets` render the production drawings.
 Every web icon paints one optical weight: 1.5 CSS px at every box size
 (`widgets/internal/iconStroke.ts`). Lucide states its stroke in viewBox units,
 so each glyph opts into `nonScalingStroke`; a 12 px glyph and a 24 px glyph
-then draw the same line, and `styles/icon-family.contract.test.ts` holds the
-rule for every glyph in the tree. The same contract applies to the glyphs that
+then draw the same line, and `styles/icon-family.contract.test.ts` fails any
+other declared weight, any icon element drawn without the exemption, and any
+stylesheet that states a stroke weight. The same contract applies to the glyphs that
 are not actions: `widgets/toolicon` (one glyph per tool family),
 `widgets/chevron`, `widgets/dialog/CloseIcon`, `widgets/openbutton`,
 `widgets/copybutton`, `widgets/sendicon`, `widgets/steeringglyph`,

@@ -57,12 +57,17 @@ future glyph a name instead of a drawing.
 
 ### Stroke weight
 
-One optical weight across the app: **1.5 device px**. Lucide's stroke width is
-in viewBox units, so each call site passes the nominal width together with
-`absoluteStrokeWidth`, which makes Lucide divide it by `size / 24`. Every icon
-therefore paints the same thickness at 12, 14, 16, 20 and 24 px instead of
-thinning as it shrinks. This is the calibration the current set lacks: the copy
-mark paints ~1.0 px and the rail gear ~2.1 px today.
+One optical weight across the app: **1.5 CSS px**. Lucide states its stroke in
+viewBox units, which thins as the box shrinks, so every glyph passes the
+nominal width together with `nonScalingStroke`, which puts
+`vector-effect="non-scaling-stroke"` on each drawn node. The painted line stays
+1.5 px at 12, 14, 18 and 24 px, whether the size comes from the attribute or
+from a call site that scales the box in CSS. `absoluteStrokeWidth` cannot
+serve here: it divides by the `size` attribute, so a 16 px glyph painted at
+18 px through the composer's `.actionSymbol` would render ~1.69 px.
+`widgets/internal/iconStroke.ts` holds the one constant and the props every
+glyph passes. This is the calibration the current set lacks: the copy mark
+paints ~1.0 px and the rail gear ~2.1 px today.
 
 ### Mapping
 
@@ -117,17 +122,19 @@ mark paints ~1.0 px and the rail gear ~2.1 px today.
 | `TurnSeparator` duration | small clock | `timer` |
 | `taskCheck` | box + state mark | `square`, `square-plus`, `square-check`, `square-x`, `square-arrow-up` |
 | `DocPane` share | arrow out of a tray | `upload` |
-| `hubUpdates` external arrow | private box-arrow | `OpenIcon` (consolidated) |
+| `hubUpdates` external arrow | private box-arrow | `square-arrow-out-up-right`, drawn here (`OpenIcon` takes no size; this box is 11 px) |
 
 ### Preserved contracts
 
-- `ToolIcon` keeps its `kind`, `size` (default 14), `tone`, `className` and
-  test ids; only the drawing changes. `PATHS` stops being exported; the kind
-  union stays exported and exhaustive.
+- `ToolIcon` keeps its `kind`, `size` (default 14), `tone` and test ids; only
+  the drawing changes. `PATHS` stops being exported; the kind union stays
+  exported and exhaustive.
 - `Chevron` keeps `direction`, `size`, `open` (`data-open` + the CSS rotation).
 - Every glyph stays decorative: `aria-hidden="true"`, `focusable="false"`, no
   `<title>`, and the surrounding control keeps the only accessible name.
-- Every box stays square and `display: block`.
+- Every box stays square. The tool and task glyphs render `display: block`; the
+  inline glyphs that sat in a line box before (close, open, failure, steering)
+  keep their inline box.
 - `actionSymbol.module.css` keeps owning the composer glyphs' responsive box.
 
 ### Non-goals
@@ -154,20 +161,25 @@ Red first, then green, per surface:
 1. `widgets/toolicon/toolicon.test.tsx` — rewrite the geometry assertions to
    the new contract: square box (`width == height`, `viewBox="0 0 24 24"`),
    `size` sets both dimensions, `display: block`, every kind renders a distinct
-   non-empty drawing (`class` carries `lucide-<name>`), decorative attributes,
-   `currentColor` stroke and `fill: none` at the root, `tone` reported.
+   non-empty drawing, each kind's `lucide-<name>` is pinned so a transposition
+   fails, decorative attributes, `currentColor` stroke and `fill: none` at the
+   root, `tone` reported.
 2. `panes/session/transcript/tools/taskCheck.test.tsx` — one glyph per task
-   state instead of path data.
-3. New `widgets/internal/iconStroke.test.ts`-style assertion in the owning
-   widget tests: every icon paints 1.5 device px (`stroke-width` × size / 24 =
-   1.5) at 12, 14, 16 and 24 px.
+   state instead of path data, each state's glyph pinned by name.
+3. Every owning widget test asserts the literal `stroke-width` of 1.5 and
+   `vector-effect="non-scaling-stroke"` on every drawn node, at 12, 14, 16 and
+   24 px.
 4. Existing `openbutton`, `copybutton`, `chevron`, `steeringglyph`,
    `failureglyph`, `sendicon`, `dialog` tests keep passing unchanged where they
    assert behavior (label, rotation, copied state); update only assertions that
    named the old geometry.
-5. Visual: `make test-web` plus the gallery at `/#/gallery` photographed at
-   1280×900 and 390×844, light and dark, with the transcript, rail, composer and
-   toolbar in view.
+5. `src/styles/icon-family.contract.test.ts` — source-text contract: no
+   declared weight other than `ICON_STROKE`, no icon element without the weight
+   and the exemption (a spread counts when the object it names carries both),
+   no stylesheet stating a stroke width, and no stale allowlist entry.
+6. Visual: `make test-web` plus the gallery at `/dev/widgets` photographed at
+   1280×900 and 390×844, light and dark, covering the tool glyphs, chevrons,
+   send, copy/open/close, failure and steering glyphs.
 
 ## Size
 

@@ -47,11 +47,57 @@ test("every kind draws a distinct, non-empty drawing", () => {
     const { container, unmount } = render(<ToolIcon kind={kind} />);
     const svg = svgOf(container);
     expect(svg.querySelectorAll(DRAWING_NODES).length, `kind ${kind} drew nothing`).toBeGreaterThan(0);
-    expect(svg.innerHTML, `kind ${kind} draws exactly what another kind draws`).not.toBe("");
     drawings.add(svg.innerHTML);
     unmount();
   }
   expect(drawings.size).toBe(ALL_KINDS.length);
+});
+
+// The mapping is the design decision here; the drawing machinery is not. A
+// transposition (file <-> transcript, job <-> send, alert <-> shield) still
+// renders distinct drawings, so each kind's glyph is pinned by name. `mark`
+// draws the product mark instead and so names no lucide glyph.
+const LUCIDE_KIND: Record<ToolIconKind, string | null> = {
+  terminal: "terminal",
+  file: "file-text",
+  memory: "bookmark",
+  edit: "pencil",
+  search: "search",
+  folder: "folder",
+  globe: "globe",
+  link: "link",
+  ask: "message-circle-question",
+  tasks: "list-checks",
+  delegate: "git-fork",
+  transcript: "scroll-text",
+  job: "printer",
+  send: "send",
+  skill: "sparkles",
+  fold: "chevrons-down-up",
+  person: "user",
+  wrench: "wrench",
+  thought: "lightbulb",
+  check: "check",
+  cross: "x",
+  alert: "triangle-alert",
+  info: "info",
+  mark: null,
+  shield: "shield",
+};
+
+test("each kind still draws its own glyph", () => {
+  for (const kind of ALL_KINDS) {
+    const { container, unmount } = render(<ToolIcon kind={kind} />);
+    const classes = (svgOf(container).getAttribute("class") ?? "").split(/\s+/);
+    const expected = LUCIDE_KIND[kind];
+    if (expected === null)
+      expect(
+        classes.filter((name) => name.startsWith("lucide-")),
+        kind,
+      ).toEqual([]);
+    else expect(classes, kind).toContain(`lucide-${expected}`);
+    unmount();
+  }
 });
 
 // The product mark is not a themed glyph: the rail's brand tile and the

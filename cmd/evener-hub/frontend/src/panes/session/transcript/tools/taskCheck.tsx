@@ -68,7 +68,6 @@ const CLASS = {
   pending: requireClass(styles.pending, "taskcheck.module.css", "pending"),
 };
 
-// The box outline every touch shares; only the inner mark varies.
 // The box outline is the family's own square; the inner mark names the state.
 const GLYPHS: Record<TaskTouch, LucideIcon> = {
   added: SquarePlus,

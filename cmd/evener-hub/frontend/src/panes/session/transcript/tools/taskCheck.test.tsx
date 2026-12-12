@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { TaskCheck, TOUCHES } from "./taskCheck";
+import { TaskCheck, type TaskTouch, TOUCHES } from "./taskCheck";
 
 test("every touch renders one square, aria-hidden checkbox glyph tagged with its touch", () => {
   for (const touch of TOUCHES) {
@@ -12,6 +12,26 @@ test("every touch renders one square, aria-hidden checkbox glyph tagged with its
     // getAttribute("class"), not .className: under jsdom an SVG element's
     // className is an SVGAnimatedString, not a string.
     expect(svg.getAttribute("class")).toContain(touch); // per-touch color modifier class
+    unmount();
+  }
+});
+
+// The class only colours the box; the glyph is what names the state. Pinning
+// each drawing keeps a transposed mapping from passing as "one glyph per
+// state".
+const DRAWING: Record<TaskTouch, string> = {
+  added: "lucide-square-plus",
+  done: "lucide-square-check",
+  cancelled: "lucide-square-x",
+  started: "lucide-square-arrow-up",
+  pending: "lucide-square",
+};
+
+test("each touch draws its own state mark", () => {
+  for (const touch of TOUCHES) {
+    const { unmount } = render(<TaskCheck touch={touch} />);
+    const classes = (screen.getByTestId("task-check").getAttribute("class") ?? "").split(/\s+/);
+    expect(classes, touch).toContain(DRAWING[touch]);
     unmount();
   }
 });

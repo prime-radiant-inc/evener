@@ -95,6 +95,22 @@ test("the stroke inherits the consumer's ink rather than naming a colour", () =>
   expect(svg.getAttribute("fill")).toBe("none");
 });
 
+// The name is the mapping: four distinct drawings would also pass a
+// distinctness check with right and left transposed.
+test("each direction draws the side it names", () => {
+  for (const [direction, name] of [
+    ["right", "chevron-right"],
+    ["down", "chevron-down"],
+    ["left", "chevron-left"],
+    ["up", "chevron-up"],
+  ] as const) {
+    const { container, unmount } = render(<Chevron direction={direction} />);
+    const classes = (svgOf(container).getAttribute("class") ?? "").split(/\s+/);
+    expect(classes, direction).toContain(`lucide-${name}`);
+    unmount();
+  }
+});
+
 // One optical weight at every box size, shared with the rest of the app's
 // icons: the stroke is declared in CSS pixels and exempted from the 24-unit
 // grid's scale, so a 10px chevron paints as thick as a 24px one.
