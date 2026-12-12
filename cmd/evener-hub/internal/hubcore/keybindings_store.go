@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"reflect"
-	"sync"
 
 	"github.com/spf13/afero"
 
@@ -27,11 +25,6 @@ type keybindingsSnapshot struct {
 	Config   appwire.KeybindingsConfig `json:"config"`
 }
 
-type keybindingsStoreFaults struct {
-	BeforeRename func() error
-	AfterRename  func() error
-}
-
 // KeybindingsPostRenameError wraps a durable failure that happened AFTER the
 // rename published the new snapshot: the stored overrides advanced to the new
 // revision, but a follow-up directory sync or hook failed. Callers must treat
@@ -47,43 +40,30 @@ func (e *KeybindingsPostRenameError) Error() string { return e.Err.Error() }
 func (e *KeybindingsPostRenameError) Unwrap() []error { return []error{e.Err, ErrWriteApplied} }
 
 // KeybindingsStore is the hub-authoritative store for user keybinding
-// overrides. One mutex serializes each durable update.
+// overrides. One mutex serializes each durable update; the revisioned-store
+// spine owns that ceremony, and the policies below name this store's
+// decisions.
 type KeybindingsStore struct {
-	mu      sync.Mutex
-	fs      afero.Fs
-	root    string
-	state   keybindingsSnapshot
-	loadErr error
-	faults  keybindingsStoreFaults
-	hook    CommitHook[appwire.KeybindingsOverrides]
+	store *revisionedStore[keybindingsSnapshot, appwire.KeybindingsOverrides]
 }
 
 // NewKeybindingsStore opens the keybindings state below stateRoot. A malformed
 // snapshot returns a usable shipped-default fallback together with the load
 // diagnostic; callers must retain both values and report the error.
 func NewKeybindingsStore(stateRoot string) (*KeybindingsStore, error) {
-	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, keybindingsStoreFaults{})
+	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, storeFaults{})
 }
 
 // NewKeybindingsStoreForTest is NewKeybindingsStore plus a fault hook fired
 // after each rename publishes a patch, so tests outside this package can
 // exercise post-rename failure handling (KeybindingsPostRenameError).
 func NewKeybindingsStoreForTest(stateRoot string, afterRenameFault func() error) (*KeybindingsStore, error) {
-	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, keybindingsStoreFaults{AfterRename: afterRenameFault})
+	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, storeFaults{AfterRename: afterRenameFault})
 }
 
-func newKeybindingsStoreFS(fs afero.Fs, stateRoot string, faults keybindingsStoreFaults) (*KeybindingsStore, error) {
-	state, err := loadKeybindingsSnapshotFS(fs, stateRoot)
-	if err != nil {
-		state = keybindingsShippedSnapshot()
-	}
-	return &KeybindingsStore{
-		fs:      fs,
-		root:    stateRoot,
-		state:   state,
-		loadErr: err,
-		faults:  faults,
-	}, err
+func newKeybindingsStoreFS(fs afero.Fs, stateRoot string, faults storeFaults) (*KeybindingsStore, error) {
+	opened, err := openRevisionedStore[keybindingsSnapshot, appwire.KeybindingsOverrides](fs, stateRoot, faults, loadKeybindingsSnapshotFS, keybindingsShippedSnapshot)
+	return &KeybindingsStore{store: opened}, err
 }
 
 // Snapshot returns a deep value copy of the canonical overrides. The returned
@@ -92,9 +72,7 @@ func (s *KeybindingsStore) Snapshot() appwire.KeybindingsOverrides {
 	if s == nil {
 		return appwire.KeybindingsShippedDefaults()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return keybindingsSnapshotOverrides(s.state)
+	return revisionedView(s.store, keybindingsSnapshotOverrides)
 }
 
 // LoadErr reports the diagnostic captured when the persisted state failed to
@@ -104,9 +82,7 @@ func (s *KeybindingsStore) LoadErr() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.loadErr
+	return s.store.loadError()
 }
 
 // OnCommitted registers the store's one post-commit sink. It runs after a
@@ -119,9 +95,7 @@ func (s *KeybindingsStore) OnCommitted(fn func(appwire.KeybindingsOverrides)) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.hook.OnCommitted(fn)
+	s.store.onCommitted(fn)
 }
 
 // Patch validates and durably replaces the overrides using optimistic
@@ -136,55 +110,55 @@ func (s *KeybindingsStore) Patch(params appwire.KeybindingsPatchParams) (appwire
 	if err := appwire.ValidateKeybindingsConfig(params.Config); err != nil {
 		return appwire.KeybindingsOverrides{}, err
 	}
+	return patchRevisioned(s.store, keybindingsPatchPolicies, struct{}{}, params.Config, params.ExpectedRevision)
+}
 
-	s.mu.Lock()
-	if s.loadErr != nil {
-		err := fmt.Errorf("keybindings state is unavailable: %w", s.loadErr)
-		s.mu.Unlock()
-		return appwire.KeybindingsOverrides{}, err
-	}
-
-	if s.state.Revision != params.ExpectedRevision {
-		err := keybindingsConflict(s.state, params.ExpectedRevision)
-		s.mu.Unlock()
-		return appwire.KeybindingsOverrides{}, err
-	}
-	if reflect.DeepEqual(s.state.Config, params.Config) {
-		result := keybindingsSnapshotOverrides(s.state)
-		s.mu.Unlock()
-		return result, nil
-	}
-	if s.state.Revision == math.MaxUint64 {
-		s.mu.Unlock()
-		return appwire.KeybindingsOverrides{}, errors.New("keybindings revision overflow")
-	}
-
-	next := keybindingsSnapshot{
-		Version:  s.state.Version,
-		Revision: s.state.Revision + 1,
-		Config:   cloneKeybindingsConfig(params.Config),
-	}
-	// A nil Rules slice marshals as "rules":null, which the loader's shape
-	// check rejects on restart (it would silently fall back to defaults) -
-	// normalize to the empty slice the shipped defaults use so a direct Go
-	// caller's nil round-trips.
-	if next.Config.Rules == nil {
-		next.Config.Rules = []appwire.KeybindingsRule{}
-	}
-	renamed, err := saveKeybindingsSnapshotFS(s.fs, s.root, next, s.faults)
-	if renamed {
-		s.state = next
-	}
-	result := keybindingsSnapshotOverrides(s.state)
-	committed := renamed
-	s.hook.FireOutside(committed, s.mu.Unlock, result)
-	if err != nil {
-		if renamed {
-			return appwire.KeybindingsOverrides{}, &KeybindingsPostRenameError{Err: err}
+// keybindingsPatchPolicies is the keybindings store's declaration on the
+// revisioned-store spine: the whole store is one revision, the response a
+// published patch returns is the canonical snapshot itself, and the
+// post-rename error carries no payload - the handler re-reads the snapshot
+// to tell the requesting client what applied.
+var keybindingsPatchPolicies = revisionedPolicies[keybindingsSnapshot, struct{}, appwire.KeybindingsConfig, appwire.KeybindingsOverrides, appwire.KeybindingsOverrides]{
+	Unavailable: func(loadErr error) error {
+		return fmt.Errorf("keybindings state is unavailable: %w", loadErr)
+	},
+	Revision: func(state keybindingsSnapshot, _ struct{}) uint64 {
+		return state.Revision
+	},
+	Conflict: func(state keybindingsSnapshot, _ struct{}, expected uint64) appwire.WireError {
+		return keybindingsConflict(state, expected)
+	},
+	Unchanged: func(state keybindingsSnapshot, _ struct{}, config appwire.KeybindingsConfig) (appwire.KeybindingsOverrides, bool) {
+		if !reflect.DeepEqual(state.Config, config) {
+			return appwire.KeybindingsOverrides{}, false
 		}
-		return appwire.KeybindingsOverrides{}, err
-	}
-	return result, nil
+		return keybindingsSnapshotOverrides(state), true
+	},
+	Overflow: func(struct{}) error {
+		return errors.New("keybindings revision overflow")
+	},
+	Next: func(state keybindingsSnapshot, _ struct{}, config appwire.KeybindingsConfig) (keybindingsSnapshot, appwire.KeybindingsOverrides) {
+		next := keybindingsSnapshot{
+			Version:  state.Version,
+			Revision: state.Revision + 1,
+			Config:   cloneKeybindingsConfig(config),
+		}
+		// A nil Rules slice marshals as "rules":null, which the loader's shape
+		// check rejects on restart (it would silently fall back to defaults) -
+		// normalize to the empty slice the shipped defaults use so a direct Go
+		// caller's nil round-trips.
+		if next.Config.Rules == nil {
+			next.Config.Rules = []appwire.KeybindingsRule{}
+		}
+		return next, keybindingsSnapshotOverrides(next)
+	},
+	Changed: func(result appwire.KeybindingsOverrides) appwire.KeybindingsOverrides {
+		return result
+	},
+	Save: saveKeybindingsSnapshotFS,
+	PostRename: func(err error, _ keybindingsSnapshot, _ struct{}) error {
+		return &KeybindingsPostRenameError{Err: err}
+	},
 }
 
 func keybindingsConflict(state keybindingsSnapshot, expected uint64) appwire.WireError {
@@ -203,43 +177,21 @@ func keybindingsStatePath(stateRoot string) string {
 }
 
 func loadKeybindingsSnapshotFS(fs afero.Fs, stateRoot string) (keybindingsSnapshot, error) {
-	empty := keybindingsShippedSnapshot()
-	if stateRoot == "" {
-		return empty, nil
-	}
-	data, ok, err := readStateFile(fs, keybindingsStatePath(stateRoot), "keybindings")
-	if err != nil {
-		return empty, err
-	}
-	if !ok || len(bytes.TrimSpace(data)) == 0 {
-		return empty, nil
-	}
-
-	var state keybindingsSnapshot
-	if err := decodeStateFileStrict(data, "keybindings", &state); err != nil {
-		return empty, err
-	}
-	if err := validateKeybindingsSnapshotShape(data); err != nil {
-		return empty, fmt.Errorf("validate keybindings state shape: %w", err)
-	}
-	if err := validateKeybindingsSnapshot(state); err != nil {
-		return empty, fmt.Errorf("validate keybindings state: %w", err)
-	}
-	return state, nil
+	return loadRevisionedSnapshot(fs, stateRoot, "keybindings", keybindingsStatePath, keybindingsShippedSnapshot, validateLoadedKeybindingsSnapshot)
 }
 
-func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsSnapshot, faults keybindingsStoreFaults) (renamed bool, err error) {
+func validateLoadedKeybindingsSnapshot(raw []byte, state keybindingsSnapshot) error {
+	if err := validateKeybindingsSnapshotShape(raw); err != nil {
+		return fmt.Errorf("validate keybindings state shape: %w", err)
+	}
 	if err := validateKeybindingsSnapshot(state); err != nil {
-		return false, err
+		return fmt.Errorf("validate keybindings state: %w", err)
 	}
-	data, err := json.Marshal(state)
-	if err != nil {
-		return false, fmt.Errorf("marshal keybindings state: %w", err)
-	}
-	if stateRoot == "" {
-		return true, nil
-	}
-	return writeStateFileAtomic(fs, keybindingsStatePath(stateRoot), stateRoot, "keybindings", data, faults.BeforeRename, faults.AfterRename)
+	return nil
+}
+
+func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsSnapshot, faults storeFaults) (renamed bool, err error) {
+	return saveRevisionedSnapshot(fs, stateRoot, "keybindings", keybindingsStatePath, state, validateKeybindingsSnapshot, faults)
 }
 
 func validateKeybindingsSnapshot(state keybindingsSnapshot) error {
@@ -250,21 +202,21 @@ func validateKeybindingsSnapshot(state keybindingsSnapshot) error {
 }
 
 func validateKeybindingsSnapshotShape(raw []byte) error {
-	top, err := keybindingsSnapshotObjectFields(raw)
+	top, err := snapshotObjectFields(raw)
 	if err != nil {
 		return err
 	}
-	if err := requireKeybindingsSnapshotFields(top, "version", "revision", "config"); err != nil {
+	if err := requireSnapshotFields(top, "version", "revision", "config"); err != nil {
 		return err
 	}
 	if bytes.Equal(bytes.TrimSpace(top["revision"]), []byte("null")) {
 		return errors.New("revision must be an unsigned integer")
 	}
-	configFields, err := keybindingsSnapshotObjectFields(top["config"])
+	configFields, err := snapshotObjectFields(top["config"])
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := requireKeybindingsSnapshotFields(configFields, "version", "rules"); err != nil {
+	if err := requireSnapshotFields(configFields, "version", "rules"); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	if bytes.Equal(bytes.TrimSpace(configFields["rules"]), []byte("null")) {
@@ -275,32 +227,12 @@ func validateKeybindingsSnapshotShape(raw []byte) error {
 		return fmt.Errorf("config: rules: %w", err)
 	}
 	for i, rawRule := range rules {
-		ruleFields, err := keybindingsSnapshotObjectFields(rawRule)
+		ruleFields, err := snapshotObjectFields(rawRule)
 		if err != nil {
 			return fmt.Errorf("rule %d: %w", i, err)
 		}
-		if err := requireKeybindingsSnapshotFields(ruleFields, "action", "chord"); err != nil {
+		if err := requireSnapshotFields(ruleFields, "action", "chord"); err != nil {
 			return fmt.Errorf("rule %d: %w", i, err)
-		}
-	}
-	return nil
-}
-
-func keybindingsSnapshotObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	if fields == nil {
-		return nil, errors.New("expected JSON object")
-	}
-	return fields, nil
-}
-
-func requireKeybindingsSnapshotFields(fields map[string]json.RawMessage, names ...string) error {
-	for _, name := range names {
-		if _, ok := fields[name]; !ok {
-			return fmt.Errorf("missing required field %q", name)
 		}
 	}
 	return nil
