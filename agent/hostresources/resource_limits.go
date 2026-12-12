@@ -60,10 +60,11 @@ type cgroupMembership struct {
 	v2          bool
 }
 
-// CapsFromEnv reads only process-visible resource metadata. A Linux
-// cgroup mount is authoritative for that resource: a missing or malformed
-// controller file remains unknown instead of falling back to /proc host data.
-// Host fallbacks are used only when no cgroup hierarchy is visible, or when a
+// CapsFromEnv reads only process-visible resource metadata. A visible Linux
+// cgroup is authoritative for that resource: a positively parsed membership
+// with no owning hierarchy is absent, an owning hierarchy that cannot be
+// read is unknown, and neither falls back to /proc host data. Host
+// fallbacks are used only when no cgroup hierarchy is visible, or when a
 // visible controller explicitly says it is unlimited.
 func CapsFromEnv(env execenv.ExecutionEnvironment) *schema.ResourceCaps {
 	if env == nil || strings.ToLower(strings.TrimSpace(env.Platform())) != "linux" {
@@ -84,9 +85,10 @@ func CapsFromEnv(env execenv.ExecutionEnvironment) *schema.ResourceCaps {
 
 	// A readable root membership without a visible cgroup mount is the normal
 	// bare-host shape on systems where mountinfo is unavailable to the process.
-	// Missing cgroup metadata is instead unknown. A non-root membership is
-	// evidence of a container/cgroup even if its mount metadata cannot be read,
-	// so it must not be represented by host facts.
+	// Missing mount metadata is unknown rather than absent: the membership
+	// positively owns a hierarchy, so no definite-absence verdict is available.
+	// A non-root membership is evidence of a container/cgroup even if its mount
+	// metadata cannot be read, so it must not be represented by host facts.
 	if len(mounts) == 0 {
 		if cgroupMembershipIsRootOnly(memberships) {
 			return hostResourceCaps(read)
@@ -157,7 +159,7 @@ func effectiveMemory(read resourceFileReader, mounts []cgroupMount, memberships 
 
 	membership, ok := v2Membership(memberships)
 	if !ok {
-		return resourceReading{state: resourceUnknown}
+		return resourceReading{state: resourceAbsent}
 	}
 	reading := resourceReading{state: resourceAbsent}
 	found := false
