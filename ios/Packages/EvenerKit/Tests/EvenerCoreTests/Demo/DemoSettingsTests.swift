@@ -328,6 +328,15 @@ struct DemoSettingsTests {
         #expect(needsYou.first?.ref == DemoHub.ref(of: .failed))
     }
 
+    @Test func theTranscriptRowsScenarioHoldsItsUnevenSession() async throws {
+        let h = try await DemoHarness(.transcriptRows)
+        let read = try await h.client.history(DemoHub.transcriptRowsRef, subscribe: false)
+        #expect(read.thread.evener.ref == DemoHub.transcriptRowsRef)
+        let items = read.thread.turns.flatMap(\.items)
+        #expect(items.contains { $0.exitCode == 127 })
+        #expect(items.contains { $0.status == DemoValue.failed })
+    }
+
     @Test func theWaitingSessionRestsOnRunningDelegatesInItsOwnBand() async throws {
         let h = try await DemoHarness()
         let live = try await h.client.rows("live")

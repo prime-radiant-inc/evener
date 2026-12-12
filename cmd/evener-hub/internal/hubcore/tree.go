@@ -499,13 +499,22 @@ func EffectiveWorkingDir(m schema.SessionMeta) string {
 	return m.HomeDir()
 }
 
-// projectName returns the sidebar project label for a session meta.
-func projectName(m schema.SessionMeta) string {
-	wd := EffectiveWorkingDir(m)
-	if wd == "" {
+// projectDisplayName returns the sidebar project label for a working
+// directory, preferring the resolved checkout root over the selected
+// directory's own leaf.
+func projectDisplayName(workingDir string, project identifier.Project) string {
+	if project.CanonicalPath != "" {
+		workingDir = project.CanonicalPath
+	}
+	if workingDir == "" {
 		return "(no project)"
 	}
-	return filepath.Base(wd)
+	return filepath.Base(workingDir)
+}
+
+// projectName returns the sidebar project label for a session meta.
+func projectName(m schema.SessionMeta) string {
+	return projectDisplayName(EffectiveWorkingDir(m), identifier.Project{})
 }
 
 // nodeTitle computes the display title for a tree node.
@@ -924,7 +933,7 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 		decisions:        decisions,
 		now:              now,
 		resolvedProjects: resolvedProjects,
-		lv:               newTreeLive(metas, live, sessionIsIndexed),
+		lv:               newTreeLive(metas, live, sessionIsIndexed, resolvedProjects),
 		roots:            roots,
 		// At most one entry per fork continuation, which is how many parents
 		// groupTopLevel can nest children under.
@@ -1059,15 +1068,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		}
 		acc := projects[groupKey]
 		if acc == nil {
-			displayPath := path
-			if project.CanonicalPath != "" {
-				displayPath = project.CanonicalPath
-			}
-			name := "(no project)"
-			if displayPath != "" {
-				name = filepath.Base(displayPath)
-			}
-			acc = &projectAccum{name: name, worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
+			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
 			projects[groupKey] = acc
 			projectOrder = append(projectOrder, acc)
 		}
@@ -1359,7 +1360,7 @@ func (b *treeBuilder) liveTier() []TreeNode {
 			continue
 		}
 		kind := nodeKind(*metaValue)
-		node := b.buildNode(*metaValue, kind, &projectAccum{name: projectName(*metaValue)}, map[string]bool{})
+		node := b.buildNode(*metaValue, kind, &projectAccum{name: b.lv.projectName(*metaValue)}, map[string]bool{})
 		// buildNode attaches every child the metadata knows about, including
 		// non-live subagents and forks. The Live tier is only live sessions.
 		node = pruneLiveSubtree(node, b.lv.liveMap)

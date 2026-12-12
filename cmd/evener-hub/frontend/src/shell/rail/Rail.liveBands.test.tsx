@@ -467,14 +467,17 @@ test.each([
     for (const entry of [asked, quiet, resting]) {
       const row = within(rowFor(entry.ref));
       const target = within(row.getByTestId("rail-row-title"));
+      // Live rows always use the three-line reading target, even where the
+      // rest of the rail is compact; only a non-Live row stays compact.
+      const threeLine = flat || entry !== resting;
       expect(row.getAllByTestId("rail-row-time")).toHaveLength(1);
-      expect(target.queryByTestId("rail-row-time") !== null).toBe(flat);
-      expect(target.queryByText(project) !== null).toBe(flat && entry === asked);
+      expect(target.queryByTestId("rail-row-time") !== null).toBe(threeLine);
+      expect(target.queryByText(project) !== null).toBe(threeLine && entry === asked);
       expect(target.queryByText(ASKED) !== null).toBe((flat || layout !== "desktop") && entry === asked);
-      if (flat) {
+      if (threeLine) {
         const status = target.getByTestId("rail-row-status");
         const inStatus = within(status);
-        // Every flat session row keeps a status word rather than a blank line.
+        // Every three-line session row keeps a status word rather than a blank line.
         expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
         if (entry === asked) {
           expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();

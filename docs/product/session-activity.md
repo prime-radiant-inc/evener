@@ -82,8 +82,10 @@ may be incomplete. An active search keeps its loaded matches across
 reconnects and resyncs and continues paging after the collection refreshes.
 
 The primary navigation rail reduces each navigation summary to a
-compact title row whose Live rows and flat-layout session rows always carry
-their status second line; its title HoverCard exposes the summary's project,
+compact title row. Every Live row on every layout, and every session row in
+the flat layout, uses the three-line reading target: the title, its status
+second line, then quiet metadata with the age once, the actual project name,
+and any host cue. The title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
 and age context. An opted-in ACP root advertises the same shared-notes and task
@@ -1599,7 +1601,7 @@ Navigation uses representation version 3 independently of connection protocol
 representation. There is no version 2 emission or fallback path.
 
 Navigation carries own-session running-job and watch counts plus bounded running
-command text for compact rows. It carries no job or watch detail arrays and no
+command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.
 Attention and the existing compact root subagent tally keep their own meanings;
 collection downloads do not establish their authority. See the

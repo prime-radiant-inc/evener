@@ -306,4 +306,7 @@ public enum DemoScenario: Sendable, CaseIterable {
     case queuedApproval
     /// An idle conversation with its delegates split across pages.
     case pagedActivity
+    /// The idle demo plus one session whose transcript has the uneven rows a
+    /// real hub's has (`DemoHub.transcriptRowsRef`).
+    case transcriptRows
 }

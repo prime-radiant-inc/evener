@@ -282,3 +282,40 @@ public func echoesTurnError(_ item: ItemModel, _ error: TurnError?) -> Bool {
     let message = error.message.trimmed
     return item.text.trimmed == (message.isEmpty ? failedTurnFallbackText : message)
 }
+
+extension Notice {
+    /// The text the notice's line opens to in place; nil for a notice whose
+    /// line says it all.
+    public var foldedText: String? {
+        switch origin {
+        case .steering:
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fromParent, notifications == nil else { return nil }
+            return trimmed.isEmpty ? nil : trimmed
+        case .system:
+            switch event {
+            case .quietYield(_, let commentary): return commentary
+            case .compactionSummary(let markdown): return markdown
+            case .notesContext(let text), .memoryContext(let text, _): return text
+            case .attentionWarning(let warning): return warning.hint
+            case .other(_, let text):
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                // A failed hook's detail is what its command printed, so it
+                // is always behind the line, however short.
+                if failedHook { return trimmed.isEmpty ? nil : trimmed }
+                // Short text is the caption itself; long text is the agent's
+                // to read, and opens behind a caption that names it.
+                if !trimmed.isEmpty, !trimmed.contains("\n"), trimmed.count <= 140 { return nil }
+                return trimmed.isEmpty ? nil : trimmed
+            case nil: return hint
+            case .pluginLoaded, .contextCompacted, .contextCompactedText, .approvalDecision: return nil
+            }
+        }
+    }
+
+    /// A hook that exited nonzero.
+    public var failedHook: Bool { eventKind == .hookCompleted && (exitCode ?? 0) != 0 }
+
+    /// Whether the folded text is a command's own output, to be set as code.
+    public var foldedIsLiteral: Bool { failedHook }
+}
