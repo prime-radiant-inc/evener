@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -142,17 +143,33 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 	t.Parallel()
 	root, _, _ := newDelegateResourceBootstrapSession(t)
 	const originalText = "compacted-original-sentinel"
+	const checkpointText = "[CONTEXT CHECKPOINT]\nfolded\n[END CHECKPOINT]"
 	original := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
 	recorded := root.recordTurn(original, original)
 	if !recorded.Recorded {
 		t.Fatal("original turn was not recorded in the parent transcript")
 	}
-	root.appendTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nfolded\n[END CHECKPOINT]"))
+	root.appendTurn(schema.TurnCheckpoint, llm.User(checkpointText))
 	copied := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
 	ordinal := recorded.Ordinal
 	copied.OriginalOrdinal = &ordinal
 	root.recordTurn(copied, copied)
 	child := forkedChild(t, root)
+	// The child's own first turn ends on another goroutine, and at that
+	// processed boundary the sweep drops the payload of every eligible
+	// inherited turn while keeping the seed range that licenses the drop.
+	// Reproduce that boundary here, with enough recent turns to put the
+	// inherited prefix outside the preserve window, so these assertions never
+	// depend on when the child's run happens to settle.
+	child.mu.Lock()
+	preserve := child.contextMgr.PreserveRecentTurns
+	child.mu.Unlock()
+	for i := range preserve + 1 {
+		child.appendTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("recent-%d", i)))
+	}
+	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
+		t.Fatal("sweep stubbed no inherited turns")
+	}
 	history := residentHistoryCopy(child)
 
 	var checkpoint *schema.Turn
@@ -162,7 +179,10 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		case schema.TurnCheckpoint:
 			checkpoint = &history[i]
 		case schema.TurnUserInput:
-			if history[i].Message.Text() == originalText {
+			// Identify the fold copy by its identity, not its payload: the
+			// sweep that makes its seed range useful is also what empties its
+			// text, so a text match would only see the unstubbed state.
+			if history[i].OriginalOrdinal != nil {
 				retainedCopy = &history[i]
 			}
 		}
@@ -176,13 +196,33 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 	if checkpoint.Stored.Offset == 0 {
 		t.Fatal("checkpoint hydrated from the first seed line: the retained suffix was mapped positionally")
 	}
-	for _, turn := range []*schema.Turn{checkpoint, retainedCopy} {
-		hydrated, err := child.hydrateTurn(context.Background(), *turn)
+	for _, want := range []struct {
+		name string
+		turn *schema.Turn
+		text string
+	}{
+		{"checkpoint", checkpoint, checkpointText},
+		{"fold copy", retainedCopy, originalText},
+	} {
+		hydrated, err := child.hydrateTurn(context.Background(), *want.turn)
 		if err != nil {
-			t.Fatalf("hydrate %s: %v", turn.Kind, err)
+			t.Fatalf("hydrate %s: %v", want.name, err)
 		}
-		if !reflect.DeepEqual(hydrated, *turn) {
-			t.Fatalf("hydrated %s = %+v, want its own seed line's turn %+v", turn.Kind, hydrated, *turn)
+		if hydrated.BodyStub != nil {
+			t.Fatalf("hydrated %s still carries a body stub", want.name)
+		}
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("hydrated %s text = %q, want %q from its own seed line", want.name, hydrated.Message.Text(), want.text)
+		}
+		seed, err := readTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
+		if err != nil {
+			t.Fatalf("read %s seed line: %v", want.name, err)
+		}
+		if !reflect.DeepEqual(hydrated.Message.Content, seed.Turn.Message.Content) {
+			t.Fatalf("hydrated %s payload = %+v, want its own seed line's %+v", want.name, hydrated.Message.Content, seed.Turn.Message.Content)
+		}
+		if !reflect.DeepEqual(hydrated.OriginalOrdinal, want.turn.OriginalOrdinal) {
+			t.Fatalf("%s hydration dropped the original ordinal: got %v, want %v", want.name, hydrated.OriginalOrdinal, want.turn.OriginalOrdinal)
 		}
 	}
 }
