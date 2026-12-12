@@ -237,9 +237,9 @@ private struct BoardContent: View {
                 if !hasLive {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
-                BoardWorkingSection(hub: hub)
+                BoardBandSection(hub: hub, destination: .working, rows: bands.working)
                     .id(BoardDestination.working)
-                BoardWaitingSection(hub: hub)
+                BoardBandSection(hub: hub, destination: .waiting, rows: bands.waiting)
                     .id(BoardDestination.waiting)
                 BoardRecentSection(hub: hub)
                     .id(BoardDestination.recent)
