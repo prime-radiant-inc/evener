@@ -109,7 +109,7 @@ func TestWireFieldsDropsCanceledFields(t *testing.T) {
 // name, exactly as encoding/json does.
 func TestWireFieldsFallsBackOverInvalidTagName(t *testing.T) {
 	type invalid struct {
-		Value string `json:"two words"`
+		Value string `json:"two words"` //nolint:tagliatelle // invalid on purpose: encoding/json falls back to the field name.
 	}
 	data, err := json.Marshal(invalid{})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestWireFieldsFallsBackOverInvalidTagName(t *testing.T) {
 // At equal depth, a tagged field beats an untagged one of the same name.
 func TestWireFieldsTaggedBeatsUntagged(t *testing.T) {
 	type tagged struct {
-		Same string `json:"Same"`
+		Same string `json:"Same"` //nolint:tagliatelle // must byte-equal the untagged field's name to build the conflict.
 	}
 	type untagged struct {
 		Same int

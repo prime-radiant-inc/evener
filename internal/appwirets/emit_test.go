@@ -62,7 +62,7 @@ func TestEmitInterface_ResolvesEmbeddedConflicts(t *testing.T) {
 		Shared string `json:"shared"`
 	}
 	type embedTagged struct {
-		Conflict string `json:"Conflict"`
+		Conflict string `json:"Conflict"` //nolint:tagliatelle // must byte-equal the untagged field's name to build the conflict.
 	}
 	type embedUntagged struct {
 		Conflict int
