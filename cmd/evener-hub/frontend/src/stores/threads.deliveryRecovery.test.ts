@@ -769,7 +769,7 @@ test("periodic discovery recovers reconciliation after the final durable record 
   }
 });
 
-test.each(["focus", "interval", "peer", "authority", "storage"])(
+test.each(["focus", "interval", "peer", "authority", "storage", "failed focus"])(
   "idle discovery parks unchanged work until %s",
   async (wake) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
@@ -805,7 +805,7 @@ test.each(["focus", "interval", "peer", "authority", "storage"])(
       const { clientMutationId } = await enqueue("ref_a");
       await peer.markAttempted(clientMutationId);
       await peer.markUnknown(clientMutationId, "blockedUnknown");
-      const follower = wake === "authority" ? await enqueue("ref_a") : undefined;
+      const follower = wake === "authority" || wake === "failed focus" ? await enqueue("ref_a") : undefined;
       if (follower) {
         fake.on("thread/read", ({ ref }) => {
           const response = readResponse(ref ?? "ref_a");
@@ -831,9 +831,15 @@ test.each(["focus", "interval", "peer", "authority", "storage"])(
         if (ref === "ref_a") response.thread.evener.queue = { revision: 2, clientMutationIds: accepted };
         return response;
       });
-      if (wake === "focus") {
+      if (wake === "focus" || wake === "failed focus") {
+        if (wake === "failed focus")
+          vi.spyOn(storage, "scanTargetRefs").mockRejectedValueOnce(new MutationStorageTimeoutError());
         window.dispatchEvent(new Event("focus"));
         await flushPendingTurnsProjectionForTests();
+        if (wake === "failed focus") {
+          expect(reads()).toBe(before + 1);
+          await tick();
+        }
       } else if (wake === "peer" || wake === "storage") {
         const later = await enqueue("ref_a");
         await peer.markAttempted(later.clientMutationId);

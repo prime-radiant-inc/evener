@@ -300,6 +300,7 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   #intervalId: number | undefined;
   #started = false;
   #pendingDiscovery: Promise<unknown> = Promise.resolve();
+  #discoveryFailed = false;
   readonly #scheduledReadyScans = new Set<MutationDiscoveryReason>();
   // Bumped by every activity event; an interval scan that started before a
   // reset must not re-impose its backed-off cadence over the reset.
@@ -534,7 +535,10 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
 
   #queueDiscovery(discovery: () => Promise<unknown>): Promise<unknown> {
     const current = this.#pendingDiscovery.then(discovery);
-    this.#pendingDiscovery = current.catch(() => undefined);
+    this.#pendingDiscovery = current.catch(() => {
+      // A failed wake never reached the consumer to invalidate its idle keys.
+      this.#discoveryFailed = true;
+    });
     return current;
   }
 
@@ -544,7 +548,8 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     // stopped or a connection that has dropped.
     if (!this.#mayDiscover(reason)) return;
     const scan = await this.#scanTargetRefs(reason);
-    await this.#discover(scan.targetRefs, reason, scan.idleKeys);
+    await this.#discover(scan.targetRefs, reason, this.#discoveryFailed ? undefined : scan.idleKeys);
+    this.#discoveryFailed = false;
     // Only an interval scan owns the cadence; every other reason is an event.
     if (reason === "interval") this.#noteIntervalScan(scan.hasWaitingWork, epoch);
   }
