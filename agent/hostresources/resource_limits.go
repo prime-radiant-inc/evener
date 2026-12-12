@@ -141,8 +141,8 @@ func effectiveMemory(read resourceFileReader, mounts []cgroupMount, memberships 
 			return readMemoryLimit(read, filepath.Join(path, "memory.limit_in_bytes"), false)
 		})
 	}
-	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membership cgroupMembership) resourceReading {
-		return readV2MemoryHierarchy(read, mount, membership.path)
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		return readV2MemoryHierarchy(read, mount, membershipPath)
 	})
 }
 
@@ -153,8 +153,8 @@ func effectiveCPUQuota(read resourceFileReader, mounts []cgroupMount, membership
 			return readV1CPU(read, filepath.Join(path, "cpu.cfs_quota_us"), filepath.Join(path, "cpu.cfs_period_us"))
 		})
 	}
-	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membership cgroupMembership) resourceReading {
-		return readV2CPUHierarchy(read, mount, membership.path)
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		return readV2CPUHierarchy(read, mount, membershipPath)
 	})
 }
 
@@ -172,8 +172,8 @@ func effectiveCPUSet(read resourceFileReader, mounts []cgroupMount, memberships 
 			return candidate
 		})
 	}
-	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membership cgroupMembership) resourceReading {
-		path, ok := cgroupPathForMount(mount, membership.path)
+	return effectiveV2Reading(mounts, memberships, func(mount cgroupMount, membershipPath string) resourceReading {
+		path, ok := cgroupPathForMount(mount, membershipPath)
 		if !ok {
 			return resourceReading{state: resourceUnknown}
 		}
@@ -209,7 +209,7 @@ func effectiveV1Reading(mounts []cgroupMount, membershipPath, controller string,
 // visible v2 mount. A process with no v2 membership is definitively
 // ungoverned by that hierarchy (absent); a membership without a visible v2
 // mount is an owned but unreadable hierarchy (unknown).
-func effectiveV2Reading(mounts []cgroupMount, memberships []cgroupMembership, readLimit func(mount cgroupMount, membership cgroupMembership) resourceReading) resourceReading {
+func effectiveV2Reading(mounts []cgroupMount, memberships []cgroupMembership, readLimit func(mount cgroupMount, membershipPath string) resourceReading) resourceReading {
 	membership, ok := v2Membership(memberships)
 	if !ok {
 		return resourceReading{state: resourceAbsent}
@@ -221,7 +221,7 @@ func effectiveV2Reading(mounts []cgroupMount, memberships []cgroupMembership, re
 			continue
 		}
 		found = true
-		reading = moreRestrictiveReading(reading, readLimit(mount, membership))
+		reading = moreRestrictiveReading(reading, readLimit(mount, membership.path))
 	}
 	if !found {
 		return resourceReading{state: resourceUnknown}
@@ -269,16 +269,15 @@ func moreRestrictiveReading(current, candidate resourceReading) resourceReading 
 	return resourceReading{state: resourceLimited, value: minPositive(current.value, candidate.value)}
 }
 
-// readV2Hierarchy walks one v2 mount from the process's own cgroup toward the
-// mount root, folding the most restrictive limit via readLimit. An absent
-// controller file leaves the hierarchy unread, with two exceptions: the final
-// mount-root file is skipped when a descendant was resolved, because some
-// process views expose descendant controller files but omit the global
-// hierarchy root, while a private cgroup namespace rewrites its delegated
-// root to "/" so a present mount-root file is never skipped; and an absent
-// file at the process's own cgroup is the reading itself when
-// leafAbsentDefinitive is set (cpu.max, but not memory.max, whose absence
-// anywhere stays unknown).
+// readV2Hierarchy walks one v2 mount from the process's own cgroup toward
+// the mount root, folding the most restrictive limit via readLimit. An
+// absent controller file leaves the hierarchy unread, with two exceptions:
+// an absent file at the process's own cgroup is the reading itself when
+// leafAbsentDefinitive is set (cpu.max, not memory.max), and the final
+// mount-root file is skipped once a descendant was resolved (some process
+// views omit the global hierarchy root, but a present mount-root file is
+// never skipped: a private cgroup namespace rewrites its delegated root
+// to "/").
 func readV2Hierarchy(mount cgroupMount, membershipPath string, leafAbsentDefinitive bool, readLimit func(path string) resourceReading) resourceReading {
 	paths, ok := cgroupPathsToMountRoot(mount, membershipPath)
 	if !ok {
