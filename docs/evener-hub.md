@@ -170,9 +170,9 @@ unset, the corresponding defaults are under `$HOME/.local/state` and
   Evener state and saved transcripts.
 - `${XDG_STATE_HOME:-$HOME/.local/state}/evener/index.db` holds durable
   past-session state: user archive/favorite/pin/seen decisions and hub
-  identity. Its rebuildable session-search mirror lives under `session-search/`
-  beside it (by default `.../session-search/index.db`). Neither is the
-  message-search `search.db` under `hub_state_root`.
+  identity. Its rebuildable session-search mirror is the sibling
+  `index.db.session-search.db`. Neither is the message-search `search.db`
+  under `hub_state_root`.
 - `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` is the hub's
   capability token (see Trust Boundary).
 - `${XDG_CONFIG_HOME:-$HOME/.config}/evener/skills` and

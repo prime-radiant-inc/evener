@@ -3,6 +3,7 @@ package hub
 import (
 	"database/sql"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -17,8 +18,12 @@ import (
 func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	durable := filepath.Join(root, "index.db")
-	mirror := filepath.Join(root, "session-search", "index.db")
+	// The durable file sits at the name a path-derived directory would reserve.
+	durable := filepath.Join(root, "session-search")
+	if err := os.WriteFile(durable, nil, 0o600); err != nil {
+		t.Fatalf("create durable index: %v", err)
+	}
+	mirror := durable + ".session-search.db"
 	r := &hubRuntime{
 		cfg: Config{
 			RunDir:      filepath.Join(root, "run"),
@@ -38,11 +43,14 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 	}
 	t.Cleanup(closeStores)
 
-	if r.pastSearchDB != mirror {
-		t.Fatalf("resolved session-search path = %q, want %q", r.pastSearchDB, mirror)
-	}
 	if sqliteHasTable(t, durable, "past_sessions_fts") {
 		t.Fatalf("durable index %q contains a session-search FTS table", durable)
+	}
+	if !sqliteHasTable(t, r.pastSearchDB, "past_sessions_fts") {
+		t.Fatalf("session-search mirror %q has no FTS table", r.pastSearchDB)
+	}
+	if r.pastSearchDB != mirror {
+		t.Fatalf("resolved session-search path = %q, want %q", r.pastSearchDB, mirror)
 	}
 
 	holder, err := sql.Open("sqlite", "file:"+r.pastSearchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")

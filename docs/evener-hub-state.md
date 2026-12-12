@@ -63,7 +63,7 @@ or paste private files into diagnostics.
 | Entire `hostops/` directory | Preserve journal, allocator/history, epochs, custody, quarantined payloads and companions, subject to the bounded adjustment below. |
 | `transcript-display/state.json`, `keybindings/state.json` | Preserve durable preferences and revisions. |
 | `search.db` and SQLite companions | Derived full-text search data, either copy the complete offline set or omit the set and rebuild. |
-| Session-search mirror in `session-search/` beside `past_index_db` | Derived full-text data, one file per durable index basename. Copy it with the durable index or omit it and let startup rebuild it. |
+| Session-search mirror at `<past_index_db>.session-search.db` | Derived full-text data, one file per durable index path. Copy it with the durable index or omit it and let startup rebuild it. |
 | `hub.lock`, `hub-endpoint.json` | Do not copy to the destination, leave the source alone. The new owner creates coordination state and publishes its fresh endpoint after acquiring ownership and binding. |
 | Logs | Sensitive, optionally retain a private archive. They are not reconstructed authority. |
 | Temporary leftovers | Not a reason to prune the source or discard durable companions. Investigate uncertain entries rather than deleting them. |
@@ -71,8 +71,8 @@ or paste private files into diagnostics.
 `past_index_db` (by default `index.db`) is **not** disposable: it contains user
 archive/favorite/pin/seen state and hub identity. Leave its selected pathname
 and data intact, even if it happens to be inside the old root. Its
-session-search mirror lives in a `session-search/` directory beside it and is
-rebuildable; file names match the durable basenames. Mirror tables already
+session-search mirror is a sibling file named `<past_index_db>.session-search.db`
+and is rebuildable. Mirror tables already
 present in `past_index_db` are unread and left in place. Settings → Storage
 reports the mirror path and size; `past_index_db` remains the durable config
 path. `run_dir`, project/session state selected by `state_glob`, config,
