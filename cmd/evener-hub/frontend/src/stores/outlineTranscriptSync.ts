@@ -1156,20 +1156,23 @@ export function captureOutlineHistory(
 ): ThreadModel {
   const session = sessions.get(ref);
   if (session === undefined || model.history === undefined) return model;
-  const previousVersions = new Map<string, number>();
+  const previousItems = new Map<string, ItemModel>();
   const previousTurnVersions = new Map<string, number>();
   for (const turn of previous?.history?.turns ?? []) {
     previousTurnVersions.set(turn.id, turn.version ?? 0);
     for (const item of turn.items) {
-      if (item.transcriptKey !== undefined) previousVersions.set(item.transcriptKey, item.version ?? 0);
+      if (item.transcriptKey !== undefined) previousItems.set(item.transcriptKey, item);
     }
   }
-  const isNew = (item: ItemModel): boolean =>
-    item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
+  const bodies: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
     let turnChanged = false;
     const items = turn.items.map((item) => {
+      const prior = item.transcriptKey === undefined ? undefined : previousItems.get(item.transcriptKey);
+      // The reducer shares unchanged items, but a same-version body or new
+      // evidence can replace a preview. A cold hydrator still needs the body.
+      if (prior === item && session.hydrator.residentCovers(item.transcriptKey, item.version)) return item;
       // Only a complete item is a body. An outline skeleton captured from a
       // restored or pruned model carries no body of its own; admitting it
       // would pin an empty item as the authoritative body and suppress the
@@ -1180,8 +1183,9 @@ export function captureOutlineHistory(
       if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
         // Live bodies stay resident for this session's readers; the reader's
         // disclosure persists the optional ones.
-        session.hydrator.remember([item]);
-        if (queueLiveWrites && item.position !== undefined && isNew(item)) {
+        bodies.push(item);
+        const previousVersion = prior === undefined ? -1 : (prior.version ?? 0);
+        if (queueLiveWrites && item.position !== undefined && previousVersion < (item.version ?? 0)) {
           session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : outline);
         }
       }
@@ -1194,6 +1198,8 @@ export function captureOutlineHistory(
     }
     return turnChanged ? { ...turn, items } : turn;
   });
+  // Check all rows before admission can evict a later resident in this frame.
+  session.hydrator.remember(bodies);
   const history: HistoryState = changed ? { ...model.history, turns } : model.history;
   if (queueLiveWrites && history.incarnation !== undefined) {
     session.pending.authority = {
