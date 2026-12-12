@@ -363,6 +363,13 @@ func (d *acpDelegateDriver) retainBindAbort(childID string, live *acpDelegateChi
 // child can take a follow-up: only a run the harness can resume keeps the
 // child re-enterable.
 func (d *acpDelegateDriver) openChildStore(child acpdelegate.Child) (*acpbridge.Store, error) {
+	tombstoned, err := schema.SessionMetaTombstoned(d.stateDir, child.ChildSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if tombstoned {
+		return nil, schema.ErrSessionDeleted
+	}
 	return acpbridge.Open(d.stateDir, child.ChildSessionID, child.Harness, child.WorkingDir, acpbridge.WithChild(acpbridge.ChildLineage{
 		ParentSessionID:      child.ParentSessionID,
 		JobTreeRootSessionID: child.JobTreeRootSessionID,
