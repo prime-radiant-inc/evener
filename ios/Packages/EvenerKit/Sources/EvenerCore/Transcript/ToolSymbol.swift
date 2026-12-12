@@ -23,9 +23,9 @@ public extension ToolFamily {
         case .transcript, .sessions: "text.page"
         case .worktree: "arrow.triangle.branch"
         case .ask: "questionmark.bubble"
-        case .jobs: "gearshape.2"
+        case .jobs: "printer"
         case .memory: "brain"
-        case .message: "bubble.left"
+        case .message: "paperplane"
         case .mcp: "puzzlepiece.extension"
         case .tool: "wrench.and.screwdriver"
         }
@@ -54,12 +54,14 @@ public extension HousekeepingAction {
 public extension Activity {
     /// The glyph the call's row leads with: its family's, except where the
     /// call's own kind says more - a delegate starts an agent, a watch is an
-    /// eye on one, and housekeeping is the agent's own bookkeeping.
+    /// eye on one, housekeeping is the agent's own bookkeeping, and a folder
+    /// listing is the folder it read rather than a search.
     var symbol: String {
         guard family != .unknown else { return "circle.dashed" }
         switch summary {
         case .delegate: return "person.2"
         case .jobWatch: return "eye"
+        case .listDir: return "folder"
         case .housekeeping(let action, _): return action.symbol
         default: return toolFamily(toolName ?? "").symbol
         }

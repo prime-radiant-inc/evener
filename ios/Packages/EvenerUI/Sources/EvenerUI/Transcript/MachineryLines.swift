@@ -7,6 +7,13 @@ import SwiftUI
 struct StepLine: View, Equatable {
     @Environment(AppModel.self) private var app
     @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = 16
+    /// The gap between a step's kind glyph and its words.
+    private static let seatGap: CGFloat = 6
+    /// The column a step's kind glyph reserves at its leading edge. Every
+    /// line the step shows - its words, a failure, its opened evidence -
+    /// stands in the column beside it, as the hub's web row reserves its
+    /// icon rail.
+    private var seat: CGFloat { markSlot + Self.seatGap }
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -33,10 +40,11 @@ struct StepLine: View, Equatable {
                     .font(MachineryMark.font).foregroundStyle(MachineryMark.ink)
                 // The kind of errand leads the line, as it does on the web: a
                 // run of calls then reads as its kinds before its words. The
-                // glyph holds its own column and the words wrap beside it, so
-                // a long intent keeps one left edge.
+                // glyph holds its own column, and everything the step shows
+                // stands in the column beside it, so a long intent keeps one
+                // left edge.
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: Self.seatGap) {
                         Image(systemName: activity.symbol)
                             .font(MachineryMark.font)
                             .foregroundStyle(MachineryMark.ink)
@@ -53,6 +61,7 @@ struct StepLine: View, Equatable {
                         Label("Failed", systemImage: "exclamationmark.circle")
                             .textStyle(.caption).foregroundStyle(Signal.failed.ink)
                             .padding(.top, 2)
+                            .padding(.leading, seat)
                     }
                 }
                 // Inset as a fold line's words are, so wrapped intents
@@ -96,6 +105,7 @@ struct StepLine: View, Equatable {
                     if isOpen { result(activity) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, seat)
                 .padding(.bottom, 6)
                 .background {
                     if isOpen {

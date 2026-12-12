@@ -22,6 +22,8 @@ import AppKit
         #expect(ToolFamily.memory.symbol == "brain")
         #expect(ToolFamily.mcp.symbol == "puzzlepiece.extension")
         #expect(ToolFamily.tool.symbol == "wrench.and.screwdriver")
+        #expect(ToolFamily.jobs.symbol == "printer")
+        #expect(ToolFamily.message.symbol == "paperplane")
         // The same glyph where the work is the same, and its own where it is not.
         #expect(ToolFamily.fetch.symbol == ToolFamily.webSearch.symbol)
         #expect(ToolFamily.transcript.symbol == ToolFamily.sessions.symbol)
@@ -45,6 +47,16 @@ import AppKit
         #expect(try call("web_fetch", #"{"url":"https://example.com"}"#).symbol == ToolFamily.fetch.symbol)
         #expect(try call("task_list").symbol == ToolFamily.tasks.symbol)
         #expect(try call("server__lookup").symbol == ToolFamily.mcp.symbol)
+        // Listing a folder is not a search, and the web names it with a folder.
+        #expect(try call("list_dir", #"{"path":"."}"#).symbol == "folder")
+        // Sending an agent its instructions is the send action's paper plane.
+        #expect(try call("delegate_send", #"{"to":"a","message":"b"}"#).symbol == "paperplane")
+    }
+
+    @Test func anItemThisBuildDoesNotKnowWearsTheNeutralGlyph() throws {
+        // An item type a future build introduces still gets a row, and the row
+        // says "something happened here" rather than guessing a kind.
+        #expect(try #require(activity(unknownItem())).symbol == "circle.dashed")
     }
 
     @Test func anUnknownToolKeepsTheGenericWrench() throws {
@@ -71,16 +83,23 @@ import AppKit
         }
     }
 
-    @Test func everyNamedSymbolExists() {
+    @Test func everyNamedSymbolExists() throws {
         #if canImport(AppKit)
+        // The names the kind-specific branches return, taken from the calls
+        // that return them so this set cannot drift from the implementation.
         let names = Set(
             ToolFamily.allCases.map(\.symbol) + HousekeepingAction.allCases.map(\.symbol)
-                + ["person.2", "eye", "circle.dashed"])
+                + [try call("delegate").symbol, try call("job_watch").symbol, try #require(activity(unknownItem())).symbol])
         for name in names {
             #expect(
                 NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil,
                 "no such SF Symbol: \(name)")
         }
+        #else
+        // The phone's catalog is the one that matters, and this lane runs on a
+        // Mac. A Mac without AppKit cannot answer, so it must fail loudly
+        // rather than pass having checked nothing.
+        Issue.record("this lane needs AppKit to check the symbol catalog")
         #endif
     }
 
@@ -89,6 +108,13 @@ import AppKit
         item.toolName = toolName
         item.argumentsJSON = arguments
         return try #require(activity(item))
+    }
+
+    /// An item type this build does not know, as a later daemon may send one.
+    private func unknownItem() -> ItemModel {
+        var item = ItemModel(id: "call", turnId: "turn", type: "futureThing")
+        item.text = "Something this build does not know"
+        return item
     }
 
     private func activity(_ item: ItemModel) -> Activity? {
