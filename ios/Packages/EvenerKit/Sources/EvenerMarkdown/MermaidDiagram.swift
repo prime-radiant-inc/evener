@@ -82,14 +82,19 @@ public enum MermaidDiagram {
     }
 
     /// The most recent outcomes, so a diagram that scrolls back on screen
-    /// is not drawn again. A timeout is not kept: the next try may do better.
+    /// is not drawn again. Pictures are kept within a memory budget, oldest
+    /// out first; `cost` says how many bytes a picture takes. An error costs
+    /// nothing. A timeout is not kept: the next try may do better.
     public struct Cache<Picture: Sendable & Equatable>: Sendable {
-        private let capacity: Int
+        private let budget: Int
+        private let cost: @Sendable (Picture) -> Int
         private var outcomes: [CacheKey: Outcome<Picture>] = [:]
         private var order: [CacheKey] = []
+        private var spent = 0
 
-        public init(capacity: Int) {
-            self.capacity = capacity
+        public init(budget: Int, cost: @escaping @Sendable (Picture) -> Int) {
+            self.budget = budget
+            self.cost = cost
         }
 
         public func outcome(for key: CacheKey) -> Outcome<Picture>? {
@@ -98,10 +103,28 @@ public enum MermaidDiagram {
 
         public mutating func store(_ outcome: Outcome<Picture>, for key: CacheKey) {
             if outcome == .source(.timedOut) { return }
-            if outcomes.updateValue(outcome, forKey: key) == nil {
-                order.append(key)
-                if order.count > capacity { outcomes[order.removeFirst()] = nil }
+            if let old = outcomes.removeValue(forKey: key) {
+                spent -= price(old)
+                order.removeAll { $0 == key }
             }
+            outcomes[key] = outcome
+            order.append(key)
+            spent += price(outcome)
+            while spent > budget, let oldest = order.first {
+                order.removeFirst()
+                if let forgotten = outcomes.removeValue(forKey: oldest) { spent -= price(forgotten) }
+            }
+        }
+
+        /// Forgets every outcome, as when the system asks for memory back.
+        public mutating func removeAll() {
+            outcomes = [:]
+            order = []
+            spent = 0
+        }
+
+        private func price(_ outcome: Outcome<Picture>) -> Int {
+            if case .picture(let picture) = outcome { cost(picture) } else { 0 }
         }
     }
 }

@@ -5,6 +5,8 @@ final class DiagramTests: EvenerUITestCase {
     func testAFlowchartIsDrawnAndOpensFullScreen() {
         launch("-demo", "-session", "diagram")
         let picture = waitFor("markdown.diagram.picture")
+        // The block is taller than the screen's reading area: show its top.
+        waitFor("transcript").swipeDown()
         shot("mermaid-flowchart")
         waitUntilStill(picture, "the picture to settle")
         picture.tap()

@@ -22,9 +22,18 @@ public final class MermaidRenderer {
     public struct Picture: Sendable, Equatable {
         public let image: UIImage
         public var size: CGSize { image.size }
+
+        /// What the picture's bitmap takes in memory.
+        var byteCost: Int {
+            Int(image.size.width * image.scale) * Int(image.size.height * image.scale) * 4
+        }
     }
 
-    private var cache = MermaidDiagram.Cache<Picture>(capacity: 40)
+    /// What the pictures of drawn diagrams may take in all.
+    private nonisolated static let memoryBudget = 100_000_000
+
+    private var cache = MermaidDiagram.Cache<Picture>(budget: MermaidRenderer.memoryBudget) { $0.byteCost }
+    private var memoryWarnings: Task<Void, Never>?
     private var session: Session?
     private var lastJob: Task<Void, Never>?
 
@@ -40,6 +49,13 @@ public final class MermaidRenderer {
     /// diagram's turn to be drawn comes. A caller that is cancelled before
     /// its turn leaves the queue without drawing.
     func outcome(for key: MermaidDiagram.CacheKey) async -> MermaidDiagram.Outcome<Picture> {
+        if memoryWarnings == nil {
+            memoryWarnings = Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
+                    self?.cache.removeAll()
+                }
+            }
+        }
         let previous = lastJob
         let job = Task { () -> MermaidDiagram.Outcome<Picture> in
             await previous?.value
@@ -107,8 +123,9 @@ private final class Session: NSObject, WKNavigationDelegate {
     /// Nothing may be requested. Scripts and styles are inline.
     private static let contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
 
-    /// The most points a picture may cover: at three pixels to a point, about 100 MB.
-    private static let largestArea: CGFloat = 3_000_000
+    /// The most points a picture may cover. At three pixels to a point that
+    /// is about 36 MB, so one diagram cannot take most of the memory budget.
+    private static let largestArea: CGFloat = 1_000_000
 
     private let pageHTML: String
     /// Called when the web content process dies, as iOS does to reclaim memory.
@@ -133,8 +150,9 @@ private final class Session: NSObject, WKNavigationDelegate {
     /// one sits in the app's window, behind everything the person sees.
     private func attachBehindTheApp() {
         guard webView.superview == nil else { return }
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.windows.first(where: \.isKeyWindow) }.first
+        // No window is key while a system alert is up.
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows }.flatMap { $0 }
+        let window = windows.first(where: \.isKeyWindow) ?? windows.first
         webView.isUserInteractionEnabled = false
         webView.accessibilityElementsHidden = true
         window?.insertSubview(webView, at: 0)

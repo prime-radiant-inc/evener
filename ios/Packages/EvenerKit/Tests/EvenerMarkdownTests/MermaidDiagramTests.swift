@@ -66,26 +66,67 @@ import Testing
         #expect(outcome == .source(.timedOut))
     }
 
-    @Test func theCacheRemembersPicturesAndErrorsButNotTimeouts() {
-        var cache = MermaidDiagram.Cache<Int>(capacity: 4)
-        let picture = MermaidDiagram.CacheKey(source: "a", isDark: false, width: 300)
-        let broken = MermaidDiagram.CacheKey(source: "b", isDark: false, width: 300)
-        let slow = MermaidDiagram.CacheKey(source: "c", isDark: false, width: 300)
-        cache.store(.picture(1), for: picture)
-        cache.store(.source(.failed), for: broken)
-        cache.store(.source(.timedOut), for: slow)
-        #expect(cache.outcome(for: picture) == .picture(1))
-        #expect(cache.outcome(for: broken) == .source(.failed))
-        #expect(cache.outcome(for: slow) == nil)
+    /// A picture here is its own size in bytes.
+    private func cache(budget: Int) -> MermaidDiagram.Cache<Int> {
+        MermaidDiagram.Cache<Int>(budget: budget, cost: { $0 })
     }
 
-    @Test func aFullCacheForgetsItsOldestEntry() {
-        var cache = MermaidDiagram.Cache<Int>(capacity: 2)
-        let keys = (0..<3).map { MermaidDiagram.CacheKey(source: "\($0)", isDark: false, width: 300) }
-        for (number, key) in keys.enumerated() { cache.store(.picture(number), for: key) }
-        #expect(cache.outcome(for: keys[0]) == nil)
-        #expect(cache.outcome(for: keys[1]) == .picture(1))
-        #expect(cache.outcome(for: keys[2]) == .picture(2))
+    private func key(_ source: String) -> MermaidDiagram.CacheKey {
+        MermaidDiagram.CacheKey(source: source, isDark: false, width: 300)
+    }
+
+    @Test func theCacheRemembersPicturesAndErrorsButNotTimeouts() {
+        var cache = cache(budget: 100)
+        cache.store(.picture(1), for: key("a"))
+        cache.store(.source(.failed), for: key("b"))
+        cache.store(.source(.timedOut), for: key("c"))
+        #expect(cache.outcome(for: key("a")) == .picture(1))
+        #expect(cache.outcome(for: key("b")) == .source(.failed))
+        #expect(cache.outcome(for: key("c")) == nil)
+    }
+
+    @Test func aCacheOverItsBudgetForgetsItsOldestPicturesFirst() {
+        var cache = cache(budget: 10)
+        for name in ["a", "b", "c"] { cache.store(.picture(4), for: key(name)) }
+        #expect(cache.outcome(for: key("a")) == nil)
+        #expect(cache.outcome(for: key("b")) == .picture(4))
+        #expect(cache.outcome(for: key("c")) == .picture(4))
+    }
+
+    @Test func aPictureLargerThanTheWholeBudgetIsNotKept() {
+        var cache = cache(budget: 10)
+        cache.store(.picture(4), for: key("small"))
+        cache.store(.picture(11), for: key("huge"))
+        #expect(cache.outcome(for: key("huge")) == nil)
+        #expect(cache.outcome(for: key("small")) == nil)
+    }
+
+    @Test func errorsCostNothingAndNeverPushPicturesOut() {
+        var cache = cache(budget: 10)
+        cache.store(.picture(10), for: key("picture"))
+        for number in 0..<50 { cache.store(.source(.failed), for: key("broken \(number)")) }
+        #expect(cache.outcome(for: key("picture")) == .picture(10))
+        #expect(cache.outcome(for: key("broken 49")) == .source(.failed))
+    }
+
+    @Test func storingAgainReplacesTheCostAndMakesTheEntryNewest() {
+        var cache = cache(budget: 10)
+        cache.store(.picture(4), for: key("a"))
+        cache.store(.picture(4), for: key("b"))
+        cache.store(.picture(3), for: key("a"))
+        cache.store(.picture(4), for: key("c"))
+        #expect(cache.outcome(for: key("b")) == nil)
+        #expect(cache.outcome(for: key("a")) == .picture(3))
+        #expect(cache.outcome(for: key("c")) == .picture(4))
+    }
+
+    @Test func forgettingEverythingEmptiesTheCacheAndItsCount() {
+        var cache = cache(budget: 10)
+        cache.store(.picture(10), for: key("a"))
+        cache.removeAll()
+        #expect(cache.outcome(for: key("a")) == nil)
+        cache.store(.picture(10), for: key("b"))
+        #expect(cache.outcome(for: key("b")) == .picture(10))
     }
 }
 

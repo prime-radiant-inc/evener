@@ -100,8 +100,7 @@ private struct DiagramSurface: View {
                         .scaledToFit()
                         .frame(maxWidth: picture.size.width, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, BlockMetrics.inset)
-                        .padding(.bottom, BlockMetrics.inset)
+                        .padding(BlockMetrics.inset)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
