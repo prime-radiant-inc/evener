@@ -2387,6 +2387,53 @@ test("the reader's gesture releases the typing hold so the same row can hydrate"
   hydrator.close();
 });
 
+test("a newer step from no current match adopts the newest swept body", async () => {
+  const newest = outlineBody("newest", "preview newest", 0);
+  const middle = outlineBody("middle", "preview middle", 1);
+  const top = outlineBody("top", "needle in top", 2, false);
+  const newestBody = { ...newest, text: "needle in newest", bodyOmitted: false };
+  const middleBody = { ...middle, text: "needle in middle", bodyOmitted: false };
+  const script = servingFetch(
+    new Map([
+      ["newest", newestBody],
+      ["middle", middleBody],
+    ]),
+  );
+  const hydrator = hydrationHydrator();
+  const pinSpy = vi.spyOn(hydrator, "pin");
+  const { rerender } = render(
+    <HydrationHarness model={hydrationModel([newest, middle, top])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true }));
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: false }));
+  expect(hydrator.bodyFor(newest)).toBeUndefined();
+
+  rerender(
+    <HydrationHarness
+      model={hydrationModel([
+        newest,
+        outlineBody("middle", "plain text", 1, false),
+        outlineBody("top", "plain text", 2, false),
+      ])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 0, count: 1, more: false }));
+  expect(hydrator.bodyFor(newest)).toBeUndefined();
+  pinSpy.mockClear();
+
+  hydraNewer();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: false }));
+  expect(pinSpy).toHaveBeenCalledWith("find", newest.transcriptKey);
+  expect(hydrator.bodyFor(newest)).toMatchObject({ id: "newest", text: "needle in newest", bodyOmitted: false });
+  hydrator.close();
+});
+
 function hydratorClose(): void {
   fireEvent.click(screen.getByTestId("hydra-close"));
 }
