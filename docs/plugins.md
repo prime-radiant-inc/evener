@@ -141,7 +141,10 @@ recovered by this retention rule.
 Managed installs publish only plugin content. A fetched or copied source is
 prepared in the store's private `publishing` area, its `.git` entry is removed,
 the copied tree skips `.git` entries and refuses a symlink into Git metadata,
-and the prepared tree is audited before it enters `cache`. Bundled publication
+and the prepared tree is audited before it enters `cache`. A copied tree
+publishes a symlink to a file as a copy of that file and a symlink to a
+directory as a link with the same target, as a fetched clone publishes it; a
+symlink to anything else, or to nothing, fails the copy. Bundled publication
 audits its embedded payload the same way. A copied `directory` source (no SHA)
 publishes a fresh revision on reinstall rather than reusing a single directory.
 A copied source that selects a Git administration directory is refused before

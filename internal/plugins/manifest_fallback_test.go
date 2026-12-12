@@ -103,6 +103,41 @@ func TestEnsureManifestFallback_NotStaged_ClearError(t *testing.T) {
 	}
 }
 
+// TestEnsureManifestFallback_WritesOnlyInsideStagedDir pins where a staged
+// tree's manifest directory link may take the synthesized manifest: through a
+// link that stays inside the staged dir it is written as usual, and through
+// one that leaves it nothing is written and the fallback fails.
+func TestEnsureManifestFallback_WritesOnlyInsideStagedDir(t *testing.T) {
+	inside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(inside, "meta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("meta", filepath.Join(inside, ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureManifestFallback(inside, true, CatalogPlugin{Name: "widget"}); err != nil {
+		t.Fatalf("ensureManifestFallback through a manifest link inside the staged dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(inside, "meta", "plugin.json")); err != nil {
+		t.Fatalf("synthesized manifest missing behind the inside link: %v", err)
+	}
+	if _, err := agentplugin.Load(inside); err != nil {
+		t.Fatalf("Load after synthesis through the inside link: %v", err)
+	}
+
+	outside := t.TempDir()
+	staged := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(staged, ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureManifestFallback(staged, true, CatalogPlugin{Name: "widget"}); err == nil {
+		t.Fatal("a manifest link leaving the staged dir was written through")
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "plugin.json")); !os.IsNotExist(err) {
+		t.Fatalf("the synthesized manifest landed outside the staged dir: %v", err)
+	}
+}
+
 func TestEnsureManifestFallback_SynthesizesManifest_MCPServerRegisters(t *testing.T) {
 	dir := t.TempDir() // a cache-dir stand-in: bare, no manifest
 	cp := CatalogPlugin{
@@ -330,6 +365,59 @@ func TestEnsureManifestFallback_BinEscapesDir_NoteSkip(t *testing.T) {
 	}
 	if note == "" {
 		t.Errorf("note = %q, want a skip note", note)
+	}
+}
+
+// TestEnsureManifestFallback_BinThroughDirectoryLink pins a bin path reached
+// through a directory link, which a staged tree keeps as a link: a link that
+// stays inside the plugin dir is followed and its script wired, and one that
+// leaves it, absolute or relative, is never wired although the script it names
+// exists, and gets a skip note instead.
+func TestEnsureManifestFallback_BinThroughDirectoryLink(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "index.js"), []byte("#!/usr/bin/env node\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		link  func(t *testing.T, dir string) string // the target written for dir/bin
+		wired bool
+	}{
+		{"inside", func(*testing.T, string) string { return "dist" }, true},
+		{"outside-absolute", func(*testing.T, string) string { return outside }, false},
+		{"outside-relative", func(t *testing.T, dir string) string {
+			rel, err := filepath.Rel(dir, outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rel
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeBinPlugin(t, dir, "journal", `{"journal":"./bin/index.js"}`, "dist/index.js")
+			if err := os.Symlink(tc.link(t, dir), filepath.Join(dir, "bin")); err != nil {
+				t.Fatal(err)
+			}
+
+			inst, note := fallbackAndLoad(t, dir, CatalogPlugin{Name: "journal"})
+			if !tc.wired {
+				if len(inst.MCPConfigs) != 0 {
+					t.Errorf("MCPConfigs = %+v, want none for a bin reached through a link leaving the plugin dir", inst.MCPConfigs)
+				}
+				if note == "" {
+					t.Errorf("note = %q, want a skip note", note)
+				}
+				return
+			}
+			if note != "" {
+				t.Errorf("note = %q, want none on the wired path", note)
+			}
+			want := filepath.Join(inst.Dir, "bin", "index.js")
+			if len(inst.MCPConfigs) != 1 || len(inst.MCPConfigs[0].Args) != 1 || inst.MCPConfigs[0].Args[0] != want {
+				t.Fatalf("MCPConfigs = %+v, want one server running %s", inst.MCPConfigs, want)
+			}
+		})
 	}
 }
 
