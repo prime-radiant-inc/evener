@@ -922,8 +922,7 @@ type RestoreSessionConfig struct {
 	// from the parent's own toSnapshot), which is a different question.
 	TurnEndsProcess bool
 
-	// NonInteractiveLaunch restricts HTML app authoring for this run without
-	// rewriting the saved interactivity.
+	// NonInteractiveLaunch restricts HTML app authoring for this run only.
 	NonInteractiveLaunch bool
 
 	// ExportATIFPath and ExportATIFProviderHandles carry the restoring
@@ -1310,7 +1309,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 
-	// meta carries the persisted subagent flag; unattended launches deny authoring.
 	env, err = bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
 	if err != nil {
 		return nil, err
@@ -1410,10 +1408,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
-	// A saved launch prompt naming the HTML apps surface is scrubbed once here
-	// when the restored environment has no directory; the persisted baseline
-	// keeps its original text and the next environment block re-emits the full
-	// inventory instead of removed-entry deltas.
+	// Scrub the saved prompt's apps disclosure when the restored environment
+	// has no directory; RequireFullInventory re-emits the full inventory below.
 	scrubbedAppsDisclosure := false
 	if le, isLocal := env.(*execenv.LocalExecutionEnvironment); (!isLocal || le.AppsDir() == "") && restoredPrompt != "" {
 		if scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env)); scrubbed != restoredPrompt {

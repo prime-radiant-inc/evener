@@ -67,8 +67,6 @@ func (s *Session) isSubagentSession() bool {
 	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent
 }
 
-// interactiveRootSession reports whether a session is an interactive
-// human-partner root; subagent covers the persisted IsSubagent flag.
 func interactiveRootSession(cfg SessionConfig, subagent bool) bool {
 	return !cfg.NonInteractive && cfg.spawn.parentSessionID == "" && !subagent
 }
