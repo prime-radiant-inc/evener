@@ -164,6 +164,7 @@ struct BoardManagementTests {
                                settings: AppSettings(persistence: storage), conversationCache: cache)
         let access = cache.bind(saved)
         await cache.save(ConversationFixtures.checkpoint("local:gone"), for: access)
+        #expect(await hub.savedConversations().map(\.ref).contains("local:gone"))
 
         try await harness.connect()
         let pending = Task { try await hub.deleteSession("local:gone") }
@@ -175,6 +176,29 @@ struct BoardManagementTests {
 
         let remaining = await hub.savedConversations().map(\.ref)
         #expect(!remaining.contains("local:gone"))
+    }
+
+    @Test func aSkipOnlyDeleteKeepsTheSkippedConversationAndReturnsTheSkip() async throws {
+        let saved = try savedHub()
+        let harness = try BoardHarness(saved: saved)
+        let storage = InMemoryPersistence()
+        let cache = ConversationCache(persistence: storage)
+        let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: cache)
+        let access = cache.bind(saved)
+        await cache.save(ConversationFixtures.checkpoint("local:live"), for: access)
+        #expect(await hub.savedConversations().map(\.ref).contains("local:live"))
+
+        try await harness.connect()
+        let pending = Task { try await hub.deleteSession("local:live") }
+        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
+        harness.reply(request, SessionDeleteResponse(skipped: [DeletionSkip(id: "local:live", reason: "live")]))
+        let result = try await pending.value
+        #expect(result.deleted.isEmpty)
+        #expect(result.skipped.map(\.id) == ["local:live"])
+
+        let remaining = await hub.savedConversations().map(\.ref)
+        #expect(remaining.contains("local:live"))
     }
 
     @Test func forceShutdownReachesTheHubWithThePrimaryConnectionSuspended() async throws {
