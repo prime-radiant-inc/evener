@@ -706,13 +706,17 @@ function LiveConversationBody({
   const showColdStartSkeleton = useColdStartSkeleton(ref, model);
 
   // A deleted ref never hydrates a fresh model and its cached snapshot is
-  // stale: the seat's deleted face outranks anything this body could render.
-  // The workspace wraps every face so loading→live keeps its identity: the
-  // live-only wrapper remounted the seat's footer and broke its hydration.
-  if (deletedRef || !model) {
-    const state: ConversationParts["state"] = deletedRef ? "deleted" : "loading";
+  // stale: the seat's deleted face outranks anything this body could render,
+  // workspace included, so an expanded app cannot outlive its session.
+  if (deletedRef) return render({ state: "deleted", content: null, footer: null, cadence: null });
+  // The workspace wraps the loading face too so loading→live keeps its
+  // identity: a live-only wrapper remounts the seat's footer and breaks its
+  // hydration.
+  if (!model) {
     return (
-      <SnapshotWorkspace key={ref}>{render({ state, content: null, footer: null, cadence: null })}</SnapshotWorkspace>
+      <SnapshotWorkspace key={ref}>
+        {render({ state: "loading", content: null, footer: null, cadence: null })}
+      </SnapshotWorkspace>
     );
   }
 

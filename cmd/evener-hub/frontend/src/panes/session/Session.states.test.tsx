@@ -25,6 +25,7 @@ import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
+import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { answerActivityRead } from "../../stores/sessionActivityTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
@@ -354,6 +355,68 @@ test("a deletion fence after hydration replaces a cached transcript with the del
   expect(screen.queryByText("Soon gone")).toBeNull();
   expect(screen.getByTestId("pane-edge-footer")).toBeTruthy();
   expect(threadsStore.getState().threads.has("ref_gone")).toBe(true);
+});
+
+test("a deleted ref unmounts its expanded app preview with the workspace", async () => {
+  const displayID = "b".repeat(64);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("<p>app</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+  );
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  const fake = connectReadyFakeClient();
+  fake.on(
+    "thread/read",
+    () =>
+      readResponse("ref_gone", {
+        turns: [
+          {
+            id: "turn_1",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              {
+                id: "display",
+                turnId: "turn_1",
+                type: "commandExecution",
+                text: "",
+                toolName: "display_html",
+                description: "App",
+                output: "",
+                status: "completed",
+                raw: { version: 1, display_id: displayID },
+              },
+            ],
+          },
+        ],
+      }) as unknown as ThreadReadResponse,
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_gone" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(displayID.slice(0, 12)) }));
+  expect(screen.getByRole("complementary").querySelector("iframe")).toBeTruthy();
+
+  fake.on("thread/read", () => {
+    throw new WireError("target has been deleted: local:ref_gone", -32001, {
+      evenerErrorInfo: "actionUnavailable",
+      mutationOutcome: "targetDeleted",
+      retryDisposition: "none",
+    });
+  });
+  await act(async () => {
+    await threadsStore
+      .getState()
+      .refreshThread("ref_gone")
+      .catch(() => undefined);
+  });
+
+  await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["deleted"]));
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(document.querySelector("iframe")).toBeNull();
 });
 
 test("shows the thread's live name once hydrated, not the raw ref", async () => {
