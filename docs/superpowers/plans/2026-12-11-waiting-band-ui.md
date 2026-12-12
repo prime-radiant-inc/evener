@@ -135,7 +135,7 @@ git commit -m "web: give waiting rests their own rail band"
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/App/ConversationRefresher.swift` — include waiting in `ordered` and `row(_:in:)` between working and idle.
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/App/HubScope.swift` — include waiting in row lookup.
 - Modify: `ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift` — flatten waiting rows between working and idle.
-- Modify: `ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardView.swift`, `.../Board/BoardIndex.swift`, `.../Board/BoardSearchResults.swift`, and `.../Shell/AppShell.swift` — mount Waiting's section, add its jump/count, include it in search results, and include it in session cycling.
+- Modify: `ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardSections.swift`, `.../Board/BoardView.swift`, `.../Board/BoardIndex.swift`, `.../Board/BoardSearchResults.swift`, and `.../Shell/AppShell.swift` — generalize the base Working section into a Waiting-capable band renderer, mount Waiting's section, add its jump/count, include it in search results, and include it in session cycling.
 - Modify: `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Board/AttentionTests.swift` and `.../Board/BoardRowTests.swift` (or the existing band tests); add Waiting jump coverage to `ios/UITests/BoardTests.swift`.
 
 **Interfaces:**
@@ -165,7 +165,20 @@ Expected: FAIL because `.waiting` and `BoardBands.waiting` do not exist.
 
 - [ ] **Step 3: Implement the Swift band**
 
-Add `.waiting` to `BoardBand`, map `BoardState.waiting.band` to it, add the `BoardBands.waiting` property and subscript case. In `BoardClassifier.bands`, replace:
+Add `.waiting` to `BoardBand`, map `BoardState.waiting.band` to it, and add the `BoardBands.waiting` property and subscript case. In `BoardClassifier.bands`, add the new `.waiting` switch arm so the switch is exhaustive, and remove the `item.state == .waiting` branch from `.working`:
+
+```swift
+case .working:
+    if isStuck(summary) {
+        stuck.append(item)
+    } else {
+        bands.working.append(item)
+    }
+case .waiting:
+    waiting.append(item)
+```
+
+Then replace:
 
 ```swift
 bands.working = stuck + bands.working + waiting.sorted(by: Self.newestEndedFirst)
@@ -182,6 +195,7 @@ Update `ConversationRefresher.ordered`, `ConversationRefresher.row(_:in:)`, `Hub
 
 Wire EvenerUI explicitly; non-exhaustive switches and tuple lists will not all produce compiler errors:
 
+- `BoardSections.swift`: generalize the base `BoardWorkingSection` into `BoardBandSection(hub:destination:rows:)`, preserving its section name/title, count, order, row list, padding, and empty behavior.
 - `BoardView.swift`: include `bands.waiting.isEmpty` in `hasLive` alongside the other three bands, so `BoardInvitation` appears only when Needs you, Working, Waiting, and Idle are all empty; pass `bands.waiting.count` to `BoardIndex`; mount `BoardBandSection(hub:destination:rows:)` for `.working` and `.waiting` with their `.id(BoardDestination...)` anchors; and keep `BoardRecentSection` after Waiting with `.id(BoardDestination.recent)`.
 - `BoardIndex.swift`: add `.waiting` to `BoardDestination`, the section/count inputs, the section list between Working and Recent, and the compact jump menu. `\(destination.title)` supplies each label and `board.jump.\(destination.rawValue)` the accessibility identifier.
 - `BoardSearchResults.swift`: include `bands.waiting` in `boardRows` so a found Waiting session carries its Board metadata.
