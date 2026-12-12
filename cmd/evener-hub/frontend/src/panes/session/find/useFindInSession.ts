@@ -579,8 +579,10 @@ export function useFindInSession({
     const start = stateRef.current;
     if (start === null || start.seek === "restore" || findNeedle(start.query) === "") return;
     const run = sweepEpoch.current;
-    const anchorOrder = currentOrder;
     const anchorItemId = start.item;
+    const anchorOrder =
+      currentOrder ??
+      (direction === "older" && resumed && anchorItemId !== null ? searchOrder.get(anchorItemId) : undefined);
     // The reader can select a preview whose body the outline still holds
     // unread; that row sits at the anchor's own order and is the next body an
     // Older step must read, so it stays a candidate. Its own match is not a
@@ -606,11 +608,17 @@ export function useFindInSession({
         }
       }
     } else if (direction === "older" && resumed) {
-      // A sweep waiting for older history has no anchor: the page it just
-      // received is searched for a match, so the newest loaded hit bounds it.
-      // Only unread bodies newer than that hit are read, and it lands when
-      // none of them match. A body older than it waits for the next step.
+      // A sweep waiting for older history has no anchor unless a dropped anchor
+      // row is still loaded: the page it just received is searched for a match,
+      // so the newest loaded hit (strictly older than any dropped anchor)
+      // bounds it. Only unread bodies newer than that hit are read, and it
+      // lands when none of them match. A body older than it waits for the next step.
       for (let index = hits.length - 1; index >= 0 && nextKnownOrder === undefined; index -= 1) {
+        const hit = hits[index];
+        if (anchorOrder !== undefined) {
+          const hitOrder = hit === undefined ? undefined : searchOrder.get(hit.itemId);
+          if (hitOrder === undefined || hitOrder >= anchorOrder) continue;
+        }
         nextKnownOrder = knownHitOrder(index);
       }
     }
@@ -696,7 +704,24 @@ export function useFindInSession({
         live.key === null || live.item === null
           ? -1
           : indexOfMatch(refreshed, { key: live.key, itemId: live.item, roundId: live.round });
-      if (direction === "older") return index < 0 ? refreshed.at(-1) : refreshed[index - 1];
+      if (direction === "older") {
+        if (index >= 0) return refreshed[index - 1];
+        if (anchorOrder === undefined) return refreshed.at(-1);
+        // The anchor itself disappeared during the sweep (for example a false
+        // preview whose body turned out not to match): land on the newest hit
+        // strictly older than that anchor rather than jumping to refreshed.at(-1).
+        const liveOrder = entrySearchOrder(rowsRef.current);
+        const anchorLiveOrder = anchorItemId === null ? undefined : liveOrder.get(anchorItemId);
+        const orderOf = anchorLiveOrder !== undefined ? liveOrder : searchOrder;
+        const boundaryOrder = anchorLiveOrder ?? anchorOrder;
+        for (let i = refreshed.length - 1; i >= 0; i -= 1) {
+          const hit = refreshed[i];
+          if (hit === undefined) continue;
+          const order = orderOf.get(hit.itemId);
+          if (order !== undefined && order < boundaryOrder) return hit;
+        }
+        return undefined;
+      }
       return index < 0 ? undefined : refreshed[index + 1];
     };
     const waitForOlder = () => {
@@ -842,15 +867,6 @@ export function useFindInSession({
     ],
   );
 
-  // A sweep waiting on older history restarts when the page's rows or its
-  // load state change, so the new page's unread bodies are searched before
-  // any hit on it is landed on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the restart's causes are the row set and the page's load state; the sweep reads the current rows through its own closure
-  useEffect(() => {
-    if (sweepWaiting.current === null || sweeping.current) return;
-    startSweep.current(sweepWaiting.current, true);
-  }, [rows, olderPageKey, olderLoading, olderError, olderPermanent]);
-
   // A new history line owns new bodies: a read from the previous line must not
   // answer for it, and a sweep for the old line's words stops.
   // biome-ignore lint/correctness/useExhaustiveDependencies: ref and incarnation are the reset's triggers; the bodies they own are cleared imperatively
@@ -919,6 +935,16 @@ export function useFindInSession({
     if (olderMatch !== undefined) setState({ ...find, ...matchOf(olderMatch), seek: null });
     else if (historyEnded) setState({ ...find, seek: null });
   }, [seeking, seekSettled, find, current, lost, olderMatch, historyEnded]);
+
+  // A sweep waiting on older history restarts when the page's rows or its
+  // load state change, so the new page's unread bodies are searched before
+  // any hit on it is landed on. Placed after the lost/seek effects so a
+  // synchronous landing in the resumed sweep is not clobbered in the same commit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the restart's causes are the row set and the page's load state; the sweep reads the current rows through its own closure
+  useEffect(() => {
+    if (sweepWaiting.current === null || sweeping.current) return;
+    startSweep.current(sweepWaiting.current, true);
+  }, [rows, olderPageKey, olderLoading, olderError, olderPermanent]);
 
   useOlderSearchDemand({
     active: seeking && find?.seek !== "newer" && !sweeping.current && sweepWaiting.current === null,

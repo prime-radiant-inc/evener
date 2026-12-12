@@ -2387,6 +2387,86 @@ test("the reader's gesture releases the typing hold so the same row can hydrate"
   hydrator.close();
 });
 
+test("an older step from a false preview lands on the older hit instead of jumping to the newest hit", async () => {
+  const older = outlineBody("older", "needle in older", 0, false);
+  const falsePreview = outlineBody("preview", "needle preview", 1);
+  const newest = outlineBody("newest", "needle in newest", 2, false);
+  const script = servingFetch(new Map([["preview", { ...falsePreview, text: "plain body", bodyOmitted: false }]]));
+  const hydrator = hydrationHydrator();
+  const { rerender } = render(
+    <HydrationHarness model={hydrationModel([older, falsePreview])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true }));
+
+  rerender(
+    <HydrationHarness
+      model={hydrationModel([older, falsePreview, newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: true }));
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(script.calls).toEqual([[falsePreview.position]]);
+  hydrator.close();
+});
+
+test("an older step from a false preview with no loaded older hits waits for older history and lands on the older page hit", async () => {
+  const olderPageHit = outlineBody("older-page", "needle in older page", 0, false);
+  const falsePreview = outlineBody("preview", "needle preview", 1);
+  const newest = outlineBody("newest", "needle in newest", 2, false);
+  const script = servingFetch(new Map([["preview", { ...falsePreview, text: "plain body", bodyOmitted: false }]]));
+  const hydrator = hydrationHydrator();
+  const findOlder = vi.fn();
+  const { rerender } = render(
+    <HydrationHarness
+      model={hydrationModel([falsePreview])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-1"
+      findOlder={findOlder}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true }));
+
+  rerender(
+    <HydrationHarness
+      model={hydrationModel([falsePreview, newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-1"
+      findOlder={findOlder}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: true }));
+
+  hydraOlder();
+  await waitFor(() => expect(script.calls).toEqual([[falsePreview.position]]));
+  await waitFor(() => expect(findOlder).toHaveBeenCalled());
+  // Even while waiting for the older page, Find must not jump to the newer hit.
+  expect(state()).toEqual({ status: "searching", position: 0, count: 1, more: true });
+
+  // Older page arrives: the resumed sweep lands on the older hit (position 2 of 2),
+  // not the newest hit (position 1 of 2).
+  rerender(
+    <HydrationHarness
+      model={hydrationModel([olderPageHit, falsePreview, newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey={null}
+      findOlder={findOlder}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  hydrator.close();
+});
+
 function hydratorClose(): void {
   fireEvent.click(screen.getByTestId("hydra-close"));
 }
