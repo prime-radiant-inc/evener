@@ -14,8 +14,10 @@
 // configuration change re-renders the transcript live.
 
 import type { TurnModel } from "@evener/appwire-client";
+import { Timer } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
+import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { visibleTurnMeta } from "./turnMeta";
 import styles from "./turnseparator.module.css";
@@ -34,13 +36,7 @@ const CLASS = {
 // row's own .textContent, so every wire-format assertion on this row's
 // text stays exactly what it already was.
 function DurationGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      <line x1="8" y1="8" x2="8" y2="4.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      <line x1="8" y1="8" x2="10.4" y2="9.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-    </svg>
-  );
+  return <Timer size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
 }
 
 export interface TurnSeparatorProps {

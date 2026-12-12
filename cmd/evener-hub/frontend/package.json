@@ -28,6 +28,7 @@
     "dockview": "^7.0.2",
     "dockview-react": "^7.0.2",
     "dompurify": "^3.4.17",
+    "lucide-react": "^1.91.0",
     "marked": "^18.0.6",
     "mermaid": "12.3.0",
     "motion": "^13.4.5",
@@ -46,9 +47,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.5",
-    "@playwright/test": "1.56.1",
     "@ibm/plex-mono": "^2.5.0",
     "@ibm/plex-sans": "^1.1.0",
+    "@playwright/test": "1.56.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
     "@types/dompurify": "^3.0.5",

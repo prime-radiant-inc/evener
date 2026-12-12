@@ -87,9 +87,9 @@ test("tabIndex forwards to the underlying control (dense tree rows take -1)", ()
   expect(screen.getByRole("button", { name: "Open transcript" }).tabIndex).toBe(-1);
 });
 
-test("OpenIcon renders the box-arrow glyph on the 16px grid", () => {
+test("OpenIcon renders the box-arrow glyph on the icon family's grid", () => {
   const { container } = render(<OpenIcon />);
   const svg = container.querySelector("svg");
-  expect(svg?.getAttribute("viewBox")).toBe("0 0 16 16");
+  expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
   expect(svg?.getAttribute("aria-hidden")).toBe("true");
 });

@@ -1,4 +1,5 @@
 import type { UpdateCheckResponse } from "@evener/appwire-client";
+import { SquareArrowOutUpRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { useVisibleInterval } from "../../../shell/useVisibleInterval";
@@ -17,6 +18,7 @@ import {
   Timestamp,
   useToasts,
 } from "../../../widgets";
+import { ICON_STROKE } from "../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatHubStamp } from "./hubStamp";
 import styles from "./hubUpdates.module.css";
@@ -120,22 +122,20 @@ function runningChipLabelFor(
   return null;
 }
 
+// The out-of-surface mark beside an external link, the same glyph openbutton
+// draws for the open affordance - here an inline decoration inside link text
+// rather than a control, so it carries this section's own quiet opacity
+// instead of going through OpenButton.
 function ExternalArrow() {
   return (
-    <svg
+    <SquareArrowOutUpRight
       className={CLASS.linkIcon}
-      width="11"
-      height="11"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      size={11}
+      strokeWidth={ICON_STROKE}
+      nonScalingStroke
       aria-hidden="true"
-    >
-      <path d="M6 3h7v7M13 3L5.5 10.5" />
-    </svg>
+      focusable="false"
+    />
   );
 }
 

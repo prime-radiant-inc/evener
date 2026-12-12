@@ -1,12 +1,14 @@
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { PATHS, ToolIcon, type ToolIconKind } from ".";
+import { GLYPHS, ToolIcon, type ToolIconKind } from ".";
 
-// Derived from the widget's exported PATHS, not hand-maintained: the Record's
-// type keeps the union and the paths exhaustive against each other, so this
+// Derived from the widget's exported GLYPHS, not hand-maintained: the Record's
+// type keeps the union and the drawings exhaustive against each other, so this
 // list can never silently drop a kind and shrink the "every kind draws"
 // coverage below.
-const ALL_KINDS: ToolIconKind[] = Object.keys(PATHS) as ToolIconKind[];
+const ALL_KINDS: ToolIconKind[] = Object.keys(GLYPHS) as ToolIconKind[];
+
+const DRAWING_NODES = "path, circle, rect, line, polyline, polygon, ellipse";
 
 function svgOf(container: HTMLElement): SVGSVGElement {
   const svg = container.querySelector("svg");
@@ -22,7 +24,7 @@ test("the icon box is square at the default size", () => {
   const { container } = render(<ToolIcon kind="terminal" />);
   const svg = svgOf(container);
   expect(svg.getAttribute("width")).toBe(svg.getAttribute("height"));
-  expect(svg.getAttribute("viewBox")).toBe("0 0 16 16");
+  expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
 });
 
 test("size sets both dimensions, keeping the box square at any size", () => {
@@ -39,16 +41,26 @@ test("the svg is a block box, so no line-height gap pads it back out of square",
 
 // Every kind must actually draw - a typo'd kind rendering nothing would fail
 // silently in the transcript (the row would just have a gap).
-test("every kind draws a distinct, non-empty path", () => {
-  const paths = new Set<string>();
+test("every kind draws a distinct, non-empty drawing", () => {
+  const drawings = new Set<string>();
   for (const kind of ALL_KINDS) {
     const { container, unmount } = render(<ToolIcon kind={kind} />);
-    const d = container.querySelector("path")?.getAttribute("d");
-    expect(d, `kind ${kind} rendered no path`).toBeTruthy();
-    paths.add(d as string);
+    const svg = svgOf(container);
+    expect(svg.querySelectorAll(DRAWING_NODES).length, `kind ${kind} drew nothing`).toBeGreaterThan(0);
+    expect(svg.innerHTML, `kind ${kind} draws exactly what another kind draws`).not.toBe("");
+    drawings.add(svg.innerHTML);
     unmount();
   }
-  expect(paths.size).toBe(ALL_KINDS.length);
+  expect(drawings.size).toBe(ALL_KINDS.length);
+});
+
+// The product mark is not a themed glyph: the rail's brand tile and the
+// agent avatar draw it from here, and it must not change when the icon family
+// changes.
+test("the product mark keeps a drawing of its own", () => {
+  const mark = svgOf(render(<ToolIcon kind="mark" />).container);
+  expect(mark.getAttribute("class") ?? "").not.toContain("lucide");
+  expect(mark.querySelectorAll(DRAWING_NODES).length).toBeGreaterThan(0);
 });
 
 // Decoration beside a row whose text already names the action - exposing the
@@ -67,20 +79,35 @@ test("the icon is decorative: aria-hidden, never focusable, no title", () => {
 test("every kind is single-colour line art: currentColor stroke, fill none", () => {
   for (const kind of ALL_KINDS) {
     const { container, unmount } = render(<ToolIcon kind={kind} />);
-    const path = container.querySelector("path");
-    expect(path?.getAttribute("stroke")).toBe("currentColor");
-    expect(path?.getAttribute("fill")).toBe("none");
+    const svg = svgOf(container);
+    expect(svg.getAttribute("stroke"), `kind ${kind}`).toBe("currentColor");
+    expect(svg.getAttribute("fill"), `kind ${kind}`).toBe("none");
+    unmount();
+  }
+});
+
+// One optical weight at every box size: the stroke is declared in CSS pixels
+// and exempted from the 24-unit grid's scale, so a 12px glyph and a 24px glyph
+// paint the same thickness instead of thinning as they shrink.
+test("every size paints one optical stroke weight", () => {
+  for (const size of [12, 14, 16, 24]) {
+    const { container, unmount } = render(<ToolIcon kind="job" size={size} />);
+    const svg = svgOf(container);
+    expect(svg.getAttribute("stroke-width"), `size ${size}`).toBe("1.5");
+    for (const node of svg.querySelectorAll(DRAWING_NODES)) {
+      expect(node.getAttribute("vector-effect"), `size ${size} ${node.tagName}`).toBe("non-scaling-stroke");
+    }
     unmount();
   }
 });
 
 // tone: a state hue for a glyph whose colour IS the state (the activity
-// sidebar's agent and job rows). The path stays currentColor; the tone is
+// sidebar's agent and job rows). The drawing stays currentColor; the tone is
 // reported on the svg so a reader of the DOM sees which state it carries.
 test.each(["alive", "attention", "danger"] as const)("tone %s is reported on the icon", (tone) => {
   const { container } = render(<ToolIcon kind="job" tone={tone} />);
   expect(container.querySelector("svg")?.getAttribute("data-tone")).toBe(tone);
-  expect(container.querySelector("path")?.getAttribute("stroke")).toBe("currentColor");
+  expect(container.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
 });
 
 test("without a tone the icon carries no tone and inherits its ink", () => {

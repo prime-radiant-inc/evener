@@ -14,13 +14,12 @@ test("is decorative - no accessible name of its own", () => {
   expect(el?.getAttribute("role")).toBeNull();
 });
 
-// Drawn as SVG in the app's stroke grammar so it inherits the button
+// Drawn as an SVG glyph from the icon family so it inherits the button
 // variant's currentColor rather than hardcoding a token of its own.
-test("draws an SVG stroked with currentColor", () => {
+test("draws the family's plane stroked with currentColor", () => {
   const { container } = render(<SendIcon />);
   const svg = container.querySelector("svg");
-  const [, , width = NaN, height = NaN] = (svg?.getAttribute("viewBox") ?? "").split(" ").map(Number);
-  expect(width).toBeGreaterThan(height);
+  expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
   expect(svg?.getAttribute("fill")).toBe("none");
   expect(svg?.getAttribute("stroke")).toBe("currentColor");
 });
@@ -28,16 +27,15 @@ test("draws an SVG stroked with currentColor", () => {
 test("uses the same paper airplane on each platform", () => {
   const stub = vi.spyOn(navigator, "platform", "get");
   try {
-    const paths = ["iPhone", "MacIntel", "Linux armv8l"].map((platform) => {
+    const drawings = ["iPhone", "MacIntel", "Linux armv8l"].map((platform) => {
       stub.mockReturnValue(platform);
-      return render(<SendIcon />)
-        .container.querySelector("path")
-        ?.getAttribute("d");
+      const svg = render(<SendIcon />).container.querySelector("svg");
+      // The plane's own glyph, not an upright submit arrow or a platform's
+      // emoji substitution.
+      expect(svg?.getAttribute("class")).toContain("lucide-send");
+      return svg?.innerHTML;
     });
-    // The drawn shape itself: the plane's outline and its fold line. An
-    // upright submit arrow would not pass.
-    expect(paths[0]).toBe("M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6");
-    expect(new Set(paths).size).toBe(1);
+    expect(new Set(drawings).size).toBe(1);
   } finally {
     stub.mockRestore();
   }

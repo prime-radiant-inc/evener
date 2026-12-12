@@ -12,6 +12,7 @@ import {
   type FileReference,
   rebindFileReference,
 } from "@evener/appwire-client/docContent";
+import { Upload } from "lucide-react";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -33,6 +34,7 @@ import {
   Skeleton,
   ZoomableMedia,
 } from "../../widgets";
+import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { browserDocPort } from "./browserDocPort";
 import { filenameOf, formatDocBytes, isMarkdownPath } from "./docFile";
@@ -231,18 +233,14 @@ function BoundDocument({
             block
             variant="secondary"
             icon={
-              <svg
+              <Upload
                 className={symbolStyles.symbol}
-                viewBox="0 0 16 16"
+                size={18}
+                strokeWidth={ICON_STROKE}
+                nonScalingStroke
                 aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M8 9V1.7 M5.5 4.2 8 1.7l2.5 2.5 M5.3 6.3H3v7.8H13V6.3h-2.3" />
-              </svg>
+                focusable="false"
+              />
             }
             onClick={() =>
               tellIPhoneHost({
