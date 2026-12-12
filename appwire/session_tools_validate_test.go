@@ -73,6 +73,7 @@ func TestSessionOperationRequestScheduleValidation(t *testing.T) {
 			name string
 			req  SessionOperationRequest
 		}{
+			{name: "htmlDebug", req: SessionOperationRequest{Schedule: sched, HTMLDebug: &HTMLDebugRequest{CallID: "check", SnapshotRef: "html:" + strings.Repeat("a", 64), Viewport: HTMLDebugViewport{Width: 390, Height: 844}, DeadlineMS: 1}}},
 			{name: "discover", req: SessionOperationRequest{Schedule: sched, Discover: &ThreadListParams{}}},
 			{name: "read", req: SessionOperationRequest{Schedule: sched, Read: &ThreadReadParams{Ref: "local:a"}}},
 			{name: "turns", req: SessionOperationRequest{Schedule: sched, Turns: &ThreadTurnsListParams{Ref: "local:a"}}},

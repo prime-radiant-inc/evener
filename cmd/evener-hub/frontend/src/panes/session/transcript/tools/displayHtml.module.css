@@ -1,0 +1,67 @@
+.source {
+  max-block-size: min(32rem, 60vh);
+  max-inline-size: 100%;
+  overflow: auto;
+}
+.transparent {
+  display: contents;
+}
+.split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  block-size: 100%;
+  min-block-size: 0;
+}
+.conversation {
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-inline-start: 1px solid var(--edge);
+  background: var(--surface-0);
+  min-block-size: 0;
+}
+.expandedSource {
+  overflow: auto;
+  inline-size: 100%;
+  min-block-size: 0;
+}
+.phone {
+  position: fixed;
+  inset: 0;
+  padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  background: var(--surface-0);
+}
+
+.preview {
+  inline-size: 100%;
+  block-size: min(28rem, 55vh);
+  border: 0;
+}
+.expandedSource .preview {
+  block-size: 80vh;
+}
+
+.reserved {
+  block-size: 80vh;
+}
+.floating {
+  position: fixed;
+  inset: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: var(--surface-0);
+  color: inherit;
+  overflow: auto;
+}
+.floating .preview {
+  display: block;
+  block-size: 100%;
+}

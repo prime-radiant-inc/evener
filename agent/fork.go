@@ -403,6 +403,9 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	defer func() {
 		_ = tw.Close()
 		if !published {
+			if _, local := fs.(*afero.OsFs); local {
+				_ = RemoveSessionArtifacts(stateDir, childID)
+			}
 			_ = fs.Remove(childTranscriptPath)
 			if copiedWorkspaceDir != "" {
 				_ = os.RemoveAll(copiedWorkspaceDir)
@@ -500,6 +503,9 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		childMeta.LaunchEnvBaseline = parentMeta.LaunchEnvBaseline
 	}
 
+	if err := inheritHTMLDisplays(stateDir, parentID, childID, prefixEntries); err != nil {
+		return "", fmt.Errorf("inherit HTML displays: %w", err)
+	}
 	if err := deps.saveMeta(fs, stateDir, childMeta); err != nil {
 		return "", fmt.Errorf("save child session meta: %w", err)
 	}

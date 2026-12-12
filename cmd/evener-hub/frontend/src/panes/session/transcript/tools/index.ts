@@ -32,4 +32,5 @@ import "./taskCard";
 import "./readTranscript";
 import "./worktreeTool";
 import "./compactContext";
+import "./displayHtml";
 import "./runCodeTool";

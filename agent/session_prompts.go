@@ -353,10 +353,20 @@ func (s *Session) canPromptDelegation() bool {
 // the prompt-render path holds s.mu, so it must not re-fetch via s.currentEnv().
 func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 	le, ok := env.(*execenv.LocalExecutionEnvironment)
-	if !ok || le.Sandbox == nil || !le.Sandbox.FileToolConfined() {
+	if !ok {
 		return ""
 	}
+	apps := ""
+	if le.AppsDir() != "" {
+		apps = "HTML apps directory ($EVENER_APPS_DIR): " + le.AppsDir()
+	}
+	if le.Sandbox == nil || !le.Sandbox.FileToolConfined() {
+		return apps
+	}
 	line := sandboxPromptBoundary(le.Sandbox)
+	if apps != "" {
+		line += ". " + apps
+	}
 	if scratch := le.SessionScratchDir(); scratch != "" {
 		line += ". Scratch directory (read-write even in this sandbox; also $" +
 			envvars.TmpDir.Name + " / $" + envvars.EVENERScratchDir.Name + " for shell commands): " + scratch

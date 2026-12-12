@@ -1988,3 +1988,11 @@ func TestRootBareTextFallbackQuietProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayHTMLResultProjectsOnlySnapshotMetadata(t *testing.T) {
+	state := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`)
+	done, _ := ProjectTurnParts("turn", 2, schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call", Name: "display_html", Content: "private", ToolState: state}}}}}, NewToolCallRegistry(), nil, nil)
+	if len(done) != 1 || done[0].Output != "" || string(done[0].Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` {
+		t.Fatalf("items = %+v", done)
+	}
+}

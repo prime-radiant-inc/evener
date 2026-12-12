@@ -16,6 +16,7 @@ import {
   subagentWireStep,
 } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef, type RefObject, StrictMode, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -356,6 +357,47 @@ afterEach(() => {
 });
 
 describe("TranscriptBody", () => {
+  test("Chat presents published source without unfolding tool internals", async () => {
+    const displayID = "a".repeat(64);
+    const text = "<h1>fixture</h1>";
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(text));
+    const turn = fixture.turns[0]!;
+    const model = {
+      ...fixture,
+      turns: [
+        {
+          ...turn,
+          items: [
+            ...turn.items,
+            { ...turn.items[1]!, id: "display", toolName: "display_html", raw: { version: 1, display_id: displayID } },
+          ],
+        },
+      ],
+    };
+    const { container } = render(
+      <TranscriptBody
+        model={model}
+        sessionRef={fixture.ref}
+        config={preset("chat")}
+        surface="preview"
+        disclosureScope="chat:display"
+      />,
+    );
+    const pre = await screen.findByText(text);
+    expect(pre.closest("[hidden], details:not([open])")).toBeNull();
+    expect(container.querySelector("h1")).toBeNull();
+    const button = screen.getByRole("heading", { level: 4 }).querySelector("button")!;
+    const user = userEvent.setup();
+    button.focus();
+    await user.keyboard("{Enter}");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(pre.closest("[hidden]")).not.toBeNull();
+    await user.keyboard("{Enter}");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(pre.closest("[hidden]")).toBeNull();
+    expect(screen.getByText(text)).toBe(pre);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   test("renders Intent through one body without raw tool rows", () => {
     render(
       <TranscriptBody model={fixture} config={preset("intent")} surface="preview" disclosureScope="preview:test" />,

@@ -600,6 +600,9 @@ func (o *Overlay) appendOutput(callID, text string) []Change {
 // the same tail. fullUpsert sends the whole item even when it stays under the
 // cap, for callers that changed another part of the item along with its output.
 func (o *Overlay) appendOutputSlot(s *slot, text string, fullUpsert bool) []Change {
+	if s.item.Item.ToolName == "display_html" {
+		return nil
+	}
 	s.output = append(s.output, text...)
 	if len(s.output) > maxRunningOutputBytes {
 		s.output = keepTail(s.output, trimmedRunningOutputBytes)
@@ -732,6 +735,14 @@ func (o *Overlay) endTool(data events.ToolCallEndData) []Change {
 	item.Error = data.Error
 	item.ArgumentsJSON = apptranscript.SettledToolArguments(item.ToolName, item.Status, item.Error, item.ArgumentsJSON)
 	item.PrevalOnly = data.PrevalOnly
+	if item.ToolName == "display_html" {
+		s.output = nil
+		item.Raw = nil
+		if data.Error == "" {
+			item.Raw = apptranscript.HTMLDisplayMetadata(data.ToolState)
+		}
+		return o.upsert(s)
+	}
 	item.Raw = data.ToolState
 	item.ExitCode = apptranscript.ExitCodeFromToolState(data.ToolState)
 	// A slot that watched the output stream already holds the tail, and the end

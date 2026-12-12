@@ -1049,7 +1049,9 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		}
 		if len(commits) != 0 || skillState != nil || workspaceCommit {
 			persistErr = s.commitToolResultsSynced(liveTurn, persistedTurn, commits, skillState != nil, lastGenID)
-		} else if hasTerminalJobResult(calls, results) {
+		} else if hasTerminalJobResult(calls, results) || slices.ContainsFunc(results, func(r tool.ExecResult) bool {
+			return r.ToolName == "display_html" && !r.IsError && len(r.ToolState) != 0
+		}) {
 			persistErr = s.appendToolResultsDurably(liveTurn, persistedTurn)
 		} else {
 			s.recordTurn(liveTurn, persistedTurn)

@@ -71,6 +71,7 @@ import type { ComposerSourceState } from "./composer/sourceState";
 import { type ComposerSubmission, useBuiltinSubmission } from "./composer/useBuiltinSubmission";
 import { FindBar } from "./find/FindBar";
 import { useFindInSession } from "./find/useFindInSession";
+import { HTMLDebugClient } from "./htmlDebug/HTMLDebugClient";
 import { NOW_TICK_MS, SessionNowContext, useNowTick } from "./liveness";
 import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
@@ -96,6 +97,7 @@ import {
   transcriptSourceTurnRowIndexesForRows,
 } from "./transcript/TranscriptBody";
 import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
+import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
@@ -234,6 +236,7 @@ export function ConversationBody({
     });
   return (
     <SandboxEscalationOwner key={ref} sessionRef={ref}>
+      <HTMLDebugClient sessionRef={ref} />
       <StandardConversationBody ref={ref} seat={seat} render={renderParts} />
     </SandboxEscalationOwner>
   );
@@ -906,7 +909,7 @@ function LiveConversationBody({
     </div>
   );
 
-  return render({ state: "live", content, footer, cadence });
+  return <SnapshotWorkspace key={ref}>{render({ state: "live", content, footer, cadence })}</SnapshotWorkspace>;
 }
 
 function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {

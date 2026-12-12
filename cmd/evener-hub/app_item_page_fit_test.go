@@ -2316,3 +2316,17 @@ func TestPackTranscriptItemPageServesStrippedCopyForTheNearestItem(t *testing.T)
 		t.Fatal("served nearest item lost its body")
 	}
 }
+
+func TestWindowIncludesDisplayInMessagesWithoutToolBody(t *testing.T) {
+	raw := json.RawMessage(`{"version":1,"display_id":"id"}`)
+	candidates := testWindowTurnCandidates("turn", []appwire.ThreadItem{{ID: "d", Type: "commandExecution", Version: 1, ToolName: "display_html", Status: appwire.TurnStatusCompleted, Raw: raw, ArgumentsJSON: `{"path":"a.html"}`}})
+	options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}})
+	read, err := packThreadReadWindowItemCandidates(testWindowCandidateResult(candidates), nil, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := flattenTestItems(read.Thread.Turns)
+	if len(items) != 1 || items[0].ID != "d" || string(items[0].Raw) != string(raw) || items[0].ArgumentsJSON != "" {
+		t.Fatalf("items = %+v", items)
+	}
+}

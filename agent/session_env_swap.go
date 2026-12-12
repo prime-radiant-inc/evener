@@ -105,6 +105,9 @@ func (s *Session) swapEnvAndRefresh(next *execenv.LocalExecutionEnvironment, rec
 		return errSwapWhileClosing
 	}
 	defer s.endEnvWork(admission)
+	if err := next.ContinueAppsDir(current); err != nil {
+		return err
+	}
 	moved := current != nil && !sameEnvironment(shared, current) && !sameEnvironment(shared, next)
 	if moved {
 		next.AdoptSessionScratch(current)

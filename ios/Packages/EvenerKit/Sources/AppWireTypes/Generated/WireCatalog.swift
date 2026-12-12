@@ -105,7 +105,7 @@ extension WireMethod where Params == SessionRuntimeRequest, Result == ManagerVie
 }
 
 extension WireMethod where Params == SessionRuntimeRequest, Result == SessionOperationResponse {
-    /// Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation.
+    /// Private reverse request on a live runtime binding for a session-scoped HTML inspection or Manager-authorized fleet operation.
     public static var evenerRuntimeSessionInvoke: WireMethod<SessionRuntimeRequest, SessionOperationResponse> { WireMethod<SessionRuntimeRequest, SessionOperationResponse>("evener/runtime/session/invoke") }
 }
 
@@ -937,6 +937,16 @@ extension WireMethod where Params == SessionImageParams, Result == SessionImageR
 extension WireMethod where Params == SessionDocumentParams, Result == SessionDocumentResponse {
     /// Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route.
     public static var evenerSessionDocument: WireMethod<SessionDocumentParams, SessionDocumentResponse> { WireMethod<SessionDocumentParams, SessionDocumentResponse>("evener/session/document") }
+}
+
+extension WireMethod where Params == HTMLDebugBrowserParams, Result == HTMLDebugBrowserResponse {
+    /// Forwards a bounded browser claim or result to the opted-in owning hub over an authenticated bridge. Never relays onward.
+    public static var evenerHtmlDebugBrowser: WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse> { WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse>("evener/htmlDebug/browser") }
+}
+
+extension WireMethod where Params == HTMLDisplayReadParams, Result == HTMLDisplayReadResponse {
+    /// Reads immutable HTML source only when the recipient owns a matching successful display in the named local session.
+    public static var evenerHtmlDisplayRead: WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse> { WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse>("evener/htmlDisplay/read") }
 }
 
 extension WireMethod where Params == SessionDocumentChunkParams, Result == SessionDocumentChunkResponse {

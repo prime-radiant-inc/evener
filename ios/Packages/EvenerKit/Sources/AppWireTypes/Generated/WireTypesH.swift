@@ -2,6 +2,374 @@
 
 import Foundation
 
+public struct HTMLDebugBrowserClaim: Codable, Hashable, Sendable {
+    public var runId: String
+    public var claimToken: String
+    public var snapshotRef: String
+    public var javascript: String
+    public var viewport: HTMLDebugViewport
+    public var deadlineMs: Int
+
+    public init(
+        runId: String = "",
+        claimToken: String = "",
+        snapshotRef: String = "",
+        javascript: String = "",
+        viewport: HTMLDebugViewport = HTMLDebugViewport(),
+        deadlineMs: Int = 0
+    ) {
+        self.runId = runId
+        self.claimToken = claimToken
+        self.snapshotRef = snapshotRef
+        self.javascript = javascript
+        self.viewport = viewport
+        self.deadlineMs = deadlineMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case runId
+        case claimToken
+        case snapshotRef
+        case javascript
+        case viewport
+        case deadlineMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugBrowserClaim()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.runId = try container.decodeIfPresent(String.self, forKey: .runId) ?? ""
+        self.claimToken = try container.decodeIfPresent(String.self, forKey: .claimToken) ?? ""
+        self.snapshotRef = try container.decodeIfPresent(String.self, forKey: .snapshotRef) ?? ""
+        self.javascript = try container.decodeIfPresent(String.self, forKey: .javascript) ?? ""
+        self.viewport = try container.decodeIfPresent(HTMLDebugViewport.self, forKey: .viewport) ?? HTMLDebugViewport()
+        self.deadlineMs = try container.decodeIfPresent(Int.self, forKey: .deadlineMs) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.runId, forKey: .runId)
+        try container.encode(self.claimToken, forKey: .claimToken)
+        try container.encode(self.snapshotRef, forKey: .snapshotRef)
+        try container.encode(self.javascript, forKey: .javascript)
+        try container.encode(self.viewport, forKey: .viewport)
+        try container.encode(self.deadlineMs, forKey: .deadlineMs)
+    }
+}
+
+public struct HTMLDebugBrowserParams: Codable, Hashable, Sendable {
+    public var sessionId: String
+    public var action: String
+    public var payload: JSONValue
+
+    public init(
+        sessionId: String = "",
+        action: String = "",
+        payload: JSONValue = .null
+    ) {
+        self.sessionId = sessionId
+        self.action = action
+        self.payload = payload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId
+        case action
+        case payload
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugBrowserParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.action = try container.decodeIfPresent(String.self, forKey: .action) ?? ""
+        self.payload = try container.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.sessionId, forKey: .sessionId)
+        try container.encode(self.action, forKey: .action)
+        try container.encode(self.payload, forKey: .payload)
+    }
+}
+
+public struct HTMLDebugBrowserResponse: Codable, Hashable, Sendable {
+    public var status: Int
+    public var claim: HTMLDebugBrowserClaim?
+
+    public init(
+        status: Int = 0,
+        claim: HTMLDebugBrowserClaim? = nil
+    ) {
+        self.status = status
+        self.claim = claim
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case claim
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugBrowserResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.status = try container.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        self.claim = try container.decodeIfPresent(HTMLDebugBrowserClaim.self, forKey: .claim)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.status, forKey: .status)
+        try container.encodeIfPresent(self.claim, forKey: .claim)
+    }
+}
+
+public struct HTMLDebugRequest: Codable, Hashable, Sendable {
+    public var callId: String
+    public var snapshotRef: String
+    public var javascript: String
+    public var viewport: HTMLDebugViewport
+    public var deadlineMs: Int
+
+    public init(
+        callId: String = "",
+        snapshotRef: String = "",
+        javascript: String = "",
+        viewport: HTMLDebugViewport = HTMLDebugViewport(),
+        deadlineMs: Int = 0
+    ) {
+        self.callId = callId
+        self.snapshotRef = snapshotRef
+        self.javascript = javascript
+        self.viewport = viewport
+        self.deadlineMs = deadlineMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case callId
+        case snapshotRef
+        case javascript
+        case viewport
+        case deadlineMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugRequest()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.callId = try container.decodeIfPresent(String.self, forKey: .callId) ?? ""
+        self.snapshotRef = try container.decodeIfPresent(String.self, forKey: .snapshotRef) ?? ""
+        self.javascript = try container.decodeIfPresent(String.self, forKey: .javascript) ?? ""
+        self.viewport = try container.decodeIfPresent(HTMLDebugViewport.self, forKey: .viewport) ?? HTMLDebugViewport()
+        self.deadlineMs = try container.decodeIfPresent(Int.self, forKey: .deadlineMs) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.callId, forKey: .callId)
+        try container.encode(self.snapshotRef, forKey: .snapshotRef)
+        try container.encode(self.javascript, forKey: .javascript)
+        try container.encode(self.viewport, forKey: .viewport)
+        try container.encode(self.deadlineMs, forKey: .deadlineMs)
+    }
+}
+
+public struct HTMLDebugResult: Codable, Hashable, Sendable {
+    public var snapshotRef: String
+    public var ok: Bool
+    public var value: JSONValue
+    public var reason: String
+    public var console: [String]
+    public var errors: [String]
+    public var elapsedMs: Int
+    public var truncated: Bool
+
+    public init(
+        snapshotRef: String = "",
+        ok: Bool = false,
+        value: JSONValue = .null,
+        reason: String = "",
+        console: [String] = [],
+        errors: [String] = [],
+        elapsedMs: Int = 0,
+        truncated: Bool = false
+    ) {
+        self.snapshotRef = snapshotRef
+        self.ok = ok
+        self.value = value
+        self.reason = reason
+        self.console = console
+        self.errors = errors
+        self.elapsedMs = elapsedMs
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case snapshotRef = "snapshot_ref"
+        case ok
+        case value
+        case reason
+        case console
+        case errors
+        case elapsedMs = "elapsed_ms"
+        case truncated
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugResult()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.snapshotRef = try container.decodeIfPresent(String.self, forKey: .snapshotRef) ?? ""
+        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.value = try container.decodeIfPresent(JSONValue.self, forKey: .value) ?? .null
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        self.console = try container.decodeIfPresent([String].self, forKey: .console) ?? []
+        self.errors = try container.decodeIfPresent([String].self, forKey: .errors) ?? []
+        self.elapsedMs = try container.decodeIfPresent(Int.self, forKey: .elapsedMs) ?? 0
+        self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.snapshotRef, forKey: .snapshotRef)
+        try container.encode(self.ok, forKey: .ok)
+        if self.value != .null {
+            try container.encode(self.value, forKey: .value)
+        }
+        if !self.reason.isEmpty {
+            try container.encode(self.reason, forKey: .reason)
+        }
+        if !self.console.isEmpty {
+            try container.encode(self.console, forKey: .console)
+        }
+        if !self.errors.isEmpty {
+            try container.encode(self.errors, forKey: .errors)
+        }
+        try container.encode(self.elapsedMs, forKey: .elapsedMs)
+        try container.encode(self.truncated, forKey: .truncated)
+    }
+}
+
+public struct HTMLDebugViewport: Codable, Hashable, Sendable {
+    public var width: Int
+    public var height: Int
+
+    public init(
+        width: Int = 0,
+        height: Int = 0
+    ) {
+        self.width = width
+        self.height = height
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case width
+        case height
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDebugViewport()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try container.decodeIfPresent(Int.self, forKey: .height) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.width, forKey: .width)
+        try container.encode(self.height, forKey: .height)
+    }
+}
+
+public struct HTMLDisplayReadParams: Codable, Hashable, Sendable {
+    public var sessionId: String
+    public var displayId: String
+
+    public init(
+        sessionId: String = "",
+        displayId: String = ""
+    ) {
+        self.sessionId = sessionId
+        self.displayId = displayId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId
+        case displayId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDisplayReadParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.displayId = try container.decodeIfPresent(String.self, forKey: .displayId) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.sessionId, forKey: .sessionId)
+        try container.encode(self.displayId, forKey: .displayId)
+    }
+}
+
+public struct HTMLDisplayReadResponse: Codable, Hashable, Sendable {
+    public var displayId: String
+    public var data: Data
+
+    public init(
+        displayId: String = "",
+        data: Data = Data()
+    ) {
+        self.displayId = displayId
+        self.data = data
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case displayId
+        case data
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDisplayReadResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.displayId = try container.decodeIfPresent(String.self, forKey: .displayId) ?? ""
+        self.data = try container.decodeIfPresent(Data.self, forKey: .data) ?? Data()
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.displayId, forKey: .displayId)
+        if self.data.isEmpty {
+            try container.encodeNil(forKey: .data)
+        } else {
+            try container.encode(self.data, forKey: .data)
+        }
+    }
+}
+
 public struct HarnessActionParams: Codable, Hashable, Sendable {
     public var id: String
     public var action: String

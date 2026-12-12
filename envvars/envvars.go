@@ -64,6 +64,7 @@ var (
 	// EVENERHubAddr is retained only to diagnose use of the removed name;
 	// it is deliberately absent from All, Find and supported environment help.
 	EVENERHubAddr                     = Var{Name: "EVENER_HUB_ADDR"}
+	EVENERHTMLInteractive             = Var{Name: "EVENER_HTML_INTERACTIVE", Summary: "Set to 1 on the hub to enable experimental client-side HTML previews and inspections; otherwise show source only.", Visibility: Public}
 	EVENERHubListenAddr               = Var{Name: "EVENER_HUB_LISTEN_ADDR", Summary: "Hub server listener as host:port; overrides hub.toml addr.", Visibility: Public}
 	EVENERHubSpawned                  = Var{Name: "EVENER_HUB_SPAWNED", Summary: "Set by evener-hub for spawned evener serve daemons.", Visibility: Internal}
 	EVENERHubToken                    = Var{Name: "EVENER_HUB_TOKEN", Summary: "Per-hub bearer token passed to spawned evener serve daemons.", Secret: true, Visibility: Internal}
@@ -84,6 +85,7 @@ var (
 	EVENERFuzzRecord                  = Var{Name: "EVENER_FUZZ_RECORD", Summary: "Master switch: enables the AppWire and HTTP fuzz-corpus recorders by default when set to 1/true/yes/on. A per-recorder var (EVENER_RECORD_APPWIRE/EVENER_RECORD_HTTP) overrides it. Intended for local dev; unset everywhere else.", Visibility: Tooling}
 	EVENERFuzzCaptureEnv              = Var{Name: "EVENER_FUZZ_CAPTURE_ENV", Summary: "Marks a dedicated capture box so evener-fuzz-harvest --keep-values is permitted (real, unscrubbed values; local-only).", Visibility: Tooling}
 	EVENERRunDir                      = Var{Name: "EVENER_RUN_DIR", Summary: "Rendezvous directory passed by evener-hub to spawned daemons.", Visibility: Internal}
+	EVENERAppsDir                     = Var{Name: "EVENER_APPS_DIR", Summary: "Persistent HTML authoring directory for this session.", Visibility: Internal}
 	EVENERScratchDir                  = Var{Name: "EVENER_SCRATCH_DIR", Summary: "Session-scoped private scratch directory provided to agent subprocesses.", Visibility: Internal}
 	EVENERSessionOrigin               = Var{Name: "EVENER_SESSION_ORIGIN", Summary: "Marks a session's launch origin (e.g. \"test\" for agentic-testing runs).", Visibility: Public}
 	EVENERStateDir                    = Var{Name: "EVENER_STATE_DIR", Summary: "Overrides the per-invocation project/session state directory (one-shot `evener --state-dir`, hub-spawned daemons, `evener doctor`); does not override the Evener state root (see XDG_STATE_HOME).", Visibility: Public}
@@ -205,6 +207,7 @@ var allVars = []Var{
 	EVENERAllowedDecisions,
 	EVENERFluencyModel,
 	EVENERHostTempBases,
+	EVENERHTMLInteractive,
 	EVENERHubListenAddr,
 	EVENERHubSpawned,
 	EVENERHubToken,
@@ -225,6 +228,7 @@ var allVars = []Var{
 	EVENERFuzzRecord,
 	EVENERFuzzCaptureEnv,
 	EVENERRunDir,
+	EVENERAppsDir,
 	EVENERScratchDir,
 	EVENERSessionOrigin,
 	EVENERStateDir,

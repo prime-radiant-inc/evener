@@ -192,3 +192,20 @@ func TestThreadContentToolIntentsRetainIdentityWithoutToolPayload(t *testing.T) 
 		t.Fatal("excluded call returned")
 	}
 }
+
+func TestConversationSelectionRetainsPublishedDisplayWithoutToolDetails(t *testing.T) {
+	no := false
+	selection := ThreadContentParams{IncludeToolCalls: &no, IncludeToolCallIntents: &no, IncludeThinking: &no, IncludeSystemMessages: &no}.Selection()
+	raw := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}`)
+	item := ThreadItem{Type: "commandExecution", ToolName: "display_html", CallID: "call", Status: TurnStatusCompleted, Raw: raw, ArgumentsJSON: `{"path":"a.html"}`, Description: "intent"}
+	kept, ok := selection.Item(item)
+	if !ok || string(kept.Raw) != string(raw) || kept.ArgumentsJSON != "" || kept.Description != "" || kept.CallID != item.CallID {
+		t.Fatalf("published display: %+v %t", kept, ok)
+	}
+	for _, status := range []string{TurnStatusFailed, TurnStatusInProgress} {
+		item.Status = status
+		if _, ok := selection.Item(item); ok {
+			t.Fatalf("tool internals leaked for %s", status)
+		}
+	}
+}

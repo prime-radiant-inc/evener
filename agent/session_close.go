@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -127,6 +128,9 @@ func (s *Session) releaseRuntime(ctx context.Context, options closeOptions, poli
 	s.closeOnce.Do(func() {
 		ran = true
 		releaseErr = s.releaseRuntimeOnce(ctx, options, policy)
+		if le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment); ok && !sameEnvironment(le, s.parentSharedEnv) {
+			le.CloseAppsDir()
+		}
 	})
 	if !ran {
 		// A terminal Close or an earlier release already owns the one pass.
