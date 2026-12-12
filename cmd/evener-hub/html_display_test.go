@@ -40,7 +40,7 @@ func TestHTMLDisplayRequiresRecordedOwnerSuccess(t *testing.T) {
 	web.cfg.AuthToken = "viewer-test-token"
 	handler := web.Handler()
 	read := func(session string, authenticated bool) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/api/html-displays/"+session+"/"+d.DisplayID, nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/html-displays/"+session+"/"+d.DisplayID, nil)
 		req.Host = "127.0.0.1:9180"
 		if authenticated {
 			req.Header.Set("Authorization", "Bearer "+web.cfg.AuthToken)

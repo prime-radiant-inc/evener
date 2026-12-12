@@ -20,6 +20,7 @@ func (e *LocalExecutionEnvironment) CloseAppsDir() {
 	}
 }
 
+// AppsDir reports the pinned authoring root, or "" when none is bound.
 func (e *LocalExecutionEnvironment) AppsDir() string {
 	if e.apps == nil {
 		return ""

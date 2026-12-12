@@ -34,7 +34,7 @@ func (e *LocalExecutionEnvironment) BindAppsDir(state, rel string) error {
 	if err != nil {
 		return err
 	}
-	if err = host.mkdirNode("display_html", filepath.Join(state, rel), 0o700, false, true); err != nil {
+	if err := host.mkdirNode("display_html", filepath.Join(state, rel), 0o700, false, true); err != nil {
 		return err
 	}
 	fd, err := openBeneathRoot(base, rel, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -44,7 +44,7 @@ func (e *LocalExecutionEnvironment) BindAppsDir(state, rel string) error {
 	dir := filepath.Join(state, rel)
 	f := os.NewFile(uintptr(fd), dir)
 	if err := e.installAppsDir(f); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return nil
@@ -74,6 +74,7 @@ func (e *LocalExecutionEnvironment) installAppsDir(f *os.File) error {
 	return nil
 }
 
+// OpenHTMLApp opens one display's source tree inside the bound authoring root.
 func (e *LocalExecutionEnvironment) OpenHTMLApp(rel string) (*os.File, error) {
 	if e.apps == nil || !fs.ValidPath(rel) || rel == "." {
 		return nil, fs.ErrInvalid
@@ -90,7 +91,7 @@ func (e *LocalExecutionEnvironment) OpenHTMLApp(rel string) (*os.File, error) {
 	if e.Sandbox != nil && e.Sandbox.FileToolConfined() {
 		canon, err := canonicalPathForFd(fd)
 		if err != nil || !e.Sandbox.FileToolCanRead(canon) {
-			f.Close()
+			_ = f.Close()
 			return nil, fs.ErrPermission
 		}
 	}
@@ -105,7 +106,7 @@ func openRelativeToFile(root *os.File, rel string, flags int) (int, error) {
 	}
 	var fd int
 	var openErr error
-	if err = raw.Control(func(anchor uintptr) { fd, openErr = openBeneathRoot(int(anchor), rel, flags, 0) }); err != nil {
+	if err := raw.Control(func(anchor uintptr) { fd, openErr = openBeneathRoot(int(anchor), rel, flags, 0) }); err != nil {
 		return -1, err
 	}
 	return fd, openErr

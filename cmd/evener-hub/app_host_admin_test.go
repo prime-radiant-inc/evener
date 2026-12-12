@@ -467,6 +467,10 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/daemon/list":   false,
 		"evener/daemon/retire": false,
 		"evener/delegate/stop": false,
+		// The HTML display read resolves against the recipient's local session
+		// state like the thread reads, so the host-admin proxy has no reason to
+		// forward it.
+		"evener/htmlDisplay/read": false,
 		// Pairing owns this Hub's invitations and credential, so its methods
 		// remain local like mobile pairing rather than forwarding to a host.
 		"evener/devicePairing/create":  false,

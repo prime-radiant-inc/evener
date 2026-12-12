@@ -21,7 +21,7 @@ func ReadRecorded(ctx context.Context, root, session, id string) (Display, []byt
 	if err != nil {
 		return Display{}, nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	found := false
 	record, err := transcript.Scan(ctx, f, transcript.DefaultMaxLineBytes, func(_ []byte, e transcript.Entry) error {
 		t := e.Turn

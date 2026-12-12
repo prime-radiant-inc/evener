@@ -7,11 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/envvars"
 	"slices"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars"
 )
 
 func TestCommandEnvironmentSessionApps(t *testing.T) {

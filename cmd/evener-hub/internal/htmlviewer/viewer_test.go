@@ -47,7 +47,7 @@ func TestOperatorOptIn(t *testing.T) {
 		t.Setenv("EVENER_HTML_INTERACTIVE", mode)
 		for _, path := range []string{"/display", "/display?viewer=1"} {
 			w := httptest.NewRecorder()
-			Serve(w, httptest.NewRequest("GET", path, nil), []byte(counter))
+			Serve(w, httptest.NewRequest(http.MethodGet, path, nil), []byte(counter))
 			active := mode == "1" && path != "/display"
 			if active == bytes.Equal(w.Body.Bytes(), []byte(counter)) || (w.Header().Get("X-Evener-HTML-Interactive") == "1") != (mode == "1" && !active) {
 				t.Fatalf("unexpected response mode %q %s", mode, path)
@@ -59,7 +59,7 @@ func TestOperatorOptIn(t *testing.T) {
 func TestNativeWrapperRemainsInert(t *testing.T) {
 	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
 	for _, path := range []string{"/display", "/display?viewer=1"} {
-		req := httptest.NewRequest("GET", path, nil)
+		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("User-Agent", "Mobile EvenerNative/1")
 		w := httptest.NewRecorder()
 		Serve(w, req, []byte(counter))

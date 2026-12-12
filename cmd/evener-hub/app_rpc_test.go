@@ -1397,6 +1397,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerProjectsRecent,
 		appwire.MethodEvenerPathValidate,
 		appwire.MethodEvenerGitHead,
+		appwire.MethodEvenerHTMLDisplayRead,
 		appwire.MethodEvenerMobilePairing,
 		appwire.MethodEvenerDevicePairingCreate,
 		appwire.MethodEvenerDevicePairingRead,

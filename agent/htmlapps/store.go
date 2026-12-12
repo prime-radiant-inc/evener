@@ -75,7 +75,7 @@ func ensureRepo(ctx context.Context, repo string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	if _, err = git(ctx, tmp, nil, "init", "--bare", "--template=", "--quiet"); err != nil {
 		return err
 	}
@@ -161,17 +161,16 @@ func Publish(ctx context.Context, root, session, call, path string, open func(st
 	if _, err = git(ctx, repo, nil, "show-ref", "--verify", "--quiet", ref); err == nil {
 		d, _, err := Read(ctx, root, session, id)
 		return d, err
-	} else {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return Display{}, ErrStorage
-		}
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return Display{}, ErrStorage
 	}
 	f, err := open(path)
 	if err != nil {
 		return Display{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	before, err := f.Stat()
 	if err != nil {
 		return Display{}, err
@@ -270,7 +269,7 @@ func ReleaseSession(ctx context.Context, root, session string) error {
 		return ErrStorage
 	}
 	var commands bytes.Buffer
-	for _, r := range strings.Split(strings.TrimSpace(string(refs)), "\n") {
+	for r := range strings.SplitSeq(strings.TrimSpace(string(refs)), "\n") {
 		if r != "" {
 			fmt.Fprintf(&commands, "delete %s\n", r)
 		}

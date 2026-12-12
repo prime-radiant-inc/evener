@@ -26,11 +26,9 @@ func TestPublishImmutableAndScoped(t *testing.T) {
 	ds := make([]Display, n)
 	errs := make([]error, n)
 	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ds[i], errs[i] = Publish(ctx, root, "one", "call", "nested/入力.HTML", open)
-		}()
+		})
 	}
 	wg.Wait()
 	for i := range n {
