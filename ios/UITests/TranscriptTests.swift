@@ -465,6 +465,23 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.step.input").exists)
     }
 
+    func testTappingAFailedStepsMarkOpensTheStep() {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let identifier = waitFor(first("transcript.call.memory_write.")).identifier
+        let call = visibleTranscriptAction(identifier, searchEarlier: true)
+        let step = call.buttons["transcript.step"].firstMatch
+        let details = first("transcript.step.evidence", in: call)
+        XCTAssertFalse(details.exists)
+        // Folded, the call is its title and the failure mark under it. The
+        // title's tap target reaches the call's bottom, so it holds the mark.
+        XCTAssertEqual(step.frame.minY, call.frame.minY, accuracy: 1)
+        XCTAssertEqual(step.frame.maxY, call.frame.maxY, accuracy: 1)
+        // The mark's own line, at the leading edge.
+        step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1))
+            .withOffset(CGVector(dx: 30, dy: -12)).tap()
+        waitFor(details)
+    }
+
     /// Opens the idle working session at `preset` with its first turn's
     /// action group, which holds thoughts among its calls, at the top of
     /// the reading area, and returns the group's header.
