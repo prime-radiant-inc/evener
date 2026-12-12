@@ -139,8 +139,8 @@ git commit -m "web: give waiting rests their own rail band"
 - Modify: `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Board/AttentionTests.swift` and `.../Board/BoardRowTests.swift` (or the existing band tests); add Waiting jump coverage to `ios/UITests/BoardTests.swift`.
 
 **Interfaces:**
-- Consumes: `BoardState.waiting`, the existing `BoardBands` type, `Attention.newestEndedFirst`.
-- Produces: `BoardBand.waiting`; `BoardBands.waiting`; `BoardState.waiting.band == .waiting`; `BoardBands.bands(...)` splits waiting rows out of working.
+- Consumes: `BoardState.waiting`, the existing `BoardBands` type, `BoardClassifier.bands`, and `BoardClassifier`'s private `newestEndedFirst` comparator.
+- Produces: `BoardBand.waiting`; `BoardBands.waiting`; `BoardState.waiting.band == .waiting`; `BoardClassifier.bands(...)` splits waiting rows out of working.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -156,7 +156,7 @@ In the existing band-building tests, assert a live set containing an active row,
 - `bands.working.map(\.ref) == [active]`
 - `bands.waiting.map(\.ref) == [wake]`
 - `bands.idle.map(\.ref) == [dead]`
-- `ConversationRefresher.ordered(bands)` and `row(_:in:)` include the waiting row in order.
+- `ConversationRefresher.ordered(bands)` and `row(_:in:)` include the waiting row in order. Mark the test `@MainActor` and keep `@testable import EvenerCore`: the refresher methods are internal static methods. `BoardClassifier.newestEndedFirst` is private, so verify its ordering through `BoardClassifier().bands(...)` rather than calling it directly.
 
 - [ ] **Step 2: Run the tests and confirm they fail**
 
@@ -165,7 +165,7 @@ Expected: FAIL because `.waiting` and `BoardBands.waiting` do not exist.
 
 - [ ] **Step 3: Implement the Swift band**
 
-Add `.waiting` to `BoardBand`, map `BoardState.waiting.band` to it, add the `BoardBands.waiting` property and subscript case. In `BoardBands.bands`, replace:
+Add `.waiting` to `BoardBand`, map `BoardState.waiting.band` to it, add the `BoardBands.waiting` property and subscript case. In `BoardClassifier.bands`, replace:
 
 ```swift
 bands.working = stuck + bands.working + waiting.sorted(by: Self.newestEndedFirst)
@@ -178,7 +178,7 @@ bands.working = stuck + bands.working
 bands.waiting = waiting.sorted(by: Self.newestEndedFirst)
 ```
 
-Update `ConversationRefresher.ordered`, `ConversationRefresher.row`, `HubScope` row lookup, and `SessionEvents` flattening to include `bands.waiting` between `working` and `idle`. Add `.waiting` to the refresher's live eligibility filter, while preserving its existing subscription priority: `ordered` includes all four bands; non-waiting live rows (Needs you and Working) take subscription places first, then Waiting rows; idle/Recent rows stay excluded.
+Update `ConversationRefresher.ordered`, `ConversationRefresher.row(_:in:)`, `HubScope` row lookup, and `SessionEvents` flattening to include `bands.waiting` between `working` and `idle`. Add `.waiting` to the refresher's live eligibility filter, while preserving its existing subscription priority: `ordered` includes all four bands; non-waiting live rows (Needs you and Working) take subscription places first, then Waiting rows; idle/Recent rows stay excluded.
 
 Wire EvenerUI explicitly; non-exhaustive switches and tuple lists will not all produce compiler errors:
 
