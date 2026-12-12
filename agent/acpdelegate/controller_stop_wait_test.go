@@ -299,9 +299,12 @@ type followupStopDriver struct {
 	release    chan struct{}
 	closeOnce  sync.Once
 
-	mu     sync.Mutex
-	sends  int
-	closes int
+	mu sync.Mutex
+	// resident records whether the driver still holds a vendor session for the
+	// child, so a repeated close is a confirmed no-op rather than a teardown.
+	resident bool
+	sends    int
+	closes   int
 }
 
 func newFollowupStopDriver(answerCancel bool) *followupStopDriver {
@@ -316,12 +319,16 @@ func newFollowupStopDriver(answerCancel bool) *followupStopDriver {
 }
 
 func (d *followupStopDriver) Spawn(context.Context, Child) (Ending, error) {
+	d.mu.Lock()
+	d.resident = true
+	d.mu.Unlock()
 	d.spawned <- struct{}{}
 	return Ending{Status: OutcomeCompleted, Text: "first generation"}, nil
 }
 
 func (d *followupStopDriver) Send(ctx context.Context, _ Child) (Ending, error) {
 	d.mu.Lock()
+	d.resident = true
 	d.sends++
 	d.mu.Unlock()
 	d.sent <- struct{}{}
@@ -348,7 +355,10 @@ func (d *followupStopDriver) Cancel(context.Context, string) error {
 
 func (d *followupStopDriver) Close(context.Context, string) error {
 	d.mu.Lock()
-	d.closes++
+	if d.resident {
+		d.closes++
+		d.resident = false
+	}
 	d.mu.Unlock()
 	d.closeOnce.Do(func() {
 		close(d.closed)

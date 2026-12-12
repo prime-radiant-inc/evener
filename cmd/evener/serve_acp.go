@@ -215,6 +215,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		defer stop()
 		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, initial...)
 		if err != nil {
+			if child != nil {
+				// Open kept the handle because its close could not confirm exit.
+				_ = child.Close()
+			}
 			return nil, err
 		}
 		// An unconfigured fresh launch learns the default options this
@@ -295,7 +299,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if surfaces != nil && delegationEver {
 		// The controller is bound before the surface commits, beside the store
 		// the surface reads: a committed delegation call never finds it nil.
-		driver := newACPDelegateDriver(stateDir, cwd).bindWorker(w)
+		driver := deps.newDelegateDriver(stateDir, cwd).bindWorker(w)
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
 			OwnerSessionID: id,
