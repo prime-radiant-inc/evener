@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/internal/appwiregen"
 )
 
 // Go types reachable from the catalog that implement their own JSON encoding
@@ -77,6 +78,24 @@ var wireExtraFields = map[reflect.Type]reflect.Type{
 	}](),
 }
 
+// jsonFieldsWithExtras returns t's JSON-visible fields plus the fields a
+// custom marshaler adds (wireExtraFields), which follow t's own; an extra
+// struct may name a type with its own extras. The shared walker resolves
+// encoding/json's rules for everything; this hook only appends.
+func jsonFieldsWithExtras(t reflect.Type) []appwiregen.WireField {
+	fields := appwiregen.WireFields(t)
+	if extra, ok := wireExtraFields[t]; ok {
+		for _, ef := range jsonFieldsWithExtras(extra) {
+			// The json:"-" field this stands in for documents itself as
+			// absent from the client schema, which is no longer true here, so
+			// the extra field carries no doc comment.
+			ef.Index = append([]int{t.NumField()}, ef.Index...)
+			fields = append(fields, ef)
+		}
+	}
+	return fields
+}
+
 // fieldOverrides adjusts single generated fields, keyed by JSON name, where a
 // custom marshaler writes something other than the plain field would.
 var fieldOverrides = map[reflect.Type]map[string]func(*fieldModel){
@@ -136,7 +155,7 @@ func accountedCustomJSON(t reflect.Type) bool {
 func (r *registry) checkCustomJSON() {
 	for t := range r.seen {
 		if method := customJSONMethod(t); method != "" && !accountedCustomJSON(t) {
-			panic(fmt.Sprintf("appwireswift: %s declares %s; say in custom.go how it shapes the wire before generating Swift for it", typeIdentity(t), method))
+			panic(fmt.Sprintf("appwireswift: %s declares %s; say in custom.go how it shapes the wire before generating Swift for it", appwiregen.TypeIdentity(t), method))
 		}
 	}
 }
