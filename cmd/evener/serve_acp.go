@@ -527,10 +527,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The hosted children's reads are addressed through this root: the
 		// activity, delegate, job and watch collections all resolve here.
 		w.installActivityHooks(srv)
-		// The stop verbs are real only while a live controller is bound: a
-		// history-only resumed root has no harness session, so its stop route
-		// can only answer unknown-delegate and must not be advertised.
-		if w.delegates.Load() != nil {
+		// The stop verbs are real only while this worker established a
+		// harness session and bound a controller: a history-only resumed root
+		// has no harness session, so its stop route can only answer
+		// unknown-delegate and must not be advertised. A controller restored
+		// for reconciliation still serves its history reads.
+		if child != nil && openErr == nil && w.delegates.Load() != nil {
 			w.installDelegateStops(srv)
 		}
 	}
