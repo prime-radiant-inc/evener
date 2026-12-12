@@ -108,7 +108,10 @@ Every web icon paints one optical weight: 1.5 CSS px at every box size
 so each glyph opts into `nonScalingStroke`; a 12 px glyph and a 24 px glyph
 then draw the same line, and `styles/icon-family.contract.test.ts` fails any
 other declared weight, any icon element drawn without the exemption, and any
-stylesheet that states a stroke weight. The same contract applies to the glyphs that
+stylesheet that states a stroke weight. A glyph reached through a lookup table
+(`widgets/toolicon`, `widgets/chevron`, `panes/session/transcript/tools/taskCheck`)
+is covered where it draws instead: each of those suites asserts the 1.5 px
+stroke and the non-scaling effect on the rendered nodes. The same contract applies to the glyphs that
 are not actions: `widgets/toolicon` (one glyph per tool family),
 `widgets/chevron`, `widgets/dialog/CloseIcon`, `widgets/openbutton`,
 `widgets/copybutton`, `widgets/sendicon`, `widgets/steeringglyph`,
@@ -2031,6 +2034,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+The same text ships inside the app under Settings → About, and the package's
+license file is copied to `cmd/evener-hub/frontend/LICENSES/lucide.txt`.
 
 ## Source Serif 4 license notice
 

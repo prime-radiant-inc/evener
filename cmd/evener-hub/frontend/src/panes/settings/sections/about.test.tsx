@@ -8,7 +8,7 @@ import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetSettingsOverviewStoreForTests, settingsOverviewStore } from "../../../stores/settingsOverview";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { AboutSection, MIT_LICENSE_TEXT } from "./about";
+import { AboutSection, LUCIDE_LICENSE_TEXT, MIT_LICENSE_TEXT } from "./about";
 
 beforeEach(() => {
   resetConnectionStoreForTests();
@@ -57,6 +57,23 @@ test("the embedded license const matches LICENSES/beautiful-ui.txt on disk, from
   const headingIndex = fileContent.indexOf("MIT License");
   expect(headingIndex).toBeGreaterThan(-1);
   expect(MIT_LICENSE_TEXT).toBe(fileContent.slice(headingIndex));
+});
+
+test("the Lucide license text is collapsed behind a disclosure until opened", async () => {
+  await renderDisconnectedAbout();
+  const license = screen.getByTestId("about-lucide-license");
+  expect(license.hasAttribute("open")).toBe(false);
+
+  const summary = license.querySelector("summary");
+  if (summary === null) throw new Error("license disclosure has no summary");
+  fireEvent.click(summary);
+
+  expect(license.hasAttribute("open")).toBe(true);
+});
+
+test("the embedded Lucide license const matches LICENSES/lucide.txt on disk", () => {
+  const licensePath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "LICENSES", "lucide.txt");
+  expect(LUCIDE_LICENSE_TEXT).toBe(readFileSync(licensePath, "utf8"));
 });
 
 test("shows the hub version (and commit) once connected and loaded", async () => {

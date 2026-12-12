@@ -43,3 +43,17 @@ test("the default box is 16px and a caller can override the size", () => {
   render(<TaskCheck touch="done" size={20} />);
   expect(screen.getByTestId("task-check").getAttribute("width")).toBe("20");
 });
+
+// The glyph is chosen through a lookup table, so a source-level check cannot
+// see it; this is the render coverage that holds its weight and exemption.
+test("every touch paints the family's one stroke weight, exempt from the box", () => {
+  for (const touch of TOUCHES) {
+    const { unmount } = render(<TaskCheck touch={touch} />);
+    const svg = screen.getByTestId("task-check");
+    expect(svg.getAttribute("stroke-width"), touch).toBe("1.5");
+    for (const node of svg.querySelectorAll("path, circle, rect, line, polyline, polygon")) {
+      expect(node.getAttribute("vector-effect"), `${touch} ${node.tagName}`).toBe("non-scaling-stroke");
+    }
+    unmount();
+  }
+});
