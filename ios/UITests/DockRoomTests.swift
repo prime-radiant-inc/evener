@@ -156,8 +156,7 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     /// The pill over the transcript's end, whatever it offers back there.
-    /// Absent while the end is in sight, because the bar keeps its room but
-    /// the pill itself leaves.
+    /// Absent while the end is in sight.
     private var jumpPill: XCUIElement? {
         for identifier in ["transcript.jumpToApproval", "transcript.newBelow", "transcript.jumpToLatest"] {
             let pill = element(identifier)

@@ -116,6 +116,14 @@ regexTarget = "match"
 paths = ['''^mobile-native/src/generated/mermaidPage\.ts$''']
 regexes = ['''^p\.keyCount,v=p\.atlasCount;$''']
 
+# The same counters in the iPhone app's vendored mermaid build.
+[[rules.allowlists]]
+description = "iOS vendored Mermaid atlas counters"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/mermaid\.min\.js$''']
+regexes = ['''^m\.keyCount,v=m\.atlasCount;$''']
+
 # Wake-trial UserDefaults key, not a credential. Preserve its persisted identity.
 [[rules.allowlists]]
 description = "wake-trial UserDefaults storage key"

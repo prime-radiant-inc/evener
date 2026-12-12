@@ -146,10 +146,12 @@ struct ConversationDock: View {
                 NeedsYouButton(app: app, entries: entries, next: next, pose: .floating)
                     .equatable()
                     .padding(.trailing, Self.triageEdgeInset)
-                    .offset(y: firstRowHeight > 0 || reservesTriageLine
-                        ? 0 : -(Metrics.minimumTarget + Self.triageClearance))
+                    .offset(y: floatsAboveDock ? -Self.floatingTriageHeight : 0)
             }
         }
+        // The transcript's way back stacks above the button wherever it
+        // floats over the transcript.
+        .preference(key: FloatingTriageHeightKey.self, value: floatsAboveDock ? Self.floatingTriageHeight : 0)
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
@@ -187,6 +189,15 @@ struct ConversationDock: View {
     private var reservesTriageLine: Bool {
         needsYou != nil && firstRowHeight == 0 && room?.sharedWithTranscript == false
     }
+
+    /// The triage button has no first row to share and the transcript is
+    /// there to flow under it: it floats above the dock's top edge.
+    private var floatsAboveDock: Bool {
+        needsYou?.next != nil && firstRowHeight == 0 && !reservesTriageLine
+    }
+
+    /// How far above the dock's top edge a floating triage button reaches.
+    private static let floatingTriageHeight = Metrics.minimumTarget + triageClearance
 
     /// The room the dock may take: its share of a room it shares with the
     /// transcript, or what it always keeps, whichever is more, and never
@@ -228,6 +239,19 @@ private struct ChatFailureStatus: View {
             }
         }
     }
+}
+
+/// How far above the dock the floating triage button reaches, for the
+/// transcript's way back to stack above it.
+struct FloatingTriageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension EnvironmentValues {
+    /// The height of the floating triage button above the dock, zero while
+    /// it is away or shares the dock's first row.
+    @Entry var floatingTriageHeight: CGFloat = 0
 }
 
 /// Only these values change what the button's menu shows. A Board pulse or

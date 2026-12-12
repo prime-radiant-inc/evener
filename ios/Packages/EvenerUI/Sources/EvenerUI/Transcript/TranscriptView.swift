@@ -213,9 +213,11 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // The way back to the end sits in a bar of its own just above
-            // the dock, and the list scrolls clear of it.
-            .safeAreaBar(edge: .bottom, spacing: 0) {
+            // The way back to the end floats at the trailing edge, just
+            // above the dock, where lines of prose end short, and past the
+            // reading column where the window is wider than it. It stacks
+            // above the floating triage button when that is out.
+            .overlay(alignment: .bottomTrailing) {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
@@ -229,6 +231,9 @@ private struct TranscriptPage: View {
                             goToEnd(animated: true)
                         }
                     }
+                    // The floating triage button's own edge inset, so the
+                    // two share one trailing edge.
+                    .padding(.horizontal, 12)
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -555,8 +560,8 @@ private struct TranscriptPage: View {
     /// Where the person stands to the live end.
     private struct EndWatch: Equatable {
         let viewportHeight: CGFloat
-        /// The last of the content is in sight above the bars at the
-        /// bottom (the way back's and the dock's), or all but a line of it.
+        /// The last of the content is in sight above the dock at the
+        /// bottom, or all but a line of it.
         var atEnd: Bool
         /// Where in the content the readable part of the screen begins,
         /// under the bars at the top.
@@ -881,13 +886,24 @@ private struct TranscriptList: View {
     }
 }
 
+private struct AdaptiveLabelStyle: LabelStyle {
+    let iconOnly: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if iconOnly {
+            Label(configuration).labelStyle(.iconOnly)
+        } else {
+            Label(configuration)
+        }
+    }
+}
+
 /// The way back to the live end, offered while the person reads elsewhere.
 /// It says so when something arrived there since they left.
 ///
-/// It is the transcript's bottom bar, and keeps its room while hidden: a bar
-/// that came and went would move the end of the readable screen, and the
-/// person would seem to leave the end, or reach it, as it did. A view of its
-/// own, so coming and going draws nothing of the transcript again.
+/// It floats over the transcript and takes no room, so its coming and going
+/// never moves the end of the readable screen. A view of its own, so coming
+/// and going draws nothing of the transcript again.
 private struct JumpToLatest: View {
     let presentation: TranscriptPresentation
     /// The last of the transcript is on screen.
@@ -896,6 +912,8 @@ private struct JumpToLatest: View {
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.floatingTriageHeight) private var floatingTriageHeight
 
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
@@ -906,8 +924,7 @@ private struct JumpToLatest: View {
                     .transition(.opacity)
             }
         }
-        .frame(minHeight: Metrics.minimumTarget)
-        .padding(.vertical, 6)
+        .padding(.bottom, 10 + floatingTriageHeight)
         .animation(reduceMotion ? nil : .default, value: shown)
     }
 
@@ -924,10 +941,13 @@ private struct JumpToLatest: View {
                 } icon: {
                     Image(systemName: "arrow.down")
                 }
+                // At accessibility sizes the words would cover the card's
+                // own buttons: the arrow alone stays, labelled for VoiceOver.
+                .labelStyle(AdaptiveLabelStyle(iconOnly: dynamicTypeSize.isAccessibilitySize))
                 .textStyle(.state)
                 .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 16)
-                .frame(minHeight: Metrics.minimumTarget)
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 0 : 16)
+                .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

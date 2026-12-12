@@ -756,6 +756,10 @@ function dropCachedPreviewIfUnowned(ref: string): void {
   closeOutlineSession(ref);
 }
 
+function invalidateCachedPreviewTokens(): void {
+  for (const entry of previewEntries.values()) entry.token = undefined;
+}
+
 function dropCachedPreviews(refs?: readonly string[]): void {
   const targets = refs === undefined ? [...previewEntries.keys()] : refs;
   for (const ref of targets) {
@@ -9455,7 +9459,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     }
   }
   residencyIfCreated?.retireClaims();
-  dropCachedPreviews();
+  invalidateCachedPreviewTokens();
   // The outline cache is the tab's only durable Clear boundary.
   const result = await clearOutlineCache();
   if (!result.committed) {
