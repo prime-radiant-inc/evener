@@ -76,7 +76,7 @@ private struct FoldingCaption: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let folded = words.folded {
-                FoldedNotice(caption: words.caption, folded: folded, isOpen: isOpen, toggle: toggle)
+                FoldedNotice(caption: words.caption, folded: folded, isLiteral: words.foldedIsLiteral, isOpen: isOpen, toggle: toggle)
             } else {
                 Caption(text: words.caption, target: words.target)
                 if let body = words.body {
@@ -99,6 +99,8 @@ private struct FoldingCaption: View {
 private struct FoldedNotice: View {
     let caption: Text
     let folded: String
+    /// Whether the folded text is a command's own output, shown as code.
+    var isLiteral = false
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -111,14 +113,20 @@ private struct FoldedNotice: View {
             .accessibilityLabel(caption)
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
-                SessionMarkdownText(folded, style: .supporting)
-                    .font(.system(.footnote, design: .serif, weight: .regular))
-                    .lineHeight(.multiple(factor: 1.4))
-                    .foregroundStyle(Theme.inkSecondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 10)
-                    .accessibilityIdentifier("transcript.opened")
+                Group {
+                    if isLiteral {
+                        Text(verbatim: folded).textStyle(.code)
+                    } else {
+                        SessionMarkdownText(folded, style: .supporting)
+                            .font(.system(.footnote, design: .serif, weight: .regular))
+                            .lineHeight(.multiple(factor: 1.4))
+                    }
+                }
+                .foregroundStyle(Theme.inkSecondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
+                .accessibilityIdentifier("transcript.opened")
             }
         }
     }

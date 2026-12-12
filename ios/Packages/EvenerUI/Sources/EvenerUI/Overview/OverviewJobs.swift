@@ -162,6 +162,9 @@ private struct WatchRowView: View {
     /// Whether a watch with a note names what it watches under it; not where
     /// a row right after it already does.
     var showsSubject = true
+    /// Whether the note shows whole; a list row keeps it to three lines.
+    /// The transcript clips a long note, so the detail is where it reads in full.
+    var showsWholeNote = false
 
     var body: some View {
         MarkedRow {
@@ -175,7 +178,7 @@ private struct WatchRowView: View {
                     Text(verbatim: note)
                         .textStyle(.rowTitle)
                         .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
-                        .lineLimit(3)
+                        .lineLimit(showsWholeNote ? nil : 3)
                 } else {
                     subject
                         .textStyle(.rowTitle)
@@ -290,7 +293,7 @@ private struct WatchDetailRows: View {
     var body: some View {
         Section {
             // The job row names the job it watches, so the summary does not.
-            WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob)
+            WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob, showsWholeNote: true)
                 .accessibilityIdentifier("overview.watch.summary")
             if watchesAJob {
                 WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)

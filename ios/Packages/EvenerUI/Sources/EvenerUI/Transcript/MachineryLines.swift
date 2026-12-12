@@ -30,24 +30,29 @@ struct StepLine: View, Equatable {
                 let intent = Text(verbatim: words.intent).italic()
                 let mark = Text(FoldMark(isOpen: isOpen).image)
                     .font(FoldMark.font).foregroundStyle(FoldMark.ink)
-                Text("\(intent)\u{00A0}\(mark)")
-                    .textStyle(.aside)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    // Inset as a fold line's words are, so wrapped intents
-                    // in a run never read as one paragraph.
-                    .modifier(FoldLineTarget())
+                // A failure is part of the step: under its words, at its edge.
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("\(intent)\u{00A0}\(mark)")
+                        .textStyle(.aside)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if activity.state == .failed {
+                        Label("Failed", systemImage: "exclamationmark.circle")
+                            .textStyle(.caption).foregroundStyle(Signal.failed.ink)
+                            .padding(.top, 2)
+                    }
+                }
+                // Inset as a fold line's words are, so wrapped intents
+                // in a run never read as one paragraph.
+                .modifier(FoldLineTarget())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: words.intent))
+            .accessibilityLabel(
+                activity.state == .failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.step")
 
-            if activity.state == .failed {
-                Label("Failed", systemImage: "exclamationmark.circle")
-                    .textStyle(.caption).foregroundStyle(Signal.failed.ink)
-            }
             if !activity.intentOnly || isOpen {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -153,7 +158,7 @@ private struct StepInput: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             title.textStyle(.caption).fontWeight(.semibold)
-            if let target = words.target ?? activity.item.outlineMeta?.summaryTarget {
+            if let target = words.inputTarget(activity) {
                 Text(verbatim: target)
                     .textStyle(literal ? .code : .caption)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)

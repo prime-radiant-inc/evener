@@ -206,6 +206,7 @@ struct DebugLaunch {
         case "approval-testing": .approvalTesting
         case "queued-approval": .queuedApproval
         case "paged-activity": .pagedActivity
+        case "transcript-rows": .transcriptRows
         default: nil
         }
     }
@@ -259,7 +260,13 @@ struct DebugLaunch {
 
     private var sessionRef: String? {
         guard let session else { return nil }
-        return DemoSessionAlias(rawValue: session).map(DemoHub.ref(of:)) ?? session
+        return Self.sessionRef(named: session)
+    }
+
+    /// A demo session's name, or a literal ref, as a ref.
+    static func sessionRef(named name: String) -> String {
+        if name == "transcript-rows" { return DemoHub.transcriptRowsRef }
+        return DemoSessionAlias(rawValue: name).map(DemoHub.ref(of:)) ?? name
     }
 
     private static func sheet(named name: String, selected: String?) -> AppSheet? {
@@ -297,7 +304,7 @@ struct DebugLaunch {
             // `-session` does, and pushes that session's transcript over
             // the open conversation, leaving the opened one selected beneath.
             let named = String(what.dropFirst("session:".count))
-            let ref = DemoSessionAlias(rawValue: named).map(DemoHub.ref(of:)) ?? named
+            let ref = sessionRef(named: named)
             router.push(.session(ref: ref))
         case let what where what == "evidence" || what.hasPrefix("evidence:"):
             // `evidence:<tool>` picks the first call of that tool;

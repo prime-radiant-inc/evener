@@ -186,13 +186,14 @@ extension DemoWorld {
     }
 
     /// The daemon sends the matched bytes in the reason even when it sends no separate excerpt.
-    static func watchFire(jobID: String, watchID: String, reason: String) -> ThreadItem {
+    static func watchFire(jobID: String, watchID: String, reason: String,
+                          note: String = "Tell me if the race run fails") -> ThreadItem {
         ThreadItem(
             type: DemoValue.steering,
             text: """
                 <job-notification job_id="\(jobID)" event="watch" status="watch" reason="\(reason)" output_bytes="0" watch_id="\(watchID)">
                 Job \(jobID) watch.
-                Note: Tell me if the race run fails
+                Note: \(note)
                 </job-notification>
                 """,
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)

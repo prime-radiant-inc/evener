@@ -23,6 +23,17 @@ struct StepWords: Equatable {
         intent = activity.intent ?? Self.fallbackIntent(activity)
     }
 
+    /// What an opened step's input line shows after its title. A tool with no
+    /// friendlier title is titled by its own name, which its target is not
+    /// shown to repeat.
+    func inputTarget(_ activity: Activity) -> String? {
+        let shown = target ?? activity.item.outlineMeta?.summaryTarget
+        switch activity.summary {
+        case .other(let toolName), .job(let toolName, _): return shown == toolName ? nil : shown
+        default: return shown
+        }
+    }
+
     /// Keep the parent directories that distinguish similarly named files.
     private static func workspacePath(_ path: String?, cwd: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
