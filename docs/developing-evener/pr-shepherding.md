@@ -23,7 +23,7 @@ GitHub occasionally drops `pull_request` events, leaving a push with zero CI run
 scripts/ops/pr-ci-watchdog.sh --pr <N>
 ```
 
-The watchdog verifies that an expected run appeared on the pushed head and dispatches the workflow itself if GitHub dropped the event, without double-dispatching when GitHub delivered it. Its default workflow (`ios-swift.yml`) fires only on native-path pushes; pass `--workflow <file>` for other dispatchable workflows.
+The watchdog verifies that an expected run appeared on the pushed head and dispatches the workflow itself if GitHub dropped the event, without double-dispatching when GitHub delivered it. Its default workflow (`ios-swift.yml`) fires only on native-path pushes; pass `--workflow <file>` for other dispatchable workflows, such as `--workflow ci.yml` for a push whose CI run never appeared.
 
 ## Reading every RoboRev surface
 
