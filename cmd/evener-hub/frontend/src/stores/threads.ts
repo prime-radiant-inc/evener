@@ -1943,6 +1943,19 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
   });
 }
 
+function dispatchGenerationReady(): boolean {
+  return getWiredClient() === dispatchReadyClient && getReadyEpoch() === dispatchReadyEpoch;
+}
+
+// A pane can drain its own durable queue while unrelated sessions recover.
+// Reconnect clears authority. A queue change invalidates the display snapshot,
+// but does not undo the pane's reconciliation with this connection.
+function foregroundDispatchReady(ref: string): boolean {
+  return (
+    foregroundHolds(ref) > 0 && dispatchReplayGateOpen(ref) && threadsStore.getState().mutationAuthorityRefs.has(ref)
+  );
+}
+
 // currentDispatchClient is the dispatch admission: the wired client and its
 // epoch must still be current, and the named ref must pass its fences. The
 // `requireArmed` clause is the dispatcher's own precondition - a ref is
@@ -1967,7 +1980,8 @@ function currentDispatchClient(
   // daemon when the tab has no IndexedDB at all (#4194).
   if (
     getMutationRuntime() !== null &&
-    (getWiredClient() !== dispatchReadyClient || getReadyEpoch() !== dispatchReadyEpoch)
+    !dispatchGenerationReady() &&
+    !(requireArmed && targetRef && foregroundDispatchReady(targetRef))
   )
     return null;
   if (targetRef && requireArmed && !dispatchableMutationRefs.has(targetRef)) return null;
@@ -2182,6 +2196,13 @@ function scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable
     });
 }
 
+// The outbox's connection-wide discovery wake waits for all ready reads.
+function wakeForegroundDuringRecovery(ref: string): void {
+  if (dispatchGenerationReady() || !foregroundDispatchReady(ref)) return;
+  const runtime = getMutationRuntime();
+  if (runtime) scheduleMutationDispatch(runtime, [ref]);
+}
+
 // The dispatch gate a durable projection read opens. A resume-only ref's head
 // send parks while its ref's outbox read is in flight (the pending-turns
 // projection fails readiness closed through that window, and the predicate
@@ -2304,7 +2325,7 @@ function handleDiscoveredMutations(
       void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, mutationStateGenerations.get(targetRef) ?? 0);
       continue;
     }
-    void handleReady(client, epoch, targetRef);
+    void handleReady(client, epoch, targetRef, { paced: true });
   }
 }
 
@@ -2335,7 +2356,7 @@ async function hydrateDiscoveryRefForWork(
     return;
   const pending = pendingThreadHydrations.get(targetRef);
   if (pending?.client === client && pending.epoch === epoch) return;
-  void handleReady(client, epoch, targetRef);
+  void handleReady(client, epoch, targetRef, { paced: true });
 }
 
 async function refreshUncertainMutationAuthority(
@@ -2445,7 +2466,11 @@ function getMutationRuntime(): MutationRuntime | null {
       }
     },
     onBlockedMutation: (targetRef, client) => {
-      if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client) return;
+      if (
+        !isCurrentMutationRuntime(runtime) ||
+        (currentDispatchClient() ?? currentDispatchClient(targetRef)) !== client
+      )
+        return;
       threadsStore.setState((state) => {
         const mutationAuthorityRefs = new Set(state.mutationAuthorityRefs);
         mutationAuthorityRefs.delete(targetRef);
@@ -5449,6 +5474,7 @@ async function enqueueMutationIntent(
   // gate closed.
   if (committedUndelivered && dispatchReplayGateOpen(ref)) {
     dispatchableMutationRefs.add(ref);
+    wakeForegroundDuringRecovery(ref);
   }
   notifyMutationPersistence([ref], { record });
   return record;
@@ -7407,6 +7433,8 @@ interface TrackedRefreshOptions {
   registerCompletion?: boolean;
   /** Runs when a published model is also current mutation authority. */
   onAuthoritativePublished?: (model: ThreadModel) => void;
+  /** Schedule through the transcript-residency scheduler even for a foreground-intent read. */
+  paced?: boolean;
 }
 
 async function refreshTrackedThread(
@@ -7421,15 +7449,23 @@ async function refreshTrackedThread(
   // cannot carry that retired read's rejection into the reconnect callback.
   if (!canonicalThreadOwnerActive(ref)) return undefined;
   const intent = options.intent ?? "foreground";
-  if (intent !== "background") return refreshTrackedThreadNow(client, epoch, ref, targetedResync, options);
+  if (intent !== "background" && !options.paced)
+    return refreshTrackedThreadNow(client, epoch, ref, targetedResync, options);
   let attempt: number | undefined;
   const residency = transcriptResidency();
   residency.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
   await residency.scheduleHydration(
     ref,
-    intent,
-    async (signal) => {
-      attempt = await refreshTrackedThreadNow(client, epoch, ref, targetedResync, options, signal);
+    intent === "background" ? "background" : "foreground",
+    async (signal, scheduledIntent) => {
+      attempt = await refreshTrackedThreadNow(
+        client,
+        epoch,
+        ref,
+        targetedResync,
+        { ...options, intent: scheduledIntent },
+        signal,
+      );
     },
     // Recovery needs a fresh read, even when its pending publication claim was
     // retired before the scheduler's issued predecessor has settled.
@@ -7513,7 +7549,11 @@ async function refreshTrackedThreadNow(
   }
   try {
     const model = await hydration;
-    if (model && intent === "foreground" && isMutationPinned(ref)) dispatchableMutationRefs.add(ref);
+    if (model && intent === "foreground" && isMutationPinned(ref)) {
+      dispatchableMutationRefs.add(ref);
+      if (!targetedResync && client === getWiredClient() && epoch === getReadyEpoch())
+        wakeForegroundDuringRecovery(ref);
+    }
   } catch (error) {
     if (reportFailure) throw error;
     // The stale model stays published. Convergence is the owned hydration
@@ -7603,6 +7643,8 @@ async function handleReady(
     authoritativePublishedRefs?: Set<string>;
     /** The caller's outer replay pass covers this ref. */
     deferReplay?: boolean;
+    /** Discovery permission to pace a targeted read when no pane holds it. */
+    paced?: boolean;
   },
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
@@ -7626,11 +7668,13 @@ async function handleReady(
   // read failed before publishing a model, with no pending attempt left.
   const watchRefs = targetRef ? new Set([targetRef]) : new Set(watchRefCounts.keys());
   const authoritativePublishedRefs = options?.authoritativePublishedRefs ?? new Set<string>();
+  const paceRef = (ref: string) => foregroundHolds(ref) === 0 && (!targetedResync || options?.paced === true);
   await Promise.all([
     ...Array.from(refs, (ref) =>
       refreshTrackedThread(client, epoch, ref, targetedResync, {
         reopenOnlyClientMutationId: options?.reopenOnlyClientMutationId,
         intent: hydrationIntentFor(ref),
+        paced: paceRef(ref),
         onAuthoritativePublished: () => {
           authoritativePublishedRefs.add(ref);
         },
@@ -7661,7 +7705,13 @@ async function handleReady(
     await Promise.all(
       discovered
         .filter((ref) => !alreadyHydrated.has(ref))
-        .map((ref) => handleReady(client, epoch, ref, { authoritativePublishedRefs, deferReplay: true })),
+        .map((ref) =>
+          handleReady(client, epoch, ref, {
+            authoritativePublishedRefs,
+            deferReplay: true,
+            paced: true,
+          }),
+        ),
     );
     if (
       !isCurrentMutationRuntime(runtime) ||
@@ -8255,6 +8305,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // stripped its recorded bodies (an outline peer's identity rows, or a
       // legacy peer's omitted heavy bodies).
       if (displayConfirmedLive(displayed) && !needsBackgroundBodyRefresh(ref, displayed)) {
+        // A retained display can still owe a queued reconnect read.
+        residencyIfCreated?.promoteQueuedHydration(ref);
         return;
       }
     }

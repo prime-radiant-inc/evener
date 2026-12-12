@@ -21,11 +21,11 @@ interface HydrationTask {
   ref: string;
   intent: "background" | "foreground";
   controller: AbortController;
-  run(signal: AbortSignal): Promise<void>;
+  run(signal: AbortSignal, intent: "background" | "foreground"): Promise<void>;
   promise: Promise<void>;
   resolve(): void;
   reject(error: unknown): void;
-  queued: boolean;
+  holdsSlot: boolean;
   started: boolean;
   settled: boolean;
   ownerSettled: boolean;
@@ -38,10 +38,11 @@ export interface TranscriptResidency {
   connection(generation: number, ready: boolean): void;
   reservePending(ref: string, bytes: number): boolean;
   releasePending(ref: string, bytes: number): void;
+  promoteQueuedHydration(ref: string): void;
   scheduleHydration(
     ref: string,
     intent: "background" | "foreground",
-    run?: (signal: AbortSignal) => Promise<void>,
+    run?: (signal: AbortSignal, intent: "background" | "foreground") => Promise<void>,
     demand?: "join" | "replace",
   ): Promise<void>;
   revoke(ref: string, reason: "gap" | "storage" | "alias" | "deleted"): void;
@@ -95,14 +96,18 @@ export function createTranscriptResidency(
   let retiringHydrations = false;
   const clearClaimRetiredRefs = new Map<string, "background" | "foreground">();
 
+  function dequeueHydration(task: HydrationTask): void {
+    const index = hydrationQueue.indexOf(task);
+    if (index >= 0) hydrationQueue.splice(index, 1);
+  }
+
   function settleHydration(task: HydrationTask, error?: unknown): void {
     if (task.settled) return;
     task.settled = true;
-    if (task.started) networkHydrations -= 1;
+    if (task.holdsSlot) networkHydrations -= 1;
     hydrationTasks.delete(task);
     if (hydrationByRef.get(task.ref) === task) hydrationByRef.delete(task.ref);
-    const queuedIndex = hydrationQueue.indexOf(task);
-    if (queuedIndex >= 0) hydrationQueue.splice(queuedIndex, 1);
+    dequeueHydration(task);
     const successor = task.successor;
     task.successor = undefined;
     if (successor && !successor.retired) {
@@ -118,7 +123,6 @@ export function createTranscriptResidency(
   }
 
   function enqueueHydration(task: HydrationTask): void {
-    task.queued = true;
     hydrationQueue.push(task);
     hydrationQueue.sort((a, b) => Number(b.intent === "foreground") - Number(a.intent === "foreground"));
   }
@@ -136,16 +140,16 @@ export function createTranscriptResidency(
     }
   }
 
-  function startHydration(task: HydrationTask): void {
+  function startHydration(task: HydrationTask, paced = true): void {
     if (task.settled) return;
     if (task.retired || task.controller.signal.aborted || disposed || !ready) {
       settleHydration(task);
       return;
     }
-    task.queued = false;
     task.started = true;
-    networkHydrations += 1;
-    void task.run(task.controller.signal).then(
+    task.holdsSlot = paced;
+    if (paced) networkHydrations += 1;
+    void task.run(task.controller.signal, task.intent).then(
       () => settleHydration(task),
       (error: unknown) => settleHydration(task, error),
     );
@@ -158,8 +162,7 @@ export function createTranscriptResidency(
     task.successor = undefined;
     task.controller.abort();
     if (hydrationByRef.get(task.ref) === task) hydrationByRef.delete(task.ref);
-    const queuedIndex = hydrationQueue.indexOf(task);
-    if (queuedIndex >= 0) hydrationQueue.splice(queuedIndex, 1);
+    dequeueHydration(task);
     if (!task.started) {
       settleHydration(task);
       return;
@@ -191,7 +194,7 @@ export function createTranscriptResidency(
   function scheduleHydration(
     ref: string,
     intent: "background" | "foreground",
-    run?: (signal: AbortSignal) => Promise<void>,
+    run?: (signal: AbortSignal, intent: "background" | "foreground") => Promise<void>,
     demand: "join" | "replace" = "join",
   ): Promise<void> {
     if (!ready || disposed) return Promise.resolve();
@@ -215,11 +218,11 @@ export function createTranscriptResidency(
       ref,
       intent,
       controller,
-      run: run ?? ((signal) => port.hydrate?.(ref, intent, signal) ?? Promise.resolve()),
+      run: run ?? ((signal, currentIntent) => port.hydrate?.(ref, currentIntent, signal) ?? Promise.resolve()),
       promise,
       resolve,
       reject,
-      queued: false,
+      holdsSlot: false,
       started: false,
       settled: false,
       ownerSettled: false,
@@ -255,6 +258,13 @@ export function createTranscriptResidency(
     },
     releasePending(_ref, bytes) {
       pendingBudget.release(bytes);
+    },
+    promoteQueuedHydration(ref) {
+      const task = hydrationByRef.get(ref);
+      if (!task || task.started) return;
+      dequeueHydration(task);
+      task.intent = "foreground";
+      startHydration(task, false);
     },
     scheduleHydration,
     revoke(ref, _reason) {
