@@ -81,12 +81,12 @@ roster before limiting title or message results.
 ## Live bands on the rail
 
 The rail's Live section answers "who needs me" before anything else. It reads
-as three bands, each a fold that starts open and remembers being closed:
-Needs you, Working, Idle. The phone Board shows the same bands from the same
-shared model
+as four bands, each a fold that starts open and remembers being closed:
+Needs you, Working, Waiting, Idle. The phone Board shows the same bands, and
+both read the same shared model
 ([`liveBands`](../../appwire-client/typescript/state/navigation/liveAttention.ts)),
-so the two clients agree on which band a session is in and on each band's
-order:
+parting its Working band's waiting rows into a band of their own, so the two
+clients agree on which band a session is in and on each band's order:
 
 - **Needs you** is failed first, then a pending question, an awaited answer, or
   an approval, then a warning or restart, oldest first within each. This is
@@ -111,16 +111,16 @@ order:
   while the band lists it here, so a failed session shows in the band without
   adding to the chip. The two sections are read separately; while the
   needs-you section lists a session, its copy is the one the rail shows.
-- **Working** holds the sessions still in flight: first those whose own turn
-  is active, in the hub's Live order (the phone floats a may-be-stuck one to
-  the top), then the waiting rows, whose turn ended while something they own
-  will wake them, newest finished turn first.
+- **Working** holds the sessions whose own turn is active, in the hub's Live
+  order (the phone floats a may-be-stuck one to the top).
+- **Waiting** holds the rows whose turn ended while something they own will
+  wake them, newest finished turn first.
 - **Idle** holds the rests nothing will wake, newest finished turn first.
 
 The rail keeps the shared model's classes without a promotion rule of its
-own, so a resting row that owns a wake source keeps its waiting class while it
-sits in Working. A waiting row whose running subagents will wake it draws the
-working dot; one only a job or an armed watch will wake draws none.
+own, so a resting row that owns a wake source keeps its waiting class while
+it sits in Waiting. A waiting row whose running subagents will wake it draws
+the working dot; one only a job or an armed watch will wake draws none.
 The shared model bands a row nowhere when its host is offline, it has ended,
 or it has not loaded; the rail and the phone Board both keep such a Live row
 at the end of Idle rather than dropping it

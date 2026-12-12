@@ -260,8 +260,8 @@ A quiet parent's turn has ended, but the background jobs, running children and
 armed watches it owns are wake facts (the row's `wake_pending`, or against an
 older hub the job, watch and subagent counts it already sends), so between
 turns the row reads waiting, whatever failed children it also carries. A
-waiting session is still in flight: both clients file it in Working, after
-the sessions whose own turn is active, and everything that asks whether a
+waiting session is still in flight: both clients file it in their Waiting
+band, between Working and Idle, and everything that asks whether a
 session is in flight (the phone's background conversation holds, its stop
 notification) treats it as running. It keeps its own class and word, and its
 line says what will wake it. A row waiting on running subagents draws the
@@ -356,9 +356,11 @@ the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
 running-job, armed-watch and running-child counts an older hub already sends)
 is waiting: it will wake on its own and never enters the needs-you family.
 A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. Live's bands (`bandOf` and its Swift
-port `BoardState.band`) file working and waiting in Working, the waiting rests
-after the active turns and newest finished turn first, and only idle in Idle.
+the warning; every other rest is idle. The shared `bandOf` files working and
+waiting together in Working, the waiting rests after the active turns and
+newest finished turn first, and only idle in Idle; the web rail and the phone
+Board part the waiting rests out into a Waiting band of their own, between
+Working and Idle (the rail's `railLiveBands`, the phone's `BoardState.band`).
 The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a

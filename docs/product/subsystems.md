@@ -342,10 +342,11 @@ and Recent activity orders each project's sessions by most recent activity,
 asking the hub for the same order through the navigation read's `sortKey` when
 it advertises `navigationProjectSort` and ordering the rows it already has
 otherwise. Its Live section is the
-exception by design: it reads as attention bands (Needs you, Working, Idle)
-from the shared
+exception by design: it reads as attention bands (Needs you, Working,
+Waiting, Idle) from the shared
 [live attention model](../../appwire-client/typescript/state/navigation/liveAttention.ts),
-the same one the phone Board reads, and
+the same one the phone Board reads, with the same Waiting band parted out of
+Working, and
 [the rail's band layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
 is the one order its rows, Alt-arrow cycling and reveal all follow
 ([attention navigation](attention-navigation.md#live-bands-on-the-rail)).
