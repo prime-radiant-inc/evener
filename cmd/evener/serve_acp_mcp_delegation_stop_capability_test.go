@@ -5,9 +5,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -36,14 +33,7 @@ func rootStopSubagentCapability(t *testing.T, client *appwire.Client, ref string
 // parent harness exit whose still-bound delegate controller the root keeps.
 func killHarnessProcess(t *testing.T, wd string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
-	if err != nil {
-		t.Fatalf("read the harness pid: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatalf("parse the harness pid: %v", err)
-	}
+	pid := readProcessIDFile(t, wd, "peer-pid")
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		t.Fatalf("find the harness process %d: %v", pid, err)
@@ -105,14 +95,15 @@ func TestServeACPDelegationStopCapabilityTracksAController(t *testing.T) {
 		killHarnessProcess(t, f.wd)
 		// The worker observes the exit asynchronously; wait for the failure
 		// before reading the capabilities projected beside it.
+		var read appwire.ThreadReadResponse
 		testwait.Until(t, "the parent harness exit to be reported", func() bool {
-			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
-			return err == nil && read.Thread.Evener.Failure != nil
+			page, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+			if err != nil || page.Thread.Evener.Failure == nil {
+				return false
+			}
+			read = page
+			return true
 		})
-		read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
-		if err != nil {
-			t.Fatalf("thread/read after the parent harness exit: %v", err)
-		}
 		caps := read.Thread.Evener.Capabilities
 		// The failed harness can accept no further input, but its delegate
 		// controller stayed bound and can still cancel the child.
@@ -126,9 +117,16 @@ func TestServeACPDelegationStopCapabilityTracksAController(t *testing.T) {
 		// The advertised stop is the route the failed root still serves: the
 		// child's vendor process receives the cancel and its run settles
 		// cancelled under the parent interrupt.
-		delegationToolCall(t, session, 20, "delegate_stop", map[string]any{
-			"child_id": child.ChildID, "after_run": child.Run, "request_id": "req-harness-exit-stop",
-		})
+		var stopResp appwire.DelegateStopResponse
+		if err := client.Request(f.ctx, appwire.MethodEvenerDelegateStop, appwire.DelegateStopParams{
+			Ref:        entry.WorkspaceRef,
+			DelegateID: child.ChildID,
+		}, &stopResp); err != nil {
+			t.Fatalf("evener/delegate/stop after the parent harness exit: %v", err)
+		}
+		if stopResp.Outcome != appwire.DelegateStopStopping {
+			t.Fatalf("evener/delegate/stop after the parent harness exit = %+v, want outcome %q", stopResp, appwire.DelegateStopStopping)
+		}
 		waitDelegationChildRecord(t, recordDir, "cancel-seen.json")
 		settled := waitDelegationSettled(t, session, 30, child.Run)
 		if settled.Outcome != "cancelled" || settled.Reason != "parent_interrupt" {
@@ -171,11 +169,16 @@ func TestServeACPDelegationStopCapabilityTracksAController(t *testing.T) {
 			f.writeHarnesses(resumeHarnesses)
 			resumed, resumedEntry, closeResumed := f.boot("--resume", entry.SessionID)
 			defer closeResumed()
+			var read appwire.ThreadReadResponse
 			testwait.Until(t, "the history-only resume failure to be reported", func() bool {
-				read, err := resumed.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: resumedEntry.WorkspaceRef})
-				return err == nil && read.Thread.Evener.Failure != nil
+				page, err := resumed.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: resumedEntry.WorkspaceRef})
+				if err != nil || page.Thread.Evener.Failure == nil {
+					return false
+				}
+				read = page
+				return true
 			})
-			caps := rootCapabilities(t, resumed, resumedEntry.WorkspaceRef)
+			caps := read.Thread.Evener.Capabilities
 			if caps.StopSubagent {
 				t.Fatalf("history-only resumed root capabilities %+v advertise StopSubagent without a bound stop handler", caps)
 			}
