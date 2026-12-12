@@ -85,8 +85,8 @@ function connectVersioned(authoritative = false): FakeClient {
   const fake = new FakeClient("ready");
   fake.on(
     "thread/read",
-    (): ThreadReadResponse => ({
-      thread: thread(authoritative),
+    (params): ThreadReadResponse => ({
+      thread: params.ref === "ref_b" ? siblingThread("ref_b") : thread(authoritative),
       bootGeneration: "1",
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 0 },
@@ -105,22 +105,6 @@ function siblingThread(ref: string): Thread {
     sessionId: `session_${ref}`,
     evener: { ...base.evener!, ref },
   };
-}
-
-function connectVersionedSiblings(): FakeClient {
-  const fake = new FakeClient("ready");
-  fake.on(
-    "thread/read",
-    (params): ThreadReadResponse => ({
-      thread: siblingThread(params.ref ?? "ref_a"),
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 0 },
-      requestGeneration: params.requestGeneration,
-    }),
-  );
-  connectionStore.getState().connect(fake);
-  return fake;
 }
 
 function countProjectionReads(storage: MutationOutboxIndexedDB): { stop: () => number } {
@@ -278,6 +262,27 @@ test.each([false, true])(
     if (pending) await storage.markUnknown(pending.clientMutationId, "blockedUnknown");
     const fake = connectVersioned();
     await threadsStore.getState().ensureThread(ref);
+    await threadsStore.getState().ensureThread("ref_b");
+    await flushPendingTurnsProjectionForTests();
+    const sibling = threadsStore.getState().threads.get("ref_b");
+    expect(sibling).toBeDefined();
+    let siblingReads = 0;
+    const countedSibling = new Proxy(sibling!, {
+      get(target, property, receiver) {
+        if (
+          property === "askPending" ||
+          property === "instanceId" ||
+          property === "threadId" ||
+          property === "queue" ||
+          property === "resumeOnlyFoldable"
+        )
+          siblingReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    threadsStore.setState((state) => ({ threads: new Map(state.threads).set("ref_b", countedSibling) }));
+    await flushPendingTurnsProjectionForTests();
+    siblingReads = 0;
     fake.emitNotification({
       method: "overlay/upserted",
       params: {
@@ -322,6 +327,7 @@ test.each([false, true])(
     const tenChunks = await arm(key, 10);
     expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
     expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
+    expect(siblingReads).toBe(0);
     expect({ idle, ignored, oneChunk, tenChunks }).toEqual({
       idle: { reads: 0, transactions: 0, text: "" },
       ignored: { reads: 0, transactions: 0, text: "" },
@@ -330,66 +336,6 @@ test.each([false, true])(
     });
   },
 );
-
-// A reply chunk rewrites one session's model. The pending-turn listener and the
-// AskDock subscriber both follow the whole threads map, so on the unfixed base
-// each of them still walks a cold sibling session and reads its fields on every
-// chunk. The proxy counts exactly those reads: a listener that stays inside the
-// changed refs never touches it.
-test("accepted reply chunks do not visit a cold sibling session", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectVersionedSiblings();
-  await threadsStore.getState().ensureThread("ref_a");
-  await threadsStore.getState().ensureThread("ref_b");
-  await flushPendingTurnsProjectionForTests();
-
-  const sibling = threadsStore.getState().threads.get("ref_b");
-  expect(sibling).toBeDefined();
-  let siblingReads = 0;
-  const counted = new Proxy(sibling!, {
-    get(target, property, receiver) {
-      if (
-        property === "askPending" ||
-        property === "instanceId" ||
-        property === "threadId" ||
-        property === "queue" ||
-        property === "resumeOnlyFoldable"
-      ) {
-        siblingReads += 1;
-      }
-      return Reflect.get(target, property, receiver);
-    },
-  });
-  threadsStore.setState((state) => ({ threads: new Map(state.threads).set("ref_b", counted) }));
-  await flushPendingTurnsProjectionForTests();
-  siblingReads = 0;
-
-  const key = "stream:r1/0:agentMessage";
-  fake.emitNotification({
-    method: "overlay/upserted",
-    params: {
-      ref: "ref_a",
-      threadId: "thread_ref_a",
-      item: {
-        key,
-        kind: "stream",
-        roundId: "r1",
-        streamId: "r1/0",
-        turnId: "turn_1",
-        item: { type: "agentMessage", id: key, turnId: "turn_1", roundId: "r1", text: "", status: "inProgress" },
-      },
-    },
-  });
-  for (let i = 0; i < 5; i++)
-    fake.emitNotification({
-      method: "overlay/delta",
-      params: { ref: "ref_a", threadId: "thread_ref_a", key, field: "text", delta: "x" },
-    });
-  await flushPendingTurnsProjectionForTests();
-
-  expect(siblingReads).toBe(0);
-});
 
 test("a fresh acquisition reads the durable projection even when the outbox is empty", async () => {
   const storage = new MutationOutboxIndexedDB();
