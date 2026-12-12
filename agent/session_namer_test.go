@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -429,13 +430,22 @@ func TestApplySessionNameResult_UnchangedKeepsTitleAndSkipsEffects(t *testing.T)
 
 // TestApplySessionNameResult_ChangedUpdatesTitlePersistsAndGates pins the
 // changed-goal path end to end: a genuine replacement updates the naming
-// state, emits the event, autosaves, and still honors the fold-publication
+// state, autosaves before emitting the event, and honors the fold-publication
 // staleness gate.
 func TestApplySessionNameResult_ChangedUpdatesTitlePersistsAndGates(t *testing.T) {
 	t.Parallel()
 	fs := &metaWriteCountingFS{Fs: afero.NewMemMapFs()}
 	dir := t.TempDir()
-	sess := newSession(t, withConfig(SessionConfig{StateDir: dir, testOnly: testConfig{metaFS: fs}}))
+	cfg := SessionConfig{StateDir: dir, testOnly: testConfig{metaFS: fs}}
+	cfg.spawn.descendantEvent = func(ev events.SessionEvent) {
+		if changed, ok := ev.Data.(events.SessionNameChangedData); ok {
+			meta, err := schema.LoadSessionMetaWithFS(fs, dir, ev.SessionID)
+			if err != nil || meta.Name != changed.Name {
+				t.Errorf("name at notification = %q, %v; want %q", meta.Name, err, changed.Name)
+			}
+		}
+	}
+	sess := newSession(t, withConfig(cfg))
 	seedNamingState(sess, "Old Title", sessionNameSourcePrompt)
 	drainPendingEvents(sess)
 	fs.resetWrites()

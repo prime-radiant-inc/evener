@@ -111,9 +111,9 @@ Names are stored in session metadata as `name`, `name_source`, and
 2. `original_prompt`,
 3. session ID.
 
-The transcript receives the name directly. If it arrives after the turn ends,
-the next hub roster probe picks up the change and refreshes that session's
-sidebar row without waiting for a full history scan.
+The namer runs metadata autosave before notifying the transcript. If the name
+arrives after the turn ends, the next hub roster probe picks up the change and
+refreshes that session's sidebar row without waiting for a full history scan.
 
 A delegate's `original_prompt` is its task brief, so an unnamed subagent row falls
 back to that brief. UI code should use the helper rather than re-deriving the

@@ -700,7 +700,12 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 	s.naming.updated = s.sclock().Now().UTC()
 	s.naming.set = true
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: result.Name, Source: result.Source})
+	// The hub can reread metadata as soon as it sees the new name. A user
+	// rename during the save takes precedence over this announcement.
+	s.maybeAutoSave()
+	if s.currentSessionName() == result.Name {
+		s.emit(events.SessionNameChangedData{Name: result.Name, Source: result.Source})
+	}
 
 	s.appendSessionNamerLog(sessionlog.SessionLogEntry{
 		Kind:    "advisory",
@@ -708,7 +713,6 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 		Summary: fmt.Sprintf("Suggested %s-derived session name: %s", sessionNameSourceLabel(result.Source), result.Name),
 		Outcome: "success",
 	})
-	s.maybeAutoSave()
 	return nil
 }
 
