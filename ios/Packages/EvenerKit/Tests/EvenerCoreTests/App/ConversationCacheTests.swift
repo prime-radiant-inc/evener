@@ -275,7 +275,7 @@ import Testing
         let hub = try hub()
         let caches = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in ConversationCache(persistence: storage) }
         let writes = caches.enumerated().map { index, cache in
-            cache.schedule(record("local:\(index)"), for: cache.bind(hub))
+            cache.schedule(ConversationFixtures.checkpoint("local:\(index)"), for: cache.bind(hub))
         }
         while storage.stalled < caches.count, !storage.released {
             try await Task.sleep(for: .milliseconds(5))
