@@ -556,8 +556,9 @@ describe("background thread claims", () => {
     });
     fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
     const answerNext = async (matches: (read: (typeof reads)[number]) => boolean = () => true) => {
-      await flushIndexedDBUntil(() => reads.some((read) => !read.settled && matches(read)));
-      const read = reads.find((candidate) => !candidate.settled && matches(candidate));
+      const next = () => reads.find((read) => !read.settled && matches(read));
+      await flushIndexedDBUntil(() => next() !== undefined);
+      const read = next();
       expect(read).toBeDefined();
       read!.resolve();
     };
