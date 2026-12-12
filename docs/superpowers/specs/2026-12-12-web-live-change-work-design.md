@@ -13,5 +13,10 @@ Suspending background subscriptions would sacrifice fresh opens.
 Queue and question listeners use the exact previous and next maps to recognize
 that publication. Other writes still reconcile from snapshots. Question body
 arrivals reconcile just their own ref. Dock titles observe open panes’ names,
-with loaded navigation as a fallback. No change to protocol, cache, scheduling
-or visual layout. Verify work counts separately from Safari CPU measurements.
+with loaded navigation as a fallback.
+
+Reuse immutable outlines and byte counts across body eviction. Command rows
+share the last delegate fingerprint for the same thread snapshot and summary
+suffix. Working rings share one eight-step clock. Preserve storage rules,
+motion duration and reduced motion. Verify work counts separately from
+browser CPU measurements.

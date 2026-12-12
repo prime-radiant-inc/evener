@@ -354,6 +354,11 @@ Live updates refresh queues and questions only for the sessions they change.
 A late question body refreshes its own session. Unloading a session releases
 its listener without treating an unanswered question as resolved.
 
+Command rows on the same thread snapshot can reuse the delegate fingerprint
+when their summary suffix matches. History capture reuses an outline and
+body size only for the same immutable object. A new object with the same
+key and version can carry a newly available body.
+
 DockHost tracks names for open tabs. A live name takes precedence over
 loaded navigation. If neither has a name, an inactive pane keeps its saved
 label. Changing the pane's type or session ref retires the old title hint.
