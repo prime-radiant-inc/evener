@@ -649,7 +649,8 @@ base_url = "{BASE_URL}"
 vars = { "BASE_URL" = "https://api.minimax.io/anthropic/v1" }
 vars_env = { "BASE_URL" = "MINIMAX_BASE_URL" }
 default_model = "MiniMax-M3"
-cheap_model = "MiniMax-M2.7"
+cheap_model = "MiniMax-M3.1-Flash"
+[providers.minimax.models."MiniMax-M3.1-Flash"]
 [providers.minimax.models."*"]
 surface = "anthropic"
 thinking_shape = "budget"
