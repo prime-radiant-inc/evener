@@ -6,6 +6,7 @@ import SwiftUI
 /// The title opens this call in place. Only its destinations navigate away.
 struct StepLine: View, Equatable {
     @Environment(AppModel.self) private var app
+    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = 16
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -29,14 +30,25 @@ struct StepLine: View, Equatable {
                 // rides in the text, so it wraps with the last word.
                 let intent = Text(verbatim: words.intent).italic()
                 let mark = Text(FoldMark(isOpen: isOpen).image)
-                    .font(FoldMark.font).foregroundStyle(FoldMark.ink)
-                // A failure is part of the step: under its words, at its edge.
+                    .font(MachineryMark.font).foregroundStyle(MachineryMark.ink)
+                // The kind of errand leads the line, as it does on the web: a
+                // run of calls then reads as its kinds before its words. The
+                // glyph holds its own column and the words wrap beside it, so
+                // a long intent keeps one left edge.
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("\(intent)\u{00A0}\(mark)")
-                        .textStyle(.aside)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: activity.symbol)
+                            .font(MachineryMark.font)
+                            .foregroundStyle(MachineryMark.ink)
+                            .frame(width: markSlot)
+                            .accessibilityHidden(true)
+                        Text("\(intent)\u{00A0}\(mark)")
+                            .textStyle(.aside)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // A failure is part of the step: under its words, at its edge.
                     if activity.state == .failed {
                         Label("Failed", systemImage: "exclamationmark.circle")
                             .textStyle(.caption).foregroundStyle(Signal.failed.ink)
@@ -245,11 +257,18 @@ struct FoldLineTarget: ViewModifier {
     }
 }
 
+/// The quiet register a machinery line's marks share: its fold chevron and
+/// the glyph of the kind of work the call did.
+struct MachineryMark {
+    static let font = Font.caption
+    static let ink = Theme.inkTertiary
+}
+
 /// The chevron every machinery line folds by.
 struct FoldMark {
     let isOpen: Bool
-    static let font = Font.caption
-    static let ink = Theme.inkTertiary
+    static let font = MachineryMark.font
+    static let ink = MachineryMark.ink
 
     var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
