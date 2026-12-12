@@ -254,7 +254,7 @@ struct AppModelTests {
 
     @Test func switchingBackKeepsOtherRecentConversationsOnThisHub() async throws {
         let (harness, hub) = try await AppHarness.exploring()
-        let refs = (hub.board.bands.working + hub.board.bands.idle).prefix(5).map(\.ref)
+        let refs = (hub.board.bands.working + hub.board.bands.waiting + hub.board.bands.idle).prefix(5).map(\.ref)
         try #require(refs.count == 5)
         for ref in refs { harness.app.router.open(ref) }
         harness.app.router.open(refs[2])

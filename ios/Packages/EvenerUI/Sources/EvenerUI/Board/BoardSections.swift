@@ -65,17 +65,18 @@ struct BoardRowList: View {
     }
 }
 
-/// Working: the sessions whose agents are at it, in the hub's order with any
-/// that may be stuck first, then the waiting sessions, newest finished turn
-/// first.
-struct BoardWorkingSection: View {
+/// Working or Waiting: one live band of sessions in the hub's order, the ones
+/// that may be stuck or finished last first.
+struct BoardBandSection: View {
     let hub: HubScope
+    let destination: BoardDestination
+    let rows: [BoardRow]
 
     var body: some View {
-        let rows = hub.board.bands.working
         if !rows.isEmpty {
             BoardSection(
-                name: "working", title: "Working", count: hub.board.live.remaining > 0 ? nil : rows.count,
+                name: destination.rawValue, title: destination.title,
+                count: hub.board.live.remaining > 0 ? nil : rows.count,
                 isLong: false, order: rows.map(\.id)
             ) {
                 BoardRowList(hub: hub, rows: rows)

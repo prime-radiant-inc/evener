@@ -138,23 +138,11 @@ func acpDelegateRefusal(err error) error {
 	}
 }
 
-// installDelegateStops binds the human stop verbs to this root's delegate
-// controller: one subagent's run and one owned delegate's permanent close.
-func (w *acpWorker) installDelegateStops(srv *server.Server) {
+// installPermanentDelegateStop binds the owned delegate's permanent close. A
+// reconciled controller serves it for a saved child even when this worker
+// established no harness session.
+func (w *acpWorker) installPermanentDelegateStop(srv *server.Server) {
 	controller := w.delegates.Load()
-	srv.SetDelegateStopFunc(func(delegateID string) (appwire.DelegateStopOutcome, error) {
-		if controller == nil {
-			return "", fmt.Errorf("%w %q", agent.ErrUnknownDelegate, delegateID)
-		}
-		stopping, err := controller.StopLatestRun(context.WithoutCancel(w.ctx), delegateID)
-		if err != nil {
-			return "", acpDelegateRefusal(err)
-		}
-		if stopping {
-			return appwire.DelegateStopStopping, nil
-		}
-		return appwire.DelegateStopNotRunning, nil
-	})
 	srv.SetJobStopFunc(func(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
 		if request.Job != nil || request.OwnedDelegate == nil {
 			return appwire.SessionStopResponse{}, appwire.InvalidParams("this thread stops delegated children only")
@@ -171,6 +159,25 @@ func (w *acpWorker) installDelegateStops(srv *server.Server) {
 			Status:  stop.Status,
 			Outcome: stop.Outcome,
 		}}, nil
+	})
+}
+
+// installDelegateStops binds the single-run stop: ending a subagent's open run
+// needs the harness session this worker established.
+func (w *acpWorker) installDelegateStops(srv *server.Server) {
+	controller := w.delegates.Load()
+	srv.SetDelegateStopFunc(func(delegateID string) (appwire.DelegateStopOutcome, error) {
+		if controller == nil {
+			return "", fmt.Errorf("%w %q", agent.ErrUnknownDelegate, delegateID)
+		}
+		stopping, err := controller.StopLatestRun(context.WithoutCancel(w.ctx), delegateID)
+		if err != nil {
+			return "", acpDelegateRefusal(err)
+		}
+		if stopping {
+			return appwire.DelegateStopStopping, nil
+		}
+		return appwire.DelegateStopNotRunning, nil
 	})
 }
 

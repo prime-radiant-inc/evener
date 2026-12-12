@@ -239,6 +239,20 @@ const (
 	wireInterruptWriteFailure
 )
 
+// readProcessIDFile reads one process id a fixture peer recorded.
+func readProcessIDFile(t *testing.T, dir, name string) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("parse %s: %v", name, err)
+	}
+	return pid
+}
+
 // isolateServeEnv points the serve paths' config, state and model resolution
 // at throwaway directories and returns the state root ACP profiles live in.
 func isolateServeEnv(t *testing.T) string {
@@ -391,14 +405,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	// The worker durably claims the harness process group it spawned, so a
 	// later reaper can end that group when this worker dies without teardown.
 	// The claim must name the peer's own group and its leader's start time.
-	vendorPIDBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	vendorPID, err := strconv.Atoi(strings.TrimSpace(string(vendorPIDBytes)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	vendorPID := readProcessIDFile(t, wd, "peer-pid")
 	sessionDir, err := schema.SessionDir(state, entry.SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -455,14 +462,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	}
 	if mode == wirePreDispatchWriteFailure {
 		testwait.Until(t, "first turn settled and idle", func() bool { return read().Evener.Capabilities.Send })
-		pidBytes, err := os.ReadFile(filepath.Join(wd, "peer-pid"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		pid, err := strconv.Atoi(string(pidBytes))
-		if err != nil {
-			t.Fatal(err)
-		}
+		pid := readProcessIDFile(t, wd, "peer-pid")
 		peer, err := os.FindProcess(pid)
 		if err != nil {
 			t.Fatal(err)

@@ -195,6 +195,13 @@ func TestHostRestartRejectsFailedLaunchCheckWithoutDeployment(t *testing.T) {
 	runner.assertState(t, 0, 0, 0, 0, endpointBuildA, endpointStartA)
 }
 
+func crossPlatformUname() (kernel, arch string) {
+	if runtime.GOOS == "darwin" {
+		return "Linux", "x86_64"
+	}
+	return "Darwin", "arm64"
+}
+
 // TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart proves
 // that when configured evener_path and running launchPath are distinct symlink
 // aliases resolving to the same verified installed binary after install.sh
@@ -213,10 +220,7 @@ func TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart(t *te
 		sharedBacking   = "/home/ops/.local/share/evener/bin/evener"
 		divergedBacking = "/usr/local/share/evener/bin/evener"
 	)
-	remoteOS, remoteArch := "Darwin", "arm64"
-	if runtime.GOOS == "darwin" {
-		remoteOS, remoteArch = "Linux", "arm64"
-	}
+	remoteOS, remoteArch := crossPlatformUname()
 
 	for _, tc := range []struct {
 		name           string
@@ -390,10 +394,7 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 		installedBacking  = "/home/ops/.local/share/evener/bin/evener"
 		otherBacking      = "/opt/other/share/evener/bin/evener"
 	)
-	remoteOS, remoteArch := "Darwin", "arm64"
-	if runtime.GOOS == "darwin" {
-		remoteOS, remoteArch = "Linux", "arm64"
-	}
+	remoteOS, remoteArch := crossPlatformUname()
 
 	for _, tc := range []struct {
 		name        string
@@ -501,10 +502,7 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 		launcher = "/home/ops/.local/bin/evener"
 		backing  = "/home/ops/.local/share/evener/bin/evener"
 	)
-	remoteOS, remoteArch := "Darwin", "arm64"
-	if runtime.GOOS == "darwin" {
-		remoteOS, remoteArch = "Linux", "arm64"
-	}
+	remoteOS, remoteArch := crossPlatformUname()
 
 	for _, reconnectFirst := range []bool{true, false} {
 		name := "direct-restart-while-detached"
@@ -885,10 +883,7 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 		pathBacking     = "/usr/local/share/evener/bin/evener"
 		otherBacking    = "/opt/other/share/evener/bin/evener"
 	)
-	remoteOS, remoteArch := "Darwin", "arm64"
-	if runtime.GOOS == "darwin" {
-		remoteOS, remoteArch = "Linux", "arm64"
-	}
+	remoteOS, remoteArch := crossPlatformUname()
 
 	t.Run("verified managed launcher binds and installs without overwriting SSH PATH binary", func(t *testing.T) {
 		runner := &endpointRemoteRunner{

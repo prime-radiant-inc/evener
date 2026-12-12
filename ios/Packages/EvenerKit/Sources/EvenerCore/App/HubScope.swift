@@ -283,6 +283,7 @@ public final class HubScope {
     public func row(for ref: String) -> BoardRow? {
         let bands = board.bands
         return bands.needsYou.first { $0.ref == ref } ?? bands.working.first { $0.ref == ref }
+            ?? bands.waiting.first { $0.ref == ref }
             ?? bands.idle.first { $0.ref == ref }
     }
 

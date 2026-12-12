@@ -1416,6 +1416,88 @@ describe("archive state", () => {
 });
 
 describe("outline live history", () => {
+  it.each([1, 128, 199])("admits only changed bodies alongside %i retained messages", async (count) => {
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const turnId = "turn_0";
+    const retained = Array.from({ length: count }, (_, index) =>
+      itemFixture({
+        id: `retained_${index}`,
+        turnId,
+        position: { entry: 1, item: index },
+        text: `RESIDENT_SENTINEL_${index}`,
+      }),
+    );
+    const target = itemFixture({ id: "target", turnId, position: { entry: 2, item: 0 } });
+    // With 199 retained rows and the target, this oldest row falls outside the 200-body cache.
+    const oldest = count === 199 ? itemFixture({ id: "oldest", turnId, position: { entry: 0, item: 0 } }) : undefined;
+    const items = [...retained, target];
+    if (oldest) items.unshift(oldest);
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () => responseFixture({ turns: [turnFixture(turnId, items)] }));
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+    const { hydrator } = session;
+    if (oldest) expect(hydrator.bodyFor(oldest)).toBeUndefined();
+    const residents = retained.map((item) => hydrator.bodyFor(item));
+    expect(residents.every((body) => body !== undefined)).toBe(true);
+    expect(hydrator.bodyFor(target)?.version).toBe(1);
+
+    const deliver = async (item: ThreadItem, length: number) => {
+      const before = hydrator.revision;
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          threadId: THREAD_ID,
+          ref: REF,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length },
+          items: [item],
+        },
+      });
+      await flushUntil(() => threadsStore.getState().threads.get(REF)?.history?.length === length, "history applied");
+      return hydrator.revision - before;
+    };
+    const changed = { ...target, version: 2, text: "CHANGED_SENTINEL" };
+    const full = { ...target, version: 3, text: "FILLED_SENTINEL" };
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const repeated = () => encode.mock.calls.filter(([text]) => text?.includes("RESIDENT_SENTINEL_")).length;
+    try {
+      expect.soft(await deliver(changed, 41)).toBe(1);
+      expect(hydrator.bodyFor(changed)?.text).toBe(changed.text);
+      await flushLiveWrite(session);
+      await settleOutlineWritesForTests();
+      const stored = (await disk.getSessionByRef(HUB, REF)).session;
+      expect(stored?.items.find((row) => row.transcriptKey === target.id)?.item.text).toBe(changed.text);
+      if (oldest) {
+        expect.soft(repeated()).toBe(0);
+        expect(hydrator.bodyFor(oldest)?.text).toBe(oldest.text);
+        return;
+      }
+      expect.soft(await deliver({ ...full, bodyOmitted: true, text: "" }, 42)).toBe(0);
+      expect(hydrator.bodyFor(full)).toBeUndefined();
+      expect.soft(await deliver(full, 43)).toBe(1);
+      expect(hydrator.bodyFor(full)?.text).toBe(full.text);
+      const observation = { ref: REF, causalKnown: true, resolvedAskLegacyCount: 2 };
+      expect.soft(await deliver({ ...full, observation }, 44)).toBe(1);
+      expect(hydrator.bodyFor(full)?.resolvedAskLegacyCount).toBe(2);
+      expect(repeated()).toBe(0);
+    } finally {
+      encode.mockRestore();
+    }
+    for (const [index, item] of retained.entries()) expect(hydrator.bodyFor(item)).toBe(residents[index]);
+    hydrator.evictUnpinned();
+    expect(hydrator.bodyFor(full)).toBeUndefined();
+    await deliver(full, 45);
+    expect(hydrator.bodyFor(full)?.resolvedAskLegacyCount).toBe(2);
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+  });
+
   it.each(["agentMessage", "steering"] as const)(
     "caches confirmed %s as conversation and writes no optional body",
     async (type) => {

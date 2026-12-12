@@ -37,6 +37,7 @@ import (
 // CurrentModel is what a model switch moves; Manager is the role the row
 // marks.
 var rosterShownFields = []string{
+	"probedName",
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",

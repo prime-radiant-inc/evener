@@ -16,6 +16,7 @@ import {
   archivedCount,
   archivedProjectNodes,
   archivedSessionGroups,
+  cachedBandNode,
   displayState,
   effectiveSessionState,
   hostProjectNodes,
@@ -154,6 +155,24 @@ test("sessionNodes marks its rows as cross-project tier roots; projects do not",
   const nested = projectRow?.children.find((child): child is SessionRailNode => child.kind === "session");
   expect(nested?.crossProjectTier).toBeUndefined();
   expect(nested).not.toBe(live);
+});
+
+test("a Waiting band node carries its band and keeps identity until its rows or fold change", () => {
+  const rows = sessionNodes([
+    session({ row_id: "navigation:local:watch", ref: "local:watch", state: "idle", wake_pending: true }),
+  ]);
+  const waiting = cachedBandNode("liveband:waiting", "waiting", true, rows);
+  expect(waiting).toMatchObject({ id: "liveband:waiting", kind: "band", band: "waiting", expanded: true });
+  expect(waiting.children).toBe(rows);
+  // The cache keys on the id: a rebuild that carries the same row nodes in a
+  // fresh array still reuses the band node, so the memoized rows re-render
+  // nothing.
+  expect(cachedBandNode("liveband:waiting", "waiting", true, [...rows])).toBe(waiting);
+  // A fold or new rows earn a fresh node; each band's id holds its own slot.
+  expect(cachedBandNode("liveband:waiting", "waiting", false, rows)).not.toBe(waiting);
+  const grown = [...rows, ...sessionNodes([session({ row_id: "navigation:local:agents", ref: "local:agents" })])];
+  expect(cachedBandNode("liveband:waiting", "waiting", true, grown)).not.toBe(waiting);
+  expect(cachedBandNode("liveband:idle", "idle", true, rows).band).toBe("idle");
 });
 
 describe("resource projection semantics", () => {

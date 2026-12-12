@@ -602,7 +602,7 @@ export class BodyHydrator {
       }
       const resident = priority === "disclosure" ? this.bodyFor(request) : undefined;
       if (resident !== undefined) this.offerToCache([resident]);
-      if (this.#residentCovers(request.transcriptKey, request.version)) continue;
+      if (this.residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
         transcriptKey: request.transcriptKey,
@@ -703,7 +703,8 @@ export class BodyHydrator {
     this.#listeners.clear();
   }
 
-  #residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
+  /** Checks coverage without counting an unchanged history row as a reader access. */
+  residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
     if (transcriptKey === undefined) return false;
     const resident = this.#bodies.get(transcriptKey);
     return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);

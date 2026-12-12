@@ -41,7 +41,7 @@ struct ConversationRefreshBenchmark {
         let hub = try #require(app.hub)
         try await settled("the Board loads") { hub.board.loaded && !hub.board.retained }
         let bands = hub.board.bands
-        let all = Set((bands.needsYou + bands.working + bands.idle).map(\.ref))
+        let all = Set((bands.needsYou + bands.working + bands.waiting + bands.idle).map(\.ref))
         let deadline = ContinuousClock.now + .seconds(30)
         while Set(await hub.savedConversations().map(\.ref)) != all, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))

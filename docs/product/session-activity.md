@@ -271,8 +271,8 @@ A quiet parent's turn has ended, but the background jobs, running children and
 armed watches it owns are wake facts (the row's `wake_pending`, or against an
 older hub the job, watch and subagent counts it already sends), so between
 turns the row reads waiting, whatever failed children it also carries. A
-waiting session is still in flight: both clients file it in Working, after
-the sessions whose own turn is active, and everything that asks whether a
+waiting session is still in flight: both clients file it in their Waiting
+band, between Working and Idle, and everything that asks whether a
 session is in flight (the phone's background conversation holds, its stop
 notification) treats it as running. It keeps its own class and word, and its
 line says what will wake it. A row waiting on running subagents draws the
@@ -367,9 +367,11 @@ the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
 running-job, armed-watch and running-child counts an older hub already sends)
 is waiting: it will wake on its own and never enters the needs-you family.
 A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. Live's bands (`bandOf` and its Swift
-port `BoardState.band`) file working and waiting in Working, the waiting rests
-after the active turns and newest finished turn first, and only idle in Idle.
+the warning; every other rest is idle. The shared `bandOf` files working and
+waiting together in Working, the waiting rests after the active turns and
+newest finished turn first, and only idle in Idle; the web rail and the phone
+Board part the waiting rests out into a Waiting band of their own, between
+Working and Idle (the rail's `railLiveBands`, the phone's `BoardState.band`).
 The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
@@ -1085,8 +1087,9 @@ The holds are capped; Needs-you sessions and those whose own turn is active
 take them ahead of waiting sessions, whose threads stay quiet until something
 wakes them, and within each
 group a held session keeps its hold and free places go to the most recently
-active. It lets go when the session leaves Needs-you and Working, after saving the final
-state, and every holder's subscription ends with the connection as before. A
+active. It lets go when the session leaves Needs-you, Working and Waiting, after
+saving the final state, and every holder's subscription ends with the connection
+as before. A
 Recent session is read once through a share of the same lease, given up as soon
 as the read lands, so the subscription a hub registers for a read of a session
 with a live relay ends unless a view holds it. Saved snapshots and Board

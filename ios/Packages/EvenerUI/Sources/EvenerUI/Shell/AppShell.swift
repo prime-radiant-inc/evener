@@ -161,7 +161,7 @@ private struct MainSplit: View {
 
     private var orderedLiveRefs: [String] {
         let bands = hub.board.bands
-        return (bands.needsYou + bands.working + bands.idle).map(\.ref)
+        return (bands.needsYou + bands.working + bands.waiting + bands.idle).map(\.ref)
     }
 
     private func switchSession(in refs: [String], by step: Int) {

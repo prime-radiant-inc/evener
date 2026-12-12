@@ -51,6 +51,46 @@ func TestEmitStruct(t *testing.T) {
 	}
 }
 
+// The interface reflects exactly the members encoding/json writes: the
+// outer field hides the embedded one of the same name, a tagged field beats
+// an untagged one at the same depth, and names the two sides spell
+// differently survive as separate keys. The marshal beside the emission is
+// the oracle for the member list, so the want cannot drift from what Go
+// actually writes.
+func TestEmitInterface_ResolvesEmbeddedConflicts(t *testing.T) {
+	type embedBase struct {
+		Shared string `json:"shared"`
+	}
+	type embedTagged struct {
+		Conflict string `json:"Conflict"` //nolint:tagliatelle // must byte-equal the untagged field's name to build the conflict.
+	}
+	type embedUntagged struct {
+		Conflict int
+	}
+	type flattening struct {
+		embedBase
+		embedTagged
+		embedUntagged
+		Shared string `json:"shared"`
+	}
+	data, err := json.Marshal(flattening{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("encoding/json writes %v, want the two resolved members", members)
+	}
+	got := emitInterface("Flattening", reflect.TypeFor[flattening]())
+	want := "export interface Flattening {\n  Conflict: string;\n  shared: string;\n}\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEmitInterface_UnexportedAndUntaggedFields(t *testing.T) {
 	type Sample struct {
 		Untagged string // no json tag at all: defaults to the Go field name
@@ -199,7 +239,11 @@ func TestEmitInterface_NilType(t *testing.T) {
 	}
 }
 
-func TestEmitInterface_EmbeddedPointerStructFlattens(t *testing.T) {
+// A field reached through an embedded pointer is refused at generation
+// time: encoding/json drops every such field while the pointer is nil, so no
+// static interface can state it. The old emitter walker silently flattened
+// it, which mistyped every nil case.
+func TestEmitInterface_RejectsEmbeddedPointerStruct(t *testing.T) {
 	type Inner struct {
 		A string `json:"a"`
 	}
@@ -207,11 +251,12 @@ func TestEmitInterface_EmbeddedPointerStructFlattens(t *testing.T) {
 		*Inner
 		B string `json:"b"`
 	}
-	got := emitInterface("Sample", reflect.TypeFor[Sample]())
-	want := "export interface Sample {\n  a: string;\n  b: string;\n}\n"
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
-	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("an embedded pointer field must fail the emission")
+		}
+	}()
+	emitInterface("Sample", reflect.TypeFor[Sample]())
 }
 
 // An anonymous field with an EXPLICIT json tag name is a regular named

@@ -232,9 +232,10 @@ import Testing
     }
 
     @Test func bandsFollowTheState() {
+        #expect(BoardBand.allCases == [.needsYou, .working, .waiting, .idle])
         #expect([BoardState.failed, .question, .approval, .warning, .restartNeeded].allSatisfy { $0.band == .needsYou })
         #expect(BoardState.working.band == .working)
-        #expect(BoardState.waiting.band == .working)
+        #expect(BoardState.waiting.band == .waiting)
         #expect(BoardState.idle.band == .idle)
         #expect(BoardState.shutDown.band == nil)
     }
@@ -351,13 +352,30 @@ import Testing
         let rested = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
         var tracker = tracker()
         _ = tracker.update(bands([working]), complete: true)
-        #expect(bands([waiting]).working.first?.state == .waiting)
+        #expect(bands([waiting]).waiting.first?.state == .waiting)
         #expect(tracker.update(bands([waiting]), complete: true).raised.isEmpty)
         // The wake source spends itself and the session truly rests: the stop
         // is raised now, once.
         let stop = tracker.update(bands([rested]), complete: true)
         #expect(stop.raised.map(\.kind) == [.stopped])
         #expect(stop.raised.first?.state == .idle)
+    }
+
+    @Test func anUnreadStopEndsWhenItsSessionRestsWaitingOnAnIncompleteBoard() throws {
+        let working = row("session") { $0.state = "active" }
+        let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        var waiting = stopped
+        waiting.runningJobCount = 1
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        let stop = tracker.update(bands([stopped]), complete: true)
+        #expect(stop.raised.map(\.kind) == [.stopped])
+        let id = try #require(stop.raised.first).id
+        #expect(bands([waiting]).waiting.map(\.ref) == ["session"])
+        // Live has more pages, so only the row loop can end the stop: the
+        // missing-session loop leaves a stopped cause alone while incomplete.
+        let changes = tracker.update(bands([waiting]), complete: false)
+        #expect(changes.ended == [id])
     }
 
     @Test func aStopRaisedOnceIsNotRaisedAgainByReadingOrPaging() throws {
@@ -499,6 +517,20 @@ import Testing
         #expect(result.idle.map(\.unseen) == [true, false, false, true])
     }
 
+    @Test @MainActor func splitsAnActiveARestingWakeAndADeadRestIntoWorkingWaitingAndIdle() {
+        let result = bands([
+            row("active") { $0.state = "active" },
+            row("wake") { $0.wakePending = true },
+            row("dead"),
+        ])
+        #expect(result.working.map(\.ref) == ["active"])
+        #expect(result.waiting.map(\.ref) == ["wake"])
+        #expect(result.idle.map(\.ref) == ["dead"])
+        // The order every reader walks: waiting between working and idle.
+        #expect(ConversationRefresher.ordered(result).map(\.ref) == ["active", "wake", "dead"])
+        #expect(ConversationRefresher.row("wake", in: result)?.ref == "wake")
+    }
+
     /// The rests that will wake, from the hub's wake_pending flag or, against
     /// an older hub, from the counts alone.
     func restsThatWillWake(hubFlag: Bool) -> [NavigationSessionSummary] {
@@ -516,12 +548,13 @@ import Testing
     }
 
     @Test(arguments: [true, false])
-    func filesARestThatWillWakeInWorkingAsWaiting(hubFlag: Bool) {
+    func filesARestThatWillWakeInItsOwnWaitingBand(hubFlag: Bool) {
         let result = bands(
             [row("dead-new") { $0.turnEndedAt = at(10) }] + restsThatWillWake(hubFlag: hubFlag)
                 + [row("dead-old") { $0.turnEndedAt = at(1) }])
-        #expect(result.working.map(\.ref) == ["job", "children", "finished", "watch"])
-        #expect(result.working.allSatisfy { $0.state == .waiting })
+        #expect(result.working.isEmpty)
+        #expect(result.waiting.map(\.ref) == ["job", "children", "finished", "watch"])
+        #expect(result.waiting.allSatisfy { $0.state == .waiting })
         #expect(result.idle.map(\.ref) == ["dead-new", "dead-old"])
         #expect(result.needsYou.isEmpty)
     }
@@ -531,17 +564,18 @@ import Testing
             row("turn") { $0.state = "active"; $0.subagents = NavigationSubagentTally(running: 1, failed: 0, done: 0) },
             row("dead"),
         ])
-        let all = rows.working + rows.idle
+        let all = rows.working + rows.waiting + rows.idle
         #expect(Set(all.filter(\.waitsOnRunningSubagents).map(\.ref)) == ["children"])
     }
 
-    @Test func filesARestTheHubFlagsAsWakingWithNoCountBehindItInWorking() {
+    @Test func filesARestTheHubFlagsAsWakingWithNoCountBehindIt() {
         let result = bands([row("flagged") { $0.wakePending = true }])
-        #expect(result.working.map(\.ref) == ["flagged"])
-        #expect(result.working.first?.state == .waiting)
+        #expect(result.working.isEmpty)
+        #expect(result.waiting.map(\.ref) == ["flagged"])
+        #expect(result.waiting.first?.state == .waiting)
     }
 
-    @Test func leadsWorkingWithRunningTurnsStuckFirstThenWaitingRestsNewestEndedFirst() {
+    @Test func leadsWorkingWithRunningTurnsStuckFirstAndFilesWaitingRestsNewestEndedFirst() {
         let result = bands(
             [
                 row("wait-old") { $0.wakePending = true; $0.turnEndedAt = self.at(2); $0.updatedAt = self.at(20) },
@@ -549,14 +583,15 @@ import Testing
                 row("wait-new") { $0.runningJobCount = 1; $0.turnEndedAt = self.at(8); $0.updatedAt = self.at(9) },
                 row("work-b-stuck") { $0.state = "active"; $0.updatedAt = self.at(3) },
                 row("work-c") { $0.state = "active"; $0.updatedAt = self.at(4) },
-                // A waiting rest the activity read calls stuck still follows
-                // every running turn: its own turn is over.
+                // A waiting rest the activity read calls stuck still stays
+                // in Waiting: its own turn is over.
                 row("wait-mid-stuck") { $0.armedWatchCount = 1; $0.turnEndedAt = self.at(5) },
             ],
             activity: { ref in
                 ref.hasSuffix("-stuck") ? self.activity(ref, quietFor: SessionActivityRules.stuckAfter) : nil
             })
-        #expect(result.working.map(\.ref) == ["work-b-stuck", "work-a", "work-c", "wait-new", "wait-mid-stuck", "wait-old"])
+        #expect(result.working.map(\.ref) == ["work-b-stuck", "work-a", "work-c"])
+        #expect(result.waiting.map(\.ref) == ["wait-new", "wait-mid-stuck", "wait-old"])
     }
 
     @Test func keepsASessionBlockedOnAPersonInNeedsYouWhateverWillWakeIt() {
@@ -578,6 +613,7 @@ import Testing
         ])
         #expect(Set(result.needsYou.map(\.ref)) == ["question", "answer", "approval", "restart", "failed"])
         #expect(result.working.isEmpty)
+        #expect(result.waiting.isEmpty)
         #expect(result.idle.isEmpty)
     }
 
@@ -596,7 +632,7 @@ import Testing
             ],
             seen: { $0.ref.hasPrefix("seen") },
             moved: { $0.ref == "work-moved" || $0.ref == "seen-moved" })
-        let dotted = (result.needsYou + result.working + result.idle).filter(\.unseen).map(\.ref).sorted()
+        let dotted = (result.needsYou + result.working + result.waiting + result.idle).filter(\.unseen).map(\.ref).sorted()
         #expect(dotted == ["ask-unseen", "done-unseen", "seen-moved", "work-hub-unseen", "work-moved"])
     }
 
@@ -727,8 +763,9 @@ import Testing
             row("failed") { $0.state = "errored"; $0.runningJobCount = 1 },
         ])
         #expect(result.idle.map(\.ref) == ["offline", "unloaded"])
-        #expect(result.working.map(\.ref) == ["warning", "job"])
-        #expect(result.working.last?.state == .waiting)
+        #expect(result.working.map(\.ref) == ["warning"])
+        #expect(result.waiting.map(\.ref) == ["job"])
+        #expect(result.waiting.first?.state == .waiting)
         #expect(result.needsYou.map(\.ref) == ["failed"])
     }
 
