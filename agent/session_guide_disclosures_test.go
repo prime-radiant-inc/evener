@@ -66,6 +66,14 @@ func TestGuideDisclosures_RunCodeAgentCallsWantWorkflowGuide(t *testing.T) {
 	if nested.jobLeadNote == "" {
 		t.Fatal("run_code result carrying a successful nested delegate call did not set a job lead note")
 	}
+	if !nested.needDelegateSend {
+		t.Fatal("run_code result carrying a successful nested delegate call did not request delegate_send disclosure")
+	}
+	s.steerToolRoundSchemaDisclosures(nested)
+	msgs := s.drainSteeringForCommunicate()
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"delegate_send"`) || !strings.Contains(msgs[0].Text, `"max_wait_ms"`) {
+		t.Fatalf("nested delegate steering = %+v, want one delegate_send schema disclosure", msgs)
+	}
 
 	errOut := s.classifyToolRoundDisclosures(
 		[]llm.ToolCallData{{ID: "call_err", Name: "run_code", Type: "function"}},
