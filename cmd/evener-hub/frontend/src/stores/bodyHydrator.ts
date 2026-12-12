@@ -23,8 +23,11 @@ import {
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
+  memoryFileTarget,
   parseArgs,
   shellCommand,
+  skillDocPath,
+  skillName,
   taskMutationSummary,
   toolFamily,
   wireItemToModel,
@@ -53,7 +56,7 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
-const SHELL_SUMMARY_LIMIT = 120;
+const SUMMARY_TARGET_LIMIT = 120;
 const TASK_SUMMARY_LIMIT = 160;
 // The classifier fields a stripped systemMessage raw must keep so clients can
 // still tell what kind of event it was.
@@ -314,16 +317,38 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         const promoted = legacyExitCode(item.output);
         if (promoted !== undefined) outline.exitCode = promoted;
       }
+      // The task summary reads the request and the task rows; earn it in the
+      // pass that strips either input, unless a slim row already earned one.
+      const taskSummarySource =
+        item.toolName === "task_list" &&
+        (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit) ||
+          rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) &&
+        (meta.summaryDetail === undefined || (argsBytes > 0 && item.raw !== undefined));
+      if (taskSummarySource) {
+        meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+        metaChanged = true;
+      }
       let stripped = false;
       if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
-        if (!meta.summaryTarget && toolFamily(item.toolName ?? "") === "shell") {
+        // A legacy outline's tool-name fallback is not the value the row names.
+        const targetMissing = !meta.summaryTarget;
+        const placeholderTarget = meta.summaryTarget === item.toolName;
+        if (targetMissing && toolFamily(item.toolName ?? "") === "shell") {
           const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
-          meta.summaryTarget = truncateUTF8(line.trim(), SHELL_SUMMARY_LIMIT);
+          meta.summaryTarget = truncateUTF8(line.trim(), SUMMARY_TARGET_LIMIT);
           metaChanged = true;
-        } else if (toolDetail === "on-demand" && item.toolName === "task_list") {
-          // The server's task flag describes the request, including status reassertions.
-          meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
-          metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "use_skill") {
+          const name = skillName(item);
+          const doc = skillDocPath(item);
+          if (name !== "") meta.summaryTarget = truncateUTF8(name, SUMMARY_TARGET_LIMIT);
+          if (doc !== "") meta.summaryDetail = truncateUTF8(doc, SUMMARY_TARGET_LIMIT);
+          if (name !== "" || doc !== "") metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "memory_read") {
+          const target = memoryFileTarget(parseArgs(item.argumentsJSON));
+          if (target !== undefined) {
+            meta.summaryTarget = truncateUTF8(target, SUMMARY_TARGET_LIMIT);
+            metaChanged = true;
+          }
         }
         outline.argumentsJSON = "";
         stripped = true;

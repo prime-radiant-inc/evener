@@ -63,21 +63,48 @@ public enum SessionEntityLink: Hashable, Sendable {
         return (value >> 76) & 15 == 7 && (value >> 62) & 3 == 2
     }
 
-    public static func linkingBareIDs(in source: AttributedString) -> AttributedString {
-        var linked = source
+    /// Links each bare id. The link reads as the entity's title from `titles`
+    /// (keyed by id), or as a short handle when the id has no usable title.
+    /// `untitled` runs once for each job or agent id whose title is not in `titles`.
+    public static func linkingBareIDs(
+        in source: AttributedString, titles: [String: String] = [:], untitled: () -> Void = {}
+    ) -> AttributedString {
+        var edits: [(offset: Int, length: Int, id: String)] = []
         for run in source.runs where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
             let text = String(source[run.range].characters)
             guard text.contains("job_") || text.contains("dlg_") || text.contains("watch_") else { continue }
+            let runOffset = source.characters.distance(from: source.startIndex, to: run.range.lowerBound)
             for token in text.matches(of: /[A-Za-z0-9_]+/) {
                 let word = String(token.output)
                 guard Self(rawID: word) != nil else { continue }
-                let start = text.distance(from: text.startIndex, to: token.range.lowerBound)
-                let lower = source.characters.index(run.range.lowerBound, offsetBy: start)
-                let upper = source.characters.index(lower, offsetBy: word.count)
-                linked[lower..<upper].link = URL(string: word)
+                edits.append((runOffset + text.distance(from: text.startIndex, to: token.range.lowerBound), word.count, word))
             }
         }
+        // Later edits first, so an earlier edit's offset is still where it was.
+        var linked = source
+        for edit in edits.reversed() {
+            let lower = linked.characters.index(linked.startIndex, offsetBy: edit.offset)
+            let upper = linked.characters.index(lower, offsetBy: edit.length)
+            if !edit.id.hasPrefix("watch_"), readableTitle(titles[edit.id], id: edit.id) == nil { untitled() }
+            var label = AttributedString(readableLabel(for: edit.id, title: titles[edit.id]),
+                                         attributes: linked[lower..<upper].runs.first?.attributes ?? AttributeContainer())
+            label.link = URL(string: edit.id)
+            linked.replaceSubrange(lower..<upper, with: label)
+        }
         return linked
+    }
+
+    /// The title when there is one, else the kind and the id's tail, as the web shows it.
+    private static func readableTitle(_ title: String?, id: String) -> String? {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != id else { return nil }
+        return title
+    }
+
+    private static func readableLabel(for id: String, title: String?) -> String {
+        if let title = readableTitle(title, id: id) { return title }
+        let kind = id.prefix { $0 != "_" }
+        let tail = kind == "job" ? String(id.split(separator: "_").last ?? "") : String(id.suffix(8))
+        return "\(kind == "dlg" ? "agent" : String(kind)) \(tail)"
     }
 }
 
@@ -130,8 +157,10 @@ extension AppRouter {
         }
     }
 
-    public func openWatch(_ id: String, receiverRef: String, recorded: WatchToolResult? = nil) {
+    public func openWatch(
+        _ id: String, receiverRef: String, recorded: WatchToolResult? = nil, watchedJob: String? = nil
+    ) {
         present(.overview(ref: receiverRef, section: .watches))
-        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded))
+        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded, watchedJob: watchedJob))
     }
 }

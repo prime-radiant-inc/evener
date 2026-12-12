@@ -105,7 +105,10 @@ struct TranscriptBlockView: View, Equatable {
             NoteLine(text: text)
         case .activity(let activity):
             if activity.family == .reasoning {
-                ThoughtLine(text: activity.thought ?? "", duration: activity.duration, isOpen: isOpen, toggle: toggle)
+                ThoughtLine(
+                    text: activity.thought ?? "",
+                    recordedLength: activity.item.bodyOmitted == true ? activity.item.outlineMeta?.thoughtCharCount : nil,
+                    duration: activity.duration, isOpen: isOpen, toggle: toggle)
                     .equatable()
             } else {
                 // A delegate's start, an answered question, an item of a kind
@@ -124,7 +127,7 @@ struct TranscriptBlockView: View, Equatable {
             case .warning(let warning):
                 WarningChip(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
             case .thought(let text, _):
-                ThoughtLine(text: text, duration: nil, isOpen: isOpen, toggle: toggle)
+                ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()
             }
         case .attachments(let attachments):
@@ -258,6 +261,7 @@ private struct ReplyRowView: View {
                 trailsCaret: prose.isLast && prose.reply.isStreaming
             )
                 .equatable()
+                .drawsMermaidDiagrams()
                 .contextMenu {
                     MessageQuoteMenu(passage: passage, source: { prose.messageText })
                     ReplyMenu(reply: prose.reply)

@@ -111,13 +111,62 @@ struct StepWords: Equatable {
 
 enum MachineryWords {
     /// "Thought · 12s", or "Thought" when nobody timed it.
-    static func thought(duration: TimeInterval?) -> Text {
+    /// A thought's line by the plain word: "Thought · ~300 tokens · 12s",
+    /// with what is known of its size and time.
+    static func thought(tokens: Int? = nil, duration: TimeInterval?) -> Text {
+        let word = Text("Thought", comment: "The line of agent reasoning, by the plain word.")
+        let timed = duration.flatMap { $0 >= 1 ? $0 : nil }
+        switch (tokens.flatMap { $0 > 0 ? $0 : nil }, timed) {
+        case (nil, nil):
+            return word
+        case (nil, let duration?):
+            return Text(
+                "\(word) · \(Self.duration(duration))",
+                comment: "A line of agent reasoning. The placeholder is how long it took, like 12s.")
+        case (let tokens?, nil):
+            return Text(
+                "\(word) · \(Self.tokens(tokens))",
+                comment: "A line of agent reasoning, then about how many tokens it is, like ~300 tokens.")
+        case (let tokens?, let duration?):
+            return Text(
+                "\(word) · \(Self.tokens(tokens)) · \(Self.duration(duration))",
+                comment: "A line of agent reasoning, about how many tokens it is, then how long it took, like 12s.")
+        }
+    }
+
+    /// A folded thought by its own opening words, in the agent's voice as a
+    /// step's intent is, then about how long it is and how long it took in
+    /// the app's: "Weighing the retry budget… · ~300 tokens · 12s".
+    static func thought(opening: String, tokens: Int, duration: TimeInterval?) -> Text {
+        let words = Text(verbatim: opening).font(.system(.subheadline, design: .serif, weight: .regular)).italic()
+        let size = Self.tokens(tokens)
         guard let duration, duration >= 1 else {
-            return Text("Thought", comment: "A folded line of agent reasoning with no known duration.")
+            return Text(
+                "\(words) · \(size)",
+                comment: "A folded thought: its opening words, then about how many tokens it is, like ~300 tokens.")
         }
         return Text(
-            "Thought · \(Self.duration(duration))",
-            comment: "A folded line of agent reasoning. The placeholder is how long it took, like 12s.")
+            "\(words) · \(size) · \(Self.duration(duration))",
+            comment: "A folded thought: its opening words, about how many tokens it is, then how long it took, like 12s.")
+    }
+
+    /// What VoiceOver says of a folded thought, whose visible words do not
+    /// say that it is one.
+    static func thoughtLabel(opening: String, tokens: Int, duration: TimeInterval?) -> Text {
+        let size = Self.tokens(tokens)
+        guard let duration, duration >= 1 else {
+            return Text("Thought: \(opening). \(size)", comment: "VoiceOver label of a folded thought: its opening words, then about how many tokens it is.")
+        }
+        return Text(
+            "Thought: \(opening). \(size), \(Self.duration(duration))",
+            comment: "VoiceOver label of a folded thought: its opening words, about how many tokens it is, then how long it took.")
+    }
+
+    /// An estimated token count, marked as one: "~300 tokens", "~2K tokens".
+    private static func tokens(_ count: Int) -> Text {
+        Text(
+            "~\(count.formatted(.number.notation(.compactName))) tokens",
+            comment: "About how many tokens a thought is, estimated from its length. The placeholder is a rounded count like 300 or 2K.")
     }
 
     /// A length of time in the narrowest units that say it: 12s, 3m, 1h 4m.

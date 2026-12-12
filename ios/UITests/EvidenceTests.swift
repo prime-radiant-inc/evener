@@ -249,7 +249,7 @@ final class EvidenceTests: EvenerUITestCase {
     func testARecordedToolShowsItsRequestAndReturnedFields() {
         openEvidence("delegate", in: "working")
         let input = waitFor("evidence.assignment")
-        let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent.")).firstMatch
+        let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent.")).firstMatch
         waitFor(child)
         let result = waitFor("evidence.output")
         waitFor(result.descendants(matching: .any)["tool.field.status"].firstMatch)

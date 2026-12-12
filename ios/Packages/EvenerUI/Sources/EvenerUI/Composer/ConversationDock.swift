@@ -9,7 +9,11 @@ import SwiftUI
 /// transcript; the dock keeps only the Send that resolves it, so sending is
 /// always in reach. The Needs you button floats over this first row, on the
 /// way to the next session that needs the person; beside a system rail it
-/// lives in the rail instead.
+/// lives in the rail instead. A sandbox approval's card is a row of the
+/// transcript too, and while the hub can take its Deny it stands in for the
+/// composer, Stop and the Needs you button alike: with no messages waiting,
+/// there is no dock. Below a fold, where the dock owns its half, Stop stays,
+/// since there it takes nothing from the transcript.
 ///
 /// The shell puts it in the conversation's bottom bar and, on a folded Duo,
 /// below the fold. It is given the conversation's width and the height
@@ -24,11 +28,21 @@ struct ConversationDock: View {
     /// The triage queue the floating Needs you button offers, passed in by
     /// the conversation so the reservation and the button read one value:
     /// nil while the button is away, whether because nothing needs the
-    /// person, this conversation asks its question, Find is on, or the
-    /// chrome's rail toolbar item carries it instead.
+    /// person, this conversation asks its question or waits on its
+    /// approval, Find is on, or the chrome's rail toolbar item carries it
+    /// instead.
     let needsYou: NeedsYouEntries?
     let showsComposer: Bool
     let showsQuestion: Bool
+    /// Stop on its own, in the composer's place while the composer is away
+    /// and no approval in front of the person stands in for it. Passed in so
+    /// the button and the conversation's decision to show the dock read one
+    /// value.
+    let showsStop: Bool
+    /// Stop that a pending approval stands in for where the dock shares the
+    /// transcript's room. Where the dock owns the half below a fold, Stop
+    /// takes nothing from the transcript, and shows.
+    let showsStopWhenDivided: Bool
     let revealDraft: () -> Void
 
     @Environment(\.dockRoom) private var room
@@ -104,7 +118,7 @@ struct ConversationDock: View {
                         HarnessFailureBar(scope: scope)
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if scope.composer.actions.stop.isAvailable {
+                    } else if showsStop || (showsStopWhenDivided && room?.sharedWithTranscript == false) {
                         DockStop(scope: scope)
                     }
                 }
@@ -132,10 +146,12 @@ struct ConversationDock: View {
                 NeedsYouButton(app: app, entries: entries, next: next, pose: .floating)
                     .equatable()
                     .padding(.trailing, Self.triageEdgeInset)
-                    .offset(y: firstRowHeight > 0 || reservesTriageLine
-                        ? 0 : -(Metrics.minimumTarget + Self.triageClearance))
+                    .offset(y: floatsAboveDock ? -Self.floatingTriageHeight : 0)
             }
         }
+        // The transcript's way back stacks above the button wherever it
+        // floats over the transcript.
+        .preference(key: FloatingTriageHeightKey.self, value: floatsAboveDock ? Self.floatingTriageHeight : 0)
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
@@ -173,6 +189,15 @@ struct ConversationDock: View {
     private var reservesTriageLine: Bool {
         needsYou != nil && firstRowHeight == 0 && room?.sharedWithTranscript == false
     }
+
+    /// The triage button has no first row to share and the transcript is
+    /// there to flow under it: it floats above the dock's top edge.
+    private var floatsAboveDock: Bool {
+        needsYou?.next != nil && firstRowHeight == 0 && !reservesTriageLine
+    }
+
+    /// How far above the dock's top edge a floating triage button reaches.
+    private static let floatingTriageHeight = Metrics.minimumTarget + triageClearance
 
     /// The room the dock may take: its share of a room it shares with the
     /// transcript, or what it always keeps, whichever is more, and never
@@ -216,6 +241,19 @@ private struct ChatFailureStatus: View {
     }
 }
 
+/// How far above the dock the floating triage button reaches, for the
+/// transcript's way back to stack above it.
+struct FloatingTriageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension EnvironmentValues {
+    /// The height of the floating triage button above the dock, zero while
+    /// it is away or shares the dock's first row.
+    @Entry var floatingTriageHeight: CGFloat = 0
+}
+
 /// Only these values change what the button's menu shows. A Board pulse or
 /// streamed word can update the underlying models while a finger is selecting
 /// a native menu row.
@@ -248,14 +286,12 @@ struct NeedsYouEntries: Equatable, Sendable {
     }
 
     /// The queue the Needs you control offers this conversation, nil while
-    /// the control is away: while this conversation asks its own question,
-    /// during Find, or with nothing needing the person. Placement decides
-    /// the rest: the dock floats it where no rail is, the chrome's toolbar
-    /// item holds it where one is.
-    @MainActor static func offered(
-        hub: HubScope?, scope: SessionScope, showsQuestion: Bool
-    ) -> NeedsYouEntries? {
-        guard !showsQuestion, scope.presentation.find == nil, let hub else { return nil }
+    /// the control is away: while this conversation asks its own question
+    /// or waits on its own approval, during Find, or with nothing needing
+    /// the person. Placement decides the rest: the dock floats it where no
+    /// rail is, the chrome's toolbar item holds it where one is.
+    @MainActor static func offered(hub: HubScope?, scope: SessionScope) -> NeedsYouEntries? {
+        guard !scope.awaitsQuestionOrApproval, scope.presentation.find == nil, let hub else { return nil }
         let entries = NeedsYouEntries(hub: hub, scope: scope)
         return entries.needing.isEmpty ? nil : entries
     }

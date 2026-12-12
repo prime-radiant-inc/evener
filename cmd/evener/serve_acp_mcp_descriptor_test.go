@@ -41,6 +41,8 @@ type acpMCPFixture struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	diag   *bytes.Buffer
+	// depsHook rewrites the serve dependencies one boot runs with.
+	depsHook func(serveDeps) serveDeps
 }
 
 func newACPMCPFixture(t *testing.T) *acpMCPFixture {
@@ -127,6 +129,9 @@ func (f *acpMCPFixture) serveDepsFor(life context.Context, stop context.CancelFu
 		fs := flag.NewFlagSet(name, flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		return fs
+	}
+	if f.depsHook != nil {
+		deps = f.depsHook(deps)
 	}
 	return deps
 }

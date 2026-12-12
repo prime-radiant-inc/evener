@@ -7,11 +7,10 @@ extension View {
     /// The conversation's title, its one state line, and its toolbar:
     /// the session sections menu and Find. `rail` says whether
     /// the system's vertical rail carries the toolbar's items, as it does on
-    /// the Duo cover and open poses: the triage button joins them there.
-    /// `showsQuestion` is the same value the dock receives, so the control
-    /// steps aside for a question in both poses.
-    func conversationChrome(scope: SessionScope, rail: Bool, showsQuestion: Bool) -> some View {
-        modifier(ConversationChrome(scope: scope, rail: rail, showsQuestion: showsQuestion))
+    /// the Duo cover and open poses: the triage button joins them there,
+    /// offered by the same rule as the floating one.
+    func conversationChrome(scope: SessionScope, rail: Bool) -> some View {
+        modifier(ConversationChrome(scope: scope, rail: rail))
     }
 }
 
@@ -61,17 +60,13 @@ private struct ConversationChrome: ViewModifier {
     /// builds toolbar content in the navigation's own environment, which a
     /// value set at the conversation cannot reach.
     let rail: Bool
-    /// Whether the conversation shows its question dock, the value the
-    /// conversation computed for the dock: one rule decides the control is
-    /// away, whichever pose would carry it.
-    let showsQuestion: Bool
     @Environment(AppModel.self) private var app
 
     /// The triage queue for the rail, where the system holds the button
     /// beside the conversation's other toolbar actions.
     private var needsYou: NeedsYouEntries? {
         guard rail else { return nil }
-        return NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+        return NeedsYouEntries.offered(hub: app.hub, scope: scope)
     }
 
     func body(content: Content) -> some View {

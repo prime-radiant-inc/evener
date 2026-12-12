@@ -161,6 +161,6 @@ registerToolRenderer({
   // keeps the expandable body, and a failed call is never bodyless
   // (ToolCallItem).
   hasBody(item) {
-    return compactContextParts(item).hasBody;
+    return (item.bodyOmitted === true && item.status === "completed") || compactContextParts(item).hasBody;
   },
 });

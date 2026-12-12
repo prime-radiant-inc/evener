@@ -683,6 +683,7 @@ extension DemoWorld {
     /// person has not seen, two that ended, and one long conversation.
     func addRecentWork() {
         addDeadLetterConversation()
+        addDiagramConversations()
 
         let recent: [(DemoProject, String, Int, Bool, DemoTurnScript)] = [
             (DemoProjects.harbor, "Fix flaky TestDispatchOrder", 95, true, exchange(
@@ -819,6 +820,7 @@ extension DemoWorld {
             markSeen(session)
             session.status = .ended
         }
+        addReplyLinksConversation()
     }
 
     // MARK: The long conversation

@@ -472,6 +472,16 @@ test("reads a use_skill companion doc as reading the doc", () => {
   );
 });
 
+test("names the skill or doc an on-demand outline kept after stripping its arguments", () => {
+  expect(
+    toolStepSummary({
+      toolName: "use_skill",
+      argumentsJSON: "",
+      outlineMeta: { summaryTarget: "using-code-mode", summaryDetail: "references/api-reference.md" },
+    }),
+  ).toBe("Read skill doc: using-code-mode/references/api-reference.md");
+});
+
 test("strips the session's own directory from a running command", () => {
   expect(
     toolStepProgress(

@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	pngenc "image/png"
 	"mime"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -195,6 +196,51 @@ func TestDocumentFileData(t *testing.T) {
 			t.Errorf("%s: DocumentFileData = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestReadLocalImageSource(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opaque := []byte("opaque image bytes")
+	photoPNG := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(photoPNG, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extensionless := filepath.Join(dir, "shot")
+	if err := os.WriteFile(extensionless, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		url      string
+		claim    string
+		wantType string
+	}{
+		{"media type inferred from the path", photoPNG, "", "image/png"},
+		{"a claimed type is trimmed and wins over the path", photoPNG, " image/jpeg ", "image/jpeg"},
+		{"an unknown extension with no claim stays blank", extensionless, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, mediaType, err := ReadLocalImageSource(tc.url, tc.claim)
+			if err != nil {
+				t.Fatalf("ReadLocalImageSource: %v", err)
+			}
+			if !bytes.Equal(data, opaque) {
+				t.Errorf("data = %q, want the file's bytes", data)
+			}
+			if mediaType != tc.wantType {
+				t.Errorf("mediaType = %q, want %q", mediaType, tc.wantType)
+			}
+		})
+	}
+
+	t.Run("a missing file surfaces the read error", func(t *testing.T) {
+		_, _, err := ReadLocalImageSource(filepath.Join(dir, "missing.png"), "")
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("err = %v, want the raw read failure (os.ErrNotExist)", err)
+		}
+	})
 }
 
 // Each decodable raster format reports the media type its bytes establish.

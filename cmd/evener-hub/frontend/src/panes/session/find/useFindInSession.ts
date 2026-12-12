@@ -344,7 +344,10 @@ export function useFindInSession({
 
   const pinFindBody = useCallback(
     (body: ItemModel) => {
-      if (hydrator === undefined || body.transcriptKey === undefined) return;
+      if (hydrator === undefined || body.transcriptKey === undefined) {
+        unpinFindBody();
+        return;
+      }
       const previous = findPin.current;
       if (previous !== null && previous.hydrator === hydrator && previous.key !== body.transcriptKey) {
         previous.hydrator.unpin("find", previous.key);
@@ -353,7 +356,7 @@ export function useFindInSession({
       hydrator.pin("find", body.transcriptKey);
       findPin.current = { hydrator, key: body.transcriptKey };
     },
-    [hydrator],
+    [hydrator, unpinFindBody],
   );
 
   // The demand is read through a ref so a cancel does not depend on the

@@ -3,7 +3,6 @@ package responses
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -269,14 +268,9 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 							}
 							url = llm.CachedDataURI(mt, data)
 						} else if llm.IsLocalPath(url) {
-							path := llm.ExpandTilde(url)
-							b, err := os.ReadFile(path)
+							b, claimed, err := llm.ReadLocalImageSource(url, p.Image.MediaType)
 							if err != nil {
 								return "", nil, err
-							}
-							claimed := strings.TrimSpace(p.Image.MediaType)
-							if claimed == "" {
-								claimed = llm.InferMimeTypeFromPath(path)
 							}
 							data, mt, err := normalizeImageInput(b, claimed)
 							if err != nil {

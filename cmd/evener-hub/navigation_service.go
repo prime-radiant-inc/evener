@@ -1888,6 +1888,9 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments, snapshot.acpThreadIDs)
 	inputs.SessionSeen = seen
 	inputs.DeletesChildren = snapshot.deletesChildren
+	for _, ref := range snapshot.remoteRenameable {
+		inputs.Renameable[ref] = true
+	}
 	// Retained rows and saved metadata remain positive read evidence during
 	// an incomplete ownership scan. They cannot authorize local daemon writes.
 	if snapshot.ownershipErr != nil {

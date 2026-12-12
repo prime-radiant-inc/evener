@@ -52,6 +52,7 @@ import {
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
+  type ThreadsStoreState,
   threadsStore,
   transientRefusalRetryPending,
   updateRecoveryMutation,
@@ -903,11 +904,26 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
   }));
 }
 
-// Keep the singleton projection warm when an authoritative pendingMutations
-// snapshot changes even if no pending component is currently mounted.
+// Reply chunks replace the thread model but leave its queue and admission state alone.
+function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreState, ref: string): boolean {
+  const thread = state.threads.get(ref);
+  if (thread === undefined) return false;
+  const before = previous.threads.get(ref);
+  if (before === undefined) return true;
+  return (
+    thread.instanceId !== before.instanceId ||
+    thread.threadId !== before.threadId ||
+    thread.queue?.revision !== before.queue?.revision ||
+    // A parked mutation can dispatch once its resume-only fence lifts.
+    thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
+    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref)
+  );
+}
+
+// The dispatcher needs current queue state even when no composer is mounted.
 threadsStore.subscribe((state, previous) => {
-  if (state.threads === previous.threads) return;
+  if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
   for (const ref of state.threads.keys()) {
-    if (state.threads.get(ref) !== previous.threads.get(ref)) void refreshPendingTurnsProjection(ref);
+    if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
   }
 });

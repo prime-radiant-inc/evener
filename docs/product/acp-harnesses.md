@@ -236,9 +236,12 @@ settles it `cancelled` with reason `parent_interrupt` and leaves the child
 resident for a later follow-up. Ending the child permanently cancels its run,
 closes its process and closes its resumability within one five-second stop
 budget. A worker restart keeps a resumable child re-enterable: the resumed owner
-reopens the child's archive, and a follow-up re-establishes the vendor session
-only when the child advertised resume. A child a crash left inside a run settles
-as failed/unavailable instead, and closes when its harness cannot resume.
+reaps the child's recorded vendor process group before reopening its archive,
+and a follow-up re-establishes the vendor session only when the child advertised
+resume. A child with a durable deletion tombstone stays deleted: reconciliation
+ends any vendor group it still claims and recreates no archive or metadata. A
+child a crash left inside a run settles as failed/unavailable instead, and
+closes when its harness cannot resume.
 
 Deleting a session tree that holds ACP children marks the tree deleting first,
 reaps each child's recorded vendor process group, and requires that reaping to be

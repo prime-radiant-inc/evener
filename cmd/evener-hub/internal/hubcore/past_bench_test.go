@@ -3,6 +3,7 @@ package hubcore
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,13 +25,16 @@ func benchPastTree(b *testing.B) string {
 		b.Fatal(err)
 	}
 	base := time.Unix(1_700_000_000, 0)
+	// Live prompts run to kilobytes; a 45-byte fixture would hide the decode
+	// and projection cost the benchmark exists to measure.
+	prompt := strings.Repeat("measure a whole-tree rebuild at live scale ", 100)
 	for n := range benchPastMetaCount {
 		meta := schema.SessionMeta{
 			ID:             identifier.MustNewSessionID(),
 			CreatedAt:      base.Add(time.Duration(n) * time.Second),
 			UpdatedAt:      base.Add(time.Duration(n) * time.Second),
 			Name:           "benchmark session",
-			OriginalPrompt: "measure a whole-tree rebuild at live scale",
+			OriginalPrompt: prompt,
 			EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/bench-project", GitBranch: "main"},
 			TurnCount:      n % 20,
 			Model:          "gpt-5",

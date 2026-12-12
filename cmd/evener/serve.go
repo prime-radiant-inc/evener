@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"primeradiant.com/evener/agent"
@@ -259,6 +258,10 @@ type serveDeps struct {
 	// the controller's own Commit runs; a test injects a failure to drive the
 	// pre-commit rollback that must abort the claim and reopen the exit.
 	retirementCommit func(*agent.RetirementController, *agent.RetirementClaim) error
+	// newDelegateDriver builds the delegate runtime a serve session hosts. A
+	// test substitutes a driver whose close can be held unconfirmed; production
+	// uses newACPDelegateDriver.
+	newDelegateDriver func(stateDir, workingDir string) *acpDelegateDriver
 }
 
 type serveCallbackObserver struct {
@@ -299,7 +302,8 @@ func defaultServeDeps() serveDeps {
 			var lc net.ListenConfig
 			return lc.Listen(ctx, network, addr)
 		},
-		newServer: func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
+		newServer:         func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
+		newDelegateDriver: newACPDelegateDriver,
 		// The daemon registers as the session's AUTHORITATIVE consumer rather
 		// than ranging over Events(): its projection is the sole authority for
 		// turn reads, so an event it misses is absent from every thread/read
@@ -1285,8 +1289,7 @@ func holdServeStateForAwaitingWake(kind agent.EntryKind, hasPendingAsk bool) boo
 }
 
 func printServeEnvVars(w io.Writer) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, v := range []envvars.Var{
+	envvars.PrintHelpTable(w, []envvars.Var{
 		envvars.EVENERModel,
 		envvars.EVENEROpenAIResponsesContinuation,
 		envvars.EVENERReasoningEffort,
@@ -1297,10 +1300,7 @@ func printServeEnvVars(w io.Writer) {
 		envvars.EVENERAllowedDecisions,
 		envvars.EVENERProvidersConfig,
 		envvars.EVENERPprofAddr,
-	} {
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", v.Name, v.Summary)
-	}
-	_ = tw.Flush()
+	})
 }
 
 // profileLaunch says how the initial profile relates to a saved session.

@@ -119,7 +119,10 @@ type RunReport struct {
 // Controller owns the parent's delegate journal, its folded state, and the
 // (delegate, generation) report index.
 type Controller struct {
-	mu             sync.Mutex
+	mu sync.Mutex
+	// closeMu serializes driver teardown so two stop paths never close the
+	// same vendor group at once, and a failed close is retried by the next.
+	closeMu        sync.Mutex
 	store          *delegatestore.Store
 	driver         ChildDriver
 	stateDir       string
@@ -142,6 +145,9 @@ type Controller struct {
 	// live reports the children whose vendor session this controller's own
 	// driver still holds open.
 	live map[string]bool
+	// closeFailed names the children whose driver teardown did not confirm the
+	// harness exit. A follow-up stays refused until a later stop retries it.
+	closeFailed map[string]bool
 	// resuming names the children whose follow-up admission is re-establishing
 	// a vendor session outside the lock, so two callers never resume at once.
 	resuming map[string]bool
@@ -240,6 +246,7 @@ func New(opts Options) (*Controller, error) {
 		admissions:     make(map[admissionKey]delegatestore.AdmissionRecorded),
 		interrupted:    make(map[string]struct{}),
 		live:           make(map[string]bool),
+		closeFailed:    make(map[string]bool),
 		resuming:       make(map[string]bool),
 		stopping:       make(map[string]*stopPlan),
 		stopQueue:      make(chan *stopPlan, delegateLifetimeLimit),
@@ -404,13 +411,16 @@ func (c *Controller) Send(ctx context.Context, req SendRequest) (Receipt, error)
 	if resumeErr != nil || !resumed {
 		c.mu.Lock()
 		delete(c.resuming, req.ChildID)
+		// The driver owns teardown: a later stop asks it, and a driver holding
+		// nothing answers nil and clears this failure.
+		c.closeFailed[req.ChildID] = true
 		_ = c.closeResumabilityLocked(req.ChildID, "resume_failed")
 		c.mu.Unlock()
 		return Receipt{}, &RefusalError{Code: RefusalNotResumable, Message: fmt.Sprintf("child %q could not resume its vendor session", req.ChildID)}
 	}
 	receipt, closeResumed, err := c.commitSend(req, digest, plan)
 	if closeResumed {
-		_ = c.driver.Close(context.Background(), req.ChildID)
+		_ = c.closeLiveChild(req.ChildID)
 	}
 	return receipt, err
 }
@@ -443,12 +453,7 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 	if child == nil {
 		return sendPlan{}, unknownChild(req.ChildID)
 	}
-	if _, stopping := c.stopping[req.ChildID]; stopping {
-		// The stop is already queued but its journal fence has not committed:
-		// admitting a new generation now would race the close.
-		return sendPlan{}, stopPendingRefusal(req.ChildID)
-	}
-	if c.runStoppingLocked(child) {
+	if c.stopPendingLocked(req.ChildID, child) {
 		return sendPlan{}, stopPendingRefusal(req.ChildID)
 	}
 	if err := checkAfterRun(req.ChildID, req.AfterRun, child, c.runs); err != nil {
@@ -536,7 +541,7 @@ func (c *Controller) commitSend(req SendRequest, digest string, plan sendPlan) (
 			Message: fmt.Sprintf("child %q changed while its follow-up was admitted", req.ChildID),
 		}
 	}
-	if c.runStoppingLocked(child) {
+	if c.stopPendingLocked(req.ChildID, child) {
 		return Receipt{}, true, stopPendingRefusal(req.ChildID)
 	}
 	if running := c.runningLocked(); running >= delegateConcurrencyLimit {
@@ -600,6 +605,29 @@ func (c *Controller) childLiveLocked(childID string) bool {
 		return liveness.ChildLive(childID)
 	}
 	return c.live[childID]
+}
+
+// stopPendingLocked reports whether a permanent stop of the child is still
+// unsettled: queued, executing, failed with an open handle, or folded as
+// stopping. Admission must refuse while any of those hold, or a follow-up
+// would race the teardown.
+func (c *Controller) stopPendingLocked(childID string, child *childRecord) bool {
+	if c.stopping[childID] != nil || c.closeFailed[childID] {
+		return true
+	}
+	if child != nil && c.runStoppingLocked(child) {
+		return true
+	}
+	aggregate := c.state[childID]
+	return aggregate != nil && aggregate.Phase == delegatestore.PhaseStopping
+}
+
+// pendingStopSeqLocked reports the child's folded pending stop sequence.
+func (c *Controller) pendingStopSeqLocked(childID string) uint64 {
+	if aggregate := c.state[childID]; aggregate != nil {
+		return aggregate.PendingStopSeq
+	}
+	return 0
 }
 
 // runStoppingLocked reports whether the child's open generation is stopping.
