@@ -81,6 +81,15 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 	if refreshes != 1 || publications != 1 {
 		t.Fatalf("unchanged probe repeated work: refreshes=%d publications=%d", refreshes, publications)
 	}
+
+	// The automatic name can arrive after the turn has already ended.
+	meta.Name = "late-name"
+	writeMeta(t, project, meta)
+	probe.result.Name = ProbeResultFromThread(appwire.Thread{Name: meta.Name}).Name
+	roster.Refresh()
+	if got := readRow().Title; got != meta.Name {
+		t.Fatalf("idle row title = %q, want %q", got, meta.Name)
+	}
 }
 
 func TestRosterHistoryRefreshTriggers(t *testing.T) {

@@ -143,6 +143,10 @@ hydration, replay, page merging and derived caches. Absent metadata does not pro
 either an author or inheritance. See
 [original transcript authors](history-content.md#original-transcript-authors).
 
+For [automatic session names](../session-auto-naming.md), **S09** validates and
+saves the title. **S06** refreshes that session’s history row when the roster
+observes a name change, even if the session stays idle.
+
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair
 at admission and persists the captured composite calls and legacy-question
