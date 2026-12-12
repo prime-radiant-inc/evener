@@ -70,11 +70,14 @@ public struct BoardOrganization {
         else { throw Failure.unavailable }
     }
 
-    public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> [String] {
+    /// A tree delete can remove some transcripts and skip others. Every
+    /// removed session still needs its local copies forgotten, so the caller
+    /// receives both halves of the outcome.
+    public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> SessionDeleteResponse {
         let result = try await session.call(
             .evenerSessionDelete, SessionDeleteParams(ref: ref, includeChildren: includeChildren))
-        guard result.skipped.isEmpty, !result.deleted.isEmpty else { throw Failure.inUse }
-        return result.deleted
+        guard !result.deleted.isEmpty else { throw Failure.inUse }
+        return result
     }
 
     /// A merged project can have more than one owning host. Each owns its own

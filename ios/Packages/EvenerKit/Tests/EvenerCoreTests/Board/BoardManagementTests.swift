@@ -82,8 +82,36 @@ struct BoardManagementTests {
         let stopped = try await hub.organization.location(first.ref)
         #expect(stopped.session?.live == false)
         let removed = try await hub.organization.deleteSession(first.ref)
-        #expect(removed.contains(first.ref) || removed.contains(first.summary.sessionId))
+        #expect(removed.deleted.contains(first.ref) || removed.deleted.contains(first.summary.sessionId))
         #expect(try await hub.organization.location(second.ref).session?.live == true)
+    }
+
+    @Test func partialTreeDeletionStillReturnsItsDeletedSessions() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let organization = BoardOrganization(session: harness.session)
+        let pending = Task {
+            try await organization.deleteSession("local:parent", includeChildren: true)
+        }
+        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
+        let params = try request.params(as: SessionDeleteParams.self)
+        #expect(params.ref == "local:parent")
+        #expect(params.includeChildren)
+        harness.reply(request, SessionDeleteResponse(
+            deleted: ["local:removedChild"], skipped: [DeletionSkip(id: "local:liveChild", reason: "live")]))
+        let removed = try await pending.value
+        #expect(removed.deleted == ["local:removedChild"])
+        #expect(removed.skipped.map(\.id) == ["local:liveChild"])
+    }
+
+    @Test func deletionThatRemovedNothingStillReportsTheSessionAsInUse() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let organization = BoardOrganization(session: harness.session)
+        let pending = Task { try await organization.deleteSession("local:live") }
+        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
+        harness.reply(request, SessionDeleteResponse(skipped: [DeletionSkip(id: "local:live", reason: "live")]))
+        await #expect(throws: BoardOrganization.Failure.self) { try await pending.value }
     }
 
     @Test func forceShutdownReachesTheHubWithThePrimaryConnectionSuspended() async throws {
