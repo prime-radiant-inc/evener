@@ -586,3 +586,19 @@ func TestEffectiveMemoryV2MembershipWithoutV2MountIsUnknown(t *testing.T) {
 		t.Errorf("effectiveMemory() = %+v, want state resourceUnknown", reading)
 	}
 }
+
+// No controller file exists anywhere in the hierarchy, so the walk's first
+// (deepest) path is the process's own cgroup: cpu.max absent there is the
+// reading itself, while memory.max absent there leaves the hierarchy
+// unread.
+func TestReadV2HierarchyLeafAbsentPolicies(t *testing.T) {
+	t.Parallel()
+	read := func(string) ([]byte, error) { return nil, fs.ErrNotExist }
+	mount := cgroupMount{v2: true, root: "/", mountPoint: "/sys/fs/cgroup"}
+	if got := readV2CPUHierarchy(read, mount, "/workload"); got.state != resourceAbsent {
+		t.Errorf("readV2CPUHierarchy() = %+v, want state resourceAbsent", got)
+	}
+	if got := readV2MemoryHierarchy(read, mount, "/workload"); got.state != resourceUnknown {
+		t.Errorf("readV2MemoryHierarchy() = %+v, want state resourceUnknown", got)
+	}
+}
