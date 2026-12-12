@@ -27,7 +27,7 @@
    * design system allows for agent liveness (design-system.md §5). The dot
    * becomes an open alive ring that turns while the agent works. Under
    * reduced motion none of this applies and working stays the static alive
-   * dot. Linear easing keeps the rotation's speed constant. .dot.working
+   * dot. Eight shared steps keep the 8px ring legible. .dot.working
    * outranks the state -> family rules below, whose background would
    * otherwise fill the ring into a solid disk. */
   .dot.working {
@@ -35,7 +35,7 @@
     border: 1.5px solid var(--alive);
     border-top-color: transparent;
     background-color: transparent;
-    animation: statusDotSpin var(--motion-duration-activity) linear infinite;
+    animation: statusDotSpin var(--motion-duration-activity) steps(8) infinite;
   }
 }
 

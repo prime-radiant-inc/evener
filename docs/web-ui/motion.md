@@ -211,7 +211,7 @@ Three animations may loop, and only these:
 
 | Animation | Where | Meaning |
 |---|---|---|
-| The working ring | `StatusDot` in its `working` state | The agent is working right now. Stops the moment the status authority stops reporting work. |
+| The working ring | `StatusDot` in its `working` state | The agent is working right now. Session and delegate rings share eight steps per turn on the document clock, so they repaint together. Each stops when its agent stops working. |
 | The pulsing grid | `Loader`, including the transcript's content-free "Thinking…" row | A wait the user is watching. |
 | The streaming caret | The end of text that is still streaming | More text is coming. |
 

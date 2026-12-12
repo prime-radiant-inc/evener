@@ -1,5 +1,6 @@
 import type { DelegateDotFields, DelegateDotState } from "@evener/appwire-client";
 import { delegateDotState } from "@evener/appwire-client";
+import type { AnimationEvent } from "react";
 import type { CadenceState } from "../cadence";
 import { STATE_LABELS, type StatusFamily, stateFamily } from "../cadence";
 import { requireClass } from "../internal/requireClass";
@@ -27,6 +28,14 @@ const BASE_CLASS = {
   working: requireClass(styles.working, "statusdot.module.css", "working"),
 };
 
+// Rings mount at different times. Start at the document timeline's origin
+// so their steps share a frame instead of waking the renderer one by one.
+function alignSpin({ currentTarget, animationName }: AnimationEvent<HTMLSpanElement>) {
+  for (const animation of currentTarget.getAnimations()) {
+    if (animation instanceof CSSAnimation && animation.animationName === animationName) animation.startTime = 0;
+  }
+}
+
 /** A standalone session-state indicator: just the dot, no activity trace.
  * The working state turns as a spinner (a static dot under reduced motion)
  * so an active agent always reads as active. Failed is a diamond so it never
@@ -44,6 +53,7 @@ export function StatusDot({ state, decorative = false }: StatusDotProps) {
   const attrs = {
     "data-state": state,
     "data-shape": state === "failed" ? "diamond" : "dot",
+    onAnimationStart: alignSpin,
     className: `${BASE_CLASS.dot} ${FAMILY_CLASS[family]}${working}`,
   };
   if (decorative) {
@@ -100,6 +110,7 @@ export function SubagentDot({
       aria-hidden={labeled ? undefined : "true"}
       data-state={effectiveState}
       data-shape={dot.shape}
+      onAnimationStart={alignSpin}
       className={`${BASE_CLASS.dot} ${FAMILY_CLASS[dot.family]}${working}`}
     />
   );
