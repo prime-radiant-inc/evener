@@ -54,11 +54,11 @@ rebuilds from session metadata, so no storage abstraction or migration is
 needed.
 
 An existing hub may already have mirror tables inside `past_index_db`. They are
-left untouched, are no longer read, and hold no durable decisions. The new
-mirror file starts empty and is rebuilt. The message-search `search.db` is
-unchanged. Settings continues to describe the session-search index, so its path
-and size report the derived mirror; the configured `past_index_db` stays the
-durable path.
+left untouched, are no longer read, and hold no durable decisions. The mirror is
+created empty when absent and rebuilt from session metadata. The message-search
+`search.db` is unchanged. Settings continues to describe the session-search
+index, so its path and size report the derived mirror; the configured
+`past_index_db` stays the durable path.
 
 ## Acceptance
 

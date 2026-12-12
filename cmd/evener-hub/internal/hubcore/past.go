@@ -104,10 +104,11 @@ type PastIndex struct {
 	// even one with the same row count, or a backup from an earlier run of this
 	// binary or another instance, whose owner differs — is detected as stale,
 	// while a same-instance restore at the exact last write is identical
-	// content and harmless. The token lives in its own table, not the shared
-	// DB header: index.db is also written by the archive/favorite/pin stores
-	// and the fleet-view migration reserves PRAGMA user_version for schema
-	// versioning (see sqlite_dsn.go). Guarded by ftsMu.
+	// content and harmless. The token lives in its own table: the FTS mirror
+	// has its own file, separate from the durable index.db written by the
+	// archive/favorite/pin stores, and the fleet-view migration reserves
+	// PRAGMA user_version for schema versioning (see sqlite_dsn.go). Guarded
+	// by ftsMu.
 	ftsOwner int64
 	ftsSeq   int64
 	lastSeq  int64
@@ -1257,11 +1258,10 @@ func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
 		return err
 	}
 	// Immediate transaction: the delta reads (row count, baseline token) before
-	// its first write, and index.db is also written by the archive/favorite/pin
-	// stores. Under the default deferred begin a writer committing in that
-	// window invalidates our read snapshot and the write upgrade fails with
-	// SQLITE_BUSY_SNAPSHOT (which busy_timeout does not cover); taking the write
-	// lock up front avoids it.
+	// its first write, and a concurrent FTS writer can commit in that window.
+	// Under the default deferred begin that invalidates our read snapshot and
+	// the write upgrade fails with SQLITE_BUSY_SNAPSHOT (which busy_timeout does
+	// not cover); taking the write lock up front avoids it.
 	db, err := i.openDB("sqlite", sqliteDSNImmediate(i.dbPath))
 	if err != nil {
 		return err

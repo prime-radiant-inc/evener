@@ -5,11 +5,11 @@ import (
 	"strings"
 )
 
-// sqliteBusyTimeoutMS is the busy_timeout every connection sharing index.db
-// opens with. It is the wait a writer pays once for a concurrent writer's
-// lock, and the whole budget HubIdentityStore.connect's retry may spend on
-// lock conflicts, so the two are defined once here instead of as two numbers
-// that can drift apart.
+// sqliteBusyTimeoutMS is the busy_timeout every connection to a hub state
+// database opens with. It is the wait a writer pays once for a concurrent
+// writer's lock, and the whole budget HubIdentityStore.connect's retry may
+// spend on lock conflicts, so the two are defined once here instead of as two
+// numbers that can drift apart.
 const sqliteBusyTimeoutMS = 5000
 
 // sqliteURIPathEscaper escapes the characters SQLite's URI parser would
@@ -19,15 +19,15 @@ const sqliteBusyTimeoutMS = 5000
 // t.TempDir() produces for fuzz seeds — silently opens a truncated path.
 var sqliteURIPathEscaper = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
 
-// sqliteDSN wraps a database path in the DSN every store sharing index.db must
-// open it with. The archive, favorite, pin-section, session-seen and hub-
-// identity stores, past-index FTS and its periodic rebuild, and the rebuildable
-// message-search index all open their own short-lived connections, so a writer
-// must wait out a concurrent writer's lock instead of failing instantly with
-// SQLITE_BUSY, and WAL journaling keeps readers from blocking the writer. WAL
-// mode is persistent in the database file; the busy_timeout and synchronous
-// pragmas apply per connection, which is why they live here in the DSN rather
-// than in a one-time migration.
+// sqliteDSN wraps a database path in the DSN every hub store must open it
+// with. The archive, favorite, pin-section, session-seen and hub-identity
+// stores, the session-search mirror and its periodic rebuild, and the
+// rebuildable message-search index all open their own short-lived connections,
+// so a writer must wait out a concurrent writer's lock instead of failing
+// instantly with SQLITE_BUSY, and WAL journaling keeps readers from blocking
+// the writer. WAL mode is persistent in the database file; the busy_timeout
+// and synchronous pragmas apply per connection, which is why they live here in
+// the DSN rather than in a one-time migration.
 //
 // synchronous=NORMAL is what keeps a store write from fsyncing the write-ahead
 // log: SQLite's default is FULL, and entering WAL does not change it. Under WAL,
@@ -53,11 +53,10 @@ func sqliteDSNWithSynchronous(dbPath, level string) string {
 }
 
 // sqliteDSNImmediate is sqliteDSN with an IMMEDIATE transaction lock. The FTS
-// writer reads (row count, baseline token) before its first write, while
-// archive/favorite/pin writers share index.db; under the default deferred begin
-// a concurrent commit in that window invalidates the read snapshot and the
-// write upgrade fails with SQLITE_BUSY_SNAPSHOT, which busy_timeout does not
-// cover. Taking the write lock up front avoids it.
+// writer reads (row count, baseline token) before its first write; under the
+// default deferred begin a concurrent FTS commit in that window invalidates
+// the read snapshot and the write upgrade fails with SQLITE_BUSY_SNAPSHOT,
+// which busy_timeout does not cover. Taking the write lock up front avoids it.
 func sqliteDSNImmediate(dbPath string) string {
 	return sqliteDSN(dbPath) + "&_txlock=immediate"
 }
