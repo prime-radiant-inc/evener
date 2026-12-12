@@ -12,9 +12,10 @@ nothing that will ever wake it.
 
 - Web and Swift show four bands in this order: Needs you, Working, Waiting,
   Idle, omitting a band with no loaded rows as they do today.
-- Working holds turns in flight in the hub's Live order, with stuck rows
-  first. Waiting holds ended turns with an armed wake source, newest turn
-  end first. Idle holds the remaining rests, newest turn end first.
+- Working holds turns in flight: web keeps the hub's Live order, while Swift
+  continues to float a may-be-stuck row to the top. Waiting holds ended turns
+  with an armed wake source, newest turn end first. Idle holds the remaining
+  rests, newest turn end first.
 - A Waiting band has its own fold, count, keyboard stop, and reveal target.
   Collapsing it, cycling through Live, and revealing a session in it behave
   exactly as they do for the existing bands.
@@ -40,9 +41,10 @@ nothing that will ever wake it.
   in the web and Swift presentation layers instead.
 - React Native is out of scope and must remain untouched. `make test-native`
   is still a gate, so the shared code it consumes must not change shape.
-- Web and Swift already agree on the waiting classification and on the order
-  of the rows inside Working. Splitting must preserve that order rather than
-  invent a new one.
+- Web and Swift agree on the waiting classification. Splitting must preserve
+  each client's existing order inside Working rather than invent a new one:
+  web keeps the hub's Live order, and Swift keeps its may-be-stuck-first
+  order.
 
 ## Approaches
 

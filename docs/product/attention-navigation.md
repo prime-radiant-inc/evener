@@ -86,7 +86,9 @@ Needs you, Working, Waiting, Idle. The phone Board shows the same bands, and
 both read the same shared model
 ([`liveBands`](../../appwire-client/typescript/state/navigation/liveAttention.ts)),
 parting its Working band's waiting rows into a band of their own, so the two
-clients agree on which band a session is in and on each band's order:
+clients agree on which band a session is in. Each keeps its existing order
+within a band: web keeps the hub's Working order, and the phone floats a
+may-be-stuck row to the top of Working:
 
 - **Needs you** is failed first, then a pending question, an awaited answer, or
   an approval, then a warning or restart, oldest first within each. This is
