@@ -1948,10 +1948,11 @@ function dispatchGenerationReady(): boolean {
 }
 
 // A pane can drain its own durable queue while unrelated sessions recover.
-// Reconnect clears snapshots before any read in the new generation can publish.
+// Reconnect clears authority. A queue change invalidates the display snapshot,
+// but does not undo the pane's reconciliation with this connection.
 function foregroundDispatchReady(ref: string): boolean {
   return (
-    foregroundHolds(ref) > 0 && dispatchReplayGateOpen(ref) && threadsStore.getState().mutationSnapshotRefs.has(ref)
+    foregroundHolds(ref) > 0 && dispatchReplayGateOpen(ref) && threadsStore.getState().mutationAuthorityRefs.has(ref)
   );
 }
 
@@ -8304,6 +8305,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // stripped its recorded bodies (an outline peer's identity rows, or a
       // legacy peer's omitted heavy bodies).
       if (displayConfirmedLive(displayed) && !needsBackgroundBodyRefresh(ref, displayed)) {
+        // A retained display can still owe a queued reconnect read.
+        residencyIfCreated?.promoteQueuedHydration(ref);
         return;
       }
     }

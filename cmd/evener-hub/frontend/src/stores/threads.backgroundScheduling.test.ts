@@ -526,38 +526,80 @@ describe("background thread claims", () => {
     });
   }
 
-  test("a queued message in an open pane waits for its own reconnect read only", async () => {
-    const storage = new MutationOutboxIndexedDB({ databaseName: crypto.randomUUID() });
-    setMutationStorageForTests(storage);
+  test.each(["before reconnect", "during the read", "after a queue push"])(
+    "a message queued %s waits for the open pane's own reconnect read only",
+    async (when) => {
+      const storage = new MutationOutboxIndexedDB({ databaseName: crypto.randomUUID() });
+      setMutationStorageForTests(storage);
+      const fake = connectFakeClient();
+      fake.on("thread/read", ({ ref }) => readResponse(ref!));
+      const store = threadsStore.getState();
+      await store.ensureThread("ref_visible");
+      await store.watchThread("ref_other");
+      fake.emitStateChange("reconnecting");
+      if (when === "before reconnect") await queueForRecovery(storage, "ref_visible");
+
+      const visible = deferred<ThreadReadResponse>();
+      const other = deferred<ThreadReadResponse>();
+      const pending = new Set<string>();
+      fake.on("thread/read", ({ ref }) => {
+        pending.add(ref!);
+        return (ref === "ref_visible" ? visible : other).promise;
+      });
+      fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      const sends = () => fake.calls.filter((call) => call.method === "turn/queue");
+      fake.emitReady();
+      await flushIndexedDBUntil(() => pending.size === 2);
+      expect(pending).toEqual(new Set(["ref_visible", "ref_other"]));
+      if (when === "during the read") await store.queue("ref_visible", "message");
+      expect(sends()).toHaveLength(0);
+      visible.resolve(readResponse("ref_visible"));
+      if (when === "after a queue push") {
+        await flushIndexedDBUntil(() => threadsStore.getState().mutationSnapshotRefs.has("ref_visible"));
+        fake.emitNotification({
+          method: "thread/queueChanged",
+          params: { threadId: "thr_ref_visible", ref: "ref_visible", queue: { revision: 2 } },
+        });
+        expect(threadsStore.getState().threads.get("ref_visible")?.queue?.revision).toBe(2);
+        await store.queue("ref_visible", "message");
+      }
+      await flushIndexedDBUntil(() => sends().length > 0);
+      expect(sends().map((call) => call.params)).toMatchObject([{ ref: "ref_visible" }]);
+      const name = crypto.randomUUID();
+      other.resolve(readResponse("ref_other", { name }));
+      await flushIndexedDBUntil(() => threadsStore.getState().watchedThreads.get("ref_other")?.name === name);
+      expect(threadsStore.getState().watchedThreads.get("ref_other")?.name).toBe(name);
+      expect(sends()).toHaveLength(1);
+    },
+  );
+
+  test("reopening a retained thread advances its queued reconnect read without duplicating it", async () => {
     const fake = connectFakeClient();
     fake.on("thread/read", ({ ref }) => readResponse(ref!));
-    const store = threadsStore.getState();
-    await store.ensureThread("ref_visible");
-    await store.watchThread("ref_other");
+    const leases = ["ref_a", "ref_b", "ref_c"].map(acquireBackgroundThread);
+    await Promise.all(leases.map((lease) => lease.ready));
     fake.emitStateChange("reconnecting");
-    await queueForRecovery(storage, "ref_visible");
-
-    const visible = deferred<ThreadReadResponse>();
-    const other = deferred<ThreadReadResponse>();
-    const pending = new Set<string>();
-    fake.on("thread/read", ({ ref }) => {
-      pending.add(ref!);
-      return (ref === "ref_visible" ? visible : other).promise;
-    });
-    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    const sends = () => fake.calls.filter((call) => call.method === "turn/queue");
-    fake.emitReady();
-    await flushIndexedDBUntil(() => pending.size === 2);
-    expect(pending).toEqual(new Set(["ref_visible", "ref_other"]));
-    expect(sends()).toHaveLength(0);
-    visible.resolve(readResponse("ref_visible"));
-    await flushIndexedDBUntil(() => sends().length > 0);
-    expect(sends().map((call) => call.params)).toMatchObject([{ ref: "ref_visible" }]);
+    const held = deferred<void>();
+    const reads: string[] = [];
     const name = crypto.randomUUID();
-    other.resolve(readResponse("ref_other", { name }));
-    await flushIndexedDBUntil(() => threadsStore.getState().watchedThreads.get("ref_other")?.name === name);
-    expect(threadsStore.getState().watchedThreads.get("ref_other")?.name).toBe(name);
-    expect(sends()).toHaveLength(1);
+    fake.on("thread/read", async ({ ref }) => {
+      reads.push(ref!);
+      if (ref !== "ref_c") await held.promise;
+      return readResponse(ref!, { name });
+    });
+    fake.emitReady();
+    await flushIndexedDBUntil(() => reads.length >= 2);
+    expect(reads).toEqual(["ref_a", "ref_b"]);
+    const inFlight = threadsStore.getState().ensureThread("ref_a");
+    await threadsStore.getState().ensureThread("ref_c");
+    await flushIndexedDBUntil(() => threadsStore.getState().threads.get("ref_c")?.name === name);
+    expect(threadsStore.getState().threads.get("ref_c")?.name).toBe(name);
+    held.resolve();
+    await inFlight;
+    await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().networkHydrations === 0);
+    expect(backgroundTranscriptSnapshotForTests().networkHydrations).toBe(0);
+    expect(reads).toEqual(["ref_a", "ref_b", "ref_c"]);
+    await Promise.all(leases.map((lease) => lease.release()));
   });
 
   test("ready recovery paces offscreen canonical reads while visible and watched reads stay independent", async () => {

@@ -64,9 +64,11 @@ eligible for the next scan. Waiting never authorizes a resend.
 
 On connection or reconnect, the browser runs at most two offscreen history
 recovery reads at once. Open panes and independent watches read immediately.
-Once an open pane has reconciled its own current, authoritative history, its
-durable queue can drain without waiting for unrelated sessions. Recovery of
-previously accepted copies still waits for the connection-wide check.
+Opening a retained conversation starts its queued read or reuses the read
+already in flight. Once the pane reconciles with the current connection,
+its durable queue can drain even if messages arrived during that read or
+another session is still recovering. Recovery of previously accepted copies
+still waits for the connection-wide check.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
