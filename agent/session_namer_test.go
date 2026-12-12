@@ -65,8 +65,7 @@ func TestNameSession_UsesCheapModelAndStructuredOutput(t *testing.T) {
 // small output budget on chain-of-thought emits no JSON content at all, so the
 // namer asks the model not to reason. It also leaves MaxTokens unset: a model
 // whose row cannot spell an explicit off still needs room to finish thinking
-// and emit the schema-validated title. The system prompt and the schema's
-// maxLength bound the title; a token cap only risks starving the model.
+// and emit the schema-validated title. Evener caps the title locally.
 //
 // The model ref is deliberately unknown to the catalog: a known non-reasoning
 // row has its reasoning control stripped by request shaping before the adapter
@@ -248,11 +247,23 @@ func messagesText(messages []llm.Message) string {
 	return b.String()
 }
 
+func checkNameProperty(t *testing.T, props map[string]any) {
+	t.Helper()
+	name, _ := props["name"].(map[string]any)
+	if name["type"] != "string" {
+		t.Fatalf("name property = %#v, want a string", name)
+	}
+	for _, key := range []string{"minLength", "maxLength"} {
+		if _, ok := name[key]; ok {
+			t.Errorf("naming request includes unsupported keyword %s", key)
+		}
+	}
+}
+
 // TestNameSession_CompactionRefreshUsesChangeSchema pins the compaction
 // refresh request shape: a title already exists, so the model answers whether
 // the goal changed rather than being forced to emit a replacement title. The
-// schema must accept an empty replacement name and must not carry the initial
-// naming path's minLength: 1.
+// schema must accept an empty replacement name.
 func TestNameSession_CompactionRefreshUsesChangeSchema(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -264,13 +275,7 @@ func TestNameSession_CompactionRefreshUsesChangeSchema(t *testing.T) {
 		if changed == nil || changed["type"] != "boolean" {
 			t.Fatalf("changed property = %#v, want a boolean", changed)
 		}
-		name, _ := props["name"].(map[string]any)
-		if name == nil || name["type"] != "string" {
-			t.Fatalf("name property = %#v, want a string", name)
-		}
-		if _, ok := name["minLength"]; ok {
-			t.Fatalf("compaction refresh name property = %#v, must allow an empty replacement", name)
-		}
+		checkNameProperty(t, props)
 		if !requiredFieldsAre(req.ResponseFormat.JSONSchema, "changed", "name") {
 			t.Fatalf("required = %#v, want changed and name", req.ResponseFormat.JSONSchema["required"])
 		}
@@ -345,10 +350,7 @@ func TestNameSession_CompactionWithoutTitleUsesInitialSchema(t *testing.T) {
 		if _, ok := props["changed"]; ok {
 			t.Fatalf("first-time naming schema = %#v, want no changed flag", props)
 		}
-		name, _ := props["name"].(map[string]any)
-		if name == nil || name["minLength"] != 1 {
-			t.Fatalf("name property = %#v, want minLength 1", name)
-		}
+		checkNameProperty(t, props)
 		if !requiredFieldsAre(req.ResponseFormat.JSONSchema, "name") {
 			t.Fatalf("required = %#v, want name", req.ResponseFormat.JSONSchema["required"])
 		}

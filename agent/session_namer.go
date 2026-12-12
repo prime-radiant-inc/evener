@@ -78,8 +78,8 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	// explicit off only for rows that list an off level and omit it otherwise,
 	// so this is safe on every provider. The title budget itself is left
 	// uncapped for the same reason: a model that cannot disable reasoning must
-	// still be able to finish thinking and answer. The system prompt and the
-	// schema's maxLength bound the title; nothing else needs a token cap.
+	// still be able to finish thinking and answer. sanitizeSessionName caps
+	// titles locally because some providers reject schema length constraints.
 	reasoningOff := llm.ReasoningEffortNone
 	// Naming is best-effort decoration with its own short deadline. It opts out
 	// of the turn retry wall budget so a naming storm does not add load while a
@@ -280,8 +280,6 @@ func sessionNameSchema() map[string]any {
 			"name": map[string]any{
 				"type":        "string",
 				"description": "A short human-readable session title.",
-				"minLength":   1,
-				"maxLength":   sessionNameMaxRunes,
 			},
 		},
 		"required": []string{"name"},
@@ -305,7 +303,6 @@ func compactionSessionNameSchema() map[string]any {
 			"name": map[string]any{
 				"type":        "string",
 				"description": "Replacement title (2 to 6 words, Title Case, <=60 chars). Always present in the response; keep empty when changed is false.",
-				"maxLength":   sessionNameMaxRunes,
 			},
 		},
 		"required": []string{"changed", "name"},
