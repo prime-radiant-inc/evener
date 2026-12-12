@@ -367,7 +367,7 @@ func (lv *treeLive) sessionNode(le LiveEntry, meta *schema.SessionMeta) TreeNode
 		node.UpdatedAt = OrderUpdatedAt(meta.UpdatedAt, meta.CreatedAt)
 		node.Age = AgeString(node.UpdatedAt)
 	} else {
-		node.Title = ShortID(le.SessionID)
+		node.Title = nodeTitle(schema.SessionMeta{ID: le.SessionID, Name: le.probedName}, "session")
 		node.CreatedAt = le.StartedAt
 		node.UpdatedAt = le.StartedAt
 		node.Age = AgeString(le.StartedAt)
