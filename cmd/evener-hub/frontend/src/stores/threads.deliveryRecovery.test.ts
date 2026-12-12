@@ -769,6 +769,20 @@ test("periodic discovery recovers reconciliation after the final durable record 
   }
 });
 
+// A pending receipt retires the outbox row but leaves an accepted display copy.
+async function leaveWaitingCopy(storage: MutationOutboxIndexedDB, queueEntryIds?: string[]) {
+  const { clientMutationId } = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "waiting" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "waiting" }] },
+  });
+  await storage.markAttempted(clientMutationId);
+  await storage.settleReceipt(clientMutationId, "pending", queueEntryIds);
+  return clientMutationId;
+}
+
 test.each(["focus", "interval", "peer", "authority", "storage", "failed focus"])(
   "idle discovery parks unchanged work until %s",
   async (wake) => {
@@ -800,6 +814,14 @@ test.each(["focus", "interval", "peer", "authority", "storage", "failed focus"])
       };
       const reads = () => fake.calls.filter((call) => call.method === "thread/read").length;
       const before = reads();
+      if (wake === "focus") {
+        const queued = await leaveWaitingCopy(peer, ["q1"]);
+        fake.on("thread/read", ({ ref }) => {
+          const response = readResponse(ref ?? "ref_a");
+          if (ref === "ref_a") response.thread.evener.queue = { revision: 1, ids: ["q1"], clientMutationIds: [queued] };
+          return response;
+        });
+      }
       // A Stop or a saved session without authority leaves the attempted send
       // parked. In the latter case, even a submitting follower cannot move.
       const { clientMutationId } = await enqueue("ref_a");
@@ -911,21 +933,7 @@ test("periodic discovery stops re-reading a hydrated waiting ref until a durable
     await vi.advanceTimersByTimeAsync(2000);
     await drain();
     expect(reads()).toBe(hydratedReads);
-    // A message accepted behind the running turn: its pending receipt retains
-    // an accepted display copy and retires the outbox row, so the ref stays
-    // discoverable with no live work.
-    const leaveWaitingCopy = async (): Promise<void> => {
-      const record = await storage.enqueueIntent({
-        targetRef: "ref_a",
-        method: "turn/queue",
-        payload: { ref: "ref_a", input: [{ type: "text", text: "waiting" }] },
-        attachments: [],
-        optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "waiting" }] },
-      });
-      await storage.markAttempted(record.clientMutationId);
-      await storage.settleReceipt(record.clientMutationId, "pending");
-    };
-    await leaveWaitingCopy();
+    await leaveWaitingCopy(storage);
     expect(await storage.listOutbox("ref_a")).toEqual([]);
     expect(await storage.listTargetRefs()).toEqual(["ref_a"]);
 
@@ -945,7 +953,7 @@ test("periodic discovery stops re-reading a hydrated waiting ref until a durable
 
     // A real invalidation - another accepted copy landing - reopens the gate
     // for exactly one read, and the poll stops again.
-    await leaveWaitingCopy();
+    await leaveWaitingCopy(storage);
     await vi.advanceTimersByTimeAsync(2000);
     await flushIndexedDBUntil(() => reads() > readsBefore + 1);
     expect(reads()).toBe(readsBefore + 2);

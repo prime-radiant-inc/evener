@@ -1857,7 +1857,7 @@ interface MutationRuntime {
   // The web's attachments carry bytes, so its outbox is the shared class bound
   // to the record shape with a Blob in it.
   outbox: MutationOutbox<MutationAttachment>;
-  idleRecovery: Map<string, { key: string; generation: number; retryAt: number }>;
+  idleRecovery: Map<string, { key: string; retryAt: number }>;
   start: Promise<void>;
   active: boolean;
 }
@@ -2214,8 +2214,8 @@ function handleDiscoveredMutations(
   if (!isCurrentMutationRuntime(runtime)) return;
   const state = threadsStore.getState();
   // The fast scan still sees new work from a tab whose broadcast was lost.
-  // Only a repeated interval can skip the per-ref reads. A real wake, failed
-  // projection or changed generation needs a fresh pass regardless of age.
+  // Use the durable key here: reconciling an identical accepted copy can
+  // advance the read generation without changing the work waiting in storage.
   if (reason === "interval") {
     const previous = runtime.idleRecovery;
     runtime.idleRecovery = new Map();
@@ -2223,11 +2223,9 @@ function handleDiscoveredMutations(
     targetRefs = targetRefs.filter((ref) => {
       const key = idleKeys?.get(ref);
       if (key === undefined || pendingThreadHydrations.has(ref) || pendingMutationReconciliations.has(ref)) return true;
-      const generation = mutationStateGenerations.get(ref) ?? 0;
       const last = previous.get(ref);
       if (
         last?.key === key &&
-        last.generation === generation &&
         now < last.retryAt &&
         state.threads.has(ref) &&
         state.pendingProjectionLoadedRefs.has(ref)
@@ -2235,7 +2233,7 @@ function handleDiscoveredMutations(
         runtime.idleRecovery.set(ref, last);
         return false;
       }
-      runtime.idleRecovery.set(ref, { key, generation, retryAt: now + 60_000 });
+      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
       return true;
     });
   } else {
