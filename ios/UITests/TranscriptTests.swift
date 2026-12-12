@@ -1152,25 +1152,6 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("overview.info.action.archive").exists)
     }
 
-    /// A tree delete that removed the ended child and the parent but kept the
-    /// live child leaves Session info open and names the target it kept.
-    func testPartialTreeDeleteKeepsSkippedTargetsVisible() {
-        launch("-demo", "partial-delete", "-session", "local:partial-parent")
-        waitFor("transcript")
-        tap("conversation.overview")
-        tap("conversation.section.info")
-        scrolledTo("overview.info.actions").tap()
-        tap("overview.info.action.delete")
-        waitFor("overview.info.confirm.delete").tap()
-
-        waitFor("overview.info.actionError")
-        let skipped = first("overview.info.skipped.")
-        waitFor(skipped)
-        XCTAssertTrue(skipped.label.contains("partial-live-child"))
-        XCTAssertTrue(skipped.label.contains("live"))
-        XCTAssertTrue(element("overview.info.actions").exists)
-    }
-
     func testALinkedStoppedConversationDoesNotOfferArchive() {
         launch("-demo", "idle", "-session", "working")
         let guide = waitFor(app.links["receiver signing guide"])

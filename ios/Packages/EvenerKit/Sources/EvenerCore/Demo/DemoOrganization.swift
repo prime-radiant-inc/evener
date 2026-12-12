@@ -71,29 +71,28 @@ extension DemoWorld {
     func deleteSession(_ params: SessionDeleteParams) throws -> SessionDeleteResponse {
         let item = try session(ref: params.ref)
         let children = params.includeChildren ? children(of: item) : []
-        guard !children.isEmpty else {
-            guard !item.isLive else {
-                return SessionDeleteResponse(skipped: [DeletionSkip(id: item.id, reason: "live")], navigation: receipt())
-            }
-            remove(item)
-            return SessionDeleteResponse(deleted: [item.id], navigation: receipt())
-        }
         var deleted: [String] = []
         var skipped: [DeletionSkip] = []
         for child in children {
             guard !child.isLive else {
-                skipped.append(DeletionSkip(id: child.id, reason: "live", kind: "live"))
+                skipped.append(DeletionSkip(id: child.id, reason: "resumed live", kind: "live"))
                 continue
             }
             remove(child)
             deleted.append(child.id)
         }
-        guard !item.isLive else {
-            skipped.append(DeletionSkip(id: item.id, reason: "live", kind: "live"))
-            return SessionDeleteResponse(deleted: deleted, skipped: skipped, navigation: receipt())
+        // The hub keeps every owner of a skipped target, including a tree's
+        // root, so the root stays with the reason it was blocked.
+        if !skipped.isEmpty {
+            skipped.append(DeletionSkip(id: item.id, reason: "a child target was not removed"))
+        } else if item.isLive, children.isEmpty {
+            skipped.append(DeletionSkip(id: item.id, reason: "live"))
+        } else if item.isLive {
+            skipped.append(DeletionSkip(id: item.id, reason: "resumed live", kind: "live"))
+        } else {
+            remove(item)
+            deleted.append(item.id)
         }
-        remove(item)
-        deleted.append(item.id)
         return SessionDeleteResponse(deleted: deleted, skipped: skipped, navigation: receipt())
     }
 

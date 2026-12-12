@@ -92,13 +92,14 @@ struct SessionInfoActions: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(skipped, id: \.self) { skip in
                     Text(verbatim: "\(skip.id): \(skip.reason)")
-                        .textStyle(.supporting)
-                        .foregroundStyle(Theme.inkSecondary)
                         .accessibilityIdentifier("overview.info.skipped.\(skip.id)")
+                        .accessibilityValue(skip.reason)
                 }
             }
+            .textStyle(.supporting)
+            .foregroundStyle(Theme.inkSecondary)
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("overview.info.actionError")
+            .accessibilityIdentifier("overview.info.skipped")
         }
         if let error {
             Text(verbatim: error).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
