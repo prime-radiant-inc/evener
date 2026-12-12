@@ -34,6 +34,59 @@ import Testing
         #expect(linked.runs.compactMap { $0.link?.absoluteString } == [watch, "task:3"])
     }
 
+    @Test func aLinkedIDReadsAsTheEntitysTitleOrAShortHandle() throws {
+        let prose = MarkdownDocument.parse("Job \(job) is running, then \(agent), then \(watch).")
+        guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }
+        let linked = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker for forty seconds"])
+        let labels = linked.runs.filter { $0.link != nil }.map { String(linked[$0.range].characters) }
+        #expect(labels.first == "Ticker for forty seconds")
+        #expect(String(linked.characters).hasPrefix("Job Ticker for forty seconds is running, then agent "))
+        let bold = MarkdownDocument.parse("**\(job) failed**")
+        guard case .paragraph(let strong) = bold.blocks.first?.content else { Issue.record(); return }
+        let kept = SessionEntityLink.linkingBareIDs(in: strong, titles: [job: "Ticker"])
+        #expect(kept.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job, agent, watch])
+        #expect(labels.dropFirst().allSatisfy { $0.count < 20 && !$0.contains(owner) })
+        let untitled = SessionEntityLink.linkingBareIDs(in: text, titles: [job: job])
+        let fallback = untitled.runs.first { $0.link?.absoluteString == job }.map { String(untitled[$0.range].characters) }
+        #expect(fallback?.contains(owner) == false)
+    }
+
+    @Test func onlyAnIDWithoutAKnownTitleAsksForTheListsThatNameIt() throws {
+        let prose = MarkdownDocument.parse("Job \(job) and \(agent).")
+        guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }
+        var asked = 0
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker", agent: "Auditor"]) { asked += 1 }
+        #expect(asked == 0)
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker"]) { asked += 1 }
+        #expect(asked == 1)
+        _ = SessionEntityLink.linkingBareIDs(in: text, titles: [job: job, agent: ""]) { asked += 1 }
+        #expect(asked == 3)
+        let plain = MarkdownDocument.parse("Nothing to name here, only `\(agent)`.")
+        guard case .paragraph(let quiet) = plain.blocks.first?.content else { Issue.record(); return }
+        _ = SessionEntityLink.linkingBareIDs(in: quiet) { asked += 1 }
+        #expect(asked == 3)
+    }
+
+    @Test @MainActor func theDemoReplyNamesItsJobByTitleAndOpensItsLog() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let owner = DemoWorld.replyLinksSessionID
+        let id = "job_\(owner)_000000000123"
+        harness.app.router.open("local:\(owner)")
+        let scope = try #require(hub.conversation)
+        let observation = scope.activity.observe(.jobs)
+        defer { _ = observation }
+        try await settled("the demo job loads") { scope.activity.jobs.rows.contains { $0.jobId == id } }
+        let row = try #require(scope.activity.jobs.rows.first { $0.jobId == id })
+        let reply = AttributedString("It runs as \(id).")
+        let linked = SessionEntityLink.linkingBareIDs(in: reply, titles: [id: shellJobTitle(row)])
+        #expect(String(linked.characters) == "It runs as \(shellJobTitle(row)).")
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [id])
+        let link = try #require(SessionEntityLink(id))
+        await harness.app.router.open(link, from: scope)
+        #expect(harness.app.router.path.last == .jobLog(ownerRef: "local:\(owner)", jobId: id))
+    }
+
     @Test @MainActor func destinationsKeepTheSourceAndRevealTheExactTask() async throws {
         let (harness, scopeHub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .working))
