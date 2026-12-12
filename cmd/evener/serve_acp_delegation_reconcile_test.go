@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestServeACPDelegationRestartMaterializesChildArchive pins restart
@@ -117,4 +120,80 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 	}) {
 		t.Fatalf("delegate_read manifest = %+v, want the reconciled child %q", manifest.Children, child.ChildID)
 	}
+}
+
+// TestACPDelegateDriverReconcileChildLeavesDeletedChildDeleted pins that a
+// deleted child's tombstone outranks reconciliation: reopening the archive
+// would resurrect the session directory and meta the deletion removed.
+func TestACPDelegateDriverReconcileChildLeavesDeletedChildDeleted(t *testing.T) {
+	stateDir, workingDir := t.TempDir(), t.TempDir()
+	child := seedReconcilableChild(t, stateDir, workingDir, true)
+	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID); err != nil {
+		t.Fatalf("tombstone the deleted child: %v", err)
+	}
+	sessionDir, err := schema.SessionDir(stateDir, child.ChildSessionID)
+	if err != nil {
+		t.Fatalf("child session dir: %v", err)
+	}
+	if err := os.RemoveAll(sessionDir); err != nil {
+		t.Fatalf("remove the deleted child's session dir: %v", err)
+	}
+
+	driver := newACPDelegateDriver(stateDir, workingDir)
+	canResume, err := driver.ReconcileChild(t.Context(), child, false)
+	if err != nil {
+		t.Fatalf("reconcile a deleted child: %v", err)
+	}
+	if canResume {
+		t.Fatal("a deleted child reconciled as resumable")
+	}
+	if _, err := os.Stat(sessionDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reconciliation recreated the deleted child's session dir: %v", err)
+	}
+}
+
+// TestACPDelegateDriverReconcileChildReapsPriorVendorGroup pins that a child
+// whose worker departed without teardown has its leftover vendor group ended
+// at reconciliation, before the archive is reopened.
+func TestACPDelegateDriverReconcileChildReapsPriorVendorGroup(t *testing.T) {
+	if !procgroup.ProcessGroupsSupported {
+		t.Skip("process groups are unsupported on this platform")
+	}
+	stateDir, workingDir := t.TempDir(), t.TempDir()
+	child := seedReconcilableChild(t, stateDir, workingDir, true)
+
+	// A leader that exits on its own while a descendant keeps the group alive
+	// is the leak a departed worker leaves behind.
+	cmd := exec.Command("sh", "-c", "sleep 300 & sleep 1")
+	cmd.SysProcAttr = procgroup.SysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the departed vendor group: %v", err)
+	}
+	pgid := cmd.Process.Pid
+	t.Cleanup(func() {
+		procgroup.Kill(pgid)
+		_, _ = cmd.Process.Wait()
+	})
+	started, ok := procgroup.ProcessStartTime(pgid)
+	if !ok {
+		t.Fatal("the departed vendor group has no process identity")
+	}
+	if err := acpbridge.SaveVendorGroup(stateDir, child.ChildSessionID, pgid, started); err != nil {
+		t.Fatalf("save the vendor group claim: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait for the vendor leader to exit: %v", err)
+	}
+
+	driver := newACPDelegateDriver(stateDir, workingDir)
+	canResume, err := driver.ReconcileChild(t.Context(), child, false)
+	if err != nil {
+		t.Fatalf("reconcile the child with a departed vendor group: %v", err)
+	}
+	if !canResume {
+		t.Fatal("reconcile dropped a child whose archive supports resume")
+	}
+	testwait.Until(t, "the departed vendor group to end", func() bool {
+		return procgroup.GroupProbe(pgid) != nil
+	})
 }

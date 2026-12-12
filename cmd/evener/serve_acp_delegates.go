@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -378,6 +379,18 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 	if d.child(child.ChildID) != nil {
 		return true, nil
 	}
+	tombstoned, err := schema.SessionMetaTombstoned(d.stateDir, child.ChildSessionID)
+	if err != nil {
+		return false, err
+	}
+	if tombstoned {
+		acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
+		return false, nil
+	}
+	// A departed worker can leave its vendor group alive; end it before the
+	// archive is reopened so no stale process writes while a torn turn is
+	// repaired. A child with no follow-up still needs this reap.
+	acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
 	store, err := d.openChildStore(child)
 	if err != nil {
 		return false, err

@@ -467,6 +467,17 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
 
+// SessionMetaTombstoned reports whether a session under dir carries a durable
+// deletion marker. A caller that would otherwise reopen and repair a session's
+// archive checks this first, so reconciliation never resurrects a deleted
+// session's directory or metadata.
+func SessionMetaTombstoned(dir, id string) (bool, error) {
+	if err := ValidateSessionID(id); err != nil {
+		return false, err
+	}
+	return afero.Exists(sessionMetaFS, filepath.Join(dir, SessionsSubdir, id+SessionMetaTombstoneSuffix))
+}
+
 // TombstoneSessionMeta writes a session's deletion marker while holding the same
 // in-process and cross-process locks every writer takes. A writer that acquires
 // the lock afterwards observes the tombstone and refuses to recreate the meta, so
