@@ -14,8 +14,10 @@ import (
 type WireField struct {
 	Name string
 	// Opts is the tag's comma-separated options after the name.
-	Opts   string
-	Tagged bool
+	Opts string
+	// tagged marks a field named by its json tag, which outranks untagged
+	// fields at equal depth; only the walker's ranking reads it.
+	tagged bool
 	Index  []int
 	Field  reflect.StructField
 	// Owner is the struct that declares the field, where its doc comment is.
@@ -30,7 +32,9 @@ type WireField struct {
 // each other out. A field reached through an embedded pointer struct is
 // refused outright: encoding/json drops every such field while the pointer is
 // nil, which no generated client models, so both emitters fail generation on
-// it here rather than invent per-emitter rules.
+// it here rather than invent per-emitter rules. Embedding the same type
+// twice at one depth is refused the same way: encoding/json annihilates
+// every field that reaches through it, a rule this walker does not model.
 func WireFields(t reflect.Type) []WireField {
 	type level struct {
 		typ        reflect.Type
@@ -52,11 +56,11 @@ func WireFields(t reflect.Type) []WireField {
 			for i := range l.typ.NumField() {
 				sf := l.typ.Field(i)
 				if sf.Anonymous {
-					ft := sf.Type
-					if ft.Kind() == reflect.Pointer {
-						ft = ft.Elem()
+					embedType := sf.Type
+					if embedType.Kind() == reflect.Pointer {
+						embedType = embedType.Elem()
 					}
-					if !sf.IsExported() && ft.Kind() != reflect.Struct {
+					if !sf.IsExported() && embedType.Kind() != reflect.Struct {
 						continue
 					}
 				} else if !sf.IsExported() {
@@ -83,7 +87,7 @@ func WireFields(t reflect.Type) []WireField {
 					if l.viaPointer {
 						panic(fmt.Sprintf("appwiregen: %s reaches field %q through an embedded pointer; encoding/json drops every such field while the pointer is nil, which no generated client models", TypeIdentity(t), name))
 					}
-					fields = append(fields, WireField{Name: name, Opts: opts, Tagged: tagged, Index: index, Field: sf, Owner: l.typ})
+					fields = append(fields, WireField{Name: name, Opts: opts, tagged: tagged, Index: index, Field: sf, Owner: l.typ})
 					continue
 				}
 				if queued[ft] {
@@ -102,8 +106,8 @@ func WireFields(t reflect.Type) []WireField {
 		if c := cmp.Compare(len(a.Index), len(b.Index)); c != 0 {
 			return c
 		}
-		if a.Tagged != b.Tagged {
-			if a.Tagged {
+		if a.tagged != b.tagged {
+			if a.tagged {
 				return -1
 			}
 			return 1
@@ -117,7 +121,7 @@ func WireFields(t reflect.Type) []WireField {
 			j++
 		}
 		group := fields[i:j]
-		if len(group) == 1 || len(group[0].Index) != len(group[1].Index) || group[0].Tagged != group[1].Tagged {
+		if len(group) == 1 || len(group[0].Index) != len(group[1].Index) || group[0].tagged != group[1].tagged {
 			dominant = append(dominant, group[0])
 		}
 		i = j

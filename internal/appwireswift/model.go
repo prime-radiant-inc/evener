@@ -460,7 +460,7 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 		if jf.Field.Tag.Get("appwire") == "nullable" {
 			optional = true
 		}
-		empty := appwiregen.HasTagOption(jf.Opts, "omitempty")
+		omitempty := appwiregen.HasTagOption(jf.Opts, "omitempty")
 		omitzero := appwiregen.HasTagOption(jf.Opts, "omitzero")
 		if omitzero && (ft.Kind() == reflect.Slice || ft.Kind() == reflect.Map) {
 			// omitzero leaves out only a nil collection and writes an empty
@@ -477,13 +477,13 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 			doc:      appwiregen.FieldDoc(jf.Owner.PkgPath(), jf.Owner.Name(), jf.Field.Name),
 		}
 		switch {
-		case optional && (empty || omitzero):
+		case optional && (omitempty || omitzero):
 			field.omit = omitEmpty
 		case optional:
 			field.omit = omitNever
 		case omitzero:
 			field.omit = omitZero
-		case empty && field.typ.kind != kindStruct && field.typ.kind != kindTime:
+		case omitempty && field.typ.kind != kindStruct && field.typ.kind != kindTime:
 			field.omit = omitEmpty
 		}
 		if override, ok := overrides[jf.Name]; ok {
