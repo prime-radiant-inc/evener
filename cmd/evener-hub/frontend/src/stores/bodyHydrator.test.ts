@@ -349,6 +349,49 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(first)).toBeUndefined();
   });
 
+  test("layering history leaves the reader's most recently used body hot", () => {
+    const { hydrator } = makeHydrator({ maxItems: 2 });
+    const first = bodyOf(wireItem(1));
+    const second = bodyOf(wireItem(2));
+    hydrator.remember([first, second]);
+    expect(hydrator.bodyFor(first)).toBe(first);
+    const turns = [{ id: "turn_1", status: "completed", items: [bodyOf(wireItem(1, "")), bodyOf(wireItem(2, ""))] }];
+    expect(layerHydratedTurns(turns, hydrator)[0]?.items[1]?.text).toBe("BODY_2");
+    hydrator.remember([bodyOf(wireItem(3))]);
+    expect(hydrator.bodyFor(first)).toBe(first);
+    expect(layerHydratedTurns(turns, hydrator)[0]?.items[1]?.text).toBe("");
+  });
+
+  test("streaming a reply reuses hydrated history and the settled items beside it", () => {
+    const { hydrator } = makeHydrator();
+    const prior = bodyOf(wireItem(1, ""));
+    const sibling = bodyOf(wireItem(2, "", { turnId: "turn_2" }));
+    const history = { id: "turn_1", status: "completed", items: [prior] };
+    const reply = (text: string) => bodyOf(wireItem(3, text, { turnId: "turn_2", status: "inProgress" }));
+    const tail = { id: "turn_2", status: "inProgress", items: [sibling, reply("a")] };
+    hydrator.remember([bodyOf(wireItem(1)), bodyOf(wireItem(2, "BODY_2", { turnId: "turn_2" }))]);
+
+    const turns = [history, tail];
+    const first = layerHydratedTurns(turns, hydrator);
+    expect(first[0]?.items[0]?.text).toBe("BODY_1");
+    expect(first[1]?.items[0]?.text).toBe("BODY_2");
+    const update = { ...tail, items: [sibling, reply("ab")] };
+    const next = layerHydratedTurns([history, update], hydrator);
+    expect(next[1]?.items[1]?.text).toBe("ab");
+    expect(next[0]).toBe(first[0]);
+    expect(next[1]?.items[0]).toBe(first[1]?.items[0]);
+    expect(layerHydratedTurns(turns, hydrator)).toBe(first);
+
+    hydrator.remember([bodyOf(wireItem(1, "REPLACEMENT"))]);
+    expect(layerHydratedTurns(turns, hydrator)[0]?.items[0]?.text).toBe("REPLACEMENT");
+    hydrator.evictUnpinned();
+    expect(layerHydratedTurns(turns, hydrator)).toBe(turns);
+    hydrator.remember([bodyOf(wireItem(1))]);
+    expect(layerHydratedTurns(turns, hydrator)[0]?.items[0]?.text).toBe("BODY_1");
+    hydrator.close();
+    expect(layerHydratedTurns(turns, hydrator)).toBe(turns);
+  });
+
   test("honors the byte cap and never mutates layer inputs", () => {
     const { hydrator } = makeHydrator({ maxBytes: 600 });
     const big = (entry: number) => bodyOf(wireItem(entry, "x".repeat(300)));
@@ -699,6 +742,10 @@ describe("normalizeItemToOutline", () => {
     expect(layered.output).toBe("live streaming chunk 1\nchunk 2");
     expect(layered.status).toBe("inProgress");
     expect(layered.outputImages).toEqual([{ src: "blob:live-frame", name: "live.png" }]);
+    expect(layerHydratedItem(liveOverlayRow, hydrator)).toBe(layered);
+    expect(layerHydratedItem(layered, hydrator)).toBe(layered);
+    const update = { ...liveOverlayRow, output: "chunk 3" };
+    expect(layerHydratedItem(update, hydrator).output).toBe(update.output);
   });
 
   test("layerHydratedItem keeps a running code cell's live phase raw", () => {
