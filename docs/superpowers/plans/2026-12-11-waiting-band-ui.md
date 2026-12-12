@@ -26,7 +26,7 @@
 - A waiting-only Live population must still render the Waiting band and its count, and Live must not read as empty.
 - Waiting must not become an alert, a badge, or a needs-you stop: only Needs you drives those surfaces.
 - Swift conversation refresh, row lookup, and session-event flattening must all see the new band, or rows become unreachable on the phone.
-- Older hubs and RN must keep the shared three-band behavior with no change.
+- Older hubs keep their existing wire behavior. Web and Swift classify waiting from `wake_pending` when present and from the old-hub `running_job_count`, `armed_watch_count`, and running-subagent fields otherwise; React Native keeps its three-band presentation.
 
 ---
 
@@ -105,12 +105,12 @@ Use `RAIL_BAND_ORDER` in `railLiveBands`, `holdLiveBands`, `liveBandRefs`, `live
 
 - [ ] **Step 4: Add the rail-level behavior tests and run them**
 
-In `Rail.liveBands.test.tsx`, extend the existing live-fleet fixture with a waiting row and assert:
+In `Rail.liveBands.test.tsx`, use the harness's `bandNames()`, `rowsOf()`, and `bandCount()` helpers (there is no `bandsOf` helper or `nodes` variable in this suite). The existing `fleet()` fixture includes Needs-you rows, so `bandNames()` must show all four bands: `["needsYou", "working", "waiting", "idle"]`. Then assert:
 
-- `bandsOf(nodes).map((node) => node.band)` equals `["working", "waiting", "idle"]`;
-- the waiting session row is a child of the `waiting` band node and the dead row is under `idle`;
-- the waiting band's count element equals 1;
-- a Live population with no waiting rows renders no waiting band.
+- with a fixture that has no Needs-you rows, `bandNames()` equals `["working", "waiting", "idle"]`;
+- `rowsOf("waiting")` contains the waiting session and `rowsOf("idle")` the dead row;
+- `bandCount("waiting")` equals `"1"`;
+- a Live population with no waiting rows renders no waiting band, while a waiting-only Live population renders Waiting and its count.
 
 In `liveBands.test.ts`, also assert `liveBandRefs(bands)` orders refs working, waiting, idle, and `holdLiveBands` keeps a waiting row in its band across a refresh that changes its facts.
 
