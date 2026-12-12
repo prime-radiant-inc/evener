@@ -86,48 +86,6 @@ struct BoardManagementTests {
         #expect(try await hub.organization.location(second.ref).session?.live == true)
     }
 
-    @Test func partialTreeDeletionStillReturnsItsDeletedSessions() async throws {
-        let harness = try BoardHarness()
-        try await harness.connect()
-        let organization = BoardOrganization(session: harness.session)
-        let pending = Task {
-            try await organization.deleteSession("local:parent", includeChildren: true)
-        }
-        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
-        let params = try request.params(as: SessionDeleteParams.self)
-        #expect(params.ref == "local:parent")
-        #expect(params.includeChildren)
-        harness.reply(request, SessionDeleteResponse(
-            deleted: ["local:removedChild"], skipped: [DeletionSkip(id: "local:liveChild", reason: "live")]))
-        let removed = try await pending.value
-        #expect(removed.deleted == ["local:removedChild"])
-        #expect(removed.skipped.map(\.id) == ["local:liveChild"])
-    }
-
-    @Test func aDeleteThatSkippedEveryTargetReturnsTheSkippedTargets() async throws {
-        let harness = try BoardHarness()
-        try await harness.connect()
-        let organization = BoardOrganization(session: harness.session)
-        let pending = Task { try await organization.deleteSession("local:live") }
-        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
-        harness.reply(request, SessionDeleteResponse(skipped: [DeletionSkip(id: "local:live", reason: "live")]))
-        let result = try await pending.value
-        #expect(result.deleted.isEmpty)
-        #expect(result.skipped.map(\.id) == ["local:live"])
-    }
-
-    @Test func deletingAnAlreadyDeletedTargetIsAnEmptySuccess() async throws {
-        let harness = try BoardHarness()
-        try await harness.connect()
-        let organization = BoardOrganization(session: harness.session)
-        let pending = Task { try await organization.deleteSession("local:gone") }
-        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
-        harness.reply(request, SessionDeleteResponse())
-        let result = try await pending.value
-        #expect(result.deleted.isEmpty)
-        #expect(result.skipped.isEmpty)
-    }
-
     @Test func aPartialTreeDeleteForgetsTheDeletedConversationsAndKeepsTheSkippedOnes() async throws {
         let saved = try savedHub()
         let harness = try BoardHarness(saved: saved)
@@ -137,22 +95,32 @@ struct BoardManagementTests {
                                settings: AppSettings(persistence: storage), conversationCache: cache)
         let access = cache.bind(saved)
         await cache.save(ConversationFixtures.checkpoint("local:removedChild"), for: access)
-        await cache.save(ConversationFixtures.checkpoint("local:liveChild"), for: access)
+        await cache.save(ConversationFixtures.checkpoint("local:cleanupChild"), for: access)
+        await cache.save(ConversationFixtures.checkpoint("local:parent"), for: access)
+        let seeded = await hub.savedConversations().map(\.ref)
+        #expect(seeded.contains("local:removedChild"))
+        #expect(seeded.contains("local:cleanupChild"))
+        #expect(seeded.contains("local:parent"))
 
         try await harness.connect()
         let pending = Task { try await hub.deleteSession("local:parent", includeChildren: true) }
         let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
         #expect(try request.params(as: SessionDeleteParams.self).includeChildren)
         harness.reply(request, SessionDeleteResponse(
-            deleted: ["local:removedChild"],
-            skipped: [DeletionSkip(id: "local:liveChild", reason: "artifact cleanup failed")]))
+            deleted: ["removedChild"],
+            skipped: [
+                DeletionSkip(id: "cleanupChild", reason: "simulated cleanup failure"),
+                DeletionSkip(id: "parent", reason: "a child target was not removed"),
+            ]))
         let result = try await pending.value
-        #expect(result.deleted == ["local:removedChild"])
-        #expect(result.skipped.map(\.id) == ["local:liveChild"])
+        #expect(result.deleted == ["removedChild"])
+        #expect(result.skipped.map(\.id) == ["cleanupChild", "parent"])
+        #expect(result.skipped.map(\.reason) == ["simulated cleanup failure", "a child target was not removed"])
 
         let remaining = await hub.savedConversations().map(\.ref)
         #expect(!remaining.contains("local:removedChild"))
-        #expect(remaining.contains("local:liveChild"))
+        #expect(remaining.contains("local:cleanupChild"))
+        #expect(remaining.contains("local:parent"))
     }
 
     @Test func anIdempotentEmptyDeleteForgetsTheRequestedConversation() async throws {
@@ -192,10 +160,10 @@ struct BoardManagementTests {
         try await harness.connect()
         let pending = Task { try await hub.deleteSession("local:live") }
         let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
-        harness.reply(request, SessionDeleteResponse(skipped: [DeletionSkip(id: "local:live", reason: "live")]))
+        harness.reply(request, SessionDeleteResponse(skipped: [DeletionSkip(id: "live", reason: "live")]))
         let result = try await pending.value
         #expect(result.deleted.isEmpty)
-        #expect(result.skipped.map(\.id) == ["local:live"])
+        #expect(result.skipped.map(\.id) == ["live"])
 
         let remaining = await hub.savedConversations().map(\.ref)
         #expect(remaining.contains("local:live"))

@@ -159,7 +159,8 @@ struct SessionInfoActions: View {
                         skipped = result.skipped
                         return
                     }
-                    app.router.closeConversation(ifDeleted: result.deleted)
+                    let deleted = result.deleted.isEmpty ? [scope.ref] : result.deleted
+                    app.router.closeConversation(ifDeleted: deleted)
                 }
                 app.router.dismissSheet()
             } catch { self.error = error.localizedDescription }
