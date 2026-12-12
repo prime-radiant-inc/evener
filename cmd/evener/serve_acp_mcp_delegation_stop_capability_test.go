@@ -188,3 +188,94 @@ func TestServeACPDelegationStopCapabilityTracksAController(t *testing.T) {
 		})
 	}
 }
+
+// TestServeACPDelegationPermanentStopSurvivesHistoryOnlyResume pins the split
+// between the two stop verbs on a root that could not restore its harness: a
+// live run cannot be interrupted, so the single-run stop is withheld, but the
+// permanent owned-delegate stop still closes a saved child's resumability.
+func TestServeACPDelegationPermanentStopSurvivesHistoryOnlyResume(t *testing.T) {
+	const harnessID = "child-permanent-stop"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") +
+		f.delegationChildHarness(harnessID, recordDir, "resume-capable") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+
+	held := f.startHeldTurn(client, entry)
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "permanent-stop",
+		"brief": "the saved child", "request_id": "req-permanent-stop-1",
+	})
+	settled := waitDelegationSettled(t, session, 20, child.Run)
+	if settled.Outcome != string(appwire.DelegateOutcomeCompleted) || !settled.Resumable {
+		t.Fatalf("saved child report = %+v, want a completed resumable child", settled)
+	}
+	// End the held turn without touching the settled child, then let one
+	// ordinary turn settle the session meta the resume reads for its
+	// delegation opt-in.
+	f.cancelHeldTurn(client, entry, held.Turn)
+	f.completeTurn(client, entry, "resume-delegation-optin")
+	testwait.Until(t, "the worker's post-turn session meta settle", func() bool {
+		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+		return err == nil && meta.TurnCount >= 1 && len(meta.MCPChildrenEnabled) > 0
+	})
+	closeOwner()
+
+	// The registered harness refuses session/resume, so the resumed root is
+	// history only: the reconciled controller serves the saved child without a
+	// harness session of this worker's own.
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"child-alpha\"]\n")
+	resumed, resumedEntry, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+	var read appwire.ThreadReadResponse
+	testwait.Until(t, "the history-only resume failure to be reported", func() bool {
+		page, err := resumed.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: resumedEntry.WorkspaceRef})
+		if err != nil || page.Thread.Evener.Failure == nil {
+			return false
+		}
+		read = page
+		return true
+	})
+	caps := read.Thread.Evener.Capabilities
+	if caps.StopSubagent {
+		t.Fatalf("history-only resumed root capabilities %+v advertise StopSubagent without a harness session", caps)
+	}
+	if caps.Send || caps.Interrupt {
+		t.Fatalf("history-only resumed root capabilities %+v advertise input controls", caps)
+	}
+
+	// The permanent stop is not a live-run control: it still closes the saved
+	// child's resumability so the parent's saved tree can settle.
+	response, err := delegationJobsStop(t, f, resumed, resumedEntry.WorkspaceRef, child.ChildID, 5000)
+	if err != nil {
+		t.Fatalf("owned-delegate stop on a history-only root: %v", err)
+	}
+	if response.Job == nil || response.Job.JobID != child.ChildID {
+		t.Fatalf("history-only stop receipt = %+v, want the requested child %q", response.Job, child.ChildID)
+	}
+	if response.Job.Status != "closed" || response.Job.Outcome != "stopped" {
+		t.Fatalf("history-only stop receipt = %+v, want closed/stopped", response.Job)
+	}
+
+	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+	closed := journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed")
+	if len(closed) != 1 {
+		t.Fatalf("history-only close journaled %d resumability closures, want exactly 1: %v", len(closed), closed)
+	}
+	if got := journalString(t, journalObject(t, closed[0], "resumability_closed"), "reason"); got != "stopped_by_parent" {
+		t.Fatalf("history-only close reason = %q, want %q", got, "stopped_by_parent")
+	}
+	finished := journalEventsOfKind(events, child.ChildID, "delegate_run_finished")
+	if len(finished) != 1 {
+		t.Fatalf("history-only close journaled %d run_finished events, want the saved run only: %v", len(finished), finished)
+	}
+	outcome := journalObject(t, journalObject(t, finished[0], "run_finished"), "outcome")
+	if got := journalString(t, outcome, "status"); got != string(appwire.DelegateOutcomeCompleted) {
+		t.Fatalf("saved run status = %q, want %q", got, string(appwire.DelegateOutcomeCompleted))
+	}
+}

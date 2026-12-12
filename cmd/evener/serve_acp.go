@@ -528,11 +528,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The hosted children's reads are addressed through this root: the
 		// activity, delegate, job and watch collections all resolve here.
 		w.installActivityHooks(srv)
-		// A reconciled controller serves history, but only a harness session
-		// this worker established makes its stop route real; a history-only
-		// root can only answer unknown-delegate.
-		if harnessBound && w.delegates.Load() != nil {
-			w.installDelegateStops(srv)
+		// A reconciled controller closes a saved child's resumability even
+		// without a harness session; only a session this worker established
+		// makes the single-run stop real.
+		if w.delegates.Load() != nil {
+			w.installPermanentDelegateStop(srv)
+			if harnessBound {
+				w.installDelegateStops(srv)
+			}
 		}
 	}
 	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
