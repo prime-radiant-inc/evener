@@ -612,19 +612,33 @@ test("inside the phone's Sessions drawer, itself a modal, a session that starts 
   await waitFor(() => expect(rowsOf("needsYou")).toEqual(["local:a"]));
 });
 
-test("a rename survives its session being the only row and leaving the sections mid-edit", async () => {
-  const asking = session("only", { state: "awaiting", ask_pending: true, rename: true });
-  const { hub, announce } = await mountRail({ live: [], needsYou: [asking] });
+test.each([
+  {
+    label: "needs-you",
+    band: "needsYou" as const,
+    live: [] as NavigationSessionSummary[],
+    needsYou: [session("only", { state: "awaiting", ask_pending: true, rename: true })],
+  },
+  {
+    label: "waiting",
+    band: "waiting" as const,
+    live: [session("only", { state: "idle", wake_pending: true, rename: true })],
+    needsYou: [] as NavigationSessionSummary[],
+  },
+])("a rename survives its only $label row leaving the sections mid-edit", async ({ band, live, needsYou }) => {
+  const { hub, announce } = await mountRail({ live, needsYou });
+  expect(rowsOf(band)).toEqual(["local:only"]);
   fireEvent.click(within(rowFor("local:only")).getByRole("button", { name: /Actions for/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
   const draft = () => screen.getByRole("textbox") as HTMLInputElement;
   fireEvent.change(draft(), { target: { value: "Half-typed name" } });
 
   // Answered elsewhere: the section empties before anything else has loaded.
+  hub.live = [];
   hub.needsYou = [];
   await announce();
   expect(draft().value).toBe("Half-typed name");
-  expect(rowFor("local:only")).toBeTruthy();
+  expect(rowsOf(band)).toEqual(["local:only"]);
 });
 
 // The hub caps a section's page at 50 rows and reports the rest as
