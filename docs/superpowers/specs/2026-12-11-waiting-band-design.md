@@ -19,7 +19,9 @@ nothing that will ever wake it.
   Collapsing it, cycling through Live, and revealing a session in it behave
   exactly as they do for the existing bands.
 - Waiting rows keep the presentation they have now: the Waiting state word,
-  its wake reason, and no signal dot or alert.
+  its wake reason, and the existing working indicator for running delegates.
+  Job-only and watch-only waits stay unmarked, and the band adds no alert
+  behavior.
 
 ## Non-goals
 
