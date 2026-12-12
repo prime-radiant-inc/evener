@@ -26,7 +26,7 @@
 
 ---
 
-### 1. Standalone display
+### Task 1: Standalone display
 
 **Files:** `agent/session_apps_test.go`, `agent/session_tool_{registry,definitions}.go`, `agent/session_codemode_nested.go`, `appwire/protocol.go`, `cmd/evener-hub/{web,app_rpc}.go`, `cmd/evener-hub/internal/htmlviewer/envelope.js`, `cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx`, `internal/bundled/skills/building-html-apps/SKILL.md` and their inspection-only dependencies.
 
@@ -36,7 +36,7 @@
 - [ ] Isolate the debugger in one reversible commit. Move its tests with it; split shared viewer, registry, skill, broker and schema changes. Regenerate the wire contracts with `make generate`.
 - [ ] Repeat the test and run `go test ./agent/htmlapps ./cmd/evener-hub/internal/htmlviewer`. Verify no debug route, bridge, guide instructions or hidden runner. Commit the preview split by path.
 
-### 2. Session boundary
+### Task 2: Session boundary
 
 **Files:** `agent/session_{apps,init,tools_ask,apps_test}.go`, `cmd/evener/{run,serve}.go` and their restore tests.
 
@@ -46,7 +46,7 @@
 - [ ] Run `go test -count=1 ./agent ./cmd/evener -run 'SessionApps|NonInteractive|Restore.*Serve'`. Observe the original leak for headless, scheduled and delegated configurations. Cover both review cases 1 and 2.
 - [ ] Apply eligibility before binding. Handle inherited environments, one-shot restore and explicit non-interactive serve. Repeat the tests, then replay the isolated CLI probe and verify the four identifiers are absent from the provider request. Commit the fix.
 
-### 3. Preview usability and gates
+### Task 3: Preview usability and gates
 
 **Files:** `cmd/evener-hub/frontend/src/panes/session/transcript/tools/{SnapshotWorkspace,displayHtml,displayHtml.test}.tsx`, `agent/session_perf_test.go`, `cmd/evener-hub/{app_host_admin,app_rpc}_test.go`, `cmd/evener-hub/internal/hubcore/past_shown_fields_test.go`, `install_test.go`, `agent/htmlapps/store_test.go` and generated inventories.
 
@@ -54,7 +54,7 @@
 - [ ] Keep desktop in-place expansion. Put the mobile fallback inside the dialog. Repeat the browser test and `EVENER_HTML_VIEWER_BROWSER_TESTS=1 go test -count=1 ./cmd/evener-hub/internal/htmlviewer`.
 - [ ] Reproduce the inventory failures with `go test -count=1 . ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore -run 'InstallTarget|CachedSystemPromptComponents_SkillList|ShownMetaFieldsCoverSessionMeta|HostAdminAllowListMatchesCatalog|HubRPCRegistersExpectedHandlerSet'` and `make fuzz-gap-check`. Reconcile exact allowlists, skills and generated output. Register `FuzzDisplayPath` in `scripts/fuzz/fuzz-targets.txt`. For every accepted path, require `filepath.IsLocal(p)` and `filepath.Clean(p) == p`; seed traversal, absolute paths, URL schemes and nested HTML paths. Repeat both commands. Commit fixes and update the storage and viewer guides.
 
-### 4. Stacked browser inspection
+### Task 4: Stacked browser inspection
 
 **Files:** the inspection paths from step 1, `appwire/html_debug.go`, `agent/session_tools_debug_html.go`, `cmd/evener-hub/frontend/src/panes/session/htmlDebug/{HTMLDebugClient.tsx,runner.ts,runner.test.ts}` and the preview workspace.
 
@@ -63,7 +63,7 @@
 - [ ] In a second worktree based on the preview tip, reverse only the split commit. Repeat the session matrix for both tools. Assert real claim counts for cases 4 and 5 and check result keys on both sides. Run `go test -count=1 ./agent ./appwire ./cmd/evener-hub -run 'SessionApps|HTMLDebug|HTMLDisplay'` and frontend `npm test -- htmlDebug displayHtml`. Confirm the initial claim and casing failures.
 - [ ] Scope the client to the workspace after an authorized interactive response. Stop it on session change. Keep the hidden viewer separate and map wire fields at the model boundary. Regenerate, repeat both suites and run `EVENER_HTML_VIEWER_BROWSER_TESTS=1 go test -count=1 ./cmd/evener-hub -run TestHTMLInspectionBrowser`. Verify the visible state is unchanged. Commit on the stack only.
 
-### 5. Evidence and handoff
+### Task 5: Evidence and handoff
 
 - [ ] Record the two versions of one app, expansion, reload, fork, mobile controls, hidden inspection and sanitized headless evidence on a disposable hub. Check playback and verify the shared link.
 - [ ] Measure both diffs. Simplify and run two competing whole-change reviewers per finished diff, reproduce findings before fixing, then run affected checks and `make lint` before pushing. Review the preview PR against main with CI and RoboRev. Keep the dependent branch ready for its own main-based checks after the preview lands. Do not merge.
