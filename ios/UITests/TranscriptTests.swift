@@ -145,9 +145,10 @@ final class TranscriptTests: EvenerUITestCase {
 
         let file = scrollBack(to: "transcript.step.file.retry-budget.md")
         let record = waitFor(first("transcript.call.write_file."))
-        let call = waitFor(record.buttons["transcript.step"].firstMatch)
-        XCTAssertEqual(sourceLeading, call.frame.minX, accuracy: 2)
-        XCTAssertEqual(file.frame.minX, call.frame.minX, accuracy: 2)
+        // The kind glyph holds its own column, and everything a step shows
+        // stands in the column beside it: the submitted source shares the
+        // reading edge of the step's own lines.
+        XCTAssertEqual(sourceLeading, file.frame.minX, accuracy: 2)
         waitFor(first("transcript.step.evidence", in: record)).tap()
         waitFor("evidence.writeSource")
         waitFor("evidence.writeReceipt")
