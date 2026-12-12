@@ -961,6 +961,18 @@ describe("TranscriptBody", () => {
         delegates: [{ ...settledDelegate, ...changes }],
       }) as unknown as ThreadModel;
     const before = threadFingerprintForItem(delegateItem, rowBefore);
+    let delegateReads = 0;
+    const snapshot = {
+      ...rowBefore,
+      get delegates() {
+        delegateReads++;
+        return rowBefore.delegates;
+      },
+    };
+    expect(threadFingerprintForItem(delegateItem, snapshot)).toBe(before);
+    expect(threadFingerprintForItem({ ...delegateItem, id: "second" }, snapshot)).toBe(before);
+    expect(delegateReads).toBe(1);
+    expect(threadFingerprintForItem(delegateItem, snapshot, "changed")).not.toBe(before);
     for (const change of [
       { exhaustionBudget: "0 of 3", exhaustionLimit: 3, projectionRevision: 2 },
       { reason: "exhausted", projectionRevision: 2 },

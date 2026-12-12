@@ -37,6 +37,7 @@ import type {
 import { clearProjectionWorkForTests, trackProjectionWork } from "../../../../stores/projectionWork";
 import {
   type ComposerMutationRoute,
+  changedThreadRefs,
   consumedQueueEntriesFor,
   discardRecoveryMutation,
   editQueuedMutation,
@@ -922,6 +923,17 @@ function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreSt
 
 // The dispatcher needs current queue state even when no composer is mounted.
 threadsStore.subscribe((state, previous) => {
+  // A notification names the refs its own publication rewrote, so a reply
+  // chunk costs the sessions it touched rather than every tracked session.
+  // Authority can change on its own write, with no notification transition to
+  // name it, so that path keeps the map-wide snapshot comparison.
+  const changed = changedThreadRefs(state, previous);
+  if (changed !== undefined) {
+    for (const ref of changed) {
+      if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
+    }
+    return;
+  }
   if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
   for (const ref of state.threads.keys()) {
     if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);

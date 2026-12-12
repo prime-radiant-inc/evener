@@ -482,6 +482,7 @@ export class BodyHydrator {
   readonly #storageStallMs: number;
   readonly #now: () => number;
   readonly #bodies = new Map<string, ResidentBody>();
+  readonly #bodyBytes = new WeakMap<ItemModel, number>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #offered = new WeakSet<ItemModel>();
@@ -860,7 +861,11 @@ export class BodyHydrator {
     if (transcriptKey === undefined) return false;
     const existing = this.#bodies.get(transcriptKey);
     if (existing !== undefined && (existing.item.version ?? 0) > (item.version ?? 0)) return false;
-    const bytes = byteLength(JSON.stringify(item));
+    let bytes = this.#bodyBytes.get(item);
+    if (bytes === undefined) {
+      bytes = byteLength(JSON.stringify(item));
+      this.#bodyBytes.set(item, bytes);
+    }
     if (existing !== undefined) {
       this.#bytes -= existing.bytes;
       this.#bodies.delete(transcriptKey);

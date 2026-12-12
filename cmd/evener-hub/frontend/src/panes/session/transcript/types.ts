@@ -115,6 +115,9 @@ export function ignoringTurn(prev: ItemRenderProps, next: ItemRenderProps): bool
   );
 }
 
+// Command rows share an immutable thread snapshot, but can have different tool summaries.
+const commandFingerprints = new WeakMap<ThreadModel, { summarySuffix?: string; value: string }>();
+
 export function threadFingerprintForItem(
   item: ItemModel,
   thread: ThreadModel | undefined,
@@ -122,6 +125,8 @@ export function threadFingerprintForItem(
 ): string {
   if (item.type !== "commandExecution") return "";
   if (thread === undefined) return "";
+  const cached = commandFingerprints.get(thread);
+  if (cached && cached.summarySuffix === summarySuffix) return cached.value;
   // The delegate tuple must cover every field the memoized delegate row reads
   // (ToolCallItem's lifecycle line, SubagentCard, JobDetailSection):
   // exhaustion evidence, reason, usage, and run timing can all change while
@@ -133,7 +138,7 @@ export function threadFingerprintForItem(
   // they carry no entry.
   // cwd and both served roots are what the row's file actions bind against;
   // a read that starts or withdraws a root refreshes them in place.
-  return JSON.stringify({
+  const value = JSON.stringify({
     cwd: thread.cwd,
     artifactsDir: thread.artifactsDir,
     scratchDir: thread.scratchDir,
@@ -153,4 +158,6 @@ export function threadFingerprintForItem(
     ]),
     summarySuffix,
   });
+  commandFingerprints.set(thread, { summarySuffix, value });
+  return value;
 }

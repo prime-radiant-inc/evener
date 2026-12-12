@@ -20,6 +20,7 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../../store
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../../stores/threads";
+import { resetAskDockStoreForTests } from "../askDock/askDockStore";
 import {
   editQueuedPendingTurn,
   pendingTurnEntries,
@@ -84,8 +85,8 @@ function connectVersioned(authoritative = false): FakeClient {
   const fake = new FakeClient("ready");
   fake.on(
     "thread/read",
-    (): ThreadReadResponse => ({
-      thread: thread(authoritative),
+    (params): ThreadReadResponse => ({
+      thread: params.ref === "ref_b" ? siblingThread("ref_b") : thread(authoritative),
       bootGeneration: "1",
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 0 },
@@ -94,6 +95,16 @@ function connectVersioned(authoritative = false): FakeClient {
   );
   connectionStore.getState().connect(fake);
   return fake;
+}
+
+function siblingThread(ref: string): Thread {
+  const base = thread();
+  return {
+    ...base,
+    id: `thread_${ref}`,
+    sessionId: `session_${ref}`,
+    evener: { ...base.evener!, ref },
+  };
 }
 
 function countProjectionReads(storage: MutationOutboxIndexedDB): { stop: () => number } {
@@ -118,6 +129,7 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   resetPendingTurnsStoreForTests();
+  resetAskDockStoreForTests();
 });
 
 afterEach(() => {
@@ -250,6 +262,27 @@ test.each([false, true])(
     if (pending) await storage.markUnknown(pending.clientMutationId, "blockedUnknown");
     const fake = connectVersioned();
     await threadsStore.getState().ensureThread(ref);
+    await threadsStore.getState().ensureThread("ref_b");
+    await flushPendingTurnsProjectionForTests();
+    const sibling = threadsStore.getState().threads.get("ref_b");
+    expect(sibling).toBeDefined();
+    let siblingReads = 0;
+    const countedSibling = new Proxy(sibling!, {
+      get(target, property, receiver) {
+        if (
+          property === "askPending" ||
+          property === "instanceId" ||
+          property === "threadId" ||
+          property === "queue" ||
+          property === "resumeOnlyFoldable"
+        )
+          siblingReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    threadsStore.setState((state) => ({ threads: new Map(state.threads).set("ref_b", countedSibling) }));
+    await flushPendingTurnsProjectionForTests();
+    siblingReads = 0;
     fake.emitNotification({
       method: "overlay/upserted",
       params: {
@@ -294,6 +327,7 @@ test.each([false, true])(
     const tenChunks = await arm(key, 10);
     expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
     expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
+    expect(siblingReads).toBe(0);
     expect({ idle, ignored, oneChunk, tenChunks }).toEqual({
       idle: { reads: 0, transactions: 0, text: "" },
       ignored: { reads: 0, transactions: 0, text: "" },

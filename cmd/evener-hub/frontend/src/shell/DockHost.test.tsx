@@ -8,6 +8,7 @@ import type { SerializedDockview } from "dockview-core";
 import { lazy } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../motion";
+import { baseTitle } from "../notifications/title";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { replaceEditorText } from "../panes/session/testing/editor";
@@ -1160,7 +1161,7 @@ test("a session pane's tab falls back to the raw ref when no thread name is know
   expect(document.querySelector(".dv-tab")?.textContent).toBe("ref_untracked");
 });
 
-function setNavigationTitle(ref: string, title: string): void {
+function setNavigationTitle(ref: string, title: string, onRead: () => void): void {
   const key = { kind: "location", ref } as const;
   const data = {
     generation_id: "generation_test",
@@ -1188,7 +1189,10 @@ function setNavigationTitle(ref: string, title: string): void {
         keyID(key),
         {
           key,
-          data,
+          get data() {
+            onRead();
+            return data;
+          },
           loadedRevision: 1,
           targetRevision: null,
           forceToken: 0,
@@ -1210,13 +1214,17 @@ function setNavigationTitle(ref: string, title: string): void {
 // already loaded before a freshly-opened session pane's own hydration completes
 // - so the raw ref stays the last resort only.
 test("a session pane's tab title falls back to the navigation location title when no thread name is known yet", async () => {
-  setNavigationTitle("ref_tree", "Fix the flaky CI job");
+  let navigationReads = 0;
+  const fallback = "Fix the flaky CI job";
+  setNavigationTitle("ref_tree", fallback, () => navigationReads++);
   workspaceStore.getState().openPane("session", { ref: "ref_tree" });
-  render(
-    <ClientProvider client={new FakeClient("ready")}>
-      <DockHost />
-    </ClientProvider>,
-  );
+  await act(async () => {
+    render(
+      <ClientProvider client={new FakeClient("ready")}>
+        <DockHost />
+      </ClientProvider>,
+    );
+  });
 
   // The pane body is up on its pre-hydration loading status.
   await vi.waitFor(() => {
@@ -1227,37 +1235,67 @@ test("a session pane's tab title falls back to the navigation location title whe
   // The pane's composer submission starts its own durable pending-turns read
   // at mount; settle it here so its publication cannot land after the test.
   await flushPendingTurnsProjectionForTests();
-  expect(document.querySelector(".dv-tab")?.textContent).toBe("Fix the flaky CI job");
+  expect(document.querySelector(".dv-tab")?.textContent).toBe(fallback);
+  expect(navigationReads).toBeGreaterThan(0);
+  navigationReads = 0;
+  await act(async () => {
+    threadsStore.setState({ threads: new Map([["other", fixtureThread("other")]]) });
+  });
+  expect(navigationReads).toBe(0);
 });
 
 test("a session pane's tab title live-updates when the thread is renamed, with no remount", async () => {
-  threadsStore.setState({ threads: new Map([["ref_x", fixtureThread("ref_x", { name: "Original name" })]]) });
-  workspaceStore.getState().openPane("session", { ref: "ref_x" });
+  const thread = fixtureThread("ref_x");
+  let navigationReads = 0;
+  setNavigationTitle(thread.ref, "Earlier name", () => navigationReads++);
+  const renamed = { ...thread, name: "Renamed" };
+  threadsStore.setState({ threads: new Map([[thread.ref, thread]]) });
+  workspaceStore.getState().openPane("session", { ref: thread.ref });
   render(
     <ClientProvider client={new FakeClient("ready")}>
       <DockHost />
     </ClientProvider>,
   );
-  // The real session pane's own body (wave 4): synced against the
-  // pre-seeded model, whose fixture turns default to [].
-  await sessionBodyEmptyState();
-  expect(document.querySelector(".dv-tab")?.textContent).toBe("Original name");
+  const body = await sessionBodyEmptyState();
+  expect(document.querySelector(".dv-tab")?.textContent).toBe(thread.name);
+  navigationReads = 0;
+  await act(async () => {
+    threadsStore.setState((s) => ({ threads: new Map(s.threads).set("other", fixtureThread("other")) }));
+  });
+  expect(navigationReads).toBe(0);
 
   await act(async () => {
-    threadsStore.setState((s) => {
-      const next = new Map(s.threads);
-      next.set("ref_x", { ...next.get("ref_x")!, name: "Renamed" });
-      return { threads: next };
-    });
+    threadsStore.setState((s) => ({ threads: new Map(s.threads).set(thread.ref, renamed) }));
   });
 
-  await vi.waitFor(() => {
-    expect(document.querySelector(".dv-tab")?.textContent).toBe("Renamed");
+  expect(document.querySelector(".dv-tab")?.textContent).toBe(renamed.name);
+  expect(await sessionBodyEmptyState()).toBe(body);
+});
+
+test("the task tab and document titles use live names without reading the navigation fallback", async () => {
+  const thread = fixtureThread("ref_tasks");
+  let navigationReads = 0;
+  setNavigationTitle(thread.ref, "Earlier name", () => navigationReads++);
+  threadsStore.setState({ threads: new Map([[thread.ref, thread]]) });
+  const id = workspaceStore.getState().openPane("sessionTasks", { ref: thread.ref });
+  await act(async () => {
+    render(
+      <ClientProvider client={new FakeClient("ready")}>
+        <DockHost />
+      </ClientProvider>,
+    );
   });
-  // Still the same pane, not a fresh one - the session pane's own body
-  // (which doesn't read the thread name at all, only its turns) is
-  // untouched throughout the rename.
-  await sessionBodyEmptyState();
+  const panel = getDockviewApi()?.getPanel(id);
+  expect(panel?.title).toContain(thread.name);
+  expect(baseTitle()).toContain(thread.name);
+  expect(navigationReads).toBe(0);
+  const renamed = { ...thread, name: "Updated task owner" };
+  await act(async () => {
+    threadsStore.setState({ threads: new Map([[thread.ref, renamed]]) });
+  });
+  expect(panel?.title).toContain(renamed.name);
+  expect(baseTitle()).toContain(renamed.name);
+  expect(navigationReads).toBe(0);
 });
 
 test("job tabs use their own hydrated titles without extra reads or cross-owner leakage", async () => {

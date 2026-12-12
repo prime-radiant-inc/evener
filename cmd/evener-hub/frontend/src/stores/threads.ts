@@ -6876,6 +6876,28 @@ function foldCanonicalNotification(
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
 }
 
+// The exact previous/next pair the notification currently being folded is
+// about to publish, and the refs its own fold rewrote. A subscriber that runs
+// inside that publication can name those refs instead of diffing the whole
+// map; every other write sees undefined and reconciles from its snapshots.
+let notificationThreadsTransition:
+  | {
+      previous: ReadonlyMap<string, ThreadModel>;
+      next: ReadonlyMap<string, ThreadModel>;
+      changedRefs: readonly string[];
+    }
+  | undefined;
+
+export function changedThreadRefs(
+  state: ThreadsStoreState,
+  previous: ThreadsStoreState,
+): readonly string[] | undefined {
+  const transition = notificationThreadsTransition;
+  if (transition === undefined || state.threads !== transition.next || previous.threads !== transition.previous)
+    return undefined;
+  return transition.changedRefs;
+}
+
 function handleNotification(n: AnyNotification): void {
   if (n.method === "evener/thread/resync") {
     // A resync always re-reads the named ref, legacy and v6 threads alike:
@@ -7187,7 +7209,18 @@ function handleNotification(n: AnyNotification): void {
   if (nextWatchedThreads) {
     patch.watchedThreads = nextWatchedThreads;
   }
-  threadsStore.setState(patch);
+  if (publishableThreads) {
+    notificationThreadsTransition = {
+      previous: previousThreads,
+      next: publishableThreads,
+      changedRefs: publishableChangedThreads,
+    };
+  }
+  try {
+    threadsStore.setState(patch);
+  } finally {
+    notificationThreadsTransition = undefined;
+  }
   // Every accepted model was accounted before the synchronous subscriber call.
 
   // A status frame that moved a ref off the shut-down set ends the

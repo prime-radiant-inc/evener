@@ -10,7 +10,6 @@
 // pane-owned scroll view, route navigation on resume, keyboard scroll
 // registration, the session menu, and the deleted/loading scaffold faces
 // with their pane-only affordances (the Close button, force-stop recovery).
-import type { ThreadModel } from "@evener/appwire-client";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { attentionEntryOwnsReader } from "../../shell/attentionHistory";
@@ -29,14 +28,13 @@ import { SessionInspectionActions } from "./chrome/SessionInspectionActions";
 import { RepoLocation } from "./composer/RepoLocation";
 import { forceStopAndRefresh } from "./forceStop";
 import styles from "./session.module.css";
-import { navigationSummaryFor, resolveThreadName } from "./threadTitle";
+import { resolveThreadName } from "./threadTitle";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 
 export interface SessionPaneParams {
   ref: string;
 }
 
-const EMPTY_THREADS = new Map<string, ThreadModel>();
 export const RECOVERY_HINT_DELAY_MS = import.meta.env.MODE === "test" ? 50 : 8_000;
 
 function SessionLoading({ sessionRef, repairing }: { sessionRef: string; repairing: boolean }) {
@@ -111,10 +109,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const title = deletedRef
-    ? "Session deleted"
-    : (resolveThreadName(model ? new Map([[ref, model]]) : EMPTY_THREADS, navigationSummaryFor(ref, navigation), ref) ??
-      ref);
+  const title = deletedRef ? "Session deleted" : (resolveThreadName(ref, model?.name, navigation) ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
   // to "/" FIRST, then closePane. AppShell reconciles the CURRENT pathname

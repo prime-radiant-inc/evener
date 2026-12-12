@@ -12,7 +12,7 @@ import { type AskDockState, type AskDockThreads, createAskDockStore, type Thread
 import { useStore } from "zustand";
 import { type BodyHydrator, layerHydratedTurns } from "../../../../stores/bodyHydrator";
 import { outlineHydratorFor } from "../../../../stores/outlineTranscriptSync";
-import { threadsStore } from "../../../../stores/threads";
+import { changedThreadRefs, threadsStore } from "../../../../stores/threads";
 
 export type { AskAnswerState, AskDockRefState, AskDockState, SendBatchOutcome } from "@evener/appwire-client";
 export { nextUnansweredKey } from "@evener/appwire-client";
@@ -30,16 +30,43 @@ function hydrateForAskDock(ref: string, model: ThreadModel): ThreadModel {
 }
 
 const askHydratorSubscriptions = new Map<string, { hydrator: BodyHydrator; unsubscribe: () => void }>();
-let hydratedThreadsSnapshot: ReadonlyMap<string, ThreadModel> = new Map();
+const hydratedThreadsSnapshot = new Map<string, ThreadModel>();
 
 function clearAskHydratorSubscriptions(): void {
   for (const entry of askHydratorSubscriptions.values()) entry.unsubscribe();
   askHydratorSubscriptions.clear();
-  hydratedThreadsSnapshot = new Map();
+  hydratedThreadsSnapshot.clear();
+}
+
+// Non-notification writes (a hydration, a release) carry no changed-refs list,
+// so this diff is their fallback: added or replaced models, plus removals.
+function snapshotChangedRefs(
+  next: ReadonlyMap<string, ThreadModel>,
+  previous: ReadonlyMap<string, ThreadModel>,
+): string[] {
+  const refs: string[] = [];
+  for (const [ref, model] of next) if (previous.get(ref) !== model) refs.push(ref);
+  for (const ref of previous.keys()) if (!next.has(ref)) refs.push(ref);
+  return refs;
 }
 
 const hydratedAskThreads: AskDockThreads = {
   subscribe(listener) {
+    // Deliver only the refs this change rewrote: the followed store reconciles
+    // exactly the pairs it is handed, so an unrelated session is never visited.
+    const publish = (changed: Map<string, ThreadModel>, prior: Map<string, ThreadModel>): void => {
+      if (changed.size === 0) return;
+      listener({ threads: changed }, { threads: prior });
+    };
+
+    const publishHydrated = (ref: string, model: ThreadModel): void => {
+      const hydrated = hydrateForAskDock(ref, model);
+      const prior = hydratedThreadsSnapshot.get(ref);
+      if (hydrated === prior) return;
+      hydratedThreadsSnapshot.set(ref, hydrated);
+      publish(new Map([[ref, hydrated]]), prior === undefined ? new Map() : new Map([[ref, prior]]));
+    };
+
     const syncHydratorWatch = (ref: string, model: ThreadModel | undefined): void => {
       const want = model?.askPending === true ? outlineHydratorFor(ref) : undefined;
       const existing = askHydratorSubscriptions.get(ref);
@@ -53,36 +80,40 @@ const hydratedAskThreads: AskDockThreads = {
           syncHydratorWatch(ref, undefined);
           return;
         }
-        const hydrated = hydrateForAskDock(ref, current);
-        const prior = hydratedThreadsSnapshot.get(ref);
-        if (hydrated === prior) return;
-        const previousSnapshot = hydratedThreadsSnapshot;
-        const nextSnapshot = new Map(previousSnapshot);
-        nextSnapshot.set(ref, hydrated);
-        hydratedThreadsSnapshot = nextSnapshot;
-        listener({ threads: nextSnapshot }, { threads: previousSnapshot });
+        publishHydrated(ref, current);
       });
       askHydratorSubscriptions.set(ref, { hydrator: want, unsubscribe });
     };
 
+    // Live can warm a thread before the first pane loads this module.
+    for (const [ref, model] of threadsStore.getState().threads) {
+      if (!model.askPending) continue;
+      syncHydratorWatch(ref, model);
+      publishHydrated(ref, model);
+    }
     return threadsStore.subscribe((state, previous) => {
       if (state.threads === previous.threads) return;
-      const previousSnapshot = hydratedThreadsSnapshot;
-      const nextSnapshot = new Map<string, ThreadModel>();
-      for (const [ref, model] of state.threads) {
+      const refs = changedThreadRefs(state, previous) ?? snapshotChangedRefs(state.threads, previous.threads);
+      if (refs.length === 0) return;
+      // Compare each changed ref with its last published, hydrated model.
+      const changed = new Map<string, ThreadModel>();
+      const prior = new Map<string, ThreadModel>();
+      for (const ref of refs) {
+        const model = state.threads.get(ref);
+        if (model === undefined) {
+          syncHydratorWatch(ref, undefined);
+          hydratedThreadsSnapshot.delete(ref);
+          continue;
+        }
         syncHydratorWatch(ref, model);
-        const rawPrior = previous.threads.get(ref);
-        const prevHydrated = previousSnapshot.get(ref);
-        nextSnapshot.set(
-          ref,
-          rawPrior === model && prevHydrated !== undefined ? prevHydrated : hydrateForAskDock(ref, model),
-        );
+        const prevHydrated = hydratedThreadsSnapshot.get(ref);
+        const hydrated = hydrateForAskDock(ref, model);
+        if (hydrated === prevHydrated) continue;
+        hydratedThreadsSnapshot.set(ref, hydrated);
+        changed.set(ref, hydrated);
+        if (prevHydrated !== undefined) prior.set(ref, prevHydrated);
       }
-      for (const ref of [...askHydratorSubscriptions.keys()]) {
-        if (!state.threads.has(ref)) syncHydratorWatch(ref, undefined);
-      }
-      hydratedThreadsSnapshot = nextSnapshot;
-      listener({ threads: nextSnapshot }, { threads: previousSnapshot });
+      publish(changed, prior);
     });
   },
 };
