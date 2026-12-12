@@ -724,10 +724,12 @@ export class BodyHydrator {
       if (this.#pinnedKey(key)) continue;
       this.#bytes -= resident.bytes;
       this.#bodies.delete(key);
-      this.#view = undefined;
       changed = true;
     }
-    if (changed) this.#notify();
+    if (changed) {
+      this.#view = undefined;
+      this.#notify();
+    }
   }
 
   close(): void {
