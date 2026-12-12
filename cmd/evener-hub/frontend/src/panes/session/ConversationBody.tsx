@@ -707,8 +707,14 @@ function LiveConversationBody({
 
   // A deleted ref never hydrates a fresh model and its cached snapshot is
   // stale: the seat's deleted face outranks anything this body could render.
-  if (deletedRef) return render({ state: "deleted", content: null, footer: null, cadence: null });
-  if (!model) return render({ state: "loading", content: null, footer: null, cadence: null });
+  // The workspace wraps every face so loading→live keeps its identity: the
+  // live-only wrapper remounted the seat's footer and broke its hydration.
+  if (deletedRef || !model) {
+    const state: ConversationParts["state"] = deletedRef ? "deleted" : "loading";
+    return (
+      <SnapshotWorkspace key={ref}>{render({ state, content: null, footer: null, cadence: null })}</SnapshotWorkspace>
+    );
+  }
 
   // A pending row is mounted content even on a turnless transcript: the
   // dormant empty surface yields to the transcript subtree so the pending
