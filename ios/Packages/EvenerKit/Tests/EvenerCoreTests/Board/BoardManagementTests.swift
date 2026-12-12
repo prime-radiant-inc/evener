@@ -86,6 +86,16 @@ struct BoardManagementTests {
         #expect(try await hub.organization.location(second.ref).session?.live == true)
     }
 
+    @Test func aWaitingRowResolvesThroughHubScope() async throws {
+        let (_, hub) = try await AppHarness.exploring()
+        let ref = DemoHub.ref(of: .waiting)
+        let row = try #require(hub.board.bands.waiting.first { $0.ref == ref })
+        #expect(row.state == .waiting)
+        let found = try #require(hub.row(for: row.ref))
+        #expect(found.ref == row.ref)
+        #expect(found.state == .waiting)
+    }
+
     @Test func forceShutdownReachesTheHubWithThePrimaryConnectionSuspended() async throws {
         let (_, hub) = try await AppHarness.exploring()
         let row = try #require(hub.board.bands.idle.first)

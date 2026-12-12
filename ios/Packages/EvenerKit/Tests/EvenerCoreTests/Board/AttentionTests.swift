@@ -361,6 +361,23 @@ import Testing
         #expect(stop.raised.first?.state == .idle)
     }
 
+    @Test func anUnreadStopEndsWhenItsSessionRestsWaitingOnAnIncompleteBoard() throws {
+        let working = row("session") { $0.state = "active" }
+        let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }
+        var waiting = stopped
+        waiting.runningJobCount = 1
+        var tracker = tracker()
+        _ = tracker.update(bands([working]), complete: true)
+        let stop = tracker.update(bands([stopped]), complete: true)
+        #expect(stop.raised.map(\.kind) == [.stopped])
+        let id = try #require(stop.raised.first).id
+        #expect(bands([waiting]).waiting.map(\.ref) == ["session"])
+        // Live has more pages, so only the row loop can end the stop: the
+        // missing-session loop leaves a stopped cause alone while incomplete.
+        let changes = tracker.update(bands([waiting]), complete: false)
+        #expect(changes.ended == [id])
+    }
+
     @Test func aStopRaisedOnceIsNotRaisedAgainByReadingOrPaging() throws {
         let working = row("session") { $0.state = "active" }
         let stopped = row("session") { $0.state = "idle"; $0.turnEndedAt = at(5) }

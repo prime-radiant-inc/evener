@@ -384,6 +384,13 @@ test("a Live population with no waiting rows renders no Waiting band", async () 
   expect(bandNames()).toEqual(["working", "idle"]);
 });
 
+test("a Live population with only waiting rows renders its Waiting band and count", async () => {
+  await mountRail({ live: [session("watch", { state: "idle", wake_pending: true })] });
+  expect(bandNames()).toEqual(["waiting"]);
+  expect(rowsOf("waiting")).toEqual(["local:watch"]);
+  expect(bandCount("waiting")).toBe("1");
+});
+
 // The same Live rows at either width: a question with usable words, one whose
 // wire text is blank, and a pending row that carries no question at all.
 const ASKED = "Cut the release from main or the stable branch?";
