@@ -500,8 +500,10 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 			Interrupt: s.retrySafeTurns.Interrupt != nil && live,
 			// The stop verbs are installed only for a bound delegate
 			// controller, so their presence, not the persisted delegation
-			// opt-in, is what makes the control real here.
-			StopSubagent: s.delegateStopFunc != nil && live,
+			// opt-in, is what makes the control real here. The controller
+			// outlives its harness: after the parent harness exits it can
+			// still cancel the child, so only a closed root withholds it.
+			StopSubagent: s.delegateStopFunc != nil && !closed,
 			// Saved notes stay readable and human-editable after a harness
 			// failure, so only a closed root withholds the surface; the
 			// failure leg belongs to input controls, not the whiteboard.
