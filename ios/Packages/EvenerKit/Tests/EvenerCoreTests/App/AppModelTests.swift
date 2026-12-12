@@ -1067,6 +1067,21 @@ private final class Announced {
 
 @MainActor
 @Suite struct AppRouterTests {
+    @Test func closingADeletedSelectionMatchesTheSelectedRefOrALocalDaemonID() {
+        let router = AppRouter()
+        router.open("local:a")
+        router.closeConversation(ifDeleted: ["a"])
+        #expect(router.selectedSession == nil)
+
+        router.open("local:b")
+        router.closeConversation(ifDeleted: ["local:b"])
+        #expect(router.selectedSession == nil)
+
+        router.open("other:c")
+        router.closeConversation(ifDeleted: ["c", "local:c"])
+        #expect(router.selectedSession == "other:c")
+    }
+
     @Test func inspectingADelegateKeepsTheParentConversationMounted() {
         let router = AppRouter()
         router.open("root")

@@ -228,6 +228,15 @@ public final class AppRouter {
         selectedSession = nil
     }
 
+    /// Closes the selected conversation when the deletion result names it,
+    /// by the selected ref or the local-qualified form of a daemon ID.
+    public func closeConversation(ifDeleted ids: [String]) {
+        guard let ref = selectedSession,
+              ids.contains(where: { $0 == ref || "local:\($0)" == ref })
+        else { return }
+        closeConversation()
+    }
+
     public func present(_ destination: AppSheet) {
         if case let .overview(ref, section, _) = destination {
             if case .overview = sheet {

@@ -202,10 +202,11 @@ public final class HubScope {
     }
 
     /// Deletes a local session and forgets every removed session's local
-    /// copies, including when a tree delete skipped some targets.
+    /// copies. An already-deleted target answers empty, so the requested ref
+    /// is what leaves stale history then.
     public func deleteSession(_ ref: String, includeChildren: Bool = false) async throws -> SessionDeleteResponse {
         let result = try await organization.deleteSession(ref, includeChildren: includeChildren)
-        await forgetDeletedSessions(result.deleted)
+        await forgetDeletedSessions(result.deleted.isEmpty && result.skipped.isEmpty ? [ref] : result.deleted)
         return result
     }
 

@@ -136,8 +136,8 @@ struct BoardManagementTests {
         let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
                                settings: AppSettings(persistence: storage), conversationCache: cache)
         let access = cache.bind(saved)
-        await cache.save(checkpoint("local:removedChild"), for: access)
-        await cache.save(checkpoint("local:liveChild"), for: access)
+        await cache.save(ConversationFixtures.checkpoint("local:removedChild"), for: access)
+        await cache.save(ConversationFixtures.checkpoint("local:liveChild"), for: access)
 
         try await harness.connect()
         let pending = Task { try await hub.deleteSession("local:parent", includeChildren: true) }
@@ -155,13 +155,26 @@ struct BoardManagementTests {
         #expect(remaining.contains("local:liveChild"))
     }
 
-    private func checkpoint(_ ref: String) -> ConversationCheckpoint {
-        ConversationCheckpoint(
-            ref: ref, threadID: ref, instanceID: "instance", title: ref, cwd: "/work", bootGeneration: "boot",
-            epoch: 1, snapshot: SnapshotIdentity(incarnation: "line", length: 1), olderCursor: "older",
-            turns: [TurnModel(id: "1", status: "completed", items: [
-                ItemModel(id: "item-1", turnId: "1", type: "agentMessage", text: "saved"),
-            ])])
+    @Test func anIdempotentEmptyDeleteForgetsTheRequestedConversation() async throws {
+        let saved = try savedHub()
+        let harness = try BoardHarness(saved: saved)
+        let storage = InMemoryPersistence()
+        let cache = ConversationCache(persistence: storage)
+        let hub = try HubScope(hub: saved, isDemo: false, session: harness.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: cache)
+        let access = cache.bind(saved)
+        await cache.save(ConversationFixtures.checkpoint("local:gone"), for: access)
+
+        try await harness.connect()
+        let pending = Task { try await hub.deleteSession("local:gone") }
+        let request = try #require(await harness.next(WireMethod.evenerSessionDelete.name))
+        harness.reply(request, SessionDeleteResponse())
+        let result = try await pending.value
+        #expect(result.deleted.isEmpty)
+        #expect(result.skipped.isEmpty)
+
+        let remaining = await hub.savedConversations().map(\.ref)
+        #expect(!remaining.contains("local:gone"))
     }
 
     @Test func forceShutdownReachesTheHubWithThePrimaryConnectionSuspended() async throws {

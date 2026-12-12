@@ -137,9 +137,7 @@ struct BoardManagementSheet: View {
 
     private func removed(_ ids: [String]) async {
         await hub.forgetDeletedSessions(ids)
-        if let ref = app.router.selectedSession, ids.contains(where: { $0 == ref || "local:\($0)" == ref }) {
-            app.router.closeConversation()
-        }
+        app.router.closeConversation(ifDeleted: ids)
     }
 
     private func perform(_ action: @escaping () async throws -> Void) {

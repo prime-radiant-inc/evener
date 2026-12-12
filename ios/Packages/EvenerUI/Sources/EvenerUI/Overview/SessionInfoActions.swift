@@ -140,16 +140,13 @@ struct SessionInfoActions: View {
                 case .delete:
                     let result = try await hub.deleteSession(
                         scope.ref, includeChildren: row?.deletesChildren == true)
-                    if result.skipped.isEmpty {
-                        if let ref = app.router.selectedSession,
-                           result.deleted.contains(where: { $0 == ref || "local:\($0)" == ref }) {
-                            app.router.closeConversation()
-                        }
-                    } else {
+                    guard result.skipped.isEmpty else {
                         error = result.skipped.map { "\($0.id): \($0.reason)" }.joined(separator: "\n")
+                        return
                     }
+                    app.router.closeConversation(ifDeleted: result.deleted)
                 }
-                if error == nil { app.router.dismissSheet() }
+                app.router.dismissSheet()
             } catch { self.error = error.localizedDescription }
         }
     }
