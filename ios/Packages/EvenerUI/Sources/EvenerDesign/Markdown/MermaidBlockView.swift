@@ -57,6 +57,11 @@ struct MermaidBlockView: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { blockWidth = $0 }
+        .onDisappear {
+            // The renderer's cache owns the bitmap; a row that is off screen
+            // asks for it again when it returns, so memory stays bounded.
+            if !showsFullScreen { picture = nil }
+        }
         .task(id: key) {
             guard let key else { return }
             let outcome = await renderer.outcome(for: key)

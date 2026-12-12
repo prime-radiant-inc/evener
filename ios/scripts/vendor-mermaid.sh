@@ -41,17 +41,17 @@ done
 package="$frontend/node_modules/mermaid"
 out="$repo/ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid"
 
-for file in "$package/package.json" "$package/dist/mermaid.min.js" "$package/LICENSE" "$frontend/package.json"; do
+for file in "$package/package.json" "$package/dist/mermaid.min.js" "$package/LICENSE" "$repo/cmd/evener-hub/frontend/package.json"; do
   [ -f "$file" ] || {
     echo "vendor-mermaid.sh: $file does not exist. Install the web client's dependencies, or pass --frontend." >&2
     exit 1
   }
 done
 
-pinned="$(sed -n 's/.*"mermaid": *"\([^"]*\)".*/\1/p' "$frontend/package.json")"
+pinned="$(sed -n 's/.*"mermaid": *"\([^"]*\)".*/\1/p' "$repo/cmd/evener-hub/frontend/package.json")"
 installed="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$package/package.json" | head -1)"
 if [ -z "$pinned" ] || [ "$pinned" != "$installed" ]; then
-  echo "vendor-mermaid.sh: the web client pins mermaid '$pinned' but '$installed' is installed. Reinstall the web client's dependencies." >&2
+  echo "vendor-mermaid.sh: this checkout's web client pins mermaid '$pinned' but '$installed' is installed in $frontend. Reinstall the web client's dependencies." >&2
   exit 1
 fi
 
