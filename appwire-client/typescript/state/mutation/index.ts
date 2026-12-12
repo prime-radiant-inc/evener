@@ -31,6 +31,7 @@ export type {
   MutationOutboxStorage,
   MutationStopBarrier,
   MutationStopCapture,
+  MutationTargetScan,
   MutationVisibilityTarget,
 } from "./outbox";
 export { isClientReady, MutationOutbox } from "./outbox";

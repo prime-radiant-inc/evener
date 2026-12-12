@@ -1861,6 +1861,7 @@ interface MutationRuntime {
   // The web's attachments carry bytes, so its outbox is the shared class bound
   // to the record shape with a Blob in it.
   outbox: MutationOutbox<MutationAttachment>;
+  idleRecovery: Map<string, { key: string; retryAt: number }>;
   start: Promise<void>;
   active: boolean;
 }
@@ -2210,17 +2211,51 @@ export function transientRefusalRetryPending(targetRef: string): boolean {
 
 function handleDiscoveredMutations(
   runtime: MutationRuntime,
-  targetRefs: Iterable<string>,
+  targetRefs: string[],
   reason: MutationDiscoveryReason,
+  idleKeys?: ReadonlyMap<string, string>,
 ): void {
   if (!isCurrentMutationRuntime(runtime)) return;
   const state = threadsStore.getState();
+  // The fast scan still sees new work from a tab whose broadcast was lost.
+  // Use the durable key here: reconciling an identical accepted copy can
+  // advance the read generation without changing the work waiting in storage.
+  if (reason === "interval") {
+    const previous = runtime.idleRecovery;
+    runtime.idleRecovery = new Map();
+    const now = performance.now();
+    targetRefs = targetRefs.filter((ref) => {
+      const key = idleKeys?.get(ref);
+      if (key === undefined) return true;
+      const last = previous.get(ref);
+      if (pendingThreadHydrations.has(ref) || pendingMutationReconciliations.has(ref)) {
+        // A read spanning a tick still covers its original key, not later work.
+        if (last) runtime.idleRecovery.set(ref, last);
+        return last?.key !== key;
+      }
+      if (
+        last?.key === key &&
+        now < last.retryAt &&
+        state.threads.has(ref) &&
+        state.pendingProjectionLoadedRefs.has(ref)
+      ) {
+        runtime.idleRecovery.set(ref, last);
+        return false;
+      }
+      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
+      return true;
+    });
+  } else {
+    for (const ref of targetRefs) runtime.idleRecovery.delete(ref);
+  }
   // Storage-blocked refs ride the same retry: the wedge that failed their
   // reconcile lifts with storage itself, and this pass is what re-reads the
   // outbox and re-arms the ref once it does.
   const refs = [
     ...new Set([...targetRefs, ...state.mutationReconciliationFailures, ...state.mutationReconciliationStorageBlocked]),
   ];
+  // An empty discovery requests a global projection; a fully deferred one does not.
+  if (idleKeys && refs.length === 0) return;
   for (const targetRef of refs) pinMutationRef(targetRef);
   notifyMutationPersistence(refs);
   scheduleMutationDispatch(runtime, refs);
@@ -2244,6 +2279,7 @@ function handleDiscoveredMutations(
       // Cached authority cannot settle that newly uncertain send.
       void refreshUncertainMutationAuthority(runtime, client, epoch, targetRef).catch(() => {
         // The next discovery pass retries after storage or transport recovers.
+        runtime.idleRecovery.delete(targetRef);
       });
       continue;
     }
@@ -2462,8 +2498,8 @@ function getMutationRuntime(): MutationRuntime | null {
   });
   const outbox = new MutationOutbox(storage, {
     getClient,
-    onDiscover: (targetRefs, reason) => {
-      if (runtime) handleDiscoveredMutations(runtime, targetRefs, reason);
+    onDiscover: (targetRefs, reason, idleKeys) => {
+      if (runtime) handleDiscoveredMutations(runtime, targetRefs, reason, idleKeys);
     },
     // The browser's own discovery capabilities, named here rather than reached
     // for inside the shared class: sibling tabs over BroadcastChannel, the
@@ -2479,6 +2515,7 @@ function getMutationRuntime(): MutationRuntime | null {
     storage,
     dispatcher,
     outbox,
+    idleRecovery: new Map(),
     start: Promise.resolve(),
     active: true,
   };

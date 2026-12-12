@@ -55,6 +55,13 @@ Controls follow that ownership, not the preview text or connection status.
   edited from delivers. Mentions travel through the pending row, so editing
   preserves literal `/name` references instead of turning them into selections.
 
+The browser checks a newly uncertain send against session history. While it
+waits for proof, one IndexedDB transaction every two seconds checks for changes
+another tab may have made without announcing them. An unchanged, parked queue
+gets another history check after a minute. A new send, a peer notification,
+reconnect or renewed focus wakes recovery immediately. A failed check stays
+eligible for the next scan. Waiting never authorizes a resend.
+
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
 A queue source and its promotion command share a row through their queue-entry
