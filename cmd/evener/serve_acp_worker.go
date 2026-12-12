@@ -362,15 +362,21 @@ func (w *acpWorker) close() {
 
 // drainDelegates closes every resident delegated child before the worker
 // returns. A requested shutdown also durably closes each child, so a later
-// worker finds nothing to resume; a bare signal retires the processes and
-// leaves a resumable child re-enterable.
+// worker finds nothing to resume; the driver can confirm an exit the
+// controller's own close timed out on, so the journal records that closure
+// afterwards. A bare signal retires the processes and leaves a resumable child
+// re-enterable.
 func (w *acpWorker) drainDelegates() {
 	controller := w.delegates.Load()
 	if controller == nil || w.driver == nil {
 		return
 	}
-	if w.intentional.Load() {
+	intentional := w.intentional.Load()
+	if intentional {
 		controller.ShutdownChildren(context.Background())
 	}
 	w.driver.closeAll()
+	if intentional {
+		controller.ShutdownChildren(context.Background())
+	}
 }

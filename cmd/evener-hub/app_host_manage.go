@@ -33,6 +33,10 @@ import (
 // pinned by TestHostManageRefusesRemoteOrigin.
 type hubHostManager struct {
 	cfg *hostManagerConfig
+	// hook is the store's one post-commit notify: the server registers its
+	// sink once at handler-registration time, before any request can drive a
+	// mutation, and every durable host-set commit fires it from stageCommit.
+	hook hubcore.CommitHook[hostCommitted]
 	// hostFileSyncOwed is set when a compensation restored hub.toml and only the
 	// directory sync behind the rename failed. The store keeps the change's
 	// staged records until a sync succeeds, so no later write can discard the
@@ -92,6 +96,19 @@ type hubHostManager struct {
 	testOnlyProvisionWork func(ctx context.Context, id string)
 }
 
+// hostCommitted is the host store's post-commit notice: a durable host-set
+// commit (add, update, or remove) landed. It carries no payload because the
+// registered sink converges navigation sources and needs nothing else.
+type hostCommitted struct{}
+
+// OnCommitted registers the host store's one post-commit sink.
+func (m *hubHostManager) OnCommitted(fn func(hostCommitted)) {
+	if m == nil {
+		return
+	}
+	m.hook.OnCommitted(fn)
+}
+
 // logf emits one diagnostic through the hub logger when one is wired (tests
 // may pass nil). The injected sink is a *slog.Logger; this adapter keeps the
 // printf-shaped call sites and their message content.
@@ -133,38 +150,29 @@ func hostManageHandler[Req, Resp any](h func(context.Context, Req) (Resp, error)
 // the live host registry, and the selected config path through WebConfig, so
 // the surface is wired in production (a nil manager or config path there —
 // tests, embedders — leaves the fallbacks: no channel teardown, no host
-// persistence). navigation, when non-nil, is invalidated after successful
-// add/remove/update commits so the manifest's sources converge without waiting
-// for the next refresh tick. It returns the manager so tests can drive it
-// directly.
+// persistence). navigation, when non-nil, receives the store's one
+// post-commit sink: every durable host-set commit converges the manifest's
+// sources without waiting for the next refresh tick. It returns the
+// manager so tests can drive it directly.
 func registerHostManageHandlers(server *appserver.Server, sources *appsource.Registry, cfg hubcore.WebConfig, hosts *hostreg.Registry, navigation *NavigationService, log *slog.Logger) *hubHostManager {
 	m := newHubHostManager(sources, cfg.RemoteHostSSHManager, cfg, cfg.RemoteHostConfigPath, hosts, log)
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAdd, hostManageHandler(func(ctx context.Context, params appwire.HostAddParams) (appwire.HostMutationResult, error) {
-		row, err := m.AddResult(ctx, params)
-		if err == nil && navigation != nil {
+	if navigation != nil {
+		// One sink per store, registered once: every durable host-set commit —
+		// add, remove, and update alike — converges the manifest's sources here.
+		m.OnCommitted(func(hostCommitted) {
 			navigation.Invalidate(navigationChangeHint{Sources: true})
-		}
-		return row, err
+		})
+	}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAdd, hostManageHandler(func(ctx context.Context, params appwire.HostAddParams) (appwire.HostMutationResult, error) {
+		return m.AddResult(ctx, params)
 	}))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostList, hostManageHandler(m.List))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostStatus, hostManageHandler(m.Status))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostRemove, hostManageHandler(func(ctx context.Context, params appwire.HostRemoveParams) (appwire.HostMutationResult, error) {
-		resp, err := m.RemoveResult(ctx, params)
-		if err == nil && navigation != nil {
-			navigation.Invalidate(navigationChangeHint{Sources: true})
-		}
-		return resp, err
+		return m.RemoveResult(ctx, params)
 	}))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostUpdate, hostManageHandler(func(ctx context.Context, params appwire.HostUpdateParams) (appwire.HostMutationResult, error) {
-		resp, err := m.UpdateResult(ctx, params)
-		// An edit can change the host's roots, which is what a source's identity
-		// addresses; both add and remove invalidate the manifest's sources on
-		// commit, and an edit that moves a source must converge the same way
-		// rather than wait for the next refresh tick.
-		if err == nil && navigation != nil {
-			navigation.Invalidate(navigationChangeHint{Sources: true})
-		}
-		return resp, err
+		return m.UpdateResult(ctx, params)
 	}))
 	// The teardown-repair mutations register here, with the registry surface
 	// they repair: both act on this controller's own hub.toml records and

@@ -557,8 +557,11 @@ func applySubtreeStopRequested(state State, event Event) error {
 	if _, err := requireAggregate(state, payload.TargetDelegateID); err != nil {
 		return err
 	}
-	for _, aggregate := range state {
-		if aggregate.PendingStopSeq != 0 {
+	for id, aggregate := range state {
+		if aggregate == nil {
+			continue
+		}
+		if aggregate.PendingStopSeq != 0 && isDelegateOrDescendant(state, id, payload.TargetDelegateID) {
 			return fmt.Errorf("pending subtree stop %d already exists", aggregate.PendingStopSeq)
 		}
 	}

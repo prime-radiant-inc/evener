@@ -646,22 +646,73 @@ func TestApplyCompletedNoActionProjectsCompleted(t *testing.T) {
 	}
 }
 
-func TestApplyAllowsOnlyOnePendingStopSequence(t *testing.T) {
+func TestApplyAllowsDisjointPendingStopSequences(t *testing.T) {
 	state := applyEvents(t,
 		createdEvent("dlg_alpha", ""),
 		createdEvent("dlg_beta", ""),
 		stopRequestedEvent("dlg_alpha"),
 	)
-	want := stateJSON(t, state)
+	alphaSeq := state["dlg_alpha"].PendingStopSeq
 
 	secondStop := stopRequestedEvent("dlg_beta")
 	secondStop.Seq = 4
-	err := Apply(state, secondStop)
+	if err := Apply(state, secondStop); err != nil {
+		t.Fatalf("disjoint stop error = %v, want the second root admitted", err)
+	}
+	if got := state["dlg_alpha"].PendingStopSeq; got != alphaSeq {
+		t.Fatalf("alpha pending stop = %d, want the original %d", got, alphaSeq)
+	}
+	if got := state["dlg_beta"].PendingStopSeq; got != 4 {
+		t.Fatalf("beta pending stop = %d, want 4", got)
+	}
+
+	// A completion clears only the subtree that named its sequence.
+	if err := Apply(state, Event{
+		Kind:                 EventDelegateSubtreeStopCompleted,
+		DelegateID:           "dlg_alpha",
+		SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: alphaSeq},
+	}); err != nil {
+		t.Fatalf("complete alpha stop: %v", err)
+	}
+	if got := state["dlg_alpha"].PendingStopSeq; got != 0 {
+		t.Fatalf("alpha pending stop after completion = %d, want cleared", got)
+	}
+	if got := state["dlg_beta"].PendingStopSeq; got != 4 {
+		t.Fatalf("beta pending stop after alpha completion = %d, want 4", got)
+	}
+	if phase := state["dlg_beta"].Phase; phase != PhaseStopping {
+		t.Fatalf("beta phase = %s, want stopping while its fence pends", phase)
+	}
+
+	// The same target still rejects a second stop while its fence pends.
+	want := stateJSON(t, state)
+	retry := stopRequestedEvent("dlg_beta")
+	retry.Seq = 5
+	err := Apply(state, retry)
 	if err == nil || !strings.Contains(err.Error(), "pending subtree stop") {
-		t.Fatalf("second stop error = %v, want one-pending-stop refusal", err)
+		t.Fatalf("second beta stop error = %v, want one-pending-stop refusal", err)
 	}
 	if got := stateJSON(t, state); got != want {
-		t.Fatalf("state mutated after second stop:\n got %s\nwant %s", got, want)
+		t.Fatalf("state mutated after second beta stop:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestApplyRejectsAStopInsideAPendingStopSubtree(t *testing.T) {
+	state := applyEvents(t,
+		createdEvent("dlg_parent", ""),
+		createdEvent("dlg_child", "dlg_parent"),
+		stopRequestedEvent("dlg_parent"),
+	)
+	want := stateJSON(t, state)
+
+	childStop := stopRequestedEvent("dlg_child")
+	childStop.Seq = 4
+	err := Apply(state, childStop)
+	if err == nil || !strings.Contains(err.Error(), "pending subtree stop") {
+		t.Fatalf("child stop error = %v, want the parent's pending subtree to refuse it", err)
+	}
+	if got := stateJSON(t, state); got != want {
+		t.Fatalf("state mutated after child stop:\n got %s\nwant %s", got, want)
 	}
 }
 

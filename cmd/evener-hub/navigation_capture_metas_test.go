@@ -78,7 +78,14 @@ func TestNavigationCaptureSharedMetasMatchAFreshProjection(t *testing.T) {
 
 	fresh := make([]schema.SessionMeta, 0, len(snapshot.metas))
 	for _, entry := range web.cfg.Past.All() {
-		fresh = append(fresh, entry.Row().Meta())
+		row := entry.Row()
+		meta := row.Meta()
+		// The capture projects the row, so its prompt is the retained title
+		// prefix: the full prompt is not resident.
+		if meta.OriginalPrompt != row.PromptPrefix {
+			t.Fatalf("capture meta prompt = %q, want the row's retained prefix", meta.OriginalPrompt)
+		}
+		fresh = append(fresh, meta)
 	}
 	for _, thread := range web.cfg.RemoteThreadCache.Snapshot().Threads {
 		meta, _, ok := appThreadTreeEntries(thread)

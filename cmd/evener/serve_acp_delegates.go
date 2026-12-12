@@ -59,6 +59,9 @@ type acpDelegateDriver struct {
 	// reasons records a closure a completed run requires, keyed by child, so
 	// the controller can put it in the settlement batch.
 	reasons map[string]string
+	// closeSession confirms one child's vendor harness exited. Nil means
+	// (*acpclient.Session).Close; a test can hold a close unconfirmed.
+	closeSession func(session *acpclient.Session) error
 }
 
 // acpDelegateSpawn is one child's in-flight first binding; Close waits on done.
@@ -82,8 +85,11 @@ type acpDelegateChild struct {
 	runArmed      bool
 	cancelPending bool
 	runWG         sync.WaitGroup
-	once          sync.Once
-	closeErr      error
+	// retireMu serializes close attempts, so a retried retire never races a
+	// concurrent one and the store closes exactly once.
+	retireMu sync.Mutex
+	once     sync.Once
+	storeErr error
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
@@ -287,7 +293,7 @@ func (d *acpDelegateDriver) Spawn(ctx context.Context, child acpdelegate.Child) 
 // to end, with Spawn's error contract.
 func (d *acpDelegateDriver) Send(ctx context.Context, child acpdelegate.Child) (acpdelegate.Ending, error) {
 	live := d.child(child.ChildID)
-	if live == nil {
+	if live == nil || !d.ChildLive(child.ChildID) {
 		err := errors.New("acpdelegate: child has no resident vendor session")
 		return spawnFailed("unavailable", err), err
 	}
@@ -319,6 +325,11 @@ func (d *acpDelegateDriver) Close(_ context.Context, childID string) error {
 		return d.retire(childID, live)
 	case spawn != nil:
 		<-spawn.done // The binding owns its process until it has torn it down.
+		// A binding that aborted kept its handle when the close failed, so the
+		// stop owns that close now.
+		if live := d.child(childID); live != nil {
+			return d.retire(childID, live)
+		}
 	}
 	return nil
 }
@@ -332,6 +343,16 @@ func (d *acpDelegateDriver) stopHandles(childID string) (*acpDelegateChild, *acp
 		spawn.cancel()
 	}
 	return live, spawn
+}
+
+// retainBindAbort registers and closes a child whose binding aborted before the
+// child was admitted. A close that cannot confirm the harness exited keeps the
+// handle, so a later stop or shutdown can retry it.
+func (d *acpDelegateDriver) retainBindAbort(childID string, live *acpDelegateChild) {
+	d.mu.Lock()
+	d.children[childID] = live
+	d.mu.Unlock()
+	_ = d.retire(childID, live)
 }
 
 // ReconcileChild restores one child's archive through its recorded session id.
@@ -372,8 +393,15 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 // restarted. A failure to rebind is the typed resume_failed closure the
 // controller records, never a silent follow-up to a child nobody can reach.
 func (d *acpDelegateDriver) ResumeChild(ctx context.Context, child acpdelegate.Child) (bool, error) {
-	if d.child(child.ChildID) != nil {
-		return true, nil
+	if live := d.child(child.ChildID); live != nil {
+		if d.ChildLive(child.ChildID) {
+			return true, nil
+		}
+		// A handle whose harness exited can never answer a follow-up; retire it
+		// so the bind below can establish a reachable session.
+		if err := d.retire(child.ChildID, live); err != nil {
+			return false, err
+		}
 	}
 	// Negotiation honors the caller's deadline, but the resident session must
 	// outlive the request that folded its admission: the retirement watch
@@ -428,10 +456,17 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	observer := &acpDelegateObserver{store: store}
 	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer)
 	if err != nil {
-		if errors.Is(context.Cause(startup), context.Canceled) {
-			return fail(errSpawnCancelled)
+		if session != nil {
+			// Open kept the handle because its close could not confirm exit, so
+			// the stop owns that close.
+			d.retainBindAbort(child.ChildID, &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer})
+		} else {
+			_ = store.Close()
 		}
-		return fail(err)
+		if errors.Is(context.Cause(startup), context.Canceled) {
+			return nil, errSpawnCancelled
+		}
+		return nil, err
 	}
 	if pgid, started, ok := session.ProcessIdentity(); ok {
 		if err := acpbridge.SaveVendorGroup(d.stateDir, child.ChildSessionID, pgid, started); err != nil {
@@ -465,7 +500,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	d.mu.Lock()
 	if startup.Err() != nil {
 		d.mu.Unlock()
-		_ = d.retire(child.ChildID, live)
+		d.retainBindAbort(child.ChildID, live)
 		return nil, errSpawnCancelled
 	}
 	d.children[child.ChildID] = live
@@ -700,32 +735,37 @@ func (d *acpDelegateDriver) retireWhenDone(ctx context.Context, childID string, 
 	_ = d.retire(childID, live)
 }
 
-// retire closes one child exactly once. A session that exited cleanly retires
-// its vendor-group claim; a close that could not confirm exit leaves the claim
-// for the hub's reap.
+// retire closes one child, retrying on every call until a close confirms the
+// harness exited. The archive store closes exactly once regardless of the
+// close's outcome, so a failed close cannot leak it. A confirmed close retires
+// the vendor-group claim and drops the resident handle; a close that could not
+// confirm exit keeps both, so a later stop or shutdown can try again.
 func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error {
-	live.once.Do(func() {
+	live.retireMu.Lock()
+	defer live.retireMu.Unlock()
+	closeSession := d.closeSession
+	if closeSession == nil {
+		closeSession = (*acpclient.Session).Close
+	}
+	closeErr := closeSession(live.session)
+	if closeErr == nil {
+		acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
 		d.mu.Lock()
 		if d.children[childID] == live {
 			delete(d.children, childID)
 		}
 		d.mu.Unlock()
-		var errs []error
-		if err := live.session.Close(); err != nil {
-			errs = append(errs, err)
-		} else {
-			acpbridge.RetireVendorGroup(d.stateDir, live.sessionID)
-		}
+	}
+	live.once.Do(func() {
 		// Wait for any active prompt goroutine (unblocked by session.Close) to
 		// flush observations and settle acp.json before closing the store.
 		live.runWG.Wait()
-		errs = append(errs, live.store.Close())
-		live.closeErr = errors.Join(errs...)
+		live.storeErr = live.store.Close()
 		if d.worker != nil && !d.worker.shuttingDown.Load() {
 			d.worker.publishChild(live.sessionID, events.New(events.SessionEndData{}))
 		}
 	})
-	return live.closeErr
+	return errors.Join(closeErr, live.storeErr)
 }
 
 // closeAll synchronously retires every resident child, so a serve root returns

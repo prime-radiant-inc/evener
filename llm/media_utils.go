@@ -63,6 +63,43 @@ func InferMimeTypeFromPath(path string) string {
 	return strings.TrimSpace(mt)
 }
 
+// ReadLocalImageSource reads the file named by a local-path image source and
+// returns its bytes with the part's claimed media type, trimmed, inferring the
+// type from the path when no claim survives trimming. It adds no default: a
+// blank type means the wire decides (Anthropic falls back to png; Google and
+// the Responses route derive the type from bytes or reject the part). The
+// providers' image builders share this resolution arm; each still validates
+// the bytes and type through its own wire's normalizer.
+func ReadLocalImageSource(url, claimedMediaType string) (data []byte, mediaType string, err error) {
+	path := ExpandTilde(url)
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	mediaType = strings.TrimSpace(claimedMediaType)
+	if mediaType == "" {
+		mediaType = InferMimeTypeFromPath(path)
+	}
+	return data, mediaType, nil
+}
+
+// LocalImagePathMarker is the text a provider that cannot inline local files
+// names a local-path image with, so the model knows the image is there. The
+// chat wire renders the marker in place of the part, and the token budget
+// bills it as text.
+func LocalImagePathMarker(path string) string {
+	return "[image: " + strings.TrimSpace(path) + "]"
+}
+
+// ChatRendersImageAsMarker reports whether the chat wire renders this image
+// part as a text marker instead of an image: the part carries no inline bytes
+// and names a local file, which the chat route neither reads nor could the
+// endpoint fetch. Transport gates and budgets treat such parts as the text
+// they become.
+func ChatRendersImageAsMarker(img *ImageData) bool {
+	return img != nil && len(img.Data) == 0 && IsLocalPath(img.URL)
+}
+
 // IsImageFile returns true if the file path has a raster image extension.
 func IsImageFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
