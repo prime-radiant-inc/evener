@@ -386,19 +386,14 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 	if d.child(child.ChildID) != nil {
 		return true, nil
 	}
-	tombstoned, err := schema.SessionMetaTombstoned(d.stateDir, child.ChildSessionID)
-	if err != nil {
-		return false, err
-	}
-	if tombstoned {
-		acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
-		return false, nil
-	}
 	// A departed worker can leave its vendor group alive; end it before the
 	// archive is reopened so no stale process writes while a torn turn is
-	// repaired. A child with no follow-up still needs this reap.
+	// repaired. A deleted child still needs this reap before its open is refused.
 	acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
 	store, err := d.openChildStore(child)
+	if errors.Is(err, schema.ErrSessionDeleted) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
