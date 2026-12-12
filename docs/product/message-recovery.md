@@ -62,6 +62,12 @@ gets another history check after a minute. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
+On connection or reconnect, the browser runs at most two offscreen history
+recovery reads at once. Open panes and independent watches read immediately.
+Once an open pane has reconciled its own current, authoritative history, its
+durable queue can drain without waiting for unrelated sessions. Recovery of
+previously accepted copies still waits for the connection-wide check.
+
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
 A queue source and its promotion command share a row through their queue-entry

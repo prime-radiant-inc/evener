@@ -1943,6 +1943,18 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
   });
 }
 
+function dispatchGenerationReady(): boolean {
+  return getWiredClient() === dispatchReadyClient && getReadyEpoch() === dispatchReadyEpoch;
+}
+
+// A pane can drain its own durable queue while unrelated sessions recover.
+// Reconnect clears snapshots before any read in the new generation can publish.
+function foregroundDispatchReady(ref: string): boolean {
+  return (
+    foregroundHolds(ref) > 0 && dispatchReplayGateOpen(ref) && threadsStore.getState().mutationSnapshotRefs.has(ref)
+  );
+}
+
 // currentDispatchClient is the dispatch admission: the wired client and its
 // epoch must still be current, and the named ref must pass its fences. The
 // `requireArmed` clause is the dispatcher's own precondition - a ref is
@@ -1967,7 +1979,8 @@ function currentDispatchClient(
   // daemon when the tab has no IndexedDB at all (#4194).
   if (
     getMutationRuntime() !== null &&
-    (getWiredClient() !== dispatchReadyClient || getReadyEpoch() !== dispatchReadyEpoch)
+    !dispatchGenerationReady() &&
+    !(requireArmed && targetRef && foregroundDispatchReady(targetRef))
   )
     return null;
   if (targetRef && requireArmed && !dispatchableMutationRefs.has(targetRef)) return null;
@@ -2180,6 +2193,13 @@ function scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable
     .catch(() => {
       // Durable records remain discoverable by the next ready/lifecycle scan.
     });
+}
+
+// The outbox's connection-wide discovery wake waits for all ready reads.
+function wakeForegroundDuringRecovery(ref: string): void {
+  if (dispatchGenerationReady() || !foregroundDispatchReady(ref)) return;
+  const runtime = getMutationRuntime();
+  if (runtime) scheduleMutationDispatch(runtime, [ref]);
 }
 
 // The dispatch gate a durable projection read opens. A resume-only ref's head
@@ -2445,7 +2465,11 @@ function getMutationRuntime(): MutationRuntime | null {
       }
     },
     onBlockedMutation: (targetRef, client) => {
-      if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client) return;
+      if (
+        !isCurrentMutationRuntime(runtime) ||
+        (currentDispatchClient() ?? currentDispatchClient(targetRef)) !== client
+      )
+        return;
       threadsStore.setState((state) => {
         const mutationAuthorityRefs = new Set(state.mutationAuthorityRefs);
         mutationAuthorityRefs.delete(targetRef);
@@ -5449,6 +5473,7 @@ async function enqueueMutationIntent(
   // gate closed.
   if (committedUndelivered && dispatchReplayGateOpen(ref)) {
     dispatchableMutationRefs.add(ref);
+    wakeForegroundDuringRecovery(ref);
   }
   notifyMutationPersistence([ref], { record });
   return record;
@@ -7523,7 +7548,11 @@ async function refreshTrackedThreadNow(
   }
   try {
     const model = await hydration;
-    if (model && intent === "foreground" && isMutationPinned(ref)) dispatchableMutationRefs.add(ref);
+    if (model && intent === "foreground" && isMutationPinned(ref)) {
+      dispatchableMutationRefs.add(ref);
+      if (!targetedResync && client === getWiredClient() && epoch === getReadyEpoch())
+        wakeForegroundDuringRecovery(ref);
+    }
   } catch (error) {
     if (reportFailure) throw error;
     // The stale model stays published. Convergence is the owned hydration
