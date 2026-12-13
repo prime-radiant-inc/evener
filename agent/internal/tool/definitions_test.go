@@ -1342,6 +1342,31 @@ func TestAllBuiltinParametersCarryDescriptions(t *testing.T) {
 	}
 }
 
+// TestDefNotesAgentSetTeachesSingleNoteArg pins the anti-confusion contract
+// harvested from production (2026-12-13 fleet audit: 378 notes_agent_set
+// rejections in 72h): "Write three parts" read as three arguments, and models
+// sent {text}/{Now}/{notes}/{summary,now,next}. The schema has one argument,
+// so the description must say the whole whiteboard is a single `note` string
+// holding all three parts.
+func TestDefNotesAgentSetTeachesSingleNoteArg(t *testing.T) {
+	t.Parallel()
+	def := DefNotesAgentSet()
+	for _, want := range []string{"single `note` string", `"Now:"`, `"Next:"`, "separate lines"} {
+		if !strings.Contains(def.Description, want) {
+			t.Errorf("DefNotesAgentSet description missing %q, got: %q", want, def.Description)
+		}
+	}
+	props := def.Parameters["properties"].(map[string]any)
+	note, ok := props["note"].(map[string]any)
+	if !ok {
+		t.Fatalf("note property missing or malformed: %v", props["note"])
+	}
+	desc, _ := note["description"].(string)
+	if !strings.Contains(desc, "one string") {
+		t.Errorf("note property description must say all parts go in one string, got: %q", desc)
+	}
+}
+
 func TestDefEditFileAndMemoryEditSchema(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

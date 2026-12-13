@@ -1367,7 +1367,8 @@ func DefNotesAgentSet() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "notes_agent_set",
 		Description: `Replace your session whiteboard (under 600 characters, plain words with no paths, IDs, or jargon). ` +
-			`Write three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
+			`The whole whiteboard is a single ` + "`note`" + ` string containing three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
+			`Send all three parts inside ` + "`note`" + `; it has no other arguments. ` +
 			`Update when a phase finishes, the plan changes, you are blocked, and before your final report.`,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -1375,7 +1376,7 @@ func DefNotesAgentSet() llm.ToolDefinition {
 			"properties": map[string]any{
 				"note": map[string]any{
 					"type":        "string",
-					"description": "Whiteboard text in the three parts above (empty clears it).",
+					"description": "The whole whiteboard in one string: the mission/progress line, a \"Now:\" line, and \"Next:\" lines (empty clears it).",
 				},
 			},
 			"required": []string{"note"},

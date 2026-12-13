@@ -140,6 +140,32 @@ func TestOneShotOmitsCeremonyTools(t *testing.T) {
 	})
 }
 
+// The whiteboard guidance must teach the call's real shape. The old aside
+// `(`Now: done`)` read like a field name: production models sent {Now: ...}
+// / {text} / {notes} objects and the schema rejected them (2026-12-13 fleet
+// audit: 378 notes_agent_set rejections in 72h).
+func TestOperationalPromptTeachesWhiteboardShape(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{
+		TurnEndsProcess: false,
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	prompt, warning, _ := s.renderSystemPrompt(s.env)
+	if warning != "" {
+		t.Fatalf("renderSystemPrompt: %s", warning)
+	}
+	body := operationalPromptBody(t, prompt)
+	if !strings.Contains(body, "notes_agent_set") {
+		t.Fatalf("operational prompt missing notes_agent_set guidance:\n%s", body)
+	}
+	if !strings.Contains(body, "single `note` string") {
+		t.Errorf("whiteboard guidance must teach the single `note` string shape, got:\n%s", body)
+	}
+	if strings.Contains(body, "Now: done") {
+		t.Errorf("whiteboard guidance still teaches the `Now: done` aside that reads like a field name, got:\n%s", body)
+	}
+}
+
 // A one-shot session keeps manage_worktree, whose handler resolves the
 // repository on every call. The launch snapshot must resolve symlinks too so a
 // --dir symlink into a checkout reports IsGitRepo=true and renders <git> and git guidance.
