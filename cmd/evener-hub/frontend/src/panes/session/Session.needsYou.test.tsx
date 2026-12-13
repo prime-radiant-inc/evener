@@ -1114,6 +1114,7 @@ test("a failed live ACP permission choice uses the shared error notice", async (
   fireEvent.click(button);
   const alert = await screen.findByRole("alert");
   expect(alert.tagName).toBe("DIV");
+  expect(within(alert).queryByRole("button")).toBeNull();
   expect((button as HTMLButtonElement).disabled).toBe(false);
 });
 

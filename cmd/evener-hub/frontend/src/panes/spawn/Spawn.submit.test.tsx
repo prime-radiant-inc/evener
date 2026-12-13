@@ -1622,7 +1622,7 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
   await screen.findByTestId("spawn-model-trigger");
   await pickModel(user, "opus", "Opus");
-  await user.selectOptions(effortSelect(), "high");
+  await user.selectOptions(effortSelect(), "High");
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>
@@ -1805,7 +1805,7 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
   await screen.findByTestId("spawn-model-trigger");
   await pickModel(user, "opus", "Opus");
-  await user.selectOptions(effortSelect(), "high");
+  await user.selectOptions(effortSelect(), "High");
   first.unmount();
 
   renderSpawn(fake);
@@ -1813,7 +1813,7 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
   await screen.findByTestId("spawn-model-trigger");
   const effort = effortSelect();
   expect(modelValue().textContent).toContain("Opus");
-  expect(effort.value).toBe("high");
+  expect(effort.value).toBe("High");
   await fillPrompt(user, "after-remount");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>

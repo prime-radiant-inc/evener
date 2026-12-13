@@ -554,15 +554,23 @@ function SpawnForm({
     return { label, load: async () => catalog };
   }, [acpModelOption, acpModelProvider, acpModelChoice]);
   const acpModelLabel = acpModelPicker?.label ?? "(default)";
-  const acpEffortLevels = useMemo(
-    () =>
-      acpEffortOption
-        ? acpSelectValues(acpEffortOption)
-            .map((value) => value.value)
-            .filter((value) => value !== "")
-        : [],
+  const acpEffortOptions = useMemo(
+    () => (acpEffortOption ? acpSelectValues(acpEffortOption).filter((value) => value.value !== "") : []),
     [acpEffortOption],
   );
+  // ReasoningEffortControl speaks a ladder of labels, while the launch must
+  // send the harness's raw value. Use the labels as the control's values and
+  // translate the pick back on change.
+  const acpEffortLevels = useMemo(
+    () => acpEffortOptions.map((option) => option.label || option.value),
+    [acpEffortOptions],
+  );
+  const acpEffortChoiceLabel =
+    acpEffortOptions.find((option) => option.value === acpEffortChoice)?.label || acpEffortChoice;
+  const acpEffortDefaultLabel =
+    acpEffortOptions.find((option) => option.value === acpEffortOption?.currentValue)?.label ||
+    acpEffortOption?.currentValue ||
+    "";
   const harnessConfigChoices =
     selectedHarness && selectedHarness.kind === "acp"
       ? [acpModelOption, acpEffortOption]
@@ -3266,9 +3274,12 @@ function SpawnForm({
                       {acpEffortOption && (
                         <ReasoningEffortControl
                           levels={acpEffortLevels}
-                          current={acpEffortChoice}
-                          defaultLevel={acpEffortOption.currentValue || undefined}
-                          onChange={(value) => setHarnessOptionChoice(acpEffortOption.id, value)}
+                          current={acpEffortChoiceLabel}
+                          defaultLevel={acpEffortDefaultLabel || undefined}
+                          onChange={(label) => {
+                            const chosen = acpEffortOptions.find((option) => (option.label || option.value) === label);
+                            setHarnessOptionChoice(acpEffortOption.id, chosen?.value ?? label);
+                          }}
                           testId="spawn-effort"
                           id="spawn-reasoning-effort"
                           ariaLabel="Prompt reasoning effort"

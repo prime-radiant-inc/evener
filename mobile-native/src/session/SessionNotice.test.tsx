@@ -16,7 +16,7 @@ describe("the notice in the composer's place (ruling 20)", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy={false} onPress={onPress} />);
 		expect(markers(tree, "session-notice")).toEqual(["restartNeeded"]);
 		const button = pressable(tree, "Restart session");
-		expect(button?.props.accessibilityState).toMatchObject({ disabled: false });
+		expect(button?.props.accessibilityState).toMatchObject({ disabled: false, busy: false });
 		button?.props.onPress();
 		expect(onPress).toHaveBeenCalledOnce();
 	});
@@ -24,7 +24,7 @@ describe("the notice in the composer's place (ruling 20)", () => {
 	it("says Restarting… and takes no second press while it restarts", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy onPress={() => {}} />);
 		const button = pressable(tree, "Restarting…");
-		expect(button?.props.accessibilityState).toStrictEqual({ disabled: true, expanded: undefined });
+		expect(button?.props.accessibilityState).toStrictEqual({ disabled: true, expanded: undefined, busy: true });
 		expect(button?.props.disabled).toBe(true);
 	});
 

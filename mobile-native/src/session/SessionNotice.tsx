@@ -75,7 +75,7 @@ export function SessionNotice({
 				</Text>
 			) : null}
 			{copy.button ? (
-				<Button primary compact label={label ?? ""} disabled={off} onPress={onPress ?? (() => {})} />
+				<Button primary compact label={label ?? ""} disabled={off} busy={busy} onPress={onPress ?? (() => {})} />
 			) : null}
 		</View>
 	);
