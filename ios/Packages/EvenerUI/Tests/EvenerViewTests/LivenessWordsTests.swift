@@ -48,6 +48,25 @@ import Testing
         }
     }
 
+    @Test @MainActor func aStalledRetryMakesRoomForItsDuration() throws {
+        let app = AppModel(dependencies: .fresh)
+        app.exploreDemo()
+        let session = try #require(app.hub).open(DemoHub.transcriptRowsRef)
+        defer { session.release() }
+        let retry = Liveness.retrying(.init(cause: .rateLimited, attempt: 3, attemptCap: 5, stuckFor: nil))
+        let words = try #require(LivenessWords(board: row(.stuck(silence: .seconds(720))), live: retry))
+        let pill = LivenessPill(words: words, scope: session.scope).environment(app)
+        for size in [DynamicTypeSize.large, .accessibility1] {
+            func height(_ width: CGFloat) throws -> CGFloat {
+                let view = pill.frame(width: width).dynamicTypeSize(size)
+                return try #require(ImageRenderer(content: view).uiImage).size.height
+            }
+            let compact = try height(320)
+            let wide = try height(600)
+            #expect(compact > wide)
+        }
+    }
+
     @Test func quietKeepsTheRunningToolsEvidence() throws {
         let board = row(.quiet(silence: .seconds(240)))
         let words = try #require(LivenessWords(board: board, live: tool))

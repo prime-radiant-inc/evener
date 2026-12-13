@@ -63,7 +63,7 @@ struct LivenessLine: View {
 }
 
 /// The glass pill: the mark and the line, floating over the transcript.
-private struct LivenessPill: View {
+struct LivenessPill: View {
     let words: LivenessWords
     let scope: SessionScope
 
@@ -96,13 +96,19 @@ private struct LivenessPill: View {
         .accessibilityIdentifier("conversation.status")
     }
 
+    private var lineLimit: Int? {
+        // A stuck warning ends with the duration, even during a retry.
+        if words.signal == .needsYou { return nil }
+        return typeSize.isAccessibilitySize ? 2 : 1
+    }
+
     private var line: some View {
         HStack(alignment: .center, spacing: 8) {
             if let signal = words.signal { StatusMark(signal) }
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .lineLimit(lineLimit)
                 .truncationMode(.tail)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")
