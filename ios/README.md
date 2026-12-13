@@ -13,10 +13,13 @@ It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
 Pull the transcript left to see when you sent a message, when the agent
-replied, or when an action started. Let go to hide the times. Scrolling a
+replied, or when an action started. In a long message, Find shows the time
+beside the selected passage. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
 still. Adjacent action groups share one count, even across turns. The unread
 divider keeps the actions you've seen separate from the ones you haven't.
+If a reading preset folds the time marker you stopped at, you stay at the
+action that replaced it.
 
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,

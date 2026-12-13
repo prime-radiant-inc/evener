@@ -673,8 +673,8 @@ struct TranscriptPresentationTests {
         #expect(presentation.startBlockID == near.id)
     }
 
-    @Test(arguments: [TranscriptVerbosity.chat, .intent])
-    func aSavedClockOpensAtTheActionThatReplacesIt(verbosity: TranscriptVerbosity) async throws {
+    @Test(arguments: [TranscriptVerbosity.chat, .intent], [true, false])
+    func aSavedClockOpensAtTheActionThatReplacesIt(verbosity: TranscriptVerbosity, reading: Bool) async throws {
         let (hub, scope, near, _) = try await unreadActionGroups(withGap: true)
         defer { hub.shutDown() }
         let presentation = scope.presentation
@@ -685,10 +685,15 @@ struct TranscriptPresentationTests {
             if case .row(let row, _) = block.content, case .time = row.content { return row.turnId == turn }
             return false
         })
+        if reading {
+            presentation.leftEnd()
+            presentation.settled(on: clock.id)
+            #expect(presentation.startBlockID == clock.id)
+        }
         hub.transcriptDisplay.setLocal(verbosity)
         try await settled("the actions replace the gap") { presentation.arrangedVerbosity == verbosity }
         #expect(!presentation.blocks.contains { $0.id == clock.id })
-        scope.transcript.setReadingPlace(row: clock.rowKey, block: clock.id)
+        if !reading { scope.transcript.setReadingPlace(row: clock.rowKey, block: clock.id) }
         if verbosity == .chat {
             #expect(presentation.startBlockID == near.id)
         } else {

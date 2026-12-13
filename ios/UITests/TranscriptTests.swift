@@ -911,14 +911,18 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-image")
         let message = try XCTUnwrap(onScreen("transcript.row.user"))
         let margin = message.frame.minX
-        let before = image.frame.minX
-        // The full image's midpoint can be offscreen. Start inside the visible strip.
-        let start = image.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 240, dy: 50))
+        // Resolve the image before the timed drag. The window follows the
+        // unfolded display's orientation, and the image may extend offscreen.
+        let before = image.frame
+        let window = app.windows.firstMatch
+        let origin = window.frame.origin
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: before.minX - origin.x + 240, dy: before.minY - origin.y + 50))
         pullLeft(from: start) {
-            XCTAssertLessThan(image.frame.minX, before)
+            XCTAssertLessThan(image.frame.minX, before.minX)
             XCTAssertEqual(message.frame.minX, margin, accuracy: 1)
         }
-        XCTAssertLessThan(image.frame.minX, before)
+        XCTAssertLessThan(image.frame.minX, before.minX)
         image.tap()
         waitFor("imageViewer.done")
         shot("transcript-image-full-screen")
@@ -1525,6 +1529,17 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the sent continuation follows the selected passage") {
             following.exists && following.frame.minY >= passage.frame.maxY - 1
         }
+        let start = passage.frame
+        let tail = following.frame.minX
+        let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
+        pullLeft(from: passage.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))) { [self] in
+            XCTAssertLessThan(passage.frame.minX, start.minX - 40)
+            XCTAssertEqual(tail - following.frame.minX, start.minX - passage.frame.minX, accuracy: 1)
+            let shown = clocks.allElementsBoundByIndex.filter { abs($0.frame.minY - start.minY) < 12 }
+            XCTAssertEqual(shown.count, 1)
+            if let clock = shown.first { XCTAssertGreaterThan(clockContrast(clock), 40) }
+        }
+        XCTAssertEqual(passage.frame.minX, start.minX, accuracy: 1)
     }
 
     private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {

@@ -20,6 +20,10 @@ import Testing
         #expect(LivenessWords(board: board, live: retry) == nil)
         #expect(LivenessWords(board: row(.quiet(silence: .seconds(30))), live: retry) == nil)
         #expect(LivenessWords(board: row(.stuck(silence: .seconds(650))), live: retry) == nil)
+        for reason in [BoardReason.jobIntent("Counting"), .jobCommand("wc")] {
+            #expect(LivenessWords(board: row(reason), live: retry) == nil)
+            #expect(LivenessWords(board: row(reason), live: .working) != nil)
+        }
         #expect(LivenessWords(board: board, live: .working) != nil)
     }
 
@@ -31,7 +35,7 @@ import Testing
     }
 
     @Test func aRestingWatchOrJobHasNoWorkingMark() throws {
-        for reason in [BoardReason.armedWatches(1), .jobIntent("Counting")] {
+        for reason in [BoardReason.armedWatches(1), .jobIntent("Counting"), .jobCommand("wc")] {
             let words = try #require(LivenessWords(board: row(reason, state: .waiting), live: nil))
             #expect(words.signal == nil)
         }

@@ -153,4 +153,6 @@ extension EnvironmentValues {
     /// way while the person reads earlier messages. Transcripts outside a
     /// conversation with a heading leave it false.
     @Entry var conversationHeadingHidden: Binding<Bool> = .constant(false)
+    /// Horizontal travel shared by the visible blocks, zero at rest.
+    @Entry var transcriptTimeReveal: CGFloat = 0
 }

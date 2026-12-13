@@ -203,7 +203,7 @@ public final class TranscriptPresentation {
             let saved = transcript.readingBlock
             if let saved, blocks.contains(where: { $0.id == saved && $0.rowKey == key }) { return saved }
             if let block = blocks.first(where: { $0.rowKey == key }) { return block.id }
-            if let folded = blockHolding(key) { return folded }
+            if let folded = blockHolding(key, in: blocks) { return folded }
         }
         if let turn = transcript.opening?.turnId, let block = blocks.first(where: { $0.turnId == turn }) {
             return block.id
@@ -213,7 +213,7 @@ public final class TranscriptPresentation {
 
     private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
 
-    private func blockHolding(_ key: String) -> String? {
+    private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
         func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
         for item in arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: dividerTurnId) {
             if case .group(let id, let members, _) = item, members.contains(where: matches) { return id }
@@ -921,7 +921,8 @@ public final class TranscriptPresentation {
         if changesDetail, !isFollowing, let anchor = startBlockID, !arranged.contains(where: { $0.id == anchor }),
            let old = blocks.firstIndex(where: { $0.id == anchor }) {
             let remaining = Set(arranged.map(\.id))
-            nextPlace = blocks[old...].first(where: { remaining.contains($0.id) })?.id
+            nextPlace = blocks[old].rowKey.flatMap { blockHolding($0, in: arranged) }
+                ?? blocks[old...].first(where: { remaining.contains($0.id) })?.id
                 ?? blocks[..<old].last(where: { remaining.contains($0.id) })?.id
         }
         if arranged != blocks { blocks = arranged }

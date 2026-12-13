@@ -144,6 +144,7 @@ struct LivenessWords {
         // The Board keeps the generation's last intent even after the call ends.
         switch (reason, live) {
         case (.intent, .intent), (.intent, .step), (.intent, .waitingOnAgents),
+             (.jobIntent, .retrying), (.jobCommand, .retrying),
              (.intent, .retrying), (.quiet, .retrying), (.stuck, .retrying): return nil
         case (.runningSubagents, _): destination = .agents
         case (.quiet, let current?): destination = Self(current).destination

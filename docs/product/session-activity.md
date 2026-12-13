@@ -283,7 +283,8 @@ control and the wire's `active` state) does not count a waiting session.
 On the phone, current activity appears once, above the transcript. It stays
 visible when the title scrolls away and uses the Board's reason, such as the
 current intent or a wait on running agents. A newer step or provider retry
-replaces a finished call's intent. A quiet call still opens its evidence.
+replaces a finished call's intent. A live retry also takes priority over a
+background job. A quiet call still opens its evidence.
 Tapping a wait on running agents opens Agents, even after the parent turn ends.
 A pending sandbox or ACP approval takes precedence over current activity.
 The activity returns if work resumes after the decision.

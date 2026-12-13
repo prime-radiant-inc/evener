@@ -208,14 +208,11 @@ extension TranscriptBlock {
             return .follows
         }
 
-        func append(
-            _ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false,
-            carriesTime: Bool = true
-        ) {
+        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
             blocks.append(
                 TranscriptBlock(
                     id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
-                    timestamp: carriesTime ? row?.timestamp : nil,
+                    timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
                     lead: lead(joins, content, startsStretch: startsStretch)))
             group = joins
         }
@@ -252,7 +249,7 @@ extension TranscriptBlock {
                     append(
                         "\(key)#\(markdownRow.id.blockSuffix)",
                         .prose(ReplyRow(reply: content, index: index, node: markdownRow.id, isLast: index == markdown.count - 1)),
-                        row: row, joins: .reply(key), carriesTime: index == 0)
+                        row: row, joins: .reply(key))
                 }
             case .run(let run):
                 for step in run.steps {
@@ -441,12 +438,13 @@ func actionGroupID(_ key: String) -> String {
 }
 
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// consecutive thoughts and ordinary calls stay together across turns and
-/// quiet gaps, but stop at the unread boundary. Thoughts alone stay separate.
-/// A lone call needs no header where groups start open.
-func arrangedRows(
-    _ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String? = nil
-) -> [ArrangedRow] {
+/// each unbroken stretch of thoughts and ordinary calls that holds a
+/// call is one group. Anything else ends a stretch: a reply, a message, a
+/// notice, a failed or non-ordinary call, a call that is a row of its own,
+/// the unread divider. A stretch of thoughts alone leaves them rows of their
+/// own, and a lone call where groups start open is a line of its own, since
+/// an open header would say nothing the line does not.
+func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String?) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call

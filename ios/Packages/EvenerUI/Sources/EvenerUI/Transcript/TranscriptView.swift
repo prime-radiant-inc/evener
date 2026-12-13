@@ -473,9 +473,7 @@ private struct TranscriptPage: View {
                         let pull = -value.translation.width
                         reveal = pull > max(12, abs(value.translation.height)) ? pull : 0
                     }
-                    .onChanged { value in
-                        headingFollowsFinger(value)
-                    }
+                    .onChanged(headingFollowsFinger)
             )
             .environment(\.transcriptTimeReveal, sidewaysScrolling ? 0 : revealedTime)
             .onPreferenceChange(SidewaysScrolling.self) { sidewaysScrolling = $0 }
@@ -820,9 +818,11 @@ private struct TranscriptList: View {
             }
             FindPassage(result: match, includesContext: !useExactAnchor)
                 .modifier(splitStyle)
+                .accessibilityIdentifier("find.passage")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(TranscriptTime(timestamp: block.timestamp))
                 .padding(.vertical, 6)
                 .id(match.anchor)
-                .accessibilityIdentifier("find.passage")
             if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
         } else {
             // Find needs a distinct identity here or the lazy stack can reuse
@@ -882,6 +882,7 @@ private struct TranscriptList: View {
             .modifier(style)
             .foregroundStyle(Theme.ink)
             .textSelection(.enabled)
+            .modifier(TranscriptTime(timestamp: nil))
     }
 
     private enum PassageStyle: ViewModifier {
