@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/openaichat"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, string, error) {
@@ -187,8 +188,8 @@ func toResponsesToolChoice(tc llm.ToolChoice) (any, error) {
 	}
 }
 
-func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...bool) (instructions string, items []any, _ error) {
-	off := len(reasoningDisabled) > 0 && reasoningDisabled[0]
+func toResponsesInput(msgs []llm.Message, caps registry.Caps) (instructions string, items []any, _ error) {
+	imageCap := registry.StringValue(caps.ImageDetail)
 	var instrParts []string
 	for _, m := range msgs {
 		switch m.Role {
@@ -235,7 +236,7 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 					case llm.ContentAudio, llm.ContentDocument:
 						return "", nil, &llm.ConfigurationError{Message: fmt.Sprintf("unsupported content kind for openai: %s", p.Kind)}
 					default:
-						if item, ok := replayedOutputItem(p, off); ok {
+						if item, ok := replayedOutputItem(p, &caps); ok {
 							flushText()
 							items = append(items, item)
 						}
@@ -330,7 +331,7 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 				if p.Kind == llm.ContentWebSearch {
 					continue
 				}
-				if item, ok := replayedOutputItem(p, off); ok {
+				if item, ok := replayedOutputItem(p, &caps); ok {
 					items = append(items, item)
 				}
 			}
@@ -399,10 +400,10 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 	return instructions, items, nil
 }
 
-func replayedOutputItem(p llm.ContentPart, reasoningDisabled bool) (map[string]any, bool) {
+func replayedOutputItem(p llm.ContentPart, caps *registry.Caps) (map[string]any, bool) {
 	switch {
-	case p.Kind == llm.ContentThinking && p.Thinking != nil && !reasoningDisabled:
-		return reasoningItem(p.Thinking)
+	case p.Kind == llm.ContentThinking && p.Thinking != nil && !caps.ReasoningDisabled():
+		return reasoningItem(p.Thinking, registry.BoolValue(caps.ResponsesLite))
 	case p.Kind == llm.ContentToolCall && p.ToolCall != nil:
 		item := map[string]any{
 			"type":      "function_call",
@@ -419,7 +420,14 @@ func replayedOutputItem(p llm.ContentPart, reasoningDisabled bool) (map[string]a
 	}
 }
 
-func reasoningItem(t *llm.ThinkingData) (map[string]any, bool) {
+func reasoningItem(t *llm.ThinkingData, lite bool) (map[string]any, bool) {
+	// Lite rejects nonempty reasoning content. Check replayability on a copy
+	// so a summary or ciphertext can still ride and other targets keep the text.
+	if lite && len(t.ResponsesContentParts) > 0 {
+		projected := *t
+		projected.ResponsesContentParts = nil
+		t = &projected
+	}
 	encrypted := !t.ResponsesIncomplete && t.EncryptedContent != "" && !llm.IsOpenAICompatEncryptedReasoning(t.EncryptedContent)
 	if !encrypted && !t.ReplayableResponsesPlaintext() {
 		return nil, false
