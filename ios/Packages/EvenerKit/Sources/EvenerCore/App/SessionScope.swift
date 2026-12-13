@@ -143,6 +143,7 @@ public final class SessionScope {
     /// way.
     public var awaitsQuestionOrApproval: Bool {
         !approvals.pending.isEmpty || questions.hasPending
+            || (attention == nil && boardRow?.state == .question)
     }
 
     /// A pending approval stands in for Stop while the hub can take its

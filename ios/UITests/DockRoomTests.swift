@@ -7,9 +7,9 @@ import XCTest
 final class DockRoomTests: EvenerUITestCase {
     /// Opens the demo session `which` at the largest accessibility text
     /// size, for this launch only.
-    private func launchAtLargestText(_ which: String) {
+    private func launchAtLargestText(_ which: String, demo: String = "standard") {
         launch(
-            "-demo", "-session", which,
+            "-demo", demo, "-session", which,
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
     }
 
@@ -190,6 +190,23 @@ final class DockRoomTests: EvenerUITestCase {
         XCTAssertFalse(element("dock.field").exists)
     }
 
+    func testNextRevealsTheNextQuestionsPromptAtTheLargestTextSize() {
+        // The busy hub's rate-limit session asks two questions together.
+        launchAtLargestText("local:558c4eb324b17d3ac018ca", demo: "busy")
+        let other = waitFor("dock.question.other")
+        scrollToControl(other, in: element("transcript"))
+        other.tap()
+        waitFor("dock.question.otherField").typeText("Per customer")
+        tap("dock.question.continue")
+        let previous = waitFor("dock.question.previous")
+        waitUntil("the second question is active") { previous.isEnabled }
+        waitUntilStill(previous, "the next question came to rest")
+        shot("room-next-question")
+        XCTAssertTrue(inSight(previous) && previous.isHittable)
+        XCTAssertTrue(element("dock.question.text").isHittable)
+        XCTAssertFalse(element("dock.field").exists)
+    }
+
     func testAnApprovalCanBeDecidedAfterRotation() {
         launch("-demo", "-session", "approval")
         waitFor("transcript.approval")
@@ -262,8 +279,7 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     func testTheComposerAtTheLargestTextSize() {
-        launch("-demo", "approval-testing", "-session", "working",
-               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        launchAtLargestText("working", demo: "approval-testing")
         let field = waitFor("dock.field")
         shot("room-largest-composer")
         field.tap()

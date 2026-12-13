@@ -127,7 +127,9 @@ private struct TranscriptPage: View {
     static let questionID = "transcript.question"
 
     private var hasApproval: Bool { decisionMade != nil && !scope.approvals.pending.isEmpty }
-    private var showsQuestion: Bool { decisionMade != nil && !hasApproval && !scope.questions.batches.isEmpty }
+    private var activeQuestion: AskQuestion.ID? {
+        decisionMade != nil && !hasApproval ? scope.questions.onShow?.question.key : nil
+    }
 
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -196,13 +198,12 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // A question arrives as the approval does: a card taller than
-            // the viewport opens on its text, not on its last option, and
-            // answering returns the person to the end their reply joins.
-            .onChange(of: showsQuestion, initial: true) { _, pending in
-                if pending, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+            // Open each question on its prompt, including when Next is
+            // tapped at the bottom of a card taller than the viewport.
+            .onChange(of: activeQuestion, initial: true) { _, question in
+                if question != nil, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
                     showQuestion()
-                } else if !pending, opening == TranscriptPage.questionID {
+                } else if question == nil, opening == TranscriptPage.questionID {
                     goToEnd(animated: false)
                 }
             }
@@ -218,7 +219,7 @@ private struct TranscriptPage: View {
                     JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
                         if hasApproval {
                             showApproval()
-                        } else if showsQuestion {
+                        } else if activeQuestion != nil {
                             showQuestion()
                         } else {
                             goToEnd(animated: true)
@@ -310,7 +311,7 @@ private struct TranscriptPage: View {
                 VStack(alignment: .leading, spacing: 0) {
                     TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
                                    approvalDecided: hasApproval ? decisionMade : nil,
-                                   questionAnswered: showsQuestion ? decisionMade : nil,
+                                   questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
                                    viewportHeight: viewportHeight, revealPassage: { anchor in
                         revealMeasuredPassage(anchor)

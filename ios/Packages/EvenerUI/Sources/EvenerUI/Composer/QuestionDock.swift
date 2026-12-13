@@ -78,7 +78,7 @@ struct QuestionDock: View {
 
 extension QuestionStore {
     /// Prefer a batch the person can still answer over one being sent.
-    fileprivate var onShow: (batch: AskBatch, question: AskQuestion)? {
+    var onShow: (batch: AskBatch, question: AskQuestion)? {
         guard let batch = batches.first(where: { !$0.sending }) ?? batches.first,
             let active = batch.questions.first(where: { $0.key == activeKey[batch.id] }) ?? batch.questions.first
         else { return nil }

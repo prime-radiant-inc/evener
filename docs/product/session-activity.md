@@ -1097,11 +1097,13 @@ toolbar actions. It stays level with Send as the keyboard opens or closes
 and as the draft grows.
 
 The question, options, answer field and Next or Send button scroll together
-as one transcript card. The message composer stays hidden from the moment a
-pending question is known, even while its body loads, until the last question
-clears. Answering leaves the message draft intact. While a question or approval
-prevents showing that draft, Quote and queued-message Edit wait. Selecting text
-and removing a queued message remain available.
+as one transcript card. Next brings the new prompt into view. A question on
+the Board hides the message composer while the conversation opens. After the
+first read, the thread alone determines whether a question is pending, even
+while its body loads. Clearing the last question restores the draft without
+waiting for the Board to refresh. While a question or approval hides the draft,
+Quote and queued-message Edit wait. Selecting text and removing a queued
+message remain available.
 
 The Board keeps recent conversations and New session; the system chevron
 and edge swipe return there. A Board row's
