@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Preserve the contributor’s branch and history. Limit cleanup to 200 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
+- Preserve the contributor’s branch and history. Limit cleanup to 250 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
 - Keep execution opt-in, visible apps isolated from the debugger, and historical authorization intact. No new services, caches or widget APIs.
 - Exercise real code with scripted responses only at the model boundary. Assert structured data and behavior, never copy.
 
