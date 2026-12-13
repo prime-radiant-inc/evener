@@ -1718,3 +1718,23 @@ func TestWithCommunicateAwaitAnswerExposesFourthNextValue(t *testing.T) {
 		t.Errorf("WithCommunicateAwaitAnswer duplicated description after JSON round-trip:\n got: %q\nwant: %q", again.Description, adapted.Description)
 	}
 }
+
+// The shell description is the keystone site for run-bare discipline: models
+// pipe gate output through head/tail, which destroys the retained transcript
+// Evener would have let them search. The description must pair the warning
+// with the bounded retrieval that replaces the pipe, in both detach variants.
+func TestDefShellWithDetach_DescriptionTeachesRunBare(t *testing.T) {
+	for _, detach := range []bool{false, true} {
+		def := DefShellWithDetach(detach)
+		for _, want := range []string{
+			"retaining full output on disk",
+			"read_transcript(output_match=...)",
+			"run commands bare",
+			"piping through `head`/`tail`",
+		} {
+			if !strings.Contains(def.Description, want) {
+				t.Errorf("detach=%v shell description missing %q:\n%s", detach, want, def.Description)
+			}
+		}
+	}
+}
