@@ -116,8 +116,8 @@ func TestRenderE2EProvidersConfigHidesImplicitOllama(t *testing.T) {
 			visible = append(visible, inst.Name)
 		}
 	}
-	if !slices.Equal(visible, []string{e2eFakeProviderName}) {
-		t.Fatalf("visible instances = %v, want only [%s]", visible, e2eFakeProviderName)
+	if !slices.Equal(visible, []string{e2eFakeProviderName, e2eFakeSecondaryName}) {
+		t.Fatalf("visible instances = %v, want both scripted instances", visible)
 	}
 }
 
