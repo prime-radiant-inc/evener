@@ -120,6 +120,7 @@ import {
   heldConfinement,
   mergeAccessModeSandbox,
 } from "./accessMode";
+import { filterSessionModels } from "./instanceAvailability";
 import { MobileSettingRows } from "./MobileSettingRows";
 import { PluginSelectionPanel } from "./PluginSelectionPanel";
 import { preflightDir } from "./preflight";
@@ -487,6 +488,8 @@ function SpawnForm({
           .filter((choice) => choice.value !== "")
       : [];
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);
+  const [sessionInstances] = useDraftField(draft, "sessionInstances");
+  const providerInstancesSettled = providerSetup.status === "ready" || providerSetup.status === "missing";
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close
   // exactly the dialog it retired: a cleanup that runs after a replacement
@@ -1335,6 +1338,7 @@ function SpawnForm({
         harness: harness || undefined,
         cwd: cwd || undefined,
         refresh: refresh || undefined,
+        includeDisabled: true,
       });
       let tracked: Promise<ModelListResponse>;
       tracked = request.catch((error) => {
@@ -1346,7 +1350,30 @@ function SpawnForm({
     },
     [client, submittedSource, harness, cwd, providerSetup.instances, credentialsGeneration],
   );
-  const loadModels = useCallback(() => loadModelList().then((response) => response.data ?? []), [loadModelList]);
+  const filterCatalog = useCallback(
+    (response: ModelListResponse): ModelListResponse => ({
+      ...response,
+      data: filterSessionModels(
+        response.data ?? [],
+        providerSetup.instances,
+        sessionInstances,
+        submittedSource,
+        providerInstancesSettled,
+      ),
+      recent: filterSessionModels(
+        response.recent ?? [],
+        providerSetup.instances,
+        sessionInstances,
+        submittedSource,
+        providerInstancesSettled,
+      ),
+    }),
+    [providerSetup.instances, providerInstancesSettled, sessionInstances, submittedSource],
+  );
+  const loadModels = useCallback(
+    () => loadModelList().then((response) => filterCatalog(response).data ?? []),
+    [loadModelList, filterCatalog],
+  );
   const modelListRevision = useSameScopeRevision(submittedSource, credentialsGeneration, providerSetup.instances);
   // Every model-valued control in the spawn pane consumes this one scoped
   // response. The same promise is shared with the default-model preview, so
@@ -1359,9 +1386,9 @@ function SpawnForm({
       // post-connection refresh with the listing it fetched before connecting,
       // and only providerConnected's own entries.clear() would be holding that
       // apart - an invisible coupling the loader itself should own.
-      return loadModelList(refresh).then(modelListToCatalog);
+      return loadModelList(refresh).then((response) => modelListToCatalog(filterCatalog(response)));
     },
-    [loadModelList],
+    [loadModelList, filterCatalog],
   );
   // A successful access check returns to the draft that opened setup. The
   // connector has already retired its own operation; here we close the dialog
@@ -1916,7 +1943,7 @@ function SpawnForm({
     };
     const request = {
       active: true,
-      promise: hostRequest(client, submittedSource, "model/list", { harness: "evener" }),
+      promise: hostRequest(client, submittedSource, "model/list", { harness: "evener", includeDisabled: true }),
       completionOrigin: ownedHere === null ? null : ownedHere.attempt.draft,
     };
     setGlobalModelRequest(request);
@@ -1975,14 +2002,29 @@ function SpawnForm({
         const current = draft.fields.getState();
         if (!globalModelRequest.active || current.model !== initial.model || current.harness !== initial.harness)
           return;
-        const verdict = modelValidityAgainstList(initial.model, r.data ?? []);
+        const models = filterSessionModels(
+          r.data ?? [],
+          providerSetup.instances,
+          sessionInstances,
+          submittedSource,
+          providerInstancesSettled,
+        );
+        const verdict = modelValidityAgainstList(initial.model, models);
         if (verdict === "stale" || verdict === "malformed") {
           draft.fields.setState({ model: "", staleModelNotice: initial.model });
         }
       },
       () => {},
     );
-  }, [draft, globalModelRequest, usesEvenerModels]);
+  }, [
+    draft,
+    globalModelRequest,
+    usesEvenerModels,
+    providerSetup.instances,
+    providerInstancesSettled,
+    sessionInstances,
+    submittedSource,
+  ]);
 
   // Pane-level merged catalog for the Effort select's per-model ladder: the
   // same model/list catalog the pickers load on demand. Reloads with the

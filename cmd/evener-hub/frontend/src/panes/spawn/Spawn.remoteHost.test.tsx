@@ -1159,8 +1159,8 @@ test("the draft's host wrapped config notification reloads the catalog while the
   // scope's own request: its promise stays in the pane's per-scope cache (the
   // host's answer never lands), so from here only a cache invalidation - the
   // credential generation this test is about - can issue another one.
-  await waitFor(() => expect(catalogLoads({ cwd })).toBeGreaterThan(0));
-  const before = catalogLoads({ cwd });
+  await waitFor(() => expect(catalogLoads({ cwd, includeDisabled: true })).toBeGreaterThan(0));
+  const before = catalogLoads({ cwd, includeDisabled: true });
 
   act(() =>
     fake.emitNotification({
@@ -1169,7 +1169,7 @@ test("the draft's host wrapped config notification reloads the catalog while the
     }),
   );
 
-  await waitFor(() => expect(catalogLoads({ cwd })).toBeGreaterThan(before));
+  await waitFor(() => expect(catalogLoads({ cwd, includeDisabled: true })).toBeGreaterThan(before));
 });
 
 // The other half of the same question, in the state a SETTLED manifest produces

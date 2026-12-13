@@ -27,6 +27,7 @@ import {
   removeAttachmentsByStagedId,
 } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
+import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
 
@@ -54,6 +55,8 @@ interface DraftFields {
    * draft's selections intact while switching host or harness drops them. */
   harnessOptionChoices: { source: string; harness: string; values: Record<string, string> } | null;
   model: string;
+  /** Draft-only instance overrides for the selected host; absent entries follow hub defaults. */
+  sessionInstances: SessionInstanceSelection | null;
   /** How many explicit model choices this draft has recorded. A draft starts at
    * 1 when its model came from saved defaults and at 0 otherwise; every
    * explicit choice - even one that repeats the current value or clears it -
@@ -151,6 +154,7 @@ function createDraft(cwd: string) {
       harness: defaults.harness ?? "",
       harnessOptionChoices: null,
       model: savedModel,
+      sessionInstances: null,
       modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
       providerConnectionScope: null,
       defaultModelFallback: null,
