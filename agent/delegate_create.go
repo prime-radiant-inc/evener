@@ -793,6 +793,12 @@ func (runtime delegateRuntime) adopt(prepared *preparedSubagentRun) error {
 }
 
 func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPath string, author schema.TranscriptAuthor) error {
+	// The child's first input arrives before any tool round exists, so the
+	// per-round disclosure triggers have nothing to fire on: preload the
+	// schemas the input names plus the delegate starter kit before the first
+	// drive. The disclosure precedes the input turn, keeping the assignment
+	// the newest user message.
+	child.appendDelegateStarterKitDisclosure(input)
 	if err := child.maybeAppendEnvironmentContext(); err != nil {
 		return fmt.Errorf("append environment context: %w", err)
 	}

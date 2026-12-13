@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
@@ -481,6 +482,171 @@ func formatDeferredToolItemsWithLead(leadNote string, items []string) string {
 func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string, claimed map[string]bool) (string, []string) {
 	items, keys := s.automaticDeferredSchemaDisclosures(names, claimed)
 	return formatDeferredToolItemsWithLead(leadNote, items), keys
+}
+
+// delegateStarterKitTools are disclosed to every delegate child before its
+// first turn: a fresh child's history is empty, so the per-round disclosure
+// triggers have nothing to fire on until its first calls have already gone
+// out. These three are the ones a delegate reliably reaches for first — its
+// memory context and the status note it owes its parent — so preloading them
+// spares a cold start the tool_search round trips.
+var delegateStarterKitTools = []string{"memory_read", "memory_search", "notes_agent_set"}
+
+// delegateStarterKitLead introduces a boot notice whose items include the
+// starter kit. It names no specific tool category — sessions differ in
+// which kit tools exist (a child may carry no memory tools), so the notice's
+// items carry the specifics.
+const delegateStarterKitLead = "Preloaded ahead of your next call: the deferred tools your input names, plus the delegate starter kit."
+
+// delegateRevivalLead introduces a preseed notice whose items are only the
+// tools the input named: the kit's schemas are already retained from the
+// first preseed, so claiming them again would misdescribe the notice.
+const delegateRevivalLead = "Preloaded ahead of your next call: the deferred tools your input names."
+
+// appendDelegateStarterKitDisclosure appends a machinery turn BEFORE the
+// caller appends the delegate's first input, so the schemas of the deferred
+// tools the input names, plus the starter kit, are already retained when the
+// first model turn runs — and the assignment remains the newest user message
+// a fresh delegate sees. discloseAutomaticDeferredTools drops names that are
+// not deferred tools in this session and skips schemas already visible in
+// retained context, so a revival preseed appends nothing new.
+func (s *Session) appendDelegateStarterKitDisclosure(input string) {
+	names := append([]string(nil), delegateStarterKitTools...)
+	names = append(names, s.deferredToolNamesMentionedIn(input)...)
+	items, keys := s.automaticDeferredSchemaDisclosures(names, nil)
+	if len(items) == 0 {
+		return
+	}
+	// The lead must describe the notice that rides with it: claim the starter
+	// kit only when one of its tools actually produced an item. A revival
+	// preseed finds the kit's schemas still visible, so its notice carries
+	// only the newly named tools.
+	lead := delegateRevivalLead
+	joined := strings.Join(items, ",")
+	for _, name := range delegateStarterKitTools {
+		if strings.Contains(joined, `"name":"`+name+`"`) {
+			lead = delegateStarterKitLead
+			break
+		}
+	}
+	note := formatDeferredToolItemsWithLead(lead, items)
+	s.appendKeyedNotificationTurn(note, keys, "delegate starter kit disclosure failed")
+}
+
+// deferredToolNamesMentionedIn returns the canonical names of this session's
+// deferred tools that appear as whole words in text, sorted so the notice is
+// deterministic. A near-miss token ("job_lists") never matches.
+func (s *Session) deferredToolNamesMentionedIn(text string) []string {
+	if s == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	if len(s.cachedDeferredFullDefs) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	deferred := make(map[string]bool, len(s.cachedDeferredFullDefs))
+	for name := range s.cachedDeferredFullDefs {
+		deferred[name] = true
+	}
+	s.mu.Unlock()
+	// The brief can be kilobytes and the catalog is a handful of names, so
+	// test each token against the small set instead of materializing the
+	// brief's vocabulary.
+	var mentioned []string
+	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if deferred[token] {
+			delete(deferred, token) // a name appears once however often it is named
+			mentioned = append(mentioned, token)
+		}
+	}
+	slices.Sort(mentioned)
+	return mentioned
+}
+
+// deferredToolsCalledInLocked returns the canonical names of deferred tools
+// whose calls appear in history, deduplicated in first-seen order. Caller holds
+// s.mu. A fold can remove the turns that carried these tools' recorded schema
+// disclosures, so the fold captures this set before it runs.
+func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
+	if s == nil || history == nil {
+		return nil
+	}
+	// No deferred tools in this session means no deferred tool calls in any
+	// history: skip the scan entirely (compaction stages it on every fold).
+	if len(s.cachedDeferredFullDefs) == 0 {
+		return nil
+	}
+	nameMap := s.toolNameMap()
+	seen := make(map[string]bool)
+	var names []string
+	for _, turn := range *history {
+		for _, part := range turn.Message.Content {
+			// A live round records the assistant's call before dispatch, and the
+			// fold cutoff preserves the call with its result (summarize_fold.go
+			// pairs them), so the call part is the durable record of use.
+			if part.Kind != llm.ContentToolCall || part.ToolCall == nil {
+				continue
+			}
+			name := part.ToolCall.Name
+			canonical := canonicalToolName(name, nameMap)
+			if canonical == "" || seen[canonical] {
+				continue
+			}
+			if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
+				continue
+			}
+			seen[canonical] = true
+			names = append(names, canonical)
+		}
+	}
+	return names
+}
+
+// foldedSchemaRedisclosureLead introduces the post-fold re-disclosure notice:
+// the fold removed the earlier teaching, the tools remain callable.
+const foldedSchemaRedisclosureLead = "Compaction folded away the schemas this session had already shown for tools you used; they are still available — call them directly by name:"
+
+// appendFoldedSchemaRedisclosure appends the full schemas of deferred tools
+// a fold may have made invisible as a machinery turn in resident history, so
+// the request being prepared — not just the next round's — carries them and
+// the model's next call does not fail prevalidation first. The flush runs
+// after the fold's publication, so discloseAutomaticDeferredTools filters
+// against the folded history: a fold that hid nothing appends nothing.
+func (s *Session) appendFoldedSchemaRedisclosure(names []string) {
+	if s == nil || len(names) == 0 {
+		return
+	}
+	note, keys := s.discloseAutomaticDeferredTools(foldedSchemaRedisclosureLead, names, nil)
+	if note == "" {
+		return
+	}
+	s.appendKeyedNotificationTurn(note, keys, "post-compaction tool schema re-disclosure failed")
+}
+
+// appendKeyedNotificationTurn appends a machinery notification turn carrying
+// keyed deferred-tool schema items directly to resident history, so the next
+// request snapshot carries it — even one being prepared when the append
+// lands (a fold's flush, a delegate preseed).
+func (s *Session) appendKeyedNotificationTurn(note string, keys []string, failLabel string) {
+	// The message is identical to what a queued disclosure would deliver
+	// (steeringMessageToLLM owns the keyed-notification shape), but the turn
+	// is appended directly so it is retained immediately.
+	msg := s.steeringMessageToLLM(steeringMessage{
+		Text:                 note,
+		Kind:                 events.SteeringKindNotification,
+		SchemaDisclosureKeys: keys,
+	})
+	turn := schema.NewTurn(schema.TurnSteering, msg)
+	turn.SteeringKind = events.SteeringKindNotification
+	if err := s.appendTurnAfterTranscriptWrite(turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() { s.history = append(s.history, turn) },
+	); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failLabel, err)})
+	}
 }
 
 // completeSchemaItems reads the array at its start, stopping at a clipped
