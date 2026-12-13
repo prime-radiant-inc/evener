@@ -194,7 +194,7 @@ func TestForkKeepsHealthyHTMLDisplay(t *testing.T) {
 			mkToolCall("older", "display_html", map[string]any{"path": "bad.html", "intent": "Preview"}),
 		)), replyStep("first"),
 		fixedStep(agenttest.ToolCallResponse(mkToolCall("bad", "display_html", map[string]any{"path": "bad.html", "intent": "Preview"}))),
-		replyStep("parent"), replyStep("child"), replyStep("child"),
+		replyStep("parent"), replyStep("intact child"), replyStep("missing source child"),
 	))
 	apps := filepath.Join(schema.SessionWorkDir(state, parent.id), "apps")
 	writeTestFile(t, filepath.Join(apps, "good.html"), "<p>1</p>")
