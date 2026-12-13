@@ -2673,7 +2673,18 @@ function SpawnForm({
     // (not as chip input to it) because resolveScalars gives overrides.model /
     // overrides.reasoningEffort precedence - folding the slash value into the
     // chips would let an Advanced Options value silently win instead.
-    const overrides = combinedOverrides;
+    const latestSessionInstances = draft.fields.getState().sessionInstances;
+    let overrides = combinedOverrides;
+    // Inherited fallbacks are launch defaults, not explicit draft choices. Filter
+    // excluded entries and send [] to clear the inherited list when necessary.
+    if (advancedOverrides.modelFallbacks === undefined && resolvedDefaults?.modelFallbacks !== undefined) {
+      overrides = {
+        ...overrides,
+        modelFallbacks: resolvedDefaults.modelFallbacks.filter((ref) =>
+          sessionProviderAllowed(ref, latestSessionInstances),
+        ),
+      };
+    }
     const resolved = resolveScalars({ model, reasoningEffort }, overrides);
     const scalars: { modelProvider?: string; model?: string; reasoningEffort?: string } = {
       modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
@@ -2682,7 +2693,6 @@ function SpawnForm({
     };
     // Re-read the draft after preflight and builtin resolution: a toggle changed
     // while those awaited must not ride an excluded provider into thread/start.
-    const latestSessionInstances = draft.fields.getState().sessionInstances;
     const submittedModelRefs = secondaryModelRefs(resolvedDefaults, combinedOverrides);
     if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
     else if (scalars.model) submittedModelRefs.push(scalars.model);

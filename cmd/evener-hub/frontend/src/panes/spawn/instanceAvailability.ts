@@ -52,9 +52,12 @@ export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
   );
 }
 
-/** Secondary model fields include inherited launch values, overridden by draft values. */
+/** Validate inherited fast/cheap and explicit fallbacks; inherited fallbacks are filtered at launch. */
 export function secondaryModelRefs(defaults: LaunchConfigLayer | null, overrides: LaunchConfigLayer): string[] {
-  return launchModelRefs({ ...defaults, ...overrides, model: undefined });
+  return launchModelRefs({
+    fastCheapModel: overrides.fastCheapModel ?? defaults?.fastCheapModel,
+    modelFallbacks: overrides.modelFallbacks,
+  });
 }
 
 /** Bare model refs inherit the availability-aware registry default and need no provider gate. */

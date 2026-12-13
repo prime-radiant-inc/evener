@@ -666,6 +666,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if params.LaunchOverrides != nil {
 		overrides = launchconfig.FromWire(*params.LaunchOverrides)
 	}
+	explicitModel := strings.TrimSpace(overrides.Model) != "" || strings.TrimSpace(params.Model) != ""
 	// Legacy scalar fields win over launchOverrides (per spec §5.4).
 	if params.Model != "" {
 		model := params.Model
@@ -712,6 +713,14 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	modelRef, err := hubParseModelRef(resolvedModel)
 	if err != nil {
 		return localSpawnPlan{}, appwire.InvalidParams(err.Error())
+	}
+	// With no explicit draft model, an ambient default from launch config or
+	// the environment must not opt into a hub-off instance. Explicit choices
+	// remain valid, and saved-session resume does not pass through this path.
+	if !explicitModel && cfg.Registry != nil {
+		if disabled, ok := cfg.Registry.Get().InstanceDisabled(modelRef.Provider); ok && disabled {
+			return localSpawnPlan{}, appwire.InvalidParams("the ambient default instance is disabled; choose a model explicitly")
+		}
 	}
 	modelErr := validateEvenerLaunchModel(ctx, cfg, modelRef, workingDir)
 	if err := modelErr; err != nil {

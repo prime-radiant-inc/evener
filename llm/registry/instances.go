@@ -1421,6 +1421,15 @@ func (r *Registry) HasInstance(name string) bool {
 	return ok
 }
 
+// InstanceDisabled reads current availability without resolving credentials.
+func (r *Registry) InstanceDisabled(name string) (disabled bool, ok bool) {
+	inst, ok := r.instances[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return false, false
+	}
+	return BoolValue(inst.rec.head.Disabled), true
+}
+
 // StateRoot is the state root the registry was loaded with: OAuth records
 // and the catalog cache live under it, and the Codex authenticator must
 // read the same directory (spec §9.5). It is empty for a registry loaded

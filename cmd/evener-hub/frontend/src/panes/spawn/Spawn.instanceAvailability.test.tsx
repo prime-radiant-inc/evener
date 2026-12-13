@@ -376,7 +376,7 @@ test("a valid Advanced primary overrides an excluded top-level model", async () 
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
 });
 
-test("an excluded inherited fallback cannot ride a valid primary launch", async () => {
+test("an excluded inherited fallback is filtered while the valid primary launches", async () => {
   const user = setupUser();
   const fake = availabilityClient();
   fake.on("evener/launch/resolve", () => ({
@@ -389,8 +389,10 @@ test("an excluded inherited fallback cannot ride a valid primary launch", async 
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   await user.click(screen.getByTestId("spawn-submit"));
-  await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { modelFallbacks: [] },
+  });
 });
 
 test("a global refresh preserves a model enabled only for this draft", async () => {
