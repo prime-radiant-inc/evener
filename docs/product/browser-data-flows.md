@@ -125,10 +125,10 @@ wait for the background queue.
    the response. A late preview cannot overwrite the answer. A usable baseline
    lets the source confirm unchanged data, send changes or replace the window.
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
-   opens a foreground lookup as a writer so it can update hourly recency.
-   It queues behind earlier transactions on any of its six stores, even for
-   other sessions and even when recency stays unchanged. Background lookups
-   use read-only transactions and can overlap other readers.
+   uses read-only transactions for both foreground and background lookups.
+   They can overlap other readers but still wait for earlier writers. A blocked
+   upgrade fails the lookup promptly. A timed-out read aborts its own transaction
+   without closing the connection under other readers.
 2. **Serve the read.** The client uses `evener/thread/history/read` and its
    `turns/list` counterpart. A typed method-not-found switches that connection
    to `thread/read` and `thread/turns/list`. Outline peers return slim rows;

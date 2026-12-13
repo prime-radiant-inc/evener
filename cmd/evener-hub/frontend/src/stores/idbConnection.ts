@@ -15,8 +15,7 @@ interface IDBConnectionOptions {
     open: () => Error;
     superseded: () => Error;
     timeout: () => Error;
-    // The outbox rejects blocked opens immediately. The cache only reports
-    // them and keeps waiting for success or its open watchdog.
+    // When supplied, a blocked open rejects without waiting for the watchdog.
     blocked?: () => Error;
   };
   reportDiagnostic: (path: OpenDiagnosticPath, versionchangeTransaction: boolean) => void;

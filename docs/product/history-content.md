@@ -485,6 +485,12 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
+Opening a conversation immediately protects it from local eviction. The lookup
+is read-only. On a hit from an earlier hour, the browser separately updates
+the last access time without waiting for the write to commit. That write checks
+the ref, incarnation and original fences, then updates only the latest metadata.
+It has the same deadline as other cache writes.
+
 The browser targets **512 MiB per origin**. Growth schedules a check at least
 30 seconds later. Further writes share that pending check; normal checks run
 at most once an hour. Each check reads small per-session estimates and drops
