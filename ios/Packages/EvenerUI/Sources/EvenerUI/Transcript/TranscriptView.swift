@@ -167,7 +167,7 @@ private struct TranscriptPage: View {
     /// The changing title inset can briefly put the list at a scroll boundary.
     @State private var headingMoving = false
     @GestureState private var revealedTime: CGFloat = 0
-    /// A code block or a diff is being read sideways; the page stays still.
+    /// While a wide block or photo strip moves sideways, the page stays still.
     @State private var sidewaysScrolling = false
 
     init(

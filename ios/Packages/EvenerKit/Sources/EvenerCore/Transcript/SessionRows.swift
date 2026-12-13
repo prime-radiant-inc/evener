@@ -175,10 +175,6 @@ private func runKey(_ lead: TranscriptRow) -> String {
     return lead.transcriptKey ?? "run:\(lead.id)"
 }
 
-private extension TranscriptRow {
-    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
-}
-
 private func timeMarker(
     byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar, withinActions: Bool
 ) -> TranscriptRow? {

@@ -499,15 +499,17 @@ func arrangedRows(
 }
 
 extension TranscriptRow {
+    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+
     /// A completed ordinary tool call, the only call an action group holds.
-    var isOrdinaryAction: Bool {
+    fileprivate var isOrdinaryAction: Bool {
         guard case .activity(let activity) = content else { return false }
         return activity.family == .tool && activity.state != .failed && isOrdinaryToolName(activity.toolName)
     }
 
     /// A thought, settled or cut short by its turn, which an action group
     /// lists among its calls.
-    var isThought: Bool {
+    fileprivate var isThought: Bool {
         switch content {
         case .activity(let activity): return activity.family == .reasoning
         case .failure(let failure):

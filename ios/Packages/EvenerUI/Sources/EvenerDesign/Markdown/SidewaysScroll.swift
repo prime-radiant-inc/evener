@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Whether content is being read sideways, so an ancestor pull can leave
-/// the page still while the reader moves a long line.
+/// A horizontal scroll takes precedence over a pull for timestamps.
 package struct SidewaysScrolling: PreferenceKey {
     package static let defaultValue = false
 
@@ -10,10 +9,12 @@ package struct SidewaysScrolling: PreferenceKey {
     }
 }
 
-struct SidewaysPan: ViewModifier {
+package struct SidewaysPan: ViewModifier {
     @State private var dragging = false
 
-    func body(content: Content) -> some View {
+    package init() {}
+
+    package func body(content: Content) -> some View {
         content
             .onScrollPhaseChange { _, phase in dragging = phase == .interacting }
             .preference(key: SidewaysScrolling.self, value: dragging)

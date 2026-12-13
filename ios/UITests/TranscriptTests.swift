@@ -892,10 +892,28 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
-    func testAnImageOpensToTheFullScreen() {
+    func testAnImageOpensToTheFullScreen() throws {
         openLongConversation()
-        let image = scrollBack(to: "transcript.image")
+        let transcript = waitFor("transcript")
+        // A fling can take the strip from behind the header to behind the dock.
+        // Switch to short drags as soon as the list prepares it.
+        for _ in 0..<16 {
+            if element("transcript.image").exists { break }
+            transcript.swipeDown()
+        }
+        let image = visibleTranscriptAction("transcript.image", searchEarlier: true)
+        drag(transcript, by: readableArea().midY - image.frame.minY)
         shot("transcript-image")
+        let message = try XCTUnwrap(onScreen("transcript.row.user"))
+        let margin = message.frame.minX
+        let before = image.frame.minX
+        // The full image's midpoint can be offscreen. Start inside the visible strip.
+        let start = image.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 240, dy: 50))
+        pullLeft(from: start) {
+            XCTAssertLessThan(image.frame.minX, before)
+            XCTAssertEqual(message.frame.minX, margin, accuracy: 1)
+        }
+        XCTAssertLessThan(image.frame.minX, before)
         image.tap()
         waitFor("imageViewer.done")
         shot("transcript-image-full-screen")

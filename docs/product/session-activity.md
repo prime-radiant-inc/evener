@@ -1071,10 +1071,10 @@ the dock stops short of it, and it stays in reach with the keyboard up. The
 question's card is a row of the transcript and scrolls with it, while its
 Send stays above the composer. Where the device draws a vertical rail, as
 the Duo cover and open poses do, the control lives in the rail with the
-conversation's other toolbar actions. When the control sits beside the
-composer, its center lines up with Send, even as the draft grows.
-The Board keeps recent conversations
-and New session; the system chevron and edge swipe return there. A Board row's
+conversation's other toolbar actions. Beside the composer, the control stays
+level with Send as the keyboard opens or closes and as the draft grows.
+The Board keeps recent conversations and New session; the system chevron
+and edge swipe return there. A Board row's
 Session info shortcut inspects that row without selecting its conversation.
 The Session actions menu offers Archive only from an eligible stopped top-level
 session's own selected conversation, including a fork continuation. Delegate

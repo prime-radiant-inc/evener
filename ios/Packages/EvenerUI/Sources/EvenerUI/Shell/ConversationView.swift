@@ -169,12 +169,13 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                         showsDock: showsDock, holdsOnlyTheQueue: holdsOnlyTheQueue,
                         holdsContentWhenDivided: holdsStopWhenDivided)
                     {
-                        // The rail ends one margin below the bar. Leave the
-                        // dock's own spacing above a keyboard or below a fold.
-                        let besideRail = alignsSendWithRail && region == .bar
-                            && (Metrics.pageMargin...Metrics.minimumTarget).contains(proxy.safeAreaInsets.bottom)
+                        // The rail button sits one margin below Send at rest,
+                        // but two points above it when the keyboard lifts both.
+                        let bottom = proxy.safeAreaInsets.bottom
+                        let besideRail = alignsSendWithRail && region == .bar && bottom >= Metrics.pageMargin
+                        let railAdjustment: CGFloat = bottom > Metrics.minimumTarget ? 2 : -Metrics.pageMargin
                         DockRegion(arrangement: region, height: proxy.size.height) { dock }
-                            .padding(.bottom, besideRail ? -Metrics.pageMargin : 0)
+                            .padding(.bottom, besideRail ? railAdjustment : 0)
                     }
                 }
                 .onPreferenceChange(FloatingTriageHeightKey.self) { floatingTriageHeight = $0 }

@@ -13,10 +13,10 @@ It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
 Pull the transcript left to see when you sent a message, when the agent
-replied, or when an action started. Let go to hide the times. A sideways
-scroll inside code or a diff moves the code instead. Adjacent action groups
-share one count, even across turns. The unread divider keeps the actions
-you've seen separate from the ones you haven't.
+replied, or when an action started. Let go to hide the times. Scrolling a
+wide photo strip, code block, table or diff sideways leaves the transcript
+still. Adjacent action groups share one count, even across turns. The unread
+divider keeps the actions you've seen separate from the ones you haven't.
 
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,

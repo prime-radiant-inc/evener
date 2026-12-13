@@ -104,8 +104,7 @@ struct ImageStrip: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .modifier(SidewaysPan())
         } else {
             let size: GridItem.Size = images.count == 1 ? .flexible() : .adaptive(minimum: min(height, 140))
             LazyVGrid(columns: [GridItem(size, alignment: .leading)], alignment: .leading, spacing: 8) {
