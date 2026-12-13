@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,7 +56,8 @@ func TestSessionAppsSkillCarrierOmittedOnOneShotRestore(t *testing.T) {
 			cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
 			var last llm.Request
 			step := captureAppsRequest(&last)
-			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(step, step, step))
+			steps := slices.Repeat([]func(llm.Request) llm.Response{step}, 3)
+			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(steps...))
 			sendOneUserInput(t, s, "KEEP_54f1")
 			admitHTMLGuideActivation(t, s)
 			if tc.consumed {
@@ -145,7 +147,7 @@ func TestSessionAppsRestorePromptWithoutAppsSegment(t *testing.T) {
 // withoutAppsRows strips the generated apps rows from a saved prompt.
 func withoutAppsRows(prompt string) string {
 	var kept []string
-	for _, line := range strings.Split(prompt, "\n") {
+	for line := range strings.SplitSeq(prompt, "\n") {
 		if !strings.Contains(line, appsPromptSegment) && !strings.Contains(line, appsCatalogLine) && !appsInventoryRow.MatchString(line) {
 			kept = append(kept, line)
 		}
