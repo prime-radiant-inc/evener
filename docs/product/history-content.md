@@ -296,6 +296,12 @@ reads see the new frontier, while existing subscribers retain their last full
 row until a full read or a later `ThreadStarted` row. That subscriber lag is a
 known cost, not evidence that the execution was unrecorded.
 
+For a full Live read that allows saved fallback, the [hub](../../cmd/evener-hub/session_tools.go)
+checks the returned turns for items without building a second page. No turns
+or only empty, identified turn shells qualify as empty. A missing turn ID or
+an unpositioned item stays on the normal validation path. An unchanged delta
+does not trigger saved fallback.
+
 On the versioned methods, live windows and normal saved browsing replace the
 items in their returned range. Saved fallback windows accumulate without
 erasing held history, including failed-live fallback whose daemonless identity
