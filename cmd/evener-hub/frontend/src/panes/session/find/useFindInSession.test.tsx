@@ -1369,6 +1369,7 @@ function fakeCachePort(overrides: Partial<TranscriptCachePort> = {}): Transcript
 
 function HydrationHarness({
   model,
+  rows: suppliedRows,
   hydrator,
   port,
   itemsFetch,
@@ -1377,6 +1378,7 @@ function HydrationHarness({
   cancelFindOlder = () => {},
 }: {
   model: ThreadModel;
+  rows?: ReturnType<typeof transcriptRowsForProjection>;
   hydrator: BodyHydrator;
   port?: TranscriptCachePort;
   itemsFetch: (positions: readonly ThreadItemPosition[]) => Promise<ThreadHistoryItemsFetchResponse>;
@@ -1392,7 +1394,10 @@ function HydrationHarness({
     getVisibleRange: () => null,
   });
   const ownerDocument = useOwnedDocument(portEl);
-  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, HYDRATION_CONFIG)), [model]);
+  const rows = useMemo(
+    () => suppliedRows ?? transcriptRowsForProjection(projectThread(model, HYDRATION_CONFIG)),
+    [model, suppliedRows],
+  );
   const find = useFindInSession({
     ref: REF,
     paneId: "pane_hydration",
@@ -1454,6 +1459,23 @@ function hydraOlder(): void {
 function hydraNewer(): void {
   fireEvent.keyDown(field(), { key: "Enter", shiftKey: true });
 }
+
+test("Find leaves transcript rows untouched until there is a query", () => {
+  const model = hydrationModel([outlineBody("b", "needle", 0, false)]);
+  const rows = transcriptRowsForProjection(projectThread(model, HYDRATION_CONFIG));
+  const first = rows[0];
+  const read = vi.fn(() => first);
+  Object.defineProperty(rows, 0, { get: read });
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={model} rows={rows} hydrator={hydrator} itemsFetch={servingFetch(new Map()).fetch} />);
+  expect(read).not.toHaveBeenCalled();
+  openHydration();
+  expect(read).not.toHaveBeenCalled();
+  hydraType("needle");
+  expect(read).toHaveBeenCalled();
+  expect(state().count).toBe(1);
+  hydrator.close();
+});
 
 test("typing in an outline transcript reads no body and counts the unread ones as unsearched", async () => {
   const older = outlineBody("b", "a needle preview", 0);
