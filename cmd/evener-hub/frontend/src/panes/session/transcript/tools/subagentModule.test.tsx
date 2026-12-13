@@ -19,9 +19,17 @@ import {
 import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
 import "./subagentModule";
 import type { EvenerDelegateInfo } from "@evener/appwire-client";
-import { type ItemModel, SYSTEM_PRELUDE_TURN_ID, type ThreadModel, type TurnModel } from "@evener/appwire-client";
+import {
+  AppwireClient,
+  type ItemModel,
+  SYSTEM_PRELUDE_TURN_ID,
+  type ThreadModel,
+  type TurnModel,
+} from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import type { DockviewApi } from "dockview-core";
+import { ActivityBoundaryObserver } from "../../../../shell/activitybar/activityPagingTestUtils";
 import { registerPaneForTests } from "../../../../shell/paneRegistry";
 import { registerDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
@@ -563,6 +571,76 @@ function childThreadRead(params: unknown, childStatus: string) {
     },
   };
 }
+
+test("mounted delegate cards only watch child history while in view", async () => {
+  vi.stubGlobal("IntersectionObserver", ActivityBoundaryObserver);
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://test/rpc", socketFactory: () => socket });
+  const requests = (method: string) =>
+    socket.sent.map((data) => JSON.parse(data)).filter((msg) => msg.method === method);
+  const reads = () => requests("evener/thread/history/read");
+  try {
+    const ready = client.connect();
+    socket.open();
+    await ready;
+    connectionStore.getState().connect(client);
+    const turn: TurnModel = { id: "turn_1", status: "completed", items: [] };
+    const children = Array.from({ length: 16 }, (_, i) =>
+      delegateItem({
+        id: `item_${i}`,
+        callId: `call_${i}`,
+        output: JSON.stringify({ delegate_id: `dlg_${i}`, status: "running", transcript_ref: `local:child_${i}` }),
+      }),
+    );
+    render(children.map((child) => <ToolCallItem key={child.id} item={child} turn={turn} live={false} />));
+    expect(screen.getAllByTestId("subagent-row")).toHaveLength(children.length);
+    expect(reads()).toHaveLength(0);
+
+    const last = ActivityBoundaryObserver.latest();
+    await act(async () => last.emit(true));
+    expect(reads()).toHaveLength(1);
+    const [{ id, params }] = reads();
+    expect(params).toMatchObject({ ref: "local:child_15", includeTurns: true, subscribe: true });
+    const result = { ...childThreadRead(params, "active"), servedFrom: "live-daemon", asOf: new Date(0).toISOString() };
+    await act(async () => socket.receive({ id, result }));
+    expect(screen.getByTestId("subagent-quote").isConnected).toBe(true);
+    const row = screen.getAllByTestId("subagent-row").at(-1)!;
+    await openRecentActivity(userEvent.setup(), row);
+    const lines = within(row).getAllByRole("listitem");
+    expect(lines).toHaveLength(3);
+    await act(async () => last.emit(true));
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const releases = requests("thread/unsubscribe");
+    expect(releases.map((msg) => msg.params.ref)).toEqual([params.ref]);
+    socket.receive({ id: releases[0].id, result: {} });
+    expect(lines.every((line) => line.isConnected)).toBe(true);
+
+    await act(async () => last.emit(false));
+    await act(async () => last.emit(true));
+    expect(reads()).toHaveLength(1);
+    visibility.mockRestore();
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(reads().map((msg) => msg.params.ref)).toEqual([params.ref, params.ref]);
+    expect(lines.every((line) => line.isConnected)).toBe(true);
+    await act(async () => last.emit(false));
+    await act(async () => socket.receive({ id: reads()[1].id, result }));
+    expect(requests("thread/unsubscribe")).toHaveLength(2);
+    cleanup();
+    await act(async () => last.emit(true));
+    expect(reads()).toHaveLength(2);
+  } finally {
+    cleanup();
+    client.close();
+    ActivityBoundaryObserver.reset();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 test.each(["running", "completed"])(
   "a historical %s receipt preserves child reports without inventing current body lifecycle",
