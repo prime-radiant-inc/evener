@@ -768,6 +768,54 @@ describe("cached outline open", () => {
     releaseCachedThreadPreview(REF);
   });
 
+  it.each(["fallback", "authoritative", "other-incarnation"])(
+    "keeps an offline row after a fence timeout only for compatible fallback: %s",
+    async (answer) => {
+      const fence = await seedCachedOutline(port);
+      await previewCachedThread(REF);
+      const ids = () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+      expect(ids()).toEqual(["item_cached"]);
+      const validation = deferred<CacheFence>();
+      vi.spyOn(port, "readFence").mockReturnValueOnce(validation.promise);
+      const reads: unknown[] = [];
+      const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
+      connectOutlineClient((client) => {
+        client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
+          reads.push(heldSnapshot);
+          return responseFixture({
+            snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
+            turns: [turnFixture("turn_1", [newer])],
+            response: {
+              requestGeneration,
+              ...(answer !== "authoritative"
+                ? { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }
+                : { servedFrom: "live-daemon" }),
+            },
+          });
+        });
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const ready = threadsStore.getState().ensureThread(REF);
+        releaseCachedThreadPreview(REF);
+        await vi.advanceTimersByTimeAsync(49);
+        expect(reads).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        await ready;
+        expect(reads).toEqual([undefined]);
+        expect(ids()).toEqual(answer === "fallback" ? ["item_cached", "newer"] : ["newer"]);
+      } finally {
+        validation.resolve(fence);
+        vi.useRealTimers();
+      }
+      await settleOutlineWritesForTests();
+    },
+  );
+
   it("keeps intact older cached rows when a poisoned repair read answers from the saved index", async () => {
     await seedMixedCachedOutline(port);
 

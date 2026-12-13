@@ -4259,6 +4259,7 @@ async function readThreadHydration(
   let choosingBase = true;
   let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
   let paintedPreview: ThreadModel | undefined;
+  let timedOutPreviewIncarnation: string | undefined;
   let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
   // The pane holds paging and opening placement while a tracked cached open
   // runs: the rows it paints have no bodies yet, and geometry cannot tell that
@@ -4343,7 +4344,12 @@ async function readThreadHydration(
           !threadsStore.getState().deletedRefs.has(ref) &&
           !outlineWritesSuppressed(ref),
       });
-      applyCachedOpen(await waitForOutlineBase(cachedOpen));
+      const opened = await waitForOutlineBase(cachedOpen);
+      if (opened === "timeout") {
+        if (preview && unconfirmedPreview && !discardHeldHistory) {
+          timedOutPreviewIncarnation = pending.baseModel?.history?.incarnation;
+        }
+      } else applyCachedOpen(opened);
       choosingBase = false;
       settleOpening();
     }
@@ -4476,9 +4482,13 @@ async function readThreadHydration(
   // watched read never asked for history: its absent cursor is not a
   // source-named end of older history (#5585).
   const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
-  // A saved fallback window cannot erase the intact older rows a poisoned
-  // cached open still holds; only an authoritative window replaces them.
-  const preserveFallback = (poisonedOutline || refreshDiscardsBase) && historyFallback(response);
+  // A pending fence cannot authorize a held snapshot, but a compatible saved
+  // fallback still adds to the intact rows already on screen.
+  const preserveFallback =
+    historyFallback(response) &&
+    (poisonedOutline ||
+      refreshDiscardsBase ||
+      (timedOutPreviewIncarnation !== undefined && timedOutPreviewIncarnation === response.snapshot?.incarnation));
   const model =
     (!discardHeldHistory || preserveFallback) &&
     (!paintedPreview || response.deltaOnly) &&

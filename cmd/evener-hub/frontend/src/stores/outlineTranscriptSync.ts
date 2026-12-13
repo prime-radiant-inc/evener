@@ -460,8 +460,14 @@ export interface OutlineOpen {
 }
 
 /** Bound the whole connected decision, including validation, without cancelling persistence. */
-export function waitForOutlineBase(open: Promise<OutlineOpen | undefined>): Promise<OutlineOpen | undefined> {
-  return withTimeout(open, 50, undefined);
+export function waitForOutlineBase(
+  open: Promise<OutlineOpen | undefined>,
+): Promise<OutlineOpen | undefined | "timeout"> {
+  return withTimeout<OutlineOpen | undefined | "timeout">(
+    open.catch(() => undefined),
+    50,
+    "timeout",
+  );
 }
 
 export async function outlineWriteFence(ref: string): Promise<OutlineOpen | undefined> {
