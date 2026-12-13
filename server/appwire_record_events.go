@@ -237,15 +237,23 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 			})
 		}
 		s.mu.Unlock()
-		// The overlay's changes commit with the projector's, in the same
-		// order the session emitted the event.
 		if history != nil {
-			for _, change := range history.overlayEvent(event) {
-				pending = append(pending, pendingAppNotification{threadID: threadID, ref: ref, method: change.Method, params: change.Params})
-			}
+			pending = s.appendOverlayNotifications(pending, history, event, threadID, ref)
 		}
 		return s.recordAppNotifications(threadID, pending)
 	})
+}
+
+func (s *Server) appendOverlayNotifications(pending []pendingAppNotification, history *threadHistory, event events.SessionEvent, threadID, ref string) []pendingAppNotification {
+	for _, change := range history.overlayEvent(event) {
+		if change.AfterHistory != 0 && history.deferRoundEnd(change.AfterHistory, func() {
+			s.commitHistoryNotification(threadID, history.historyPublication, change.Method, stampAppNotificationTarget(change.Params, threadID, ref))
+		}) {
+			continue
+		}
+		pending = append(pending, pendingAppNotification{threadID: threadID, ref: ref, method: change.Method, params: change.Params})
+	}
+	return pending
 }
 
 // appDeferredTerminalParamsValid reports whether one terminal notification
@@ -633,9 +641,7 @@ func (s *Server) RecordDescendantAppEvent(ownerThreadID string, event events.Ses
 		}
 		s.mu.Unlock()
 		if history != nil {
-			for _, change := range history.overlayEvent(event) {
-				pending = append(pending, pendingAppNotification{threadID: threadID, ref: ref, method: change.Method, params: change.Params})
-			}
+			pending = s.appendOverlayNotifications(pending, history, event, threadID, ref)
 			// A delegate whose session closed releases its history: the
 			// projection goroutine and the overlay's notices go with its
 			// runtime. It is detached here and closed after the commit, which
