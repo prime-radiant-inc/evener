@@ -3,8 +3,8 @@ package agent
 // Compaction folds away the turns that carried a deferred tool's full schema
 // disclosure; until the model trips the reactive path again, prevalidation
 // treats the tool as undisclosed. These tests pin the proactive repair: a
-// fold that removes a deferred tool's call evidence must re-queue that tool's
-// full schema before the next call can fail.
+// fold that removes a deferred tool's call evidence must append that tool's
+// full schema to resident history before the next call can fail.
 
 import (
 	"encoding/json"
@@ -171,7 +171,7 @@ func TestFoldedSchemaRedisclosureRidesTheFirstPostFoldRequest(t *testing.T) {
 }
 
 // TestFoldedSchemaRedisclosureDeliversInTheNextRequest pins the tail the
-// queue-level assertions trust: the fold's re-queued schema must actually
+// history-level assertions trust: the fold's appended schema must actually
 // reach the next model request, so the model sees the schema before its
 // next call instead of re-learning it from a failed round trip.
 func TestFoldedSchemaRedisclosureDeliversInTheNextRequest(t *testing.T) {

@@ -30,7 +30,7 @@ func starterDisclosureTurns(sess *Session) []schema.Turn {
 	defer sess.mu.Unlock()
 	var out []schema.Turn
 	for _, t := range sess.history {
-		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindNotification && strings.Contains(t.Message.Text(), "Preloaded for your first turn") {
+		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindNotification && strings.Contains(t.Message.Text(), "Preloaded ahead of your next call") {
 			out = append(out, t)
 		}
 	}
@@ -133,14 +133,14 @@ func TestSubagentStart_DelegateBriefPreloadsSchemasBeforeFirstChildCall(t *testi
 	// The notice must never displace the assignment as the trailing user
 	// message (a start hook may legitimately follow the brief; the schema
 	// dump must not become what the model reads as its newest instruction).
-	if got := intentRequestLastUserText(first); strings.Contains(got, "Preloaded for your first turn") {
+	if got := intentRequestLastUserText(first); strings.Contains(got, "Preloaded ahead of your next call") {
 		t.Errorf("child's newest user message is the schema notice, not the assignment: %q", got)
 	}
 	// In the request itself the notice precedes the brief.
 	noticeIdx, briefIdx := -1, -1
 	for i, message := range first.Messages {
 		text := message.Text()
-		if strings.Contains(text, "Preloaded for your first turn") {
+		if strings.Contains(text, "Preloaded ahead of your next call") {
 			noticeIdx = i
 		}
 		if text == brief {
@@ -155,7 +155,7 @@ func TestSubagentStart_DelegateBriefPreloadsSchemasBeforeFirstChildCall(t *testi
 	found := 0
 	for i, turn := range sub.sess.history {
 		switch {
-		case turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindNotification && strings.Contains(turn.Message.Text(), "Preloaded for your first turn"):
+		case turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindNotification && strings.Contains(turn.Message.Text(), "Preloaded ahead of your next call"):
 			disclosure = i
 			found++
 		case turn.Kind == schema.TurnUserInput && turn.Message.Text() == brief:
@@ -234,10 +234,12 @@ func TestDelegateSendPreseedDisclosesNewlyNamedToolsBeforeTheMessage(t *testing.
 	}
 	sub.sess.mu.Lock()
 	var disclosure, message int
+	var revivalNotice string
 	for i, turn := range sub.sess.history {
 		switch {
 		case turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindNotification && strings.Contains(turn.Message.Text(), `"name":"find_session_transcripts"`):
 			disclosure = i
+			revivalNotice = turn.Message.Text()
 		case turn.Kind == schema.TurnUserInput && turn.Message.Text() == followup:
 			message = i
 		}
@@ -245,6 +247,11 @@ func TestDelegateSendPreseedDisclosesNewlyNamedToolsBeforeTheMessage(t *testing.
 	sub.sess.mu.Unlock()
 	if disclosure > message {
 		t.Errorf("send-path disclosure at history %d follows the message at %d, want it to precede the message", disclosure, message)
+	}
+	// A revival's notice carries only the newly named tools — the starter kit
+	// is already retained — so it must not claim the kit a second time.
+	if !strings.Contains(revivalNotice, "the deferred tools your input names.") || strings.Contains(revivalNotice, "delegate starter kit") {
+		t.Errorf("revival notice misdescribes its contents:\n%s", revivalNotice)
 	}
 }
 

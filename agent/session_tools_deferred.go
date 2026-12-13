@@ -492,11 +492,16 @@ func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string
 // delegate owes its parent.
 var delegateStarterKitTools = []string{"memory_read", "memory_search", "notes_agent_set"}
 
-// delegateStarterKitLead introduces the boot-time preloading notice. It
-// names no specific tool category: sessions differ in which kit tools exist
-// (a child may carry no memory tools), so the notice's items — not the lead —
-// carry the specifics.
-const delegateStarterKitLead = "Preloaded for your first turn: the deferred tools your input names, plus the delegate starter kit."
+// delegateStarterKitLead introduces a boot notice whose items include the
+// starter kit. It names no specific tool category — sessions differ in
+// which kit tools exist (a child may carry no memory tools), so the notice's
+// items carry the specifics.
+const delegateStarterKitLead = "Preloaded ahead of your next call: the deferred tools your input names, plus the delegate starter kit."
+
+// delegateRevivalLead introduces a preseed notice whose items are only the
+// tools the input named: the kit's schemas are already retained from the
+// first preseed, so claiming them again would misdescribe the notice.
+const delegateRevivalLead = "Preloaded ahead of your next call: the deferred tools your input names."
 
 // appendDelegateStarterKitDisclosure appends a machinery turn BEFORE the
 // caller appends the delegate's first input, so the schemas of the deferred
@@ -508,10 +513,23 @@ const delegateStarterKitLead = "Preloaded for your first turn: the deferred tool
 func (s *Session) appendDelegateStarterKitDisclosure(input string) {
 	names := append([]string(nil), delegateStarterKitTools...)
 	names = append(names, s.deferredToolNamesMentionedIn(input)...)
-	note, keys := s.discloseAutomaticDeferredTools(delegateStarterKitLead, names, nil)
-	if note == "" {
+	items, keys := s.automaticDeferredSchemaDisclosures(names, nil)
+	if len(items) == 0 {
 		return
 	}
+	// The lead must describe the notice that rides with it: claim the starter
+	// kit only when one of its tools actually produced an item. A revival
+	// preseed finds the kit's schemas still visible, so its notice carries
+	// only the newly named tools.
+	lead := delegateRevivalLead
+	joined := strings.Join(items, ",")
+	for _, name := range delegateStarterKitTools {
+		if strings.Contains(joined, `"name":"`+name+`"`) {
+			lead = delegateStarterKitLead
+			break
+		}
+	}
+	note := formatDeferredToolItemsWithLead(lead, items)
 	s.appendKeyedNotificationTurn(note, keys, "delegate starter kit disclosure failed")
 }
 
