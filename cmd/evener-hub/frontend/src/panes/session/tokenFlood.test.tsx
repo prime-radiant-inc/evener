@@ -10,21 +10,21 @@
 
 import type { AnyNotification, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { applyNotification } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { buildFloodChunks, buildFloodStream, hydrateFloodModel } from "@evener/appwire-client/testing/tokenFlood";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { memo } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { resetConnectionStoreForTests } from "../../stores/connection";
 import {
   resetThreadsStoreForTests,
   settleEntryTranscriptForTests,
   threadsStore,
   useThreadsStore,
 } from "../../stores/threads";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
+import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../../threadTestUtils";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "./transcript/types";
@@ -160,6 +160,21 @@ function floodThread(ref: string): Thread {
   };
 }
 
+function connectStream(thread: Thread) {
+  const fake = connectReadyFakeClient();
+  fake.on(
+    "thread/read",
+    () =>
+      ({
+        thread,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc_flood", length: 1 },
+      }) as ThreadReadResponse,
+  );
+  return fake;
+}
+
 // jsdom performs no real layout (every element's offsetHeight is 0, no
 // ResizeObserver) - VirtualList's own suite stubs this for the same reason
 // (widgets/virtuallist/virtuallist.test.tsx's file comment; Session.test.tsx
@@ -184,6 +199,29 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
     if (offsetHeightDescriptor) {
       Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
     }
+  });
+
+  test("a delegate watched only by its card presents a burst at the stream deadline", async () => {
+    const { ref, threadId, turnId, notifications, expectedText } = buildFloodStream(2);
+    const fake = connectStream(
+      testThread(ref, { id: threadId, turns: [{ id: turnId, status: "inProgress", itemsView: "full", items: [] }] }),
+    );
+    await threadsStore.getState().watchThread(ref, { includeTurns: true });
+    expect(threadsStore.getState().threads.has(ref)).toBe(false);
+    const card = renderHook(() => useThreadsStore((s) => s.watchedThreads.get(ref)?.turns));
+    for (const n of notifications) {
+      if (n.method === "overlay/end") break;
+      const previous = card.result.current;
+      act(() => fake.emitNotification(n));
+      if (n.method === "overlay/delta") expect(card.result.current).toBe(previous);
+    }
+    expect(threadsStore.getState().watchedThreads.get(ref)?.turns[0]?.items[0]?.text).toBe(expectedText);
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    expect(card.result.current?.[0]?.items[0]?.text).toBe(expectedText);
+    card.unmount();
+    threadsStore.getState().releaseWatchedThread(ref);
   });
 
   // The spaced control intentionally performs one React presentation per delta.
@@ -214,19 +252,8 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
     }, ignoringTurn);
     registerItemRenderer("tokenflood-render-probe", RenderCountProbe);
 
-    const fake = new FakeClient("ready");
-    connectionStore.getState().connect(fake);
     const ref = "ref_flood_session";
-    fake.on(
-      "thread/read",
-      () =>
-        ({
-          thread: floodThread(ref),
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc_flood", length: 1 },
-        }) as ThreadReadResponse,
-    );
+    const fake = connectStream(floodThread(ref));
 
     await act(async () => {
       render(

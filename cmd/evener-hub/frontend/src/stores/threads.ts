@@ -6885,9 +6885,12 @@ let notificationThreadsTransition:
       previous: ReadonlyMap<string, ThreadModel>;
       next: ReadonlyMap<string, ThreadModel>;
       changedRefs: readonly string[];
-      overlayDelta: boolean;
     }
   | undefined;
+
+// A delta can update just a watched delegate. The exact pre-write state
+// distinguishes its publication from any nested write by a subscriber.
+let beforeStreamDelta: ThreadsStoreState | undefined;
 
 export function changedThreadRefs(
   state: ThreadsStoreState,
@@ -7215,12 +7218,13 @@ function handleNotification(n: AnyNotification): void {
       previous: previousThreads,
       next: publishableThreads,
       changedRefs: publishableChangedThreads,
-      overlayDelta: n.method === "overlay/delta",
     };
   }
+  if (n.method === "overlay/delta") beforeStreamDelta = threadsStore.getState();
   try {
     threadsStore.setState(patch);
   } finally {
+    beforeStreamDelta = undefined;
     notificationThreadsTransition = undefined;
   }
   // Every accepted model was accounted before the synchronous subscriber call.
@@ -9765,9 +9769,9 @@ function presentThreads(previous: ThreadsStoreState): void {
   for (const listener of presentationListeners) listener(threadsStore.getState(), previous);
 }
 
-threadsStore.subscribe((state, previous) => {
+threadsStore.subscribe((_state, previous) => {
   if (presentationListeners.size === 0) return;
-  if (notificationThreadsTransition?.overlayDelta && changedThreadRefs(state, previous) !== undefined) {
+  if (previous === beforeStreamDelta) {
     pendingPresentation ??= { previous, timer: setTimeout(() => presentThreads(previous), 60) };
   } else {
     presentThreads(pendingPresentation?.previous ?? previous);
