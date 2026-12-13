@@ -112,7 +112,7 @@ func goalReadFileCall(id, path string) llm.ToolCallData {
 
 // wireGoalClassifier attaches a scripted cheap-model progress evaluator adapter
 // to sess so tests exercising stall blocking drive the real singlecall path.
-func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
+func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) *goalEvalDispatchAdapter {
 	steps := make([]func(llm.Request) llm.Response, len(verdicts))
 	for i, v := range verdicts {
 		verdict := v
@@ -120,10 +120,12 @@ func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
 			return goalEvalResponse(verdict.Status, verdict.Evidence, verdict.NextStep, verdict.ImpedimentKey)
 		}
 	}
-	sess.client.Register(&goalEvalDispatchAdapter{name: "goal-eval", steps: steps})
+	adapter := &goalEvalDispatchAdapter{name: "goal-eval", steps: steps}
+	sess.client.Register(adapter)
 	sess.mu.Lock()
 	sess.profile = WithCheapModel(sess.profile, "goal-eval/model")
 	sess.mu.Unlock()
+	return adapter
 }
 
 func TestParseGoalProgressVerdict(t *testing.T) {

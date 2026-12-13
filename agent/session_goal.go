@@ -320,13 +320,77 @@ func (s *Session) hasWakePendingDependents() bool {
 }
 
 type goalIdentity struct {
-	objective string
-	createdAt time.Time
-	valid     bool
+	objective  string
+	createdAt  time.Time
+	generation uint64
+	valid      bool
 }
 
 func (id goalIdentity) matches(eval goal.EvalState) bool {
-	return !id.valid || (id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
+	return !id.valid || (id.generation == eval.Generation &&
+		id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
+}
+
+// goalBoundary labels how the worker's last turn ended, carried from the
+// processOneInput exit that decided it to the next admission attempt.
+type goalBoundary int
+
+const (
+	// noDecision preserves whatever the prior exit decided: filtered wakes,
+	// evaluator stand-downs, inner retries and hook vetoes decide nothing.
+	noDecision goalBoundary = iota
+	// moreWork names a scheduling cut: the round cap, a notification or
+	// observer yield, while the worker was still doing tools.
+	moreWork
+	// wouldStop names an exit the worker chose: a delivered reply or idle settle.
+	wouldStop
+)
+
+// goalHandoff is the drain-local decision the inline resumption consumes: the
+// last worker boundary, the generation whose full typed delivery was committed,
+// and whether the next continuation was scheduled by this drain. It expires
+// with the drain; a fresh external drive takes the full-prompt path.
+type goalHandoff struct {
+	boundary  goalBoundary
+	delivered uint64
+	inline    bool
+}
+
+// resetGoalHandoff clears the drain-local decision at drain entry and exit.
+func (s *Session) resetGoalHandoff() {
+	s.mu.Lock()
+	s.goalHandoff = goalHandoff{}
+	s.mu.Unlock()
+}
+
+// noteGoalBoundary records the labeled exit the worker just took. Every
+// labeled exit replaces the prior decision; unlabeled ones leave it.
+func (s *Session) noteGoalBoundary(b goalBoundary) {
+	s.mu.Lock()
+	s.goalHandoff.boundary = b
+	s.mu.Unlock()
+}
+
+// armInlineGoalContinuation marks the continuation this drain just scheduled at
+// its deferred gate: the next admission attempt consumes the marker and may
+// resume silently. External drives — kicks, supervision nudges, direct calls —
+// never carry it, so their supplied input is always recorded.
+func (s *Session) armInlineGoalContinuation() {
+	s.mu.Lock()
+	s.goalHandoff.inline = true
+	s.mu.Unlock()
+}
+
+// takeGoalHandoff consumes the scheduling decision for the admission about to
+// run — the boundary label and the inline marker — while the delivered
+// generation it accumulated stays for the next inline admission.
+func (s *Session) takeGoalHandoff() goalHandoff {
+	s.mu.Lock()
+	h := s.goalHandoff
+	s.goalHandoff.inline = false
+	s.goalHandoff.boundary = noDecision
+	s.mu.Unlock()
+	return h
 }
 
 func (s *Session) takeContinuationGoalIdentity() goalIdentity {
@@ -444,9 +508,11 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		s.reportGoalEnded()
 		return "", false, nil
 	}
-	if curEval.Objective != evalState.Objective || !curEval.CreatedAt.Equal(evalState.CreatedAt) {
-		// Goal was cleared or retargeted while evaluation ran: drop stale
-		// verdict and proceed with a fresh render of the replacement objective.
+	if curEval.Generation != evalState.Generation {
+		// The goal was replaced while evaluation ran — cleared, retargeted, or
+		// re-set to the same text at the same clock value — so the live
+		// generation, not objective text or CreatedAt, owns the verdict: drop
+		// the stale one and proceed with a fresh render of the replacement.
 		s.goalUpdateMu.Unlock()
 		if s.hasRunnableUserInput() {
 			return "", false, nil
@@ -466,7 +532,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		if canPark && s.hasWakePendingDependents() {
 			s.goalUpdateMu.Lock()
 			waitEval, waitOK := store.EvaluationSnapshot()
-			sameGoal := waitOK && waitEval.Objective == evalState.Objective && waitEval.CreatedAt.Equal(evalState.CreatedAt)
+			sameGoal := waitOK && waitEval.Generation == evalState.Generation
 			if sameGoal {
 				s.markGoalDependentsHeld()
 			}
