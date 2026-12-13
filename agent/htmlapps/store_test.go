@@ -178,7 +178,7 @@ func TestCollectPrunesAgedUnreferencedObjects(t *testing.T) {
 	// Not parallel: checkCollectPrunes changes the working directory.
 	t.Run("absolute", func(t *testing.T) {
 		base := t.TempDir()
-		checkCollectPrunes(t, filepath.Join(base, "[state]"), filepath.Join(base, `\[state\]`, "projects", "*"))
+		checkCollectPrunes(t, filepath.Join(base, "[state]"), filepath.Join(base, "[[]state]", "projects", "*"))
 	})
 	t.Run("relative", func(t *testing.T) {
 		checkCollectPrunes(t, filepath.Join(t.TempDir(), "[state]"), "projects/*")
