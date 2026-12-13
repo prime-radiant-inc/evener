@@ -72,7 +72,11 @@ func TestPairLogDoesNotRetainPersistedForms(t *testing.T) {
 			sess.recordTurn(live, persisted)
 		}()
 	}
-	retained := settledHeapAlloc(t) - baseline
+	// Signed: the settled heap can legitimately land below the baseline when
+	// unrelated allocations from earlier tests settle between the readings; a
+	// negative delta is less retention, which passes the ceiling. A uint64
+	// delta would wrap that to near 2^64 and trip the ceiling spuriously.
+	retained := int64(settledHeapAlloc(t)) - int64(baseline)
 	t.Logf("retained heap across %d %d-byte pairs: %d bytes (ceiling %d)",
 		pairLogRetentionForms, pairLogRetentionFormBytes, retained, pairLogRetentionCeiling)
 	if retained >= pairLogRetentionCeiling {
