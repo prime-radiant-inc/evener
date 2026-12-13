@@ -887,12 +887,13 @@ public final class TranscriptPresentation {
         // arrangement on screen stands until it has; its parse arranges again.
         guard replies.values.allSatisfy({ $0.streaming || $0.parsing == 0 }) else { return }
 
+        let dividerTurnId = showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            findDisclosures: disclosuresForFind(in: rows),
+            findDisclosures: disclosuresForFind(in: rows, dividerTurnId: dividerTurnId),
             verbosity: transcript.verbosity,
-            dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
+            dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
             reply: { [replies] in replies[$0]?.content })
@@ -949,7 +950,7 @@ public final class TranscriptPresentation {
     }
 
     /// Find reveals downloaded matches until the person toggles the call for this query.
-    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
+    private func disclosuresForFind(in rows: [TranscriptRow], dividerTurnId: String?) -> [String: Bool] {
         guard let find else { return [:] }
         let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [:] }
@@ -965,7 +966,7 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for arranged in arrangedRows(rows, verbosity: transcript.verbosity) {
+        for arranged in arrangedRows(rows, verbosity: transcript.verbosity, dividerTurnId: dividerTurnId) {
             switch arranged {
             case .row(let row):
                 switch row.content {

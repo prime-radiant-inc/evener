@@ -559,7 +559,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let chat = await arrange([first, second], verbosity: .chat)
 
         #expect(shape(chat) == [
-            "actions:2:closed", "prose0", "actions:1:closed", "actions:1:closed",
+            "actions:2:closed", "prose0", "actions:2:closed",
         ])
 
         let decision = makeItem("decision", "systemMessage") { $0.eventKind = .approvalDecision }
@@ -567,6 +567,81 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let intent = await arrange([withDecision], verbosity: .intent)
 
         #expect(shape(intent) == ["step:e:closed", "row", "step:f:closed"])
+    }
+
+    @Test func adjacentOrdinaryCallsAcrossTurnsStayOneGroupUntilTheUnreadDivider() async throws {
+        func timedTurn(_ id: String, _ calls: ClosedRange<Int>, start: TimeInterval, end: TimeInterval) -> TurnModel {
+            var turn = makeTurn(calls.map { tool("t\($0)", turnId: id) }, id: id)
+            turn.startedAt = Date(timeIntervalSince1970: start)
+            turn.completedAt = Date(timeIntervalSince1970: end)
+            return turn
+        }
+        var third = timedTurn("turn-3", 12...14, start: 1_003_000, end: 1_003_300)
+        third.items[0].output = "far side needle"
+        let turns = [
+            timedTurn("turn-1", 1...6, start: 1_000_000, end: 1_000_300),
+            timedTurn("turn-2", 7...11, start: 1_001_500, end: 1_001_800),
+            third,
+        ]
+
+        // A quiet gap between turns leaves no clock and no new group.
+        let whole = await arrange(turns, verbosity: .chat)
+        #expect(groupedActions(whole).map(\.count) == [14])
+
+        // The unread boundary is a real group boundary.
+        let split = await arrange(turns, verbosity: .chat, dividerTurnId: "turn-3")
+        let groups = split.compactMap { block -> (id: String, count: Int)? in
+            guard case .actionGroup(let count, _) = block.content else { return nil }
+            return (block.id, count)
+        }
+        #expect(groups.map(\.count) == [11, 3])
+        #expect(Set(groups.map(\.id)).count == 2)
+        let divider = try #require(split.firstIndex { block in
+            if case .seenDivider = block.content { true } else { false }
+        })
+        let firstGroup = try #require(split.firstIndex { $0.id == groups[0].id })
+        let secondGroup = try #require(split.firstIndex { $0.id == groups[1].id })
+        #expect(firstGroup < divider && divider < secondGroup)
+
+        // Find opens the far group, which hides the matching call, and only it.
+        let farGroupID = groups[1].id
+        #expect(farGroupID == actionGroupID("step:call-t12"))
+        let found = await arrange(turns, findDisclosures: [farGroupID: true], verbosity: .chat, dividerTurnId: "turn-3")
+        #expect(found.first { $0.id == farGroupID }?.content == .actionGroup(count: 3, isOpen: true))
+        let farMembers = found.filter { $0.memberOf == farGroupID }
+        #expect(farMembers.compactMap { block -> String? in
+            guard case .step(let row, _) = block.content else { return nil }
+            return row.id
+        } == ["t12", "t13", "t14"])
+        #expect(farMembers.contains { $0.searchText.contains("far side needle") })
+        #expect(!found.contains { $0.memberOf == groups[0].id })
+    }
+
+    @Test func recordedTimesArriveOnceOnTheMessageTheSplitReplyAndTheGroup() async throws {
+        let sent = Date(timeIntervalSince1970: 1_000_000)
+        let replied = Date(timeIntervalSince1970: 1_000_100)
+        let firstCall = Date(timeIntervalSince1970: 1_000_200)
+        var message = user("u")
+        // Only the record's end is known for the person's message.
+        message.completedAt = sent
+        var answer = reply("r", "First paragraph.\n\nSecond paragraph.")
+        answer.startedAt = replied
+        var a = tool("a")
+        a.startedAt = firstCall
+        a.completedAt = firstCall.addingTimeInterval(30)
+        var b = tool("b")
+        b.startedAt = firstCall.addingTimeInterval(60)
+        b.completedAt = firstCall.addingTimeInterval(90)
+
+        let blocks = await arrange(
+            [makeTurn([message, answer, a, b, makeItem("undated", "futureItem")])], verbosity: .chat)
+
+        #expect(blocks.compactMap(\.timestamp) == [sent, replied, firstCall])
+        // A reply split into Markdown rows carries its one recorded time once.
+        #expect(blocks.filter { $0.timestamp == replied }.count == 1)
+        let group = try #require(actionGroup(blocks))
+        #expect(group.block.timestamp == firstCall)
+        #expect(blocks.first { $0.rowKey == "undated" }?.timestamp == nil)
     }
 
     @Test func failedCallsStandOutsideGroupsAndNonzeroExitStaysInside() async throws {
@@ -725,8 +800,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             "actions:1:open", "thought:t2", "step:b:closed", "activity",
             "actions:1:open", "thought:t3", "step:c:closed", "activity",
             "actions:1:open", "thought:t4", "step:e:closed", "step:future:closed",
-            "actions:1:open", "thought:t5", "step:g:closed", "thought:t6",
-            "actions:1:open", "thought:t7", "step:h:closed",
+            "actions:2:open", "thought:t5", "step:g:closed", "thought:t6", "thought:t7", "step:h:closed",
             // Thoughts with no call between them make no group.
             "thought:t8", "prose0",
         ])

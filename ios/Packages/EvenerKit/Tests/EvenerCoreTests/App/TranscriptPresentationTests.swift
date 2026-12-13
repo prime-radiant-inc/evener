@@ -551,6 +551,75 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.position == boundary.position })
     }
 
+    @Test func findOpensTheUnreadActionGroupThatHoldsTheMatch() async throws {
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hubID = wire.session.hub.id.uuidString.lowercased()
+        struct Seen: Encodable { var seenTurnId: String }
+        try storage.save(Seen(seenTurnId: "turn-2"), forKey: "reading.\(hubID).\(Kit.ref)")
+        let hub = HubScope(
+            hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+            settings: AppSettings(persistence: storage),
+            conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        hub.show(Kit.ref)
+        defer { hub.shutDown() }
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+
+        func call(_ ordinal: UInt, turnId: String, needle: String? = nil) -> ThreadItem {
+            Kit.item(turnId, ordinal) {
+                $0.type = "commandExecution"
+                $0.toolName = "read_file"
+                $0.callId = "call-\(ordinal)"
+                if let needle { $0.output = needle }
+            }
+        }
+        let calls = (0..<14).map { ordinal -> ThreadItem in
+            let turnId = ordinal < 6 ? "turn-1" : ordinal < 11 ? "turn-2" : "turn-3"
+            return call(UInt(ordinal), turnId: turnId, needle: ordinal == 11 ? "far side needle" : nil)
+        }
+        let turns = [
+            Kit.turn("turn-1", 6, Array(calls[0..<6])),
+            Kit.turn("turn-2", 11, Array(calls[6..<11])),
+            Kit.turn("turn-3", 14, Array(calls[11..<14])),
+        ]
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try frame.params(as: ThreadReadParams.self)
+        wire.reply(frame, Kit.read(turns, requestGeneration: params.requestGeneration))
+        try await settled("the conversation is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.chat)
+        try await settled("the conversation groups actions") { presentation.arrangedVerbosity == .chat }
+
+        func group(_ id: String) -> (count: Int, isOpen: Bool)? {
+            guard let block = presentation.blocks.first(where: { $0.id == id }),
+                case .actionGroup(let count, let isOpen) = block.content
+            else { return nil }
+            return (count, isOpen)
+        }
+        let groups = presentation.blocks.filter { block in
+            if case .actionGroup = block.content { true } else { false }
+        }
+        #expect(groups.count == 2)
+        let near = try #require(groups.first)
+        let far = try #require(groups.last)
+        #expect(group(near.id)?.count == 11)
+        #expect(group(far.id)?.count == 3)
+        #expect(presentation.blocks.contains { block in
+            if case .seenDivider = block.content { true } else { false }
+        })
+
+        presentation.beginFind()
+        presentation.setFindQuery("far side needle", near: nil)
+
+        #expect(group(far.id)?.isOpen == true)
+        #expect(group(near.id)?.isOpen == false)
+        #expect(presentation.find?.matches.contains { match in
+            presentation.blocks.first { $0.id == match }?.memberOf == far.id
+        } == true)
+        presentation.endFind()
+    }
+
     private func answerIndexedItem(_ item: ThreadItem, on wire: BoardHarness) async throws {
         let fetch = try #require(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name))
         #expect(try fetch.params(as: ThreadHistoryItemsFetchParams.self).positions == [try #require(item.position)])

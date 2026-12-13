@@ -69,6 +69,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// The source of this block, shared by all Markdown rows of one reply.
     public var position: ThreadItemPosition? = nil
     public let content: Content
+    /// When the item behind this block was recorded.
+    public var timestamp: Date? = nil
     public let lead: Lead
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
@@ -206,10 +208,14 @@ extension TranscriptBlock {
             return .follows
         }
 
-        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
+        func append(
+            _ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false,
+            carriesTime: Bool = true
+        ) {
             blocks.append(
                 TranscriptBlock(
                     id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
+                    timestamp: carriesTime ? row?.timestamp : nil,
                     lead: lead(joins, content, startsStretch: startsStretch)))
             group = joins
         }
@@ -246,7 +252,7 @@ extension TranscriptBlock {
                     append(
                         "\(key)#\(markdownRow.id.blockSuffix)",
                         .prose(ReplyRow(reply: content, index: index, node: markdownRow.id, isLast: index == markdown.count - 1)),
-                        row: row, joins: .reply(key))
+                        row: row, joins: .reply(key), carriesTime: index == 0)
                 }
             case .run(let run):
                 for step in run.steps {
@@ -282,7 +288,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows, verbosity: verbosity)
+        let arrangement = arrangedRows(rows, verbosity: verbosity, dividerTurnId: dividerTurnId)
         for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
             upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
@@ -434,14 +440,19 @@ func actionGroupID(_ key: String) -> String {
 }
 
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// each unbroken stretch of a turn's thoughts and ordinary calls that holds a
-/// call is one group. Anything else ends a stretch: a reply, a message, a
-/// notice, a failed or non-ordinary call, a call that is a row of its own,
-/// the end of the turn. A stretch of thoughts alone leaves them rows of their
-/// own, and a lone call where groups start open is a line of its own, since
-/// an open header would say nothing the line does not.
-func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [ArrangedRow] {
+/// each unbroken stretch of thoughts and ordinary calls that holds a call is
+/// one group, across turn changes and quiet gaps. Anything else ends a
+/// stretch: a reply, a message, a notice, a failed or non-ordinary call, a
+/// call that is a row of its own, the unread boundary. A stretch of thoughts
+/// alone leaves them rows of their own, and a lone call where groups start
+/// open is a line of its own, since an open header would say nothing the
+/// line does not.
+func arrangedRows(
+    _ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String? = nil
+) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
+    // A turn change or a quiet gap does not end a stretch of ordinary calls:
+    // the person reads one run of work. The unread boundary does end it.
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call
     // has joined it.
@@ -463,7 +474,7 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [A
         id = nil
     }
     for row in rows {
-        if let last = stretch.last, last.turnId != row.turnId { close() }
+        if let last = stretch.last, row.turnId == dividerTurnId, last.turnId != dividerTurnId { close() }
         if row.isThought {
             stretch.append(row)
             continue
@@ -490,14 +501,14 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [A
 
 extension TranscriptRow {
     /// A completed ordinary tool call, the only call an action group holds.
-    fileprivate var isOrdinaryAction: Bool {
+    var isOrdinaryAction: Bool {
         guard case .activity(let activity) = content else { return false }
         return activity.family == .tool && activity.state != .failed && isOrdinaryToolName(activity.toolName)
     }
 
     /// A thought, settled or cut short by its turn, which an action group
     /// lists among its calls.
-    fileprivate var isThought: Bool {
+    var isThought: Bool {
         switch content {
         case .activity(let activity): return activity.family == .reasoning
         case .failure(let failure):
