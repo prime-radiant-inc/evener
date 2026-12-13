@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"bufio"
 	"fmt"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -30,6 +33,26 @@ const (
 	terminalShellHeadBytes      = 2048
 	terminalShellTailBytes      = 4096
 )
+
+// Bounds for the failure-marker block a failed shell job's notification
+// carries alongside its excerpt: the first terminalShellFailureHits marker
+// lines (each with terminalShellFailureContext lines of assertion detail
+// under it), line- and block-capped so a failed gate's evidence stays a
+// bounded digest of the full retained output.
+const (
+	terminalShellFailureBytes     = 2048
+	terminalShellFailureHits      = 6
+	terminalShellFailureContext   = 2
+	terminalShellFailureLineChars = 300
+)
+
+// failureMarkerRe matches the line shapes gate and test runners print when a
+// run fails: go test's "--- FAIL:" blocks and ".go:42:" assertion lines,
+// compiler and lint findings, pytest/cargo error lines, and the shell-level
+// diagnostics a failed command leaves in the log. It is recall-biased: a
+// stray line like "0 errors" costs one of the block's capped hits, while a
+// missed true failure costs the diagnosis the block exists to deliver.
+var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|FAILED|\.go:[0-9]+:|error|panic:|fatal|command not found|permission denied|no such file or directory)`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -117,6 +140,10 @@ func jobFinishedEventIdentity(n jobNotification, data events.JobFinishedData) jo
 type notificationExcerpt struct {
 	text     string
 	complete bool
+	// failureLines carries the first failure-marker lines from a failed
+	// shell job's full retained output — the mid-log evidence the head+tail
+	// excerpt elides — rendered as its own body section.
+	failureLines string
 }
 
 // terminalNotificationExcerpt resolves the bounded result excerpt for a
@@ -142,7 +169,14 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.canInstructTool("read_transcript"))
+		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.canInstructTool("read_transcript"))
+		// A failed command prints its findings mid-run, in exactly the bytes the
+		// head+tail excerpt elides, so the notice must carry them separately. A
+		// complete excerpt already shows the whole output inline.
+		if rec.ExitCode != nil && *rec.ExitCode != 0 && !excerpt.complete {
+			excerpt.failureLines = readClosedJobFailureMarkers(jm.outputPathForJob(rec, n.JobID))
+		}
+		return excerpt
 	}
 	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, terminalExcerptBytes)
 	if err != nil || excerpt == "" {
@@ -204,6 +238,45 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 		)
 	}
 	return fmt.Sprintf("[... %d bytes elided%s ...]", elidedBytes, retention)
+}
+
+// readClosedJobFailureMarkers streams a closed job's retained output and
+// returns the first failure-marker lines, each keeping
+// terminalShellFailureContext lines of what printed under it, bounded to
+// terminalShellFailureBytes. A terminal job's output is immutable, so this
+// best-effort scan cannot disagree with the excerpt path's validated read;
+// an unreadable file or marker-free log returns "".
+func readClosedJobFailureMarkers(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var b strings.Builder
+	hits, context := 0, 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for hits < terminalShellFailureHits && sc.Scan() {
+		line := sc.Text()
+		include := context > 0
+		if !include && failureMarkerRe.MatchString(line) {
+			include = true
+			hits++
+			context = terminalShellFailureContext
+		} else if include {
+			context--
+		}
+		if !include {
+			continue
+		}
+		line = limitWatchText(line, terminalShellFailureLineChars)
+		if b.Len()+len(line)+1 > terminalShellFailureBytes {
+			break
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func notificationTranscriptRef(n jobNotification) string {
@@ -383,6 +456,12 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 			instruction = "Output is available through read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
+				if n.ExitCode != nil && *n.ExitCode != 0 {
+					// A failed job's whole output is retained; point the model at
+					// the failure lines with a bounded search rather than paging
+					// the whole log into context.
+					instruction = fmt.Sprintf("Full output is retained; search failures with read_transcript(transcript_ref=%q, output_match=\"FAIL|error|Error\", context_lines=5) instead of paging the whole log.", ref)
+				}
 			}
 		}
 		if excerpt.text != "" && excerpt.complete {
@@ -390,6 +469,9 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
+	if excerpt.failureLines != "" {
+		body += "\nfirst failure lines:\n" + escapeNotificationBody(excerpt.failureLines)
+	}
 	if excerpt.text != "" {
 		body += "\nexcerpt:\n" + escapeNotificationBody(excerpt.text)
 	}
