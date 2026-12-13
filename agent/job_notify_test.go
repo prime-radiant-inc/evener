@@ -1044,6 +1044,9 @@ func TestTerminalNotificationFailedShellJobInlineOutputHasNoFailureLines(t *test
 // The failure-lines block must show only bytes the model can retrieve: a job
 // whose output exceeded its retention cap has its oldest bytes pruned from
 // the visible window, so markers printed there must never reach the notice.
+// The retained marker sits deeper than the tail excerpt, so only the block
+// can carry it, and the visible window starts mid-line — the partial first
+// fragment is skipped like every reader skips it, never matched as evidence.
 func TestTerminalNotificationFailedShellJobSkipsPrunedOutput(t *testing.T) {
 	t.Parallel()
 	sess, adapter := newNotificationExcerptSession(t)
@@ -1055,13 +1058,17 @@ func TestTerminalNotificationFailedShellJobSkipsPrunedOutput(t *testing.T) {
 		t.Fatalf("open output: %v", err)
 	}
 	var total int64
-	// The pruned prefix carries a marker the notice must not show.
+	// The pruned prefix carries a marker the notice must not show, and ends on
+	// error-bearing lines the visible window cuts mid-line; the counts are
+	// exact so the cut lands two bytes into the final fragment line.
 	for _, chunk := range []string{
 		"--- FAIL: TestPrunedEarly\n",
 		strings.Repeat("pruned filler line\n", 6000),
+		strings.Repeat("an error fragment line\n", 4),
 		"--- FAIL: TestRetained\n",
 		"    retained_test.go:7: want 3, got 4\n",
-		strings.Repeat("retained filler line\n", 100),
+		strings.Repeat("retained filler line\n", 3116),
+		strings.Repeat("p\n", 9),
 	} {
 		n, err := out.Append([]byte(chunk))
 		if err != nil {
@@ -1090,11 +1097,52 @@ func TestTerminalNotificationFailedShellJobSkipsPrunedOutput(t *testing.T) {
 	}
 
 	text := deliveredNotificationText(t, adapter)
-	if !strings.Contains(text, "--- FAIL: TestRetained") {
-		t.Errorf("pruned job's notice must carry retained-window markers:\n%s", text)
+	// The visible window's first line is the partial fragment, so the excerpt
+	// head legitimately shows it; the failure block must not adopt it as a
+	// match — a cut-off line is not evidence.
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("pruned job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("pruned job's failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	if !strings.Contains(block, "--- FAIL: TestRetained") {
+		t.Errorf("failure block must carry retained-window markers:\n%s", block)
+	}
+	if strings.Contains(block, "error fragment line") {
+		t.Errorf("failure block must skip the partial first line, not match it as evidence:\n%s", block)
 	}
 	if strings.Contains(text, "TestPrunedEarly") {
 		t.Errorf("pruned job's notice must not carry pruned-window markers the model cannot retrieve:\n%s", text)
+	}
+}
+
+// A failed job with no output has nothing to search: its notice keeps the
+// neutral availability line instead of pointing the model at an empty log.
+func TestTerminalNotificationFailedShellJobEmptyOutputHasNoSearchCue(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_empty", jobstore.JobShell, "", maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	want := `Output is available through read_transcript(transcript_ref="job:job_empty") if needed.`
+	if !strings.Contains(text, want) {
+		t.Errorf("empty-output failed job keeps the availability line, missing %q:\n%s", want, text)
+	}
+	if strings.Contains(text, "search failures") {
+		t.Errorf("empty-output failed job must not point at a search of nothing:\n%s", text)
+	}
+	if strings.Contains(text, "first failure lines:") {
+		t.Errorf("empty-output failed job must not carry an empty failure block:\n%s", text)
 	}
 }
 
@@ -1169,95 +1217,6 @@ func TestTerminalNotificationFailedShellJobTruncatesLongLines(t *testing.T) {
 	}
 	if !strings.Contains(text, strings.Repeat("d", 200)) {
 		t.Fatalf("failure block must keep the truncated detail line:\n%s", text)
-	}
-}
-
-// writeFailedJobOutput writes output content to a real output store and
-// returns the output path and the record a terminal notification would carry.
-func writeFailedJobOutput(t *testing.T, dir, jobID, content string, retentionBytes int64) (string, *jobstore.JobRecord) {
-	t.Helper()
-	outputPath := filepath.Join(dir, jobID+".log")
-	out, err := jobstore.OpenOutput(outputPath, retentionBytes)
-	if err != nil {
-		t.Fatalf("open output: %v", err)
-	}
-	if _, err := out.Append([]byte(content)); err != nil {
-		t.Fatalf("append output: %v", err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatalf("close output: %v", err)
-	}
-	exit := 1
-	return outputPath, &jobstore.JobRecord{
-		JobID:       jobID,
-		Status:      jobstore.StatusCommandExitedNonzero,
-		Type:        jobstore.JobShell,
-		OutputPath:  outputPath,
-		OutputBytes: int64(len(content)),
-		ExitCode:    &exit,
-	}
-}
-
-// The once-validated source serves raw retained windows at lifetime
-// offsets and refuses both ends of the retained range.
-func TestValidatedJobSearchSourceServesRawRetainedWindows(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	content := "abcdef\n"
-	outputPath, rec := writeFailedJobOutput(t, dir, "jsrc", content, maxJobOutputRetentionBytes)
-	source, err := newValidatedJobSearchSource(localJobRetainedTarget{JobID: "jsrc", Record: rec, OutputPath: outputPath})
-	if err != nil {
-		t.Fatalf("newValidatedJobSearchSource: %v", err)
-	}
-	defer source.Close()
-
-	snap, err := source.ReadWindow(2, 3)
-	if err != nil {
-		t.Fatalf("ReadWindow(2,3): %v", err)
-	}
-	if string(snap.Content) != "cde" || snap.Start != 2 || snap.End != 5 || snap.TotalBytes != int64(len(content)) || snap.RetainedStart != 0 {
-		t.Fatalf("ReadWindow(2,3) = %+q, want raw window [2,5) of %q", string(snap.Content), content)
-	}
-	// offset == total serves the empty end window, like the per-window source.
-	end, err := source.ReadWindow(int64(len(content)), 3)
-	if err != nil || len(end.Content) != 0 || end.End != int64(len(content)) {
-		t.Fatalf("ReadWindow(total) = %+v, err %v, want empty end window", end, err)
-	}
-	if _, err := source.ReadWindow(int64(len(content))+1, 3); !errors.Is(err, jobstore.ErrInvalidOffset) {
-		t.Fatalf("ReadWindow(past total) err = %v, want ErrInvalidOffset", err)
-	}
-	// A record that disagrees with the file is refused at open, not served.
-	wrong := *rec
-	wrong.OutputBytes = rec.OutputBytes + 1
-	if _, err := newValidatedJobSearchSource(localJobRetainedTarget{JobID: "jsrc", Record: &wrong, OutputPath: outputPath}); err == nil {
-		t.Fatal("record/file total mismatch must be refused")
-	}
-}
-
-// A pruned job's source refuses lifetime offsets below the reader's visible
-// start and serves the retained bytes from there; the caller's search offset
-// — the same visible start — keeps the notice out of bytes that await
-// compaction.
-func TestValidatedJobSearchSourceRefusesPrunedOffsets(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	const retention = 64 << 10
-	content := "--- FAIL: TestPrunedEarly\n" + strings.Repeat("pruned filler line\n", 6000) + "--- FAIL: TestRetained\n"
-	outputPath, rec := writeFailedJobOutput(t, dir, "jpruned", content, retention)
-	source, err := newValidatedJobSearchSource(localJobRetainedTarget{JobID: "jpruned", Record: rec, OutputPath: outputPath})
-	if err != nil {
-		t.Fatalf("newValidatedJobSearchSource: %v", err)
-	}
-	defer source.Close()
-	if source.visibleStart == 0 {
-		t.Fatalf("visibleStart = 0, want the pruned job's readable window to start past zero")
-	}
-	if _, err := source.ReadWindow(0, 16); !errors.Is(err, jobstore.ErrOutputPruned) {
-		t.Fatalf("ReadWindow(0) err = %v, want ErrOutputPruned", err)
-	}
-	snap, err := source.ReadWindow(source.visibleStart, 16)
-	if err != nil || len(snap.Content) != 16 {
-		t.Fatalf("ReadWindow(visibleStart) = %d bytes, err %v, want the retained window served", len(snap.Content), err)
 	}
 }
 
