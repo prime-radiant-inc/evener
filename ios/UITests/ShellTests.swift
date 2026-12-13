@@ -138,14 +138,15 @@ final class ShellTests: EvenerUITestCase {
         let oneLine = field.frame.height
         checkNextSessionPosition()
         field.tap()
-        let keyboard = waitFor(app.keyboards.firstMatch)
-        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY)
-        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, keyboard.frame.minY)
-        checkNextSessionPosition()
+        func checkWithKeyboardUp() {
+            let keyboard = waitForKeyboard()
+            XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, keyboard.frame.minY)
+            checkNextSessionPosition()
+        }
+        checkWithKeyboardUp()
         field.typeText("First line\nSecond line")
         XCTAssertGreaterThan(field.frame.height, oneLine)
-        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, keyboard.frame.minY)
-        checkNextSessionPosition()
+        checkWithKeyboardUp()
         dismissTranscriptKeyboard()
         checkNextSessionPosition()
         shot("conversation-next-to-send", wholeScreen: true)
