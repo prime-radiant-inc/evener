@@ -552,7 +552,7 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 	// brief's vocabulary.
 	var mentioned []string
 	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
-		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
 		if deferred[token] {
 			delete(deferred, token) // a name appears once however often it is named
