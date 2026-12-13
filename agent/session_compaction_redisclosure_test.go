@@ -62,10 +62,14 @@ func summarizeStep() func(llm.Request) llm.Response {
 }
 
 // runToolRecorded drives one call through result assembly so complete schema
-// items are recorded on its tool-result turn exactly as in a live round.
+// items are recorded on its tool-result turn exactly as in a live round: the
+// assistant's call turn is recorded before dispatch, the way the lifecycle
+// emits it, so the history a fold sees is shaped like production's.
 func runToolRecorded(t *testing.T, sess *Session, call llm.ToolCallData) tool.ExecResult {
 	t.Helper()
 	ctx := tripwireCtx(t)
+	assistant := schema.NewTurn(schema.TurnAssistant, agenttest.ToolCallResponse(call).Message)
+	sess.recordTurn(assistant, assistant)
 	sess.beginToolRound()
 	results := []tool.ExecResult{sess.execTool(ctx, call, "")}
 	if err := sess.persistToolResults(ctx, []llm.ToolCallData{call}, results); err != nil {

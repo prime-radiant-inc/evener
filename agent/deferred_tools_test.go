@@ -2473,9 +2473,13 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	seedNumberedSessionHistory(t, sess, 12)
 
 	// Drive each call through result assembly so complete schema items are
-	// recorded on their tool-result turns exactly as they are in a live round.
+	// recorded on their tool-result turns exactly as in a live round: the
+	// assistant's call turn is recorded before dispatch, the way the lifecycle
+	// emits it, so the history a fold sees is shaped like production's.
 	runTool := func(call llm.ToolCallData) tool.ExecResult {
 		t.Helper()
+		assistant := schema.NewTurn(schema.TurnAssistant, agenttest.ToolCallResponse(call).Message)
+		sess.recordTurn(assistant, assistant)
 		sess.beginToolRound()
 		results := []tool.ExecResult{sess.execTool(ctx, call, "")}
 		if err := sess.persistToolResults(ctx, []llm.ToolCallData{call}, results); err != nil {

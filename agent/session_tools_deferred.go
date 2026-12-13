@@ -566,18 +566,13 @@ func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
 	var names []string
 	for _, turn := range *history {
 		for _, part := range turn.Message.Content {
-			// A used tool appears either as the assistant's call part or as
-			// its recorded result part (the only evidence a directly-driven
-			// tool round leaves).
-			name := ""
-			switch {
-			case part.Kind == llm.ContentToolCall && part.ToolCall != nil:
-				name = part.ToolCall.Name
-			case part.Kind == llm.ContentToolResult && part.ToolResult != nil:
-				name = part.ToolResult.Name
-			default:
+			// A live round records the assistant's call before dispatch, and the
+			// fold cutoff preserves the call with its result (summarize_fold.go
+			// pairs them), so the call part is the durable record of use.
+			if part.Kind != llm.ContentToolCall || part.ToolCall == nil {
 				continue
 			}
+			name := part.ToolCall.Name
 			canonical := canonicalToolName(name, nameMap)
 			if canonical == "" || seen[canonical] {
 				continue
