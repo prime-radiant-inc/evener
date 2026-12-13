@@ -21,14 +21,20 @@ export function ACPPermissionCard({ sessionRef, card }: { sessionRef: string; ca
     }
   }
   return (
-    <InlineNotice title="ACP permission">
-      <p>{card.title}</p>
-      {card.options.map((option) => (
-        <Button key={option.optionId} disabled={!ready || sent} onClick={() => void select(option.optionId)}>
-          {option.name}
-        </Button>
-      ))}
-      {error && <p role="alert">{error}</p>}
-    </InlineNotice>
+    <>
+      <InlineNotice title="ACP permission">
+        <p>{card.title}</p>
+        {card.options.map((option) => (
+          <Button key={option.optionId} disabled={!ready || sent} onClick={() => void select(option.optionId)}>
+            {option.name}
+          </Button>
+        ))}
+      </InlineNotice>
+      {error && (
+        <InlineNotice tone="danger" live="alert">
+          <p>{error}</p>
+        </InlineNotice>
+      )}
+    </>
   );
 }

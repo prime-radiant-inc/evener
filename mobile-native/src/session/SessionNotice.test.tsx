@@ -16,15 +16,21 @@ describe("the notice in the composer's place (ruling 20)", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy={false} onPress={onPress} />);
 		expect(markers(tree, "session-notice")).toEqual(["restartNeeded"]);
 		const button = pressable(tree, "Restart session");
-		expect(button?.props.accessibilityState).toMatchObject({ disabled: false });
+		expect(button?.props.accessibilityState).toMatchObject({ disabled: false, busy: false });
 		button?.props.onPress();
 		expect(onPress).toHaveBeenCalledOnce();
 	});
 
+	it("keeps its action label-sized in the notice column", () => {
+		const tree = render(<SessionNotice kind="restartNeeded" busy={false} onPress={() => {}} />);
+		const action = tree.root.find((node) => node.props.testID === "session-notice-action");
+		expect(action.props.style).toMatchObject({ alignItems: "flex-start" });
+	});
+
 	it("says Restarting… and takes no second press while it restarts", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy onPress={() => {}} />);
-		const [button] = tree.root.findAll((node) => String(node.type) === "Pressable");
-		expect(button?.props.accessibilityState).toEqual({ disabled: true, busy: true });
+		const button = pressable(tree, "Restarting…");
+		expect(button?.props.accessibilityState).toStrictEqual({ disabled: true, expanded: undefined, busy: true });
 		expect(button?.props.disabled).toBe(true);
 	});
 
