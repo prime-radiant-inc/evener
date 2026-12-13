@@ -120,7 +120,7 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
     instances,
     availableProviders,
     retry,
-    instancesPending: Boolean(client) && connection === "ready" && (loading || !listingReady),
+    instancesPending: Boolean(client) && connection === "ready" && loading,
   };
 }
 

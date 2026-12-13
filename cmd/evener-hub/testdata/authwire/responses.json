@@ -328,6 +328,7 @@
         "baseUrl": "https://api.anthropic.com/v1",
         "endpointFingerprint": "9159d2da17007fb0416ec47bd181fc60d7d0e5a8d8be82cce9389765d4e43e2b",
         "implicit": true,
+        "baseUrlIsDefault": true,
         "isDefault": true,
         "authModes": [
           "apiKey"
@@ -429,6 +430,7 @@
         "baseUrl": "https://chatgpt.com/backend-api/codex",
         "endpointFingerprint": "54f2274350edf2fc1a5edf2b212bdbdc862c4f7c506a8f5cdf614d34b0b2b6cc",
         "implicit": true,
+        "baseUrlIsDefault": true,
         "isDefault": false,
         "authModes": [
           "oauth"
@@ -482,6 +484,7 @@
         "baseUrl": "https://api.openai.com/v1",
         "endpointFingerprint": "e1cce0757f4316416c6fc4f54488242936266a1e0f5174f25dd70eb54f910169",
         "implicit": true,
+        "baseUrlIsDefault": true,
         "isDefault": false,
         "authModes": [
           "apiKey"
@@ -685,6 +688,7 @@
         "baseUrl": "http://localhost:11434/v1",
         "endpointFingerprint": "e4504377a70358057266033aa1f3e94b0da8fc1db1784c33d476cc9cdea118f5",
         "implicit": true,
+        "baseUrlIsDefault": true,
         "isDefault": false,
         "authModes": [
           "none",
@@ -706,6 +710,7 @@
         "baseUrl": "https://api.anthropic.com/v1",
         "endpointFingerprint": "9159d2da17007fb0416ec47bd181fc60d7d0e5a8d8be82cce9389765d4e43e2b",
         "implicit": false,
+        "baseUrlIsDefault": true,
         "isDefault": false,
         "authModes": [
           "apiKey"
@@ -848,6 +853,7 @@
         "endpointFingerprint": "9159d2da17007fb0416ec47bd181fc60d7d0e5a8d8be82cce9389765d4e43e2b",
         "apiKeyEnv": "UNKEYED_KEY",
         "implicit": false,
+        "baseUrlIsDefault": true,
         "isDefault": false,
         "authModes": [
           "apiKey"

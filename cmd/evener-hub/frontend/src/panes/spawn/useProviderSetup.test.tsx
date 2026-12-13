@@ -262,3 +262,14 @@ test("a registry-driven re-registration re-reads the host's listing without a re
   // answer instead of the empty partition the drop left.
   await waitFor(() => expect(result.current.instances).toEqual([{ ...provider, name: "fresh", activeSource: "none" }]));
 });
+
+test("a settled instance-list error is not an in-flight discovery gate", async () => {
+  const client = new FakeClient("ready");
+  client.on("evener/instance/list", () => {
+    throw new Error("offline");
+  });
+  connectionStore.getState().connect(client);
+  const { result } = renderHook(() => useProviderSetup());
+  await waitFor(() => expect(result.current.status).toBe("error"));
+  expect(result.current.instancesPending).toBe(false);
+});

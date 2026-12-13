@@ -1178,6 +1178,18 @@ func TestProviderDisabled_SkipsDiscoveryButResolvesExplicitly(t *testing.T) {
 	}
 }
 
+func TestInstance_BaseURLIsDefaultIgnoresHostRuleEnvironment(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, map[string]string{"OLLAMA_BASE_URL": "http://127.0.0.1:9/v1"}, "")
+	inst, ok := r.Instance("ollama")
+	if !ok || inst.BaseURL != "http://127.0.0.1:9/v1" {
+		t.Fatalf("ollama listing = %+v, ok=%v, want the live custom endpoint", inst, ok)
+	}
+	if inst.BaseURLIsDefault {
+		t.Fatal("live OLLAMA_BASE_URL override must not classify as the canonical default")
+	}
+}
+
 func TestInstance_BaseURLIsDefault(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

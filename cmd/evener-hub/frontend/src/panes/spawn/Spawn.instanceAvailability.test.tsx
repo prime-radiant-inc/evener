@@ -1,12 +1,13 @@
 import "../session/testing/editorGeometry";
-import type { HostRequestParams, InstanceEntry, LaunchOption } from "@evener/appwire-client";
+import type { HostRequestParams, InstanceEntry, LaunchOption, ThreadStartResponse } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import {
   chooseHost,
   completionDraft,
+  completionNavigate,
   fillPrompt,
   installSpawnTestHooks,
   modelListRequests,
@@ -20,6 +21,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startResponse,
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
@@ -282,6 +284,111 @@ test("final reconciliation catches an instance excluded during preflight", async
     });
   });
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("repair navigation preserves the in-progress draft and host", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/instance/list", () => ({
+    instances: [
+      { ...hubInstance("openai"), disabled: true },
+      { ...hubInstance("anthropic"), name: "broken", loadError: "invalid" },
+    ],
+    availableProviders: [],
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await fillPrompt(user, "repair-draft-sentinel");
+  await user.click(screen.getByText("Advanced"));
+  const broken = screen.getByRole("switch", { name: "broken" }).closest("li");
+  if (!broken) throw new Error("missing broken instance row");
+  await user.click(within(broken).getByRole("link", { name: "disabled" }));
+  await waitFor(() => expect(window.location.pathname).toBe("/settings/credentials"));
+  expect(completionDraft("/tmp/project").fields.getState().prompt).toBe("repair-draft-sentinel");
+  await completionNavigate("/new?dir=/tmp/project");
+  expect(promptField().textContent).toBe("repair-draft-sentinel");
+});
+
+test("an accepted launch clears only the availability selection it consumed", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  const selection = { source: "local", enabled: { openai: true } };
+  act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: selection, model: "openai/gpt-5" }));
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  await waitFor(() => expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull());
+});
+
+test("a launch preserves a newer availability change made while start is pending", async () => {
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const fake = availabilityClient();
+  fake.on("thread/start", () => started.promise);
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  const original = { source: "local", enabled: { openai: true } };
+  act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: original, model: "openai/gpt-5" }));
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  const newer = { source: "local", enabled: { openai: false } };
+  act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: newer }));
+  await act(async () => started.resolve(startResponse("local:newer")));
+  expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBe(newer);
+});
+
+test("a valid Advanced primary overrides an excluded top-level model", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/schema", () => ({
+    options: [
+      {
+        field: "model",
+        wireField: "model",
+        label: "Model",
+        group: "model",
+        kind: "modelPicker",
+        perLaunch: true,
+      } satisfies LaunchOption,
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  act(() =>
+    completionDraft("/tmp/project").fields.setState({
+      model: "openai/gpt-5",
+      advancedOverrides: { model: "anthropic/claude-sonnet-4-5" },
+    }),
+  );
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+});
+
+test("an excluded inherited fallback cannot ride a valid primary launch", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5", modelFallbacks: ["openai/gpt-5"] },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await user.click(screen.getByTestId("spawn-submit"));
   await settled();
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });

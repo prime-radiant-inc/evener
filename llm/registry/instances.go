@@ -1395,7 +1395,11 @@ func (r *Registry) instanceView(inst *instance, def string) Instance {
 	}
 	baseURLIsDefault := false
 	if curated := r.curated[inst.rec.providerID]; curated != nil && baseURL != "" {
-		defaultURL, _, _ := r.resolveBaseURLWith(curated, curated.head.Transport, r.defaultVarLookup(curated, curated.head.Transport))
+		defaultURL, _, _ := r.resolveBaseURLVia(
+			curated.head.Transport,
+			r.defaultVarLookup(curated, curated.head.Transport),
+			func(string) (string, bool) { return "", false },
+		)
 		baseURLIsDefault = sameEndpointURL(baseURL, defaultURL)
 	}
 	return Instance{

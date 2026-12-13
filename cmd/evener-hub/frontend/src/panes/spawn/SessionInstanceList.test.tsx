@@ -20,6 +20,10 @@ test("Advanced instance switches follow hub defaults and stay draft-scoped", asy
       availableProviders={[
         { id: "openai", name: "OpenAI Codex", protocol: "openai-chat", auth: "bearer", implicit: true },
       ]}
+      catalogModels={[
+        { provider: "on", model: "gpt-5" },
+        { provider: "on", model: "gpt-5-mini" },
+      ]}
       selection={null}
       source="local"
       onChange={onChange}
@@ -33,6 +37,21 @@ test("Advanced instance switches follow hub defaults and stay draft-scoped", asy
   expect(screen.getByRole("switch", { name: "on" }).closest("li")?.textContent).toContain("gpt-5, gpt-5-mini");
   expect(screen.getByRole("switch", { name: "on" }).closest("li")?.textContent).not.toContain("old");
   expect(off.closest("li")?.textContent).not.toContain("gpt-5");
+});
+
+test("the inline model list uses the current scoped catalog", () => {
+  render(
+    <SessionInstanceList
+      instances={[{ ...hubInstance("openai"), name: "work", models: [{ id: "stale-model" }] }]}
+      availableProviders={[]}
+      catalogModels={[{ provider: "work", model: "fresh-model" }]}
+      selection={null}
+      source="local"
+      onChange={() => {}}
+    />,
+  );
+  expect(screen.getByRole("switch", { name: "work" }).closest("li")?.textContent).toContain("fresh-model");
+  expect(screen.getByRole("switch", { name: "work" }).closest("li")?.textContent).not.toContain("stale-model");
 });
 
 test("an unusable Advanced instance has a disabled switch and settings link", () => {

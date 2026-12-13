@@ -122,7 +122,7 @@ import {
 } from "./accessMode";
 import {
   filterSessionModels,
-  launchModelRefs,
+  secondaryModelRefs,
   sessionProviderEnabled,
   updateSessionInstance,
 } from "./instanceAvailability";
@@ -2561,14 +2561,14 @@ function SpawnForm({
     skillNames.length === 0 &&
     commandNames.length === 0 &&
     matchBuiltinInvocation(prompt, spawnBuiltinCommands())?.command.id === "model";
-  // /model replaces the primary chip and Advanced model. Other model-valued
-  // fields (fast/cheap and fallbacks) still apply and remain availability-gated.
+  // /model replaces the Advanced primary, which itself replaces the chip.
+  // Secondary fields include inherited values and remain availability-gated.
+  const primaryModel = slashOverridesPrimary ? "" : advancedModel || model;
   const sessionModelExcluded =
     usesEvenerModels &&
-    [
-      ...(slashOverridesPrimary ? [] : [model, advancedOverrides.model ?? ""]),
-      ...launchModelRefs({ ...advancedOverrides, model: undefined }),
-    ].some((ref) => ref.trim() !== "" && !sessionProviderAllowed(ref));
+    [primaryModel, ...secondaryModelRefs(resolvedDefaults, advancedOverrides)].some(
+      (ref) => ref.trim() !== "" && !sessionProviderAllowed(ref),
+    );
 
   function captureLaunchPrompt() {
     const { promptRevision, pendingShares } = draft.fields.getState();
@@ -2683,11 +2683,7 @@ function SpawnForm({
     // Re-read the draft after preflight and builtin resolution: a toggle changed
     // while those awaited must not ride an excluded provider into thread/start.
     const latestSessionInstances = draft.fields.getState().sessionInstances;
-    const submittedModelRefs = [
-      ...launchModelRefs(
-        builtinMatch?.command.id === "model" ? { ...combinedOverrides, model: undefined } : combinedOverrides,
-      ),
-    ];
+    const submittedModelRefs = secondaryModelRefs(resolvedDefaults, combinedOverrides);
     if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
     else if (scalars.model) submittedModelRefs.push(scalars.model);
     const excludedSubmit = submittedModelRefs.some((ref) => !sessionProviderAllowed(ref, latestSessionInstances));
@@ -2763,6 +2759,11 @@ function SpawnForm({
     // separate App Group copy, so one share's receipt never stands for another's.
     const placedShareIds = builtinMatch ? [] : submission.shareIds;
     for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
+    // Availability is one-shot. A newer change made while start was pending
+    // belongs to the next launch and must survive this one's cleanup.
+    if (draft.fields.getState().sessionInstances === latestSessionInstances) {
+      draft.fields.setState({ sessionInstances: null });
+    }
     draft.fields.setState({
       pendingStart: null,
       pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
@@ -3708,6 +3709,7 @@ function SpawnForm({
                 <SessionInstanceList
                   instances={providerSetup.instances}
                   availableProviders={providerSetup.availableProviders}
+                  catalogModels={scopedModelCatalog?.models ?? []}
                   selection={sessionInstances}
                   source={submittedSource}
                   onChange={(name, enabled) =>

@@ -1,6 +1,7 @@
 import type { InstanceEntry, ProviderDescriptor } from "@evener/appwire-client";
 import { groupByProvider } from "@evener/appwire-client";
-import { Switch } from "../../widgets";
+import { navigate } from "../../shell/routing";
+import { type ModelCatalogEntry, Switch } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { settingsURL } from "../settings/settingsHost";
 import styles from "./advancedOptions.module.css";
@@ -19,9 +20,11 @@ export function SessionInstanceList({
   selection,
   source,
   onChange,
+  catalogModels = [],
 }: {
   instances: InstanceEntry[];
   availableProviders: ProviderDescriptor[];
+  catalogModels?: Pick<ModelCatalogEntry, "provider" | "model">[];
   selection: SessionInstanceSelection | null;
   source: string;
   onChange: (name: string, enabled: boolean) => void;
@@ -39,9 +42,9 @@ export function SessionInstanceList({
               const usable = sessionInstanceUsable(instance);
               const enabled = sessionInstanceEnabled(instance, selection, source);
               const models = enabled
-                ? instance.models
-                    ?.filter((model) => !model.disabled)
-                    .map((model) => model.id)
+                ? catalogModels
+                    .filter((model) => model.provider === instance.name)
+                    .map((model) => model.model)
                     .join(", ")
                 : undefined;
               return (
@@ -52,7 +55,21 @@ export function SessionInstanceList({
                     disabled={!usable}
                     onChange={(next) => onChange(instance.name, next)}
                     description={
-                      usable ? models || undefined : <a href={settingsURL("credentials", source)}>disabled</a>
+                      usable ? (
+                        models || undefined
+                      ) : (
+                        <a
+                          href={settingsURL("credentials", source)}
+                          onClick={(event) => {
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+                              return;
+                            event.preventDefault();
+                            navigate(settingsURL("credentials", source));
+                          }}
+                        >
+                          disabled
+                        </a>
+                      )
                     }
                   />
                 </li>

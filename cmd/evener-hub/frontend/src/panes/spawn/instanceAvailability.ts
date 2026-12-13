@@ -52,6 +52,11 @@ export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
   );
 }
 
+/** Secondary model fields include inherited launch values, overridden by draft values. */
+export function secondaryModelRefs(defaults: LaunchConfigLayer | null, overrides: LaunchConfigLayer): string[] {
+  return launchModelRefs({ ...defaults, ...overrides, model: undefined });
+}
+
 /** Bare model refs inherit the availability-aware registry default and need no provider gate. */
 export function sessionProviderEnabled(
   ref: string,
