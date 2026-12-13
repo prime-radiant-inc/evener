@@ -14,9 +14,11 @@ The owner stores a bare `html-apps.git` alongside the project's sessions directo
 
 When a human Aside inherits an eligible parent’s prompt, its first-message skill picker includes the `building-html-apps` guide. CLI `--resume-with` forks, unattended sessions and delegates remain ineligible.
 
-A fork pins the displays in its transcript and seeds editable files under their recorded names, including leading spaces, before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. A relative `--state-dir` selects the same store for `--resume-with` and for cleanup if launch fails. Normal resume does not reseed a directory.
+A human fork, including an Aside, pins the displays in its transcript and seeds editable files under their recorded names, including leading spaces, before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. One-shot CLI `--resume-with` forks keep read-only pins for recorded displays and create no drafts. A relative `--state-dir` selects the same store for `--resume-with` and for cleanup if launch fails. Normal resume does not reseed a directory.
 
 A delegate that inherits a display through `fork_context` gets its own read-only pin. It can show that version and pass it to an Aside even after the parent is deleted. Inheriting the display gives the delegate neither editable files nor authoring tools.
+
+If the parent’s tree and display record validate but the source blob is missing, the child pins that exact tree without substituting bytes or creating a draft for that display. Only that preview stays unavailable until the original bytes return. The conversation and other previews remain usable.
 
 Archiving a conversation or editing a file leaves its pins intact. Confirmed deletion releases the session’s refs after removing its resumable metadata. A ref created just before an interrupted publication stays until session deletion so a retry can recover it.
 
