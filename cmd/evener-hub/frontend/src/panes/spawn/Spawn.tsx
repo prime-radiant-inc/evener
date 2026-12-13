@@ -571,6 +571,7 @@ function SpawnForm({
     acpEffortOptions.find((option) => option.value === acpEffortOption?.currentValue)?.label ||
     acpEffortOption?.currentValue ||
     "";
+  const acpEffortExplicit = acpEffortOption ? harnessOptionChoices[acpEffortOption.id] !== undefined : false;
   const harnessConfigChoices =
     selectedHarness && selectedHarness.kind === "acp"
       ? [acpModelOption, acpEffortOption]
@@ -3274,7 +3275,7 @@ function SpawnForm({
                       {acpEffortOption && (
                         <ReasoningEffortControl
                           levels={acpEffortLevels}
-                          current={acpEffortChoiceLabel}
+                          current={acpEffortExplicit ? acpEffortChoiceLabel : ""}
                           defaultLevel={acpEffortDefaultLabel || undefined}
                           onChange={(label) => {
                             const chosen = acpEffortOptions.find((option) => (option.label || option.value) === label);

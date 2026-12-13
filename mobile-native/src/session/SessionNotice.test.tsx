@@ -21,6 +21,12 @@ describe("the notice in the composer's place (ruling 20)", () => {
 		expect(onPress).toHaveBeenCalledOnce();
 	});
 
+	it("keeps its action label-sized in the notice column", () => {
+		const tree = render(<SessionNotice kind="restartNeeded" busy={false} onPress={() => {}} />);
+		const action = tree.root.find((node) => node.props.testID === "session-notice-action");
+		expect(action.props.style).toMatchObject({ alignItems: "flex-start" });
+	});
+
 	it("says Restarting… and takes no second press while it restarts", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy onPress={() => {}} />);
 		const button = pressable(tree, "Restarting…");

@@ -1621,6 +1621,7 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
   await user.click(screen.getByText("Advanced"));
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
   await screen.findByTestId("spawn-model-trigger");
+  await waitFor(() => expect(effortSelect().value).toBe(""));
   await pickModel(user, "opus", "Opus");
   await user.selectOptions(effortSelect(), "High");
   await fillPrompt(user, "review");

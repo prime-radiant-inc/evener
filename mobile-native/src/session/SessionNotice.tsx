@@ -75,7 +75,9 @@ export function SessionNotice({
 				</Text>
 			) : null}
 			{copy.button ? (
-				<Button primary compact label={label ?? ""} disabled={off} busy={busy} onPress={onPress ?? (() => {})} />
+				<View testID="session-notice-action" style={{ alignItems: "flex-start" }}>
+					<Button primary compact label={label ?? ""} disabled={off} busy={busy} onPress={onPress ?? (() => {})} />
+				</View>
 			) : null}
 		</View>
 	);
