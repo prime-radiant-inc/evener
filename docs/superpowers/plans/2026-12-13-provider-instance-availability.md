@@ -17,7 +17,7 @@
 - No availability value is added to model-cache keys or thread/start.
 - No new widget or widget prop; compose the existing left-aligned `Switch` and separate edit button.
 - Tests assert structured state and behavior, never human-readable copy.
-- Production size target: at most 200 Go and 250 TypeScript/CSS changed lines. Measure after backend and again after frontend; stop with a measured breakdown if the minimum exceeds it.
+- Production size target: at most 200 Go and 500 TypeScript/CSS changed lines. Jesse explicitly approved the 500-line frontend budget after reviewing the measured 445-line implementation.
 - Keep AppWire at v7; run `make generate` for the additive fields and commit generated artifacts.
 
 ## Review Focus

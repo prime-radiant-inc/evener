@@ -120,10 +120,16 @@ import {
   heldConfinement,
   mergeAccessModeSandbox,
 } from "./accessMode";
-import { filterSessionModels, launchModelRefs, sessionProviderEnabled } from "./instanceAvailability";
+import {
+  filterSessionModels,
+  launchModelRefs,
+  sessionProviderEnabled,
+  updateSessionInstance,
+} from "./instanceAvailability";
 import { MobileSettingRows } from "./MobileSettingRows";
 import { PluginSelectionPanel } from "./PluginSelectionPanel";
 import { preflightDir } from "./preflight";
+import { SessionInstanceList } from "./SessionInstanceList";
 import { SpawnHostSelection } from "./SpawnHostSelection";
 import styles from "./spawn.module.css";
 import {
@@ -488,7 +494,7 @@ function SpawnForm({
           .filter((choice) => choice.value !== "")
       : [];
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);
-  const [sessionInstances] = useDraftField(draft, "sessionInstances");
+  const [sessionInstances, setSessionInstances] = useDraftField(draft, "sessionInstances");
   const providerInstancesSettled = providerSetup.status === "ready" || providerSetup.status === "missing";
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close
@@ -1254,7 +1260,9 @@ function SpawnForm({
     usesEvenerModels &&
     model === "" &&
     advancedModel === "" &&
-    ((!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) || resolvedDefaultExcluded || noSessionModels);
+    ((!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
+      resolvedDefaultExcluded ||
+      noSessionModels);
   // What the card's model trigger stands for, in the same order its label is
   // chosen below.
   const modelTriggerState = modelRequired
@@ -3689,6 +3697,17 @@ function SpawnForm({
                   options={harnessOptions}
                 />
               </FormRow>
+              {usesEvenerModels && providerInstancesSettled && providerSetup.instances.length > 0 && (
+                <SessionInstanceList
+                  instances={providerSetup.instances}
+                  availableProviders={providerSetup.availableProviders}
+                  selection={sessionInstances}
+                  source={submittedSource}
+                  onChange={(name, enabled) =>
+                    setSessionInstances(updateSessionInstance(sessionInstances, submittedSource, name, enabled))
+                  }
+                />
+              )}
               {nativeSettings && (
                 <Switch
                   label="Start as Manager"

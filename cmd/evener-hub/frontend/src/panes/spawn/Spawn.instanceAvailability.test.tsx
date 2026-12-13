@@ -53,6 +53,24 @@ test("every Spawn catalog request opts into the complete usable catalog", async 
   expect(modelListRequests(fake).every((params) => params.includeDisabled === true)).toBe(true);
 });
 
+test("the Advanced switch changes only the current draft", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  const toggle = await screen.findByRole("switch", { name: "openai" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toEqual({
+    source: "local",
+    enabled: { openai: true },
+  });
+  expect(fake.calls.filter((call) => call.method === "evener/instance/setDisabled")).toEqual([]);
+});
+
 test("a draft can include a hub-off instance in the real model picker", async () => {
   const user = setupUser();
   const fake = availabilityClient();
@@ -137,37 +155,36 @@ test("a remote launch cannot fall through to its excluded default", async () => 
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
-test.each([
-  { model: "openai/gpt-5" },
-  { fastCheapModel: "openai/gpt-5" },
-  { modelFallbacks: ["openai/gpt-5"] },
-])("an excluded Advanced model field blocks submission: %j", async (advancedOverrides) => {
-  const user = setupUser();
-  const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
-  const wireField = Object.keys(advancedOverrides)[0] as "model" | "fastCheapModel" | "modelFallbacks";
-  const option: LaunchOption = {
-    field: wireField,
-    wireField,
-    label: wireField,
-    group: "model",
-    kind: wireField === "modelFallbacks" ? "modelList" : "modelPicker",
-    perLaunch: true,
-  };
-  fake.on("evener/launch/schema", () => ({ options: [option] }));
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides }));
-  await settled();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
-});
+test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { modelFallbacks: ["openai/gpt-5"] }])(
+  "an excluded Advanced model field blocks submission: %j",
+  async (advancedOverrides) => {
+    const user = setupUser();
+    const fake = availabilityClient();
+    fake.on("evener/launch/resolve", () => ({
+      effective: { model: "anthropic/claude-sonnet-4-5" },
+      layers: {},
+      provenance: {},
+    }));
+    const wireField = Object.keys(advancedOverrides)[0] as "model" | "fastCheapModel" | "modelFallbacks";
+    const option: LaunchOption = {
+      field: wireField,
+      wireField,
+      label: wireField,
+      group: "model",
+      kind: wireField === "modelFallbacks" ? "modelList" : "modelPicker",
+      perLaunch: true,
+    };
+    fake.on("evener/launch/schema", () => ({ options: [option] }));
+    renderSpawn(fake);
+    await settled();
+    await setWorkingDir(user, "/tmp/project");
+    act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides }));
+    await settled();
+    await user.click(screen.getByTestId("spawn-submit"));
+    await settled();
+    expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  },
+);
 
 test("a slash model from an excluded instance cannot start", async () => {
   const user = setupUser();

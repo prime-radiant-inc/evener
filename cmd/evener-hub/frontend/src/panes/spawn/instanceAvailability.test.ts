@@ -1,5 +1,5 @@
-import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import type { InstanceEntry, ModelDescriptor } from "@evener/appwire-client";
+import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { describe, expect, test } from "vitest";
 import {
   filterSessionModels,

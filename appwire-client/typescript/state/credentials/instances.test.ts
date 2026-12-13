@@ -261,6 +261,22 @@ describe("listing reads and writes", () => {
     });
   });
 
+  test("setDisabled applies the returned instance listing", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    fake.on("evener/instance/setDisabled", () => ({ ...LISTING, instances: [{ ...WORK, disabled: true }] }));
+    store.connectionChanged(fake, "ready");
+    await store.getState().fetch();
+
+    await store.getState().setDisabled({ name: "work", disabled: true });
+
+    expect(store.getState().instances[0]?.disabled).toBe(true);
+    expect(fake.calls.at(-1)).toEqual({
+      method: "evener/instance/setDisabled",
+      params: { name: "work", disabled: true, originClientId: "tab-1" },
+    });
+  });
+
   test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<boolean>]>([
     [
       "create",
@@ -1278,6 +1294,7 @@ describe("instance mutations and their own echo", () => {
     fake.on("evener/instance/edit", () => LISTING);
     fake.on("evener/instance/remove", () => LISTING);
     fake.on("evener/instance/setDefault", () => LISTING);
+    fake.on("evener/instance/setDisabled", () => LISTING);
     fake.on("evener/instance/setModelDisabled", () => LISTING);
     fake.on("evener/instance/refreshModels", () => LISTING);
     store.connectionChanged(fake, "ready");
@@ -1287,6 +1304,7 @@ describe("instance mutations and their own echo", () => {
     await store.getState().edit({ name: "work", newName: "work-2" });
     await store.getState().remove("work", "fp-1");
     await store.getState().setDefault("work");
+    await store.getState().setDisabled({ name: "work", disabled: true });
     await store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
     await store.getState().refreshModels("work");
 
@@ -1295,6 +1313,7 @@ describe("instance mutations and their own echo", () => {
       "evener/instance/edit",
       "evener/instance/remove",
       "evener/instance/setDefault",
+      "evener/instance/setDisabled",
       "evener/instance/setModelDisabled",
       "evener/instance/refreshModels",
     ]) {
