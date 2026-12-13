@@ -8,13 +8,24 @@ In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
 Scroll toward earlier messages to hide the heading and make room to read.
 Scroll back toward the latest messages to bring it back.
+The current activity stays at the top, even when the title scrolls away.
+It uses the Board's description unless the conversation has moved on to
+a new step or retry. Tap a wait on agents to see who's running.
+
+Pull the transcript left to see when you sent a message, when the agent
+replied, or when an action started. Let go to hide the times. A sideways
+scroll inside code or a diff moves the code instead. Adjacent action groups
+share one count, even across turns. The unread divider keeps the actions
+you've seen separate from the ones you haven't.
+
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
 while this conversation's own question or approval is up. The pill and the rest of the
 dock's first row stop short of it, and it stays in reach with the keyboard
 up. When Duo uses its vertical rail, the button lives there with the
-conversation's other toolbar actions. Recent sessions and **New session**
+conversation's other toolbar actions, level with Send when the two sit
+side by side. Recent sessions and **New session**
 are the Board's own, and back to it is the system chevron or an edge
 swipe. Find hides the floating button and secondary toolbar actions while
 you search. Switching keeps each session's draft and reading
@@ -471,6 +482,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
+| `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
 | `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
@@ -494,7 +506,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
-| `dock.facts` | The liveness line |
+| `conversation.status` | Current activity at the top of the conversation |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
