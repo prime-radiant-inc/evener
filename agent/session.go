@@ -1401,9 +1401,8 @@ type Session struct {
 	goalHoldEpoch          uint64
 	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
 	// per-continuation turn state from admission to armGoalContinuation.
-	// goalHandoff carries the drain-local worker-stop-versus-scheduling-cut
-	// decision from the last labeled exit to the next admission attempt (see
-	// session_goal.go). Guarded by s.mu.
+	// goalHandoff carries the drain-local stop-versus-cut decision to the next
+	// admission attempt (see session_goal.go). Guarded by s.mu.
 	contGoalIdentity goalIdentity
 	goalHandoff      goalHandoff
 	contLoopBefore   int

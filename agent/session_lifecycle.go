@@ -516,8 +516,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		return "", admissionErr
 	}
 	defer release()
-	// The suppression decision expires with the drain: enter clean and leave
-	// clean, so a fresh drive takes the existing full-prompt path.
+	// The suppression decision expires with the drain: enter and leave clean.
 	s.resetGoalHandoff()
 	defer s.resetGoalHandoff()
 	s.inputsInFlight.Add(1)
@@ -1081,9 +1080,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// CURRENT objective so a retarget pursues the new goal.
 			s.rearmSessionEndUnlessClosing()
 			if cont, ok := s.currentGoalContinuation(); ok {
-				// This continuation was scheduled by the drain itself: mark it
-				// so its admission may resume silently. The next admission
-				// attempt consumes the marker.
+				// This continuation was scheduled by the drain itself.
 				s.armInlineGoalContinuation()
 				next = cont
 				nextImages = nil
@@ -1518,9 +1515,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if evalErr != nil {
 			return "", false, evalErr
 		}
-		// A filtered wake (proceed=false) and an inline drive that lost
-		// eligibility (its goal was cleared while the drain ran) stand down the
-		// same way: no turn admitted, no fold.
+		// A filtered wake and an ineligible inline drive stand down the same
+		// way: no turn admitted, no fold.
 		if !(proceed && s.acceptContinuationInput(ctx, renderedInput, runningTurnID)) {
 			s.mu.Lock()
 			s.contStoodDown = true
@@ -2335,8 +2331,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 	if goalControlsCap {
 		// The goal engine's own round cap is a scheduling cut, not a worker
-		// stop or an exhaustion: it reports no limit diagnostics at all. The
-		// drain folds this turn and the next inline continuation resumes.
+		// stop or an exhaustion: no limit diagnostics, the next inline
+		// continuation resumes.
 		s.noteGoalBoundary(moreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
 		return lastText, progressed, nil
@@ -2763,10 +2759,8 @@ const goalContinuationMarker = "Continuing toward the goal."
 // MaxTurns check, and the s.turns++ accounting (goal turns are bounded by the
 // no-progress breaker, not the session's user-input ceiling; SESSION_END.Turns
 // reads the separate modelResponses counter, so skipping s.turns++ is safe).
-//
-// It returns false when an inline drive lost eligibility (its goal is gone),
-// so the caller stands the turn down. A silent inline resumption of the same
-// delivered goal skips the record and marker and announces the execution.
+// It returns false when an inline drive lost eligibility; a silent resumption
+// of the same delivered goal skips the record and marker.
 func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID string) bool {
 	// A goal continuation is a fresh top-level input: reset active provenance so
 	// the continuation turn's events do not inherit a prior watch origin.
@@ -2776,10 +2770,8 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		_ = s.maybeAppendEnvironmentContext()
 	}
 
-	// Serialize the final active snapshot and this admission against
-	// SetGoal/ClearGoal, so the decision and any typed delivery commit against
-	// the generation the input was rendered from. No model call runs under
-	// either lock: the due evaluation already ran above.
+	// Serialize the snapshot and this admission against SetGoal/ClearGoal so
+	// the typed delivery commits against the rendered generation.
 	s.goalUpdateMu.Lock()
 	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
 	handoff := s.takeGoalHandoff()
@@ -2789,8 +2781,8 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	}
 	silent := handoff.inline && handoff.boundary == moreWork && handoff.delivered == eval.Generation
 	if handoff.inline && !silent {
-		// Re-render the inline drive from the final snapshot: its gate-time
-		// render predates the due evaluation, which may have retargeted the goal.
+		// Re-render from the final snapshot: the gate-time render predates the
+		// due evaluation, which may have retargeted the goal.
 		input = goal.Render(eval.Objective)
 	}
 	if active {
@@ -2800,16 +2792,14 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		s.mu.Unlock()
 	}
 	if silent {
-		// The same delivered goal resumes right where the scheduling cut took
-		// it: the full prompt is already in history verbatim, so no record and
-		// no marker exist. Announce the execution with its real turn id.
+		// The delivered goal resumes at the cut: its full prompt is already in
+		// history, so no record or marker. Announce the real turn id.
 		s.goalUpdateMu.Unlock()
 		s.emit(events.TurnStartedData{TurnID: stableTurnID, GoalResume: true})
 	} else {
-		// Surface only a compact marker to the UI, not the full rendered continuation
-		// prompt: the appwire projection turns EventGoalContinuation into a systemMessage,
-		// so emitting the whole ~2.5KB prompt floods the thread every iteration (/par B6).
-		// The model still receives the full prompt via the steering turn below.
+		// Surface a compact marker to the UI, not the full prompt (the appwire
+		// projection would flood the thread); the model gets it via the steering
+		// turn below.
 		marker := goalContinuationMarker
 		if active {
 			marker = "Continuing toward: " + eval.Objective
@@ -2817,14 +2807,14 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
 		turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}
 		turn.StableTurnID = stableTurnID
-		s.recordTurn(turn, turn)
+		rec := s.recordTurn(turn, turn)
 		if active {
+			persisted := s.attachedTranscript() != nil
 			s.mu.Lock()
-			// Only a committed typed delivery of the current objective's full
-			// render establishes the delivered generation; a supplied input (a
-			// supervision nudge, foreign text) leaves the prior delivery
-			// standing. The inline drive always matches; external compares once.
-			if handoff.inline || input == goal.Render(eval.Objective) {
+			// Only a committed typed delivery of the current objective's render
+			// establishes the delivered generation: a supplied input leaves the
+			// prior delivery standing; a transcript commits only a recorded write.
+			if (handoff.inline || input == goal.Render(eval.Objective)) && (rec.Recorded || !persisted) {
 				s.goalHandoff.delivered = eval.Generation
 			}
 			s.mu.Unlock()

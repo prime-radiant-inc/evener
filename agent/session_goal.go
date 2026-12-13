@@ -331,59 +331,49 @@ func (id goalIdentity) matches(eval goal.EvalState) bool {
 		id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
 }
 
-// goalBoundary labels how the worker's last turn ended, carried from the
-// processOneInput exit that decided it to the next admission attempt.
+// goalBoundary labels how the worker's last turn ended, carried to the next admission.
 type goalBoundary int
 
 const (
-	// noDecision preserves whatever the prior exit decided: filtered wakes,
-	// evaluator stand-downs, inner retries and hook vetoes decide nothing.
+	// noDecision leaves whatever the prior exit decided.
 	noDecision goalBoundary = iota
-	// moreWork names a scheduling cut: the round cap, a notification or
-	// observer yield, while the worker was still doing tools.
+	// moreWork names a scheduling cut while the worker was still doing tools.
 	moreWork
-	// wouldStop names an exit the worker chose: a delivered reply or idle settle.
+	// wouldStop names an exit the worker chose.
 	wouldStop
 )
 
-// goalHandoff is the drain-local decision the inline resumption consumes: the
-// last worker boundary, the generation whose full typed delivery was committed,
-// and whether the next continuation was scheduled by this drain. It expires
-// with the drain; a fresh external drive takes the full-prompt path.
+// goalHandoff is the drain-local decision the inline resumption consumes; it
+// expires with the drain, so a fresh external drive takes the full prompt.
 type goalHandoff struct {
 	boundary  goalBoundary
 	delivered uint64
 	inline    bool
 }
 
-// resetGoalHandoff clears the drain-local decision at drain entry and exit.
 func (s *Session) resetGoalHandoff() {
 	s.mu.Lock()
 	s.goalHandoff = goalHandoff{}
 	s.mu.Unlock()
 }
 
-// noteGoalBoundary records the labeled exit the worker just took. Every
-// labeled exit replaces the prior decision; unlabeled ones leave it.
+// noteGoalBoundary records the labeled exit the worker just took.
 func (s *Session) noteGoalBoundary(b goalBoundary) {
 	s.mu.Lock()
 	s.goalHandoff.boundary = b
 	s.mu.Unlock()
 }
 
-// armInlineGoalContinuation marks the continuation this drain just scheduled at
-// its deferred gate: the next admission attempt consumes the marker and may
-// resume silently. External drives — kicks, supervision nudges, direct calls —
-// never carry it, so their supplied input is always recorded.
+// armInlineGoalContinuation marks the drain's own scheduled continuation so
+// its admission may resume silently; external drives never carry it.
 func (s *Session) armInlineGoalContinuation() {
 	s.mu.Lock()
 	s.goalHandoff.inline = true
 	s.mu.Unlock()
 }
 
-// takeGoalHandoff consumes the scheduling decision for the admission about to
-// run — the boundary label and the inline marker — while the delivered
-// generation it accumulated stays for the next inline admission.
+// takeGoalHandoff consumes the boundary label and inline marker; the
+// delivered generation stays for the next inline admission.
 func (s *Session) takeGoalHandoff() goalHandoff {
 	s.mu.Lock()
 	h := s.goalHandoff
@@ -509,10 +499,8 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		return "", false, nil
 	}
 	if curEval.Generation != evalState.Generation {
-		// The goal was replaced while evaluation ran — cleared, retargeted, or
-		// re-set to the same text at the same clock value — so the live
-		// generation, not objective text or CreatedAt, owns the verdict: drop
-		// the stale one and proceed with a fresh render of the replacement.
+		// The live generation owns the verdict: the goal was replaced while
+		// evaluation ran, so drop the stale one and render the replacement.
 		s.goalUpdateMu.Unlock()
 		if s.hasRunnableUserInput() {
 			return "", false, nil
@@ -545,7 +533,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 				if s.hasRunnableUserInput() {
 					return "", false, nil
 				}
-				return goal.Render(waitEval.Objective), true, nil
+				return assessmentContinuationInput(fallbackInput, evalState.Objective, waitEval.Objective), true, nil
 			}
 			return "", false, nil
 		}
@@ -554,8 +542,16 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		// First supported stall finding: surface specific evidence and next step
 		// to the working agent as durable steering before this recovery turn
 		// runs, and persist the intervention so a later assessment examines
-		// progress since this opportunity.
-		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+		// progress since this opportunity. Publish under the same serializer with
+		// a generation re-check, so a replacement never carries the old steering.
+		if hook := s.cfg.testOnly.beforeGoalInterventionPublish; hook != nil {
+			hook()
+		}
+		s.goalUpdateMu.Lock()
+		if pubEval, pubOK := store.EvaluationSnapshot(); pubOK && pubEval.Generation == evalState.Generation {
+			s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+		}
+		s.goalUpdateMu.Unlock()
 		s.maybeAutoSave()
 	case goal.OutcomeBlocked:
 		// Persistent impediment after the recovery opportunity: record the block
@@ -571,7 +567,16 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if s.hasRunnableUserInput() {
 		return "", false, nil
 	}
-	return goal.Render(snap.Objective), true, nil
+	return assessmentContinuationInput(fallbackInput, evalState.Objective, snap.Objective), true, nil
+}
+
+// assessmentContinuationInput re-renders a goal continuation from the outcome
+// objective; a caller-supplied continuation keeps its own text.
+func assessmentContinuationInput(input, assessedObjective, outcomeObjective string) string {
+	if input != goal.Render(assessedObjective) {
+		return input
+	}
+	return goal.Render(outcomeObjective)
 }
 
 // armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after

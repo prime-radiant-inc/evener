@@ -687,6 +687,238 @@ func TestGoalHandoffSuppliedInputIsRetained(t *testing.T) {
 	}
 }
 
+// TestGoalHandoffSuppliedInputSurvivesDueAssessment pins that a due progress
+// assessment at a supplied continuation's admission applies its verdict without
+// replacing the caller's input: the supervision path's nudge is the turn the
+// model must see, and only the goal's own resumption re-renders.
+func TestGoalHandoffSuppliedInputSurvivesDueAssessment(t *testing.T) {
+	t.Parallel()
+	const objective = "supplied-input-due-assessment-objective"
+	const supplied = "f19d3c84-supplied-during-due-assessment-6a55"
+	sess, adapter, stop := newHandoffSession(t,
+		func(req llm.Request) llm.Response { return agenttest.FinalResponse("nudge acknowledged") },
+		func(req llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(updateGoalCall("due-supplied-done", "complete"))
+		},
+		func(req llm.Request) llm.Response { return agenttest.FinalResponse("complete") },
+	)
+	evaluator := wireGoalClassifier(sess, goal.ProgressVerdict{Status: goal.ProgressProgressing, Evidence: "due-supplied-progress"})
+	setObjective(t, sess, objective)
+	store := sess.getOrCreateGoalStore()
+	for range goal.ProgressCheckNonMutatingTurns {
+		store.RecordContinuation(false, sess.sclock().Now())
+	}
+
+	if _, err := sess.ProcessInputKind(tripwireCtx(t), supplied, nil, EntryContinuation); err != nil {
+		t.Fatal(err)
+	}
+	requests := adapter.Requests()
+	sess.Close()
+	evs := stop()
+	if got := len(evaluator.Requests()); got != 1 {
+		t.Fatalf("progress evaluations = %d, want 1 (the supplied admission ran the due assessment)", got)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("worker requests = %d, want 3 (the supplied turn plus the goal's own resumption)", len(requests))
+	}
+	if got := countMessageText(requests[0].Messages, supplied); got != 1 {
+		t.Fatalf("supplied input deliveries in the request = %d, want 1", got)
+	}
+	suppliedRecords, renderRecords := 0, 0
+	for _, turn := range budgetHistory(sess) {
+		if turn.Kind != schema.TurnSteering {
+			continue
+		}
+		switch turn.Message.Text() {
+		case supplied:
+			suppliedRecords++
+		case goal.Render(objective):
+			renderRecords++
+		}
+	}
+	if suppliedRecords != 1 {
+		t.Fatalf("supplied input records = %d, want 1", suppliedRecords)
+	}
+	if renderRecords != 1 {
+		t.Fatalf("goal render records after the supplied turn = %d, want 1", renderRecords)
+	}
+	if got := countGoalContinuations(evs); got != 2 {
+		t.Fatalf("goal admissions = %d, want 2", got)
+	}
+	if lastGoalEnded(t, evs).Status != "complete" {
+		t.Fatalf("goal ended status = %q, want complete", lastGoalEnded(t, evs).Status)
+	}
+}
+
+// TestGoalHandoffRetargetBeforeInterventionPublish pins the intervention's
+// publication ordering: a replacement goal that wins the goal serializer after
+// the verdict was applied must not receive the old verdict's stall steering.
+func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
+	t.Parallel()
+	const objective = "intervention-publish-objective"
+	const replacement = "intervention-replacement-objective"
+	const evidence = "intervention-publish-evidence-1f4c"
+	sess, adapter, stop := newHandoffSession(t,
+		func(req llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(updateGoalCall("publish-retarget-done", "complete"))
+		},
+		func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	)
+	evaluator := wireGoalClassifier(sess, goal.ProgressVerdict{
+		Status:   goal.ProgressStalled,
+		Evidence: evidence,
+		NextStep: "intervention-publish-next-step",
+	})
+	sess.cfg.testOnly.beforeGoalInterventionPublish = func() {
+		if _, err := sess.SetGoal(context.Background(), replacement); err != nil {
+			t.Errorf("SetGoal in the publication window: %v", err)
+		}
+	}
+	setObjective(t, sess, objective)
+	store := sess.getOrCreateGoalStore()
+	for range goal.ProgressCheckNonMutatingTurns {
+		store.RecordContinuation(false, sess.sclock().Now())
+	}
+
+	if _, err := sess.ProcessInputKind(tripwireCtx(t), goal.Render(objective), nil, EntryContinuation); err != nil {
+		t.Fatal(err)
+	}
+	requests := adapter.Requests()
+	sess.Close()
+	evs := stop()
+	if got := len(evaluator.Requests()); got != 1 {
+		t.Fatalf("progress evaluations = %d, want 1", got)
+	}
+	for _, req := range requests {
+		if requestTextContains(req, evidence) {
+			t.Fatal("the stale verdict's intervention reached the model after the retarget won the serializer")
+		}
+	}
+	snap := goalSnapshot(t, sess)
+	if snap.Objective != replacement || snap.Status != goal.StatusComplete {
+		t.Fatalf("goal after the publication-window retarget = %+v, want the completed replacement", snap)
+	}
+	if lastGoalEnded(t, evs).Status != "complete" {
+		t.Fatalf("goal ended status = %q, want complete", lastGoalEnded(t, evs).Status)
+	}
+}
+
+// TestGoalHandoffUncommittedDeliveryDoesNotArmSilentResume pins that a typed
+// delivery whose transcript write recorded nothing must not arm the silent
+// resume: a persisted session re-delivers the full prompt after the cut, while
+// a live-only session (nothing to commit) still resumes silently.
+func TestGoalHandoffUncommittedDeliveryDoesNotArmSilentResume(t *testing.T) {
+	t.Parallel()
+	const objective = "uncommitted-delivery-objective"
+
+	drive := func(t *testing.T, cfg SessionConfig, arm func(t *testing.T, sess *Session)) ([]llm.Request, []events.SessionEvent) {
+		t.Helper()
+		calls := 0
+		sess, adapter, _ := newBudgetSession(t, cfg, func(llm.Request) llm.Response {
+			calls++
+			switch {
+			case calls <= 30:
+				id := fmt.Sprintf("step-%d", calls)
+				return nonterminalBudgetResponse(id, id)
+			case calls == 31:
+				return agenttest.ToolCallResponse(updateGoalCall("uncommitted-done", "complete"))
+			default:
+				return agenttest.FinalResponse("done")
+			}
+		})
+		ctx := tripwireCtx(t)
+		if err := sess.ensureClientMutationStore(); err != nil {
+			t.Fatalf("ensureClientMutationStore: %v", err)
+		}
+		if _, err := sess.SetGoal(ctx, objective); err != nil {
+			t.Fatal(err)
+		}
+		if arm != nil {
+			arm(t, sess)
+		}
+		// drainEvents rather than the lossless consumer: the legs assert on
+		// requests and events only, and ConsumeEventsLossless on a live-only
+		// session wedges the worker drive (reported, out of scope here).
+		stop := drainEvents(sess)
+		if _, err := sess.ProcessInputKind(ctx, goal.Render(objective), nil, EntryContinuation); err != nil {
+			t.Fatal(err)
+		}
+		requests := adapter.Requests()
+		sess.Close()
+		return requests, stop()
+	}
+
+	t.Run("persisted session re-delivers after an uncommitted typed delivery", func(t *testing.T) {
+		t.Parallel()
+		requests, evs := drive(t, SessionConfig{StateDir: t.TempDir()}, func(t *testing.T, sess *Session) {
+			// A clean one-shot failure: the delivery's write lands nothing and
+			// errors without leaving a partial line, so the writer stays
+			// usable for every later append.
+			fs := attachEnvironmentFailureFS(t, sess)
+			fs.mu.Lock()
+			fs.writeFailure = errors.New("injected goal-delivery write failure")
+			// The admission appends the environment context before the typed
+			// delivery, so aim the fault at the delivery's own line.
+			fs.writesBeforeFailure = 1
+			fs.transferBeforeWriteFailure = 0
+			fs.mu.Unlock()
+		})
+		if len(requests) != 32 {
+			t.Fatalf("worker requests = %d, want 32", len(requests))
+		}
+		warnings := 0
+		for _, ev := range evs {
+			if _, ok := ev.Data.(events.WarningData); ok {
+				warnings++
+			}
+		}
+		if warnings == 0 {
+			t.Fatal("the poisoned transcript produced no write-failure warnings, so no delivery was left uncommitted")
+		}
+		if copies := countObjectiveUserMessages(requests[30], objective); copies != 2 {
+			t.Fatalf("worker request 31: %d goal messages, want 2 (the uncommitted delivery re-delivered in full)", copies)
+		}
+		if got := countGoalContinuations(evs); got != 2 {
+			t.Fatalf("goal admissions = %d, want 2 (the resume after the cut was a full admission)", got)
+		}
+		silentStarts := 0
+		for _, ev := range evs {
+			if data, ok := ev.Data.(events.TurnStartedData); ok && data.GoalResume {
+				silentStarts++
+			}
+		}
+		if silentStarts != 0 {
+			t.Fatalf("silent goal resumes after an uncommitted typed delivery = %d, want 0", silentStarts)
+		}
+		if lastGoalEnded(t, evs).Status != "complete" {
+			t.Fatalf("goal ended status = %q, want complete", lastGoalEnded(t, evs).Status)
+		}
+	})
+
+	t.Run("live-only session still resumes silently", func(t *testing.T) {
+		t.Parallel()
+		requests, evs := drive(t, SessionConfig{}, nil)
+		if len(requests) != 32 {
+			t.Fatalf("worker requests = %d, want 32", len(requests))
+		}
+		if copies := countObjectiveUserMessages(requests[30], objective); copies != 1 {
+			t.Fatalf("worker request 31: %d goal messages, want 1 (the live-only resume was silent)", copies)
+		}
+		if got := countGoalContinuations(evs); got != 1 {
+			t.Fatalf("goal admissions = %d, want 1 (the live-only resume skipped the record)", got)
+		}
+		silentStarts := 0
+		for _, ev := range evs {
+			if data, ok := ev.Data.(events.TurnStartedData); ok && data.GoalResume {
+				silentStarts++
+			}
+		}
+		if silentStarts != 1 {
+			t.Fatalf("silent goal resumes on the live-only session = %d, want 1", silentStarts)
+		}
+	})
+}
+
 // TestGoalHandoffSupervisionHookVetoResumes pins that a Stop hook's continue:false
 // veto owns the input — no autonomous continuation runs behind it, the goal
 // survives for the user — and the next drive resumes the work with the full

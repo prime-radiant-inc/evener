@@ -1178,9 +1178,8 @@ type TurnStartedData struct {
 	// nothing shown (kata 2f41): worse than the absent buttons an unnameable
 	// turn already gets.
 	TurnID string `json:"turn_id,omitempty"`
-	// GoalResume marks this announce as a silent goal resumption: the same
-	// delivered goal keeps running inline without another typed prompt. Local
-	// only — it names this process's drain decision, not a turn property.
+	// GoalResume marks a silent goal resumption: this process's drain decision,
+	// not a turn property.
 	GoalResume bool `json:"-"`
 }
 

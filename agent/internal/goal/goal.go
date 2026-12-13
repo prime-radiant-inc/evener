@@ -105,9 +105,7 @@ type Goal struct {
 // verdicts.
 type EvalState struct {
 	Objective string
-	// Generation names the store-local epoch the goal belongs to. Every Set and
-	// RestoreState starts a new one, so a replacement is distinguishable from
-	// the goal it replaced even when objective text and CreatedAt are identical.
+	// Generation names the store-local epoch; every Set starts a new one.
 	Generation        uint64
 	Iterations        int
 	NoProgressStreak  int
