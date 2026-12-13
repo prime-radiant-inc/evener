@@ -108,22 +108,25 @@ The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
 activity invalidation refreshes the collection. Neither supplies child history.
 
-**Warm and cold opens.** Another foreground reader joins an existing model.
-A live-confirmed, unpruned model can serve a new reader directly, promoting
-any queued reconnect read. Cache-only, pruned or cleared views can still owe
-confirmation. Background acquisition joins outstanding work, reuses a resident
-model or, with subscription metadata, can accept a complete cached outline.
-Otherwise it schedules hydration through [transcript residency](../../cmd/evener-hub/frontend/src/stores/transcriptResidency.ts).
-Offscreen reads are paced; foreground and independent watched reads need not
-wait for the background queue.
+**Warm and cold opens.** An intact model with continuous Live coverage opens
+without a history request or disk lookup. A new reader promotes queued work
+or joins a pending read for the same conversation. A subscription alone says
+nothing about which messages arrived. A cached preview still needs confirmation
+before it can authorize a send, even if activity is already subscribed.
+[Transcript residency](../../cmd/evener-hub/frontend/src/stores/transcriptResidency.ts)
+paces offscreen reads. Foreground and independent watched reads need not wait
+for the background queue.
 
 ## From recorded history to pixels
 
-1. **Race disk and wire.** `readThreadHydration` starts the cached outline open
-   alongside the latest read. Only a snapshot already held when the request is
-   built can become `heldSnapshot`. Disk can win first paint without shrinking
-   the response. A late preview cannot overwrite the answer. A usable baseline
-   lets the source confirm unchanged data, send changes or replace the window.
+1. **Choose the history to confirm.** `readThreadHydration` prefers usable
+   history in memory. On a cold open it shares one outline lookup with the
+   offline preview. Once connected it allows up to 50 ms for that lookup and
+   validation, including time spent waiting before a pane joins. A hit supplies
+   both the rows to display and their `heldSnapshot`. The source can confirm
+   those rows, send changes or replace the window. A miss, error or timeout
+   starts a latest-page request without a snapshot. A late lookup cannot
+   change that request or overwrite its answer.
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked

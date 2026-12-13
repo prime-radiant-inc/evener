@@ -555,10 +555,106 @@ describe("cached outline open", () => {
     expect(offline?.model?.history?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(expectedIds);
   });
 
-  it("answers a background owner from a complete cached outline without a read when already subscribed", async () => {
+  it.each([true, false])("joins the offline preview on readiness, pending: %s", async (pending) => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    const lookups = vi.spyOn(gated, "getSessionByRef");
+    if (pending) gated.holdNextOpen();
+    const preview = previewCachedThread(REF);
+    if (!pending) await preview;
+    const cut = deferred<void>();
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", ({ requestGeneration }) => ({
+        ...responseFixture({ response: { requestGeneration, deltaOnly: true } }),
+        get olderCursor() {
+          cut.resolve();
+          return undefined;
+        },
+      }));
+    });
+    const ready = threadsStore.getState().ensureThread(REF);
+    releaseCachedThreadPreview(REF);
+    gated.openReleased();
+    await cut.promise;
+    expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("");
+    const newer = itemFixture({ id: "newer", turnId: "turn_0", position: { entry: 9, item: 0 }, text: `text-${REF}` });
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: THREAD_ID,
+        ref: REF,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 53 },
+        items: [newer],
+      },
+    });
+    await Promise.all([preview, ready]);
+    expect(lookups).toHaveBeenCalledTimes(1);
+    expect(fake.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toMatchObject([
+      { heldSnapshot: { incarnation: INCARNATION, length: 40 } },
+    ]);
+    expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe("item_cached");
+    expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[1]?.text).toBe(newer.text);
+  });
+
+  it("holds an aliased window but cannot write through deletion of its sibling", async () => {
+    await seedCachedOutline(port);
+    const alias = `${REF}-alias`;
+    const requestedRefs = [REF, alias];
+    const seed = port.outlines[0];
+    if (!seed) throw new Error("missing seed");
+    expect(
+      await port.putOutline({
+        ...seed,
+        meta: { ...seed.meta, requestedRefs },
+        fence: await port.readFence(HUB, requestedRefs),
+      }),
+    ).toBe("applied");
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", async () => {
+        await port.deleteSessionsByRefs(HUB, [alias]);
+        return responseFixture({ response: { replacedHeldHistory: true } });
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    expect(fake.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toMatchObject([
+      { heldSnapshot: { incarnation: INCARNATION, length: 40 } },
+    ]);
+    expect((await port.getSessionByRef(HUB, REF)).session).toBeUndefined();
+  });
+
+  it("never adopts rows from a mismatched incarnation", async () => {
+    await seedCachedOutline(port);
+    const captured = await port.getSessionByRef(HUB, REF);
+    if (!captured.session) throw new Error("missing seed");
+    const { meta } = captured.session;
+    vi.spyOn(port, "getSessionByRef").mockResolvedValue({
+      ...captured,
+      session: {
+        ...captured.session,
+        meta: { ...meta, resolvedIdentity: { ...meta.resolvedIdentity, incarnation: "other" } },
+      },
+    });
+    const fake = connectSingleTurnOutlineClient();
+    await threadsStore.getState().ensureThread(REF);
+    const reads = fake.calls.filter((call) => call.method === "thread/read");
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.params).not.toHaveProperty("heldSnapshot");
+    expect(
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns.flatMap((t) => t.items.map((i) => i.id)),
+    ).toEqual(["item_0"]);
+  });
+
+  it("confirms cached history without renewing an activity subscription", async () => {
     await seedCachedOutline(port);
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () => responseFixture());
+      client.on("thread/read", ({ includeTurns }) => responseFixture({ response: { deltaOnly: includeTurns } }));
     });
     const activityLease = acquireThreadSubscription(fake, REF);
     try {
@@ -567,8 +663,11 @@ describe("cached outline open", () => {
       const lease = acquireBackgroundThread(REF);
       try {
         await lease.ready;
-        expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore);
-        expect(threadsStore.getState().threads.get(REF)?.name).toBe("Cached");
+        const reads = fake.calls.filter((call) => call.method === "thread/read").slice(readsBefore);
+        expect(reads.map((read) => read.params)).toMatchObject([
+          { subscribe: false, includeTurns: true, heldSnapshot: { incarnation: INCARNATION, length: 40 } },
+        ]);
+        expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe("item_cached");
       } finally {
         await lease.release();
       }
@@ -668,6 +767,54 @@ describe("cached outline open", () => {
     expect(preview?.some((item) => itemIsIdentityOnly(item))).toBe(false);
     releaseCachedThreadPreview(REF);
   });
+
+  it.each(["fallback", "authoritative", "other-incarnation"])(
+    "keeps an offline row after a fence timeout only for compatible fallback: %s",
+    async (answer) => {
+      const fence = await seedCachedOutline(port);
+      await previewCachedThread(REF);
+      const ids = () =>
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+      expect(ids()).toEqual(["item_cached"]);
+      const validation = deferred<CacheFence>();
+      vi.spyOn(port, "readFence").mockReturnValueOnce(validation.promise);
+      const reads: unknown[] = [];
+      const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
+      connectOutlineClient((client) => {
+        client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
+          reads.push(heldSnapshot);
+          return responseFixture({
+            snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
+            turns: [turnFixture("turn_1", [newer])],
+            response: {
+              requestGeneration,
+              ...(answer !== "authoritative"
+                ? { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }
+                : { servedFrom: "live-daemon" }),
+            },
+          });
+        });
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const ready = threadsStore.getState().ensureThread(REF);
+        releaseCachedThreadPreview(REF);
+        await vi.advanceTimersByTimeAsync(49);
+        expect(reads).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        await ready;
+        expect(reads).toEqual([undefined]);
+        expect(ids()).toEqual(answer === "fallback" ? ["item_cached", "newer"] : ["newer"]);
+      } finally {
+        validation.resolve(fence);
+        vi.useRealTimers();
+      }
+      await settleOutlineWritesForTests();
+    },
+  );
 
   it("keeps intact older cached rows when a poisoned repair read answers from the saved index", async () => {
     await seedMixedCachedOutline(port);
@@ -907,6 +1054,46 @@ describe("cached outline open", () => {
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
   });
 
+  it.each(["deleted", "failed"])("settles a delayed cold open without retry: %s", async (outcome) => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    const retries: number[] = [];
+    const restore = installHydrationRetrySchedulerForTests((attempt) => {
+      retries.push(attempt);
+      return () => {};
+    });
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () => {
+        throw new WireError("failed", -32603, { evenerErrorInfo: ErrorTranscriptHistoryFailed });
+      });
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      gated.holdNextOpen();
+      const opening = threadsStore.getState().ensureThread(REF);
+      await vi.advanceTimersByTimeAsync(49);
+      expect(gated.gateReached).toBe(true);
+      if (outcome === "deleted") markCacheSessionsDeleted([REF]);
+      await vi.advanceTimersByTimeAsync(1);
+      gated.openReleased();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retries).toEqual([]);
+      await opening;
+      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(outcome === "deleted" ? 0 : 1);
+      const model = threadsStore.getState().threads.get(REF);
+      if (outcome === "deleted") expect(model).toBeUndefined();
+      else {
+        expect(model?.history?.failed).toBeDefined();
+        expect(model?.turns[0]?.items[0]?.id).toBe("item_cached");
+      }
+    } finally {
+      gated.openReleased();
+      vi.useRealTimers();
+      restore();
+    }
+  });
+
   it("starts the hub read before a stalled cached-outline lookup settles", async () => {
     const gated = new GatedOpenPort();
     setTranscriptCachePortForTests(gated);
@@ -999,7 +1186,7 @@ describe("cached outline open", () => {
     await ensuring;
     const reads = fake.calls.filter((call) => call.method === "thread/read");
     expect(reads).toHaveLength(1);
-    expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
+    expect(reads[0]?.params).toMatchObject({ heldSnapshot: { incarnation: INCARNATION, length: 40 } });
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
 
@@ -1892,7 +2079,7 @@ describe("outline live history", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    expect(readHeldLengths).toEqual([undefined]);
+    expect(readHeldLengths).toEqual([40]);
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
 
@@ -1916,7 +2103,8 @@ describe("outline live history", () => {
     expect(abortedOutcome).toBe("skipped");
     try {
       await nextMacrotask();
-      expect(readHeldLengths).toEqual([undefined, 40]);
+      expect(readHeldLengths).toEqual([40, 40]);
+      expect(abortPort.gateReached).toBe(false);
     } finally {
       abortPort.openReleased();
     }
@@ -1992,6 +2180,7 @@ describe("outline live history", () => {
     const reopenedIds = (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) =>
       turn.items.map((item) => item.id),
     );
+    expect(readHeldLengths).toEqual([40, 40, 43]);
     expect(reopenedIds).toContain("item_aborted");
     expect(reopenedIds).toContain("item_later");
     expect(reopenedIds).toContain("item_resumed");
@@ -2095,7 +2284,7 @@ describe("outline live history", () => {
       "catch-up read abort repair to finish",
     );
     await settleOutlineWritesForTests();
-    expect(readHeldLengths).toEqual([undefined, 40]);
+    expect(readHeldLengths).toEqual([40, 40]);
 
     fake.emitNotification({
       method: "history/updated",
@@ -2162,7 +2351,7 @@ describe("outline live history", () => {
     });
 
     await threadsStore.getState().watchThread(REF, { includeTurns: true });
-    expect(readHeldLengths).toEqual([undefined]);
+    expect(readHeldLengths).toEqual([40]);
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
 
@@ -2191,7 +2380,7 @@ describe("outline live history", () => {
       "watched outline cache repair to finish",
     );
     await settleOutlineWritesForTests();
-    expect(readHeldLengths).toEqual([undefined, 40]);
+    expect(readHeldLengths).toEqual([40, 40]);
 
     serverLog.push({ length: 42, item: itemResumed });
     fake.emitNotification({
@@ -2874,10 +3063,12 @@ describe("outline review regressions", () => {
     await seedCachedOutline(port, 40);
 
     const readGate = deferred<ThreadReadResponse>();
+    const started = deferred<void>();
     const reads: Array<{ subscribe?: boolean; heldSnapshot?: { incarnation: string; length: number } }> = [];
     const client = connectOutlineClient((fake) => {
       fake.on("thread/read", (params) => {
         reads.push({ subscribe: params.subscribe, heldSnapshot: params.heldSnapshot });
+        started.resolve();
         return readGate.promise;
       });
     });
@@ -2885,11 +3076,11 @@ describe("outline review regressions", () => {
     const lease = acquireBackgroundThread(REF);
     try {
       // The cached outline paints immediately while the subscribing confirmation read is still in flight.
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await started.promise;
       expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe("cached hello");
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ subscribe: true });
-      expect(reads[0]?.heldSnapshot).toBeUndefined();
+      expect(reads[0]?.heldSnapshot).toEqual({ incarnation: INCARNATION, length: 40 });
 
       readGate.resolve(
         responseFixture({
@@ -3028,6 +3219,53 @@ describe("outline review regressions", () => {
     return firstTab;
   }
 
+  it.each(["unchanged", "delta", "stale"])("cold reopen holds the committed rows: %s", async (reply) => {
+    const indexedDB = new IDBFactory();
+    const row = (entry: number) =>
+      itemFixture({ id: `item_${entry}`, turnId: entry === 3 ? "turn_1" : "turn_2", position: { entry, item: 0 } });
+    const [older, latest, added] = [row(3), row(17), row(51)];
+    const committed = { incarnation: INCARNATION, length: 40 };
+    await seedColdTwoTabCache(indexedDB, latest, older, { retained: "deeper" });
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+    setTranscriptCachePortForTests(disk);
+    const lookups = vi.spyOn(disk, "getSessionByRef");
+    const requests: Array<{ heldSnapshot?: unknown }> = [];
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        requests.push(params);
+        if (reply === "stale" && !params.heldSnapshot) return responseFixture({ turns: turnsFromRows([added]) });
+        return responseFixture({
+          snapshot:
+            reply === "unchanged" ? committed : { incarnation: reply === "stale" ? "other" : INCARNATION, length: 88 },
+          response: {
+            requestGeneration: params.requestGeneration,
+            deltaOnly: true,
+            changes: { items: reply === "delta" ? [added] : [] },
+          },
+        });
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    expect(lookups).toHaveBeenCalledTimes(1);
+    expect(requests.map((r) => r.heldSnapshot)).toEqual(reply === "stale" ? [committed, undefined] : [committed]);
+    const model = threadsStore.getState().threads.get(REF);
+    const ids =
+      reply === "stale" ? [added.id] : reply === "delta" ? [older.id, latest.id, added.id] : [older.id, latest.id];
+    expect(model?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(ids);
+    expect(model?.olderCursor).toBe(reply === "stale" ? undefined : "older-2");
+    if (reply !== "unchanged") return;
+    await threadsStore.getState().ensureThread(REF);
+    expect(requests).toHaveLength(1);
+    fake.emitStateChange("reconnecting");
+    fake.emitReady();
+    await nextMacrotask();
+    expect(requests.map((r) => r.heldSnapshot)).toEqual([committed, committed]);
+    expect(lookups).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { first: "cache", replacement: false, fallback: false, retained: "complete" },
     { first: "hub", replacement: false, fallback: false, retained: "complete" },
@@ -3118,7 +3356,7 @@ describe("outline review regressions", () => {
       await settleOutlineWritesForTests();
 
       expect(readParams).toHaveLength(1);
-      expect(readParams[0]?.heldSnapshot).toBeUndefined();
+      expect(readParams[0]?.heldSnapshot).toEqual(first === "cache" ? latest.snapshot : undefined);
       const visible = threadsStore.getState().threads.get(REF);
       const visibleIds = (visible?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
       const keepsVisibleOlder = first === "cache" && !replacement;

@@ -502,17 +502,25 @@ If an outline write hits quota, its repair waits for that cleanup pass. The
 live transcript remains usable while storage recovers.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
-An online session open starts the hub read without waiting for disk. A cached
-page that arrives first can paint after a second fence check. A late page
-cannot displace newer history or cross a Clear or deletion. Only a window
-the client already holds can be a baseline for the hub request. An empty
-`deltaOnly` response confirms the held snapshot in place; a non-empty delta
-writes only the rows the hub names. A bounded window that confirms the same
-snapshot keeps older pages on disk. If those pages have painted, they and
-their scrollback cursor stay on screen. A saved-index fallback can add to that
-view. An authoritative replacement or a different snapshot starts a fresh
-outline on a cold open. A terminal history error over a readable preview leaves
-the conversation on screen and ends its automatic retry.
+On reconnect, an intact in-memory history supplies the snapshot immediately.
+Repair starts from the last committed version that history still covers.
+Otherwise the online read gives the cached outline up to 50 ms, including a
+second fence check for every alias. It uses the committed rows and their
+snapshot together. On a miss, error or timeout the browser asks the hub for
+the latest page without a snapshot. A late result can supply the original
+write fence but cannot replace newer history or cross a Clear or deletion.
+
+An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
+delta writes only the rows the hub names. Items can arrive before their turn
+metadata. They reopen in position order without implying that the turn has
+finished.
+
+Confirmation of the same snapshot preserves older pages on disk, plus any
+visible scrollback and its cursor. A compatible saved-index fallback adds to
+that view even if the online fence check timed out. An authoritative replacement
+or a different incarnation starts a fresh outline on a cold open. A terminal
+history error over a readable preview leaves the conversation on screen and
+ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
