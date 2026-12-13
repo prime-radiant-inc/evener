@@ -32,6 +32,8 @@ func AsideSession(stateDir, parentID string, opts ...ForkOption) (string, error)
 // transcript and metadata are published, so a restart cannot observe a stale
 // source selection.
 func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnapshot) (string, error) {
+	// Snapshot inheritance requires an absolute state root, so a relative --state-dir resolves here.
+	stateDir = canonicalStateDir(stateDir)
 	return asideSessionFSWithConfig(afero.NewOsFs(), stateDir, parentID, &config)
 }
 
@@ -64,6 +66,8 @@ func RemoveSessionArtifacts(stateDir, sessionID string) error {
 	if stateDir == "" {
 		return errors.New("state directory is empty")
 	}
+	// Release the child's display pins through the same absolute root its fork used.
+	stateDir = canonicalStateDir(stateDir)
 	if err := schema.ValidateSessionID(sessionID); err != nil {
 		return err
 	}

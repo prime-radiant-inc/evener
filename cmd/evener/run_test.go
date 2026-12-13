@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -305,6 +306,76 @@ func TestRunResumeWithCreatesFreshPluginSnapshot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "sessions", restored.ID)); !os.IsNotExist(err) {
 		t.Fatalf("failed resume-with child jobs directory remains: %v", err)
+	}
+}
+
+// A relative --state-dir that resolves to the parent's state root forks a
+// resume-with child that inherits the parent's published HTML display, the
+// same as an absolute spelling of the same directory.
+func TestRunResumeWithRelativeStateDirInheritsDisplays(t *testing.T) {
+	stopRestore := errors.New("stop after resume-with restore")
+	for name, display := range map[string]bool{"without published display": false, "with published display": true} {
+		t.Run(name, func(t *testing.T) {
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			base := t.TempDir()
+			t.Chdir(base)
+			oldEnsure, oldRestore := runEnsureUserConfigDirs, runRestoreSession
+			t.Cleanup(func() {
+				runEnsureUserConfigDirs, runRestoreSession = oldEnsure, oldRestore
+			})
+			runEnsureUserConfigDirs = func() error { return nil }
+			must := func(step string, err error) {
+				if err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+			}
+			var published htmlapps.Display
+			var childID string
+			sourceID, absState := "02wMz5Txv1C3Hut0M8GCeB", filepath.Join(base, "st")
+			must("SaveSessionMeta", schema.SaveSessionMeta(absState, schema.SessionMeta{ID: sourceID, ProfileID: "openai", Model: "gpt-test"}))
+			w, err := transcript.NewWriter(filepath.Join(absState, "sessions", sourceID+".transcript.jsonl"), transcript.Header{SessionID: sourceID, ProfileID: "openai", Model: "gpt-test", WorkingDir: base})
+			must("transcript writer", err)
+			_, err = w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("source context")), transcript.RecordOptions{Door: transcript.DoorBuffered})
+			must("record source turn", err)
+			if display {
+				src := filepath.Join(base, "draft.html")
+				must("write draft", os.WriteFile(src, []byte("<html><body>draft</body></html>"), 0o600))
+				published, err = htmlapps.Publish(t.Context(), absState, sourceID, "call_1", "a/draft.html", func(string) (*os.File, error) { return os.Open(src) })
+				must("publish display", err)
+				b, merr := json.Marshal(published)
+				must("marshal display", merr)
+				_, err = w.Record(schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call_1", ToolState: b}}}}), transcript.RecordOptions{Door: transcript.DoorBuffered})
+				must("record display turn", err)
+			}
+			must("close transcript", w.Close())
+			runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+				childID = meta.ID
+				if published.DisplayID != "" {
+					_, _, perr := htmlapps.ReadRecorded(t.Context(), absState, meta.ID, published.DisplayID)
+					must("inherit child pin", perr)
+				}
+				return nil, stopRestore
+			}
+			var stderr bytes.Buffer
+			err = run(context.Background(), runConfig{resumeWith: sourceID, prompt: "new prompt", workDir: base, stateDir: "st", noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &stderr})
+			if !errors.Is(err, stopRestore) {
+				t.Fatalf("run error = %v", err)
+			}
+			if childID == "" || childID == sourceID {
+				t.Fatalf("resume-with child identity = %q", childID)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q", stderr.String())
+			}
+			if published.DisplayID != "" {
+				if _, _, cerr := htmlapps.Read(t.Context(), absState, childID, published.DisplayID); !errors.Is(cerr, htmlapps.ErrStorage) {
+					t.Fatalf("child pin after rollback: %v", cerr)
+				}
+				if _, _, rerr := htmlapps.Read(t.Context(), absState, sourceID, published.DisplayID); rerr != nil {
+					t.Fatalf("parent pin after rollback: %v", rerr)
+				}
+			}
+		})
 	}
 }
 
