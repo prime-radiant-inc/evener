@@ -50,6 +50,10 @@ function Probe({ session }: { session: string }) {
   return <output data-count={read?.activity.runningSubagents} />;
 }
 
+function readCounts(container: HTMLElement) {
+  return Array.from(container.querySelectorAll("output"), (row) => row.dataset.count);
+}
+
 function rows(refs: string[], card?: string) {
   return (
     <>
@@ -73,7 +77,7 @@ test("working rows share a sample", async () => {
   expect(new Set(batches[0]!.refs)).toEqual(new Set(refs));
   const sessions = refs.map((ref, i) => ({ ...ACTIVITY, ref, runningSubagents: i }));
   await act(async () => batches[0]!.resolve({ sessions: [...sessions].reverse() }));
-  const counts = () => Array.from(view.container.querySelectorAll("output"), (row) => row.dataset.count);
+  const counts = () => readCounts(view.container);
   expect(counts()).toEqual([...sessions, sessions[0]!].map((s) => String(s.runningSubagents)));
   view.rerender(rows(refs, refs[1]));
   await advance();
@@ -114,7 +118,7 @@ test("a retired ref cannot reuse its outstanding batch when another row stays mo
   await advance();
   expect(batches.map((batch) => batch.refs)).toEqual([refs, ["local:b"]]);
   await act(async () => batches[0]!.resolve({ sessions: refs.map((ref) => ({ ...ACTIVITY, ref })) }));
-  expect(Array.from(view.container.querySelectorAll("output"), (row) => row.dataset.count)).toEqual(["0", undefined]);
+  expect(readCounts(view.container)).toEqual(["0", undefined]);
 });
 
 test("source-qualified rows settle independently even when a remote fails", async () => {
@@ -130,11 +134,7 @@ test("source-qualified rows settle independently even when a remote fails", asyn
     batchFor("local:a").resolve({ sessions: [ACTIVITY] });
     batchFor("remote:a").reject(new Error("offline"));
   });
-  expect(Array.from(view.container.querySelectorAll("output"), (row) => row.dataset.count)).toEqual([
-    "0",
-    undefined,
-    undefined,
-  ]);
+  expect(readCounts(view.container)).toEqual(["0", undefined, undefined]);
   await advance(RAIL_ACTIVITY_POLL_MS);
   expect(
     batches
@@ -143,11 +143,7 @@ test("source-qualified rows settle independently even when a remote fails", asyn
       .sort(),
   ).toEqual([["local:a"], ["remote:a"]]);
   await act(async () => batchFor("other:a").resolve({ sessions: [{ ...ACTIVITY, runningSubagents: 9 }] }));
-  expect(Array.from(view.container.querySelectorAll("output"), (row) => row.dataset.count)).toEqual([
-    "0",
-    undefined,
-    undefined,
-  ]);
+  expect(readCounts(view.container)).toEqual(["0", undefined, undefined]);
 });
 
 test("a hung refresh cannot keep an old sample on screen or start overlapping reads", async () => {

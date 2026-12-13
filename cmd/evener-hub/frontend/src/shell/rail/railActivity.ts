@@ -95,13 +95,17 @@ function startSampler(client: AppwireClientLike) {
       if (held && (held.pending || newOnly)) continue;
       const sample = held ?? { ref, pending: false };
       sample.pending = true;
-      samples.set(ref, sample);
+      if (!held) samples.set(ref, sample);
       const source = hostIdOf(ref);
       const group = groups.get(source);
       if (group) group.push(sample);
       else groups.set(source, [sample]);
     }
     for (const group of groups.values()) {
+      if (group.length <= MAX_REFS) {
+        void read(group);
+        continue;
+      }
       for (let i = 0; i < group.length; i += MAX_REFS) void read(group.slice(i, i + MAX_REFS));
     }
   };

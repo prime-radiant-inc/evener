@@ -29,7 +29,7 @@ import {
   wireItemToModel,
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
@@ -602,6 +602,19 @@ describe("cached outline open", () => {
     expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[1]?.text).toBe(newer.text);
   });
 
+  function previewResponse(answer: string, requestGeneration: number | undefined, newer: ThreadItem) {
+    return responseFixture({
+      snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
+      turns: [turnFixture("turn_1", [newer])],
+      response: {
+        requestGeneration,
+        ...(answer === "authoritative"
+          ? { servedFrom: "live-daemon" }
+          : { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }),
+      },
+    });
+  }
+
   it.each([
     ["ready", "disconnect", ["item_cached"]],
     ["ready", "fallback", ["item_cached", "newer"]],
@@ -620,16 +633,7 @@ describe("cached outline open", () => {
       fake.on("thread/read", async ({ requestGeneration }) => {
         await wire.promise;
         const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
-        return responseFixture({
-          snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
-          turns: [turnFixture("turn_1", [newer])],
-          response: {
-            requestGeneration,
-            ...(answer !== "authoritative"
-              ? { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }
-              : { servedFrom: "live-daemon" }),
-          },
-        });
+        return previewResponse(answer, requestGeneration, newer);
       });
     });
     gated.holdNextOpen();
@@ -734,7 +738,7 @@ describe("cached outline open", () => {
     const activityLease = acquireThreadSubscription(fake, REF);
     try {
       await activityLease.ensure();
-      const readsBefore = fake.calls.filter((call) => call.method === "thread/read").length;
+      const readsBefore = callsTo(fake, "thread/read");
       const lease = acquireBackgroundThread(REF);
       try {
         await lease.ready;
@@ -861,16 +865,7 @@ describe("cached outline open", () => {
       connectOutlineClient((client) => {
         client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
           reads.push(heldSnapshot);
-          return responseFixture({
-            snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
-            turns: [turnFixture("turn_1", [newer])],
-            response: {
-              requestGeneration,
-              ...(answer !== "authoritative"
-                ? { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }
-                : { servedFrom: "live-daemon" }),
-            },
-          });
+          return previewResponse(answer, requestGeneration, newer);
         });
       });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1155,7 +1150,7 @@ describe("cached outline open", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(retries).toEqual([]);
       await opening;
-      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(outcome === "deleted" ? 0 : 1);
+      expect(callsTo(fake, "thread/read")).toBe(outcome === "deleted" ? 0 : 1);
       const model = threadsStore.getState().threads.get(REF);
       if (outcome === "deleted") expect(model).toBeUndefined();
       else {
@@ -3294,12 +3289,17 @@ describe("outline review regressions", () => {
     return firstTab;
   }
 
-  it.each(["unchanged", "delta", "stale"])("cold reopen holds the committed rows: %s", async (reply) => {
+  it.each(["unchanged", "delta", "stale"] as const)("cold reopen holds the committed rows: %s", async (reply) => {
     const indexedDB = new IDBFactory();
     const row = (entry: number) =>
       itemFixture({ id: `item_${entry}`, turnId: entry === 3 ? "turn_1" : "turn_2", position: { entry, item: 0 } });
     const [older, latest, added] = [row(3), row(17), row(51)];
     const committed = { incarnation: INCARNATION, length: 40 };
+    const { snapshot, ids } = {
+      unchanged: { snapshot: committed, ids: [older.id, latest.id] },
+      delta: { snapshot: { incarnation: INCARNATION, length: 88 }, ids: [older.id, latest.id, added.id] },
+      stale: { snapshot: { incarnation: "other", length: 88 }, ids: [added.id] },
+    }[reply];
     await seedColdTwoTabCache(indexedDB, latest, older, { retained: "deeper" });
     resetConnectionStoreForTests();
     resetThreadsStoreForTests();
@@ -3312,8 +3312,7 @@ describe("outline review regressions", () => {
         requests.push(params);
         if (reply === "stale" && !params.heldSnapshot) return responseFixture({ turns: turnsFromRows([added]) });
         return responseFixture({
-          snapshot:
-            reply === "unchanged" ? committed : { incarnation: reply === "stale" ? "other" : INCARNATION, length: 88 },
+          snapshot,
           response: {
             requestGeneration: params.requestGeneration,
             deltaOnly: true,
@@ -3327,8 +3326,6 @@ describe("outline review regressions", () => {
     expect(lookups).toHaveBeenCalledTimes(1);
     expect(requests.map((r) => r.heldSnapshot)).toEqual(reply === "stale" ? [committed, undefined] : [committed]);
     const model = threadsStore.getState().threads.get(REF);
-    const ids =
-      reply === "stale" ? [added.id] : reply === "delta" ? [older.id, latest.id, added.id] : [older.id, latest.id];
     expect(model?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(ids);
     expect(model?.olderCursor).toBe(reply === "stale" ? undefined : "older-2");
     if (reply !== "unchanged") return;
