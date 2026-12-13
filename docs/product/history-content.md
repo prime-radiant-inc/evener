@@ -359,6 +359,11 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+The browser applies every `overlay/delta` as it arrives. The first delta
+starts a 60 ms window for notifying the view. Later deltas share that deadline;
+any other thread store change notifies the view immediately. A render or a
+command during the window reads the latest state.
+
 ## Live overlay notice placement
 
 An overlay notice belongs where its anchor places it: after the recorded entry
@@ -542,7 +547,8 @@ recovery read is owed.
 
 ### Two-phase Find
 
-Find scans locally while the reader types. Phase 1 searches the loaded outline
+Find leaves the rows alone until the reader enters a query. It orders entries
+only to compare known matches with unread bodies. Phase 1 searches the loaded outline
 previews plus every body the hydrator holds, and it fires no item read for
 keystrokes, including when typing lands on an outlined row. A helper in
 `findHits.ts` names the searchable `bodyOmitted` items the active display

@@ -135,6 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -342,6 +343,7 @@ test.each([false, true])(
     expect(historyReads).toBeGreaterThan(0);
     expect(result.current.entries.map((row) => row.id)).toEqual(pendingIds);
     expect(result.current.messages.map((row) => row.id)).toEqual(pendingIds);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
     const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
     const arm = async (streamKey: string, chunks: number) => {
@@ -353,6 +355,8 @@ test.each([false, true])(
             method: "overlay/delta",
             params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
           });
+          // Each chunk reaches the view so batching cannot hide a history scan.
+          vi.advanceTimersByTime(65);
         });
       }
       await flushPendingTurnsProjectionForTests();

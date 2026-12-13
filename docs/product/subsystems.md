@@ -325,6 +325,10 @@ a native button in that spot. On a Duo with a free side edge, the active screen
 supplies the actions for the native edge rail and handles taps for that
 screen.
 
+S02's [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts)
+applies live changes synchronously and groups [streaming display updates](history-content.md#live-message-handoff).
+Appending reply text leaves S11's queue and delivery evidence intact.
+
 S02's workspace store owns current logical pane slots; DockHost mirrors only
 actual slot transitions into Dockview placement. Params, document bindings and
 pane add/remove publications preserve every unchanged-slot pane's chosen group.
