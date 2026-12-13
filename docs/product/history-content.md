@@ -350,6 +350,15 @@ Every replacement bounds its own omissions by the highest entry ordinal the
 response reported: a held item recorded after that ordinal survives, while an
 item the response covered and did not return is omitted.
 
+## Live message handoff
+
+When a transcript entry replaces a live reply or communication preview, the
+daemon publishes that entry in `history/updated` before sending the round's
+`overlay/end`. Clients replace the preview by call ID or the stream by round
+ID, so the reader sees one copy throughout. Only the end waits for publication.
+New deltas and resets continue, and a round with no recorded replacement ends
+immediately. A history resync replaces the overlay along with the recorded view.
+
 ## Live overlay notice placement
 
 An overlay notice belongs where its anchor places it: after the recorded entry

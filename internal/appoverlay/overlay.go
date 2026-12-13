@@ -47,6 +47,9 @@ const (
 type Change struct {
 	Method string // appwire.NotifyOverlay*
 	Params any    // the Overlay*Params without ThreadID/Ref (the server stamps them)
+	// AfterHistory is the transcript length that must reach readers before
+	// an end can remove the live text replaced by that entry.
+	AfterHistory int64
 }
 
 // Overlay is one thread's live state that is not recorded history. It is
@@ -64,6 +67,7 @@ type Overlay struct {
 	roundID         string
 	attempt         int
 	roundAuthorship *schema.TranscriptAuthorship
+	messageThrough  int64
 	// coveredRounds are the rounds whose ASSISTANT entry is recorded: their
 	// text and reasoning are history now, so later deltas are dropped.
 	// Round end forgets a round's entries in all three of coveredRounds,
@@ -286,7 +290,7 @@ func (o *Overlay) Recorded(rec transcript.Record) {
 	entry := rec.Turn
 	switch entry.Kind {
 	case schema.TurnAssistant:
-		o.coverRound(entry.RoundID)
+		o.coverRound(entry.RoundID, rec.Offset+rec.Length)
 		o.learnCalls(rec)
 	case schema.TurnToolResults, schema.TurnTool:
 		for _, part := range entry.Message.Content {
@@ -302,19 +306,26 @@ func (o *Overlay) Recorded(rec transcript.Record) {
 	case schema.TurnCommunicate:
 		if entry.Communicate != nil && entry.Communicate.CallID != "" {
 			o.call(entry.Communicate.CallID).covered = true
-			delete(o.slots, previewKey(entry.Communicate.CallID))
+			o.coverMessage(o.callPreviewKey(entry.Communicate.CallID), rec.Offset+rec.Length)
 		}
 	}
 }
 
-func (o *Overlay) coverRound(roundID string) {
+func (o *Overlay) coverMessage(key string, through int64) {
+	if s := o.slots[key]; s != nil && s.item.RoundID == o.roundID {
+		o.messageThrough = through
+	}
+	delete(o.slots, key)
+}
+
+func (o *Overlay) coverRound(roundID string, through int64) {
 	if roundID == "" {
 		return
 	}
 	o.coveredRounds.put(roundID, struct{}{})
 	for key, s := range o.slots {
 		if s.item.Kind == appwire.OverlayStream && s.item.RoundID == roundID {
-			delete(o.slots, key)
+			o.coverMessage(key, through)
 		}
 	}
 }
@@ -370,6 +381,7 @@ func (o *Overlay) streamID() string {
 // into another one.
 func (o *Overlay) newAttempt(roundID string, attempt int) {
 	o.roundID, o.attempt = roundID, attempt
+	o.messageThrough = 0
 	clear(o.streamKeys)
 }
 
@@ -798,14 +810,16 @@ func (o *Overlay) endRound(roundID string) []Change {
 	}
 	o.discardedRounds.delete(roundID)
 	o.coveredRounds.delete(roundID)
+	end := Change{Method: appwire.NotifyOverlayEnd, Params: appwire.OverlayEndParams{RoundID: roundID}}
 	if o.roundID == roundID {
+		end.AfterHistory = o.messageThrough
 		o.newAttempt("", 0)
 	}
 	var changes []Change
 	if interrupted {
 		changes = o.addNotice(interruptedAnnouncement())
 	}
-	return append(changes, Change{Method: appwire.NotifyOverlayEnd, Params: appwire.OverlayEndParams{RoundID: roundID}})
+	return append(changes, end)
 }
 
 // addNotice appends a notice anchored after the last recorded entry.
