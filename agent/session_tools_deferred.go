@@ -483,6 +483,67 @@ func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string
 	return formatDeferredToolItemsWithLead(leadNote, items), keys
 }
 
+// deferredToolsCalledInLocked returns the canonical names of deferred tools
+// whose calls appear in history, deduplicated in first-seen order. Caller holds
+// s.mu. A fold can remove the turns that carried these tools' recorded schema
+// disclosures, so the fold captures this set before it runs.
+func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
+	if s == nil || history == nil {
+		return nil
+	}
+	nameMap := s.toolNameMap()
+	seen := make(map[string]bool)
+	var names []string
+	for _, turn := range *history {
+		for _, part := range turn.Message.Content {
+			// A used tool appears either as the assistant's call part or as
+			// its recorded result part (the only evidence a directly-driven
+			// tool round leaves).
+			name := ""
+			switch {
+			case part.Kind == llm.ContentToolCall && part.ToolCall != nil:
+				name = part.ToolCall.Name
+			case part.Kind == llm.ContentToolResult && part.ToolResult != nil:
+				name = part.ToolResult.Name
+			default:
+				continue
+			}
+			canonical := canonicalToolName(name, nameMap)
+			if canonical == "" || seen[canonical] {
+				continue
+			}
+			if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
+				continue
+			}
+			seen[canonical] = true
+			names = append(names, canonical)
+		}
+	}
+	return names
+}
+
+// foldedSchemaRedisclosureLead introduces the post-fold re-disclosure notice:
+// the fold removed the earlier teaching, the tools remain callable.
+const foldedSchemaRedisclosureLead = "Compaction folded away the schemas this session had already shown for tools you used; they are still available — call them directly by name:"
+
+// steerFoldedSchemaRedisclosure re-queues the full schemas of deferred tools a
+// fold may have made invisible, so the next call does not fail prevalidation
+// first. discloseAutomaticDeferredTools drops any tool whose current schema
+// is still visible in retained context or already queued, so a fold that hid
+// nothing steers nothing.
+func (s *Session) steerFoldedSchemaRedisclosure(names []string) {
+	if s == nil || len(names) == 0 {
+		return
+	}
+	note, keys := s.discloseAutomaticDeferredTools(foldedSchemaRedisclosureLead, names, nil)
+	if note == "" {
+		return
+	}
+	if err := s.steerKindWithSchemaKeys(note, events.SteeringKindNotification, keys); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("post-compaction tool schema re-disclosure failed: %v", err)})
+	}
+}
+
 // completeSchemaItems reads the array at its start, stopping at a clipped
 // item without crediting it as a delivery.
 func completeSchemaItems(array string) []json.RawMessage {
