@@ -3321,7 +3321,13 @@ describe("outline review regressions", () => {
         });
       });
     });
-    await threadsStore.getState().ensureThread(REF);
+    // Let IndexedDB finish before the grace timer, independent of host load.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await threadsStore.getState().ensureThread(REF);
+    } finally {
+      vi.useRealTimers();
+    }
     await settleOutlineWritesForTests();
     expect(lookups).toHaveBeenCalledTimes(1);
     expect(requests.map((r) => r.heldSnapshot)).toEqual(reply === "stale" ? [committed, undefined] : [committed]);
@@ -3386,26 +3392,27 @@ describe("outline review regressions", () => {
       const disk = new IndexedDBTranscriptCachePort({ indexedDB });
       setTranscriptCachePortForTests(disk);
       const answer = deferred<ThreadReadResponse>();
+      const readStarted = deferred<void>();
       const readParams: Array<{ heldSnapshot?: unknown }> = [];
       connectOutlineClient((client) => {
         client.on("thread/read", (params) => {
           readParams.push({ heldSnapshot: params.heldSnapshot });
+          readStarted.resolve();
           return answer.promise;
         });
       });
       const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const reopening = threadsStore.getState().ensureThread(REF);
       try {
-        if (hold) await hold.reached;
-        else {
-          await flushUntil(
-            () =>
-              threadsStore
-                .getState()
-                .threads.get(REF)
-                ?.turns.some((t) => t.items.some((i) => i.id === olderItem.id)) === true,
-            "older cached page to paint",
-          );
+        if (hold) {
+          await hold.reached;
+          await vi.advanceTimersByTimeAsync(50);
+        }
+        await readStarted.promise;
+        if (first === "cache") {
+          const preview = threadsStore.getState().threads.get(REF);
+          expect(preview?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toContain(olderItem.id);
         }
         answer.resolve(
           fallback
@@ -3424,6 +3431,7 @@ describe("outline review regressions", () => {
         await reopening;
       } finally {
         hold?.release();
+        vi.useRealTimers();
       }
       await settleOutlineWritesForTests();
 
