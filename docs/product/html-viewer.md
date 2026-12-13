@@ -2,6 +2,8 @@
 
 The default authenticated `GET /api/html-displays/{qualifiedSessionRef}/{displayID}` returns the original source as `text/plain` with `nosniff`, a sandbox CSP, no subresource loading, no referrer and no caching. Callers authorize snapshot access before writing the response. The route requires the local session’s Git pin and matching metadata on a successful `display_html` tool-result record. Host-qualified reads use `evener/htmlDisplay/read` on that host; an unavailable owner never falls back to a local file.
 
+After Clear, the workspace keeps its subscription. Preview reads use the replacement session’s ID on the same host, because the session owns the snapshot pins.
+
 ## Local interactive preview
 
 Set `EVENER_HTML_INTERACTIVE=1` on a **local preview hub** to opt into executing snapshots in browsers before comprehensive egress qualification. The switch applies to the whole hub. Leave it unset for shared hubs, untrusted snapshots or sessions that require a verified offline boundary. Removing it and restarting restores inert reads for newly loaded pages. Close existing previews as well. Native and older clients retain the source representation.
