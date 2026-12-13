@@ -248,13 +248,11 @@ function TabletBoardColumn({
 function StackedPane({ pane }: { pane: OpenPaneRecord }) {
   const Component = paneFor(pane.type).component;
   return (
-    <PaneVisibilityContext.Provider value>
-      <Suspense fallback={null}>
-        <ConversationHandoffBoundary generation={conversationHandoffGeneration("mobile")} paneId={pane.id}>
-          <Component params={pane.params} paneId={pane.id} focused />
-        </ConversationHandoffBoundary>
-      </Suspense>
-    </PaneVisibilityContext.Provider>
+    <Suspense fallback={null}>
+      <ConversationHandoffBoundary generation={conversationHandoffGeneration("mobile")} paneId={pane.id}>
+        <Component params={pane.params} paneId={pane.id} focused />
+      </ConversationHandoffBoundary>
+    </Suspense>
   );
 }
 
@@ -1101,7 +1099,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   // (topnotespanel.module.css), so expanding it restores a floating bar: the
   // reveal is chrome, not a scroll gesture, and the capsules would otherwise
   // sit over the card's header row. The empty string matches no session ref.
-  const focusedNotesExpanded = useTopNotesExpanded(readerSessionRef(focusedPane) ?? "");
+  const readerRef = readerSessionRef(focusedPane);
+  const focusedNotesExpanded = useTopNotesExpanded(readerRef ?? "");
   const headerPinned = focusedNotesExpanded || readerControlsPinned;
   headerPinnedRef.current = headerPinned;
   useLayoutEffect(() => {
@@ -1334,7 +1333,9 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               // Only a distinct pane id detaches the outgoing pane's last frame.
               <div key={focusedPane.id} ref={paneSlotRef} className={styles.paneSlot} data-stack-pane={focusedPane.id}>
                 <ReaderHeaderPinContext.Provider value={setReaderControlsPinned}>
-                  <StackedPane pane={focusedPane} />
+                  <PaneVisibilityContext.Provider value={!activityOpen || readerRef === null}>
+                    <StackedPane pane={focusedPane} />
+                  </PaneVisibilityContext.Provider>
                 </ReaderHeaderPinContext.Provider>
               </div>
             )}
