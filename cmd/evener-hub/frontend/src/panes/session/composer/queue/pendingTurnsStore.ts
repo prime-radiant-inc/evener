@@ -53,6 +53,7 @@ import {
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
+  subscribeThreadPresentation,
   type ThreadsStoreState,
   threadsStore,
   transientRefusalRetryPending,
@@ -440,7 +441,7 @@ function transcriptIdsFor(model: ThreadsPortModel): ReadonlySet<string> {
 // Both pending projections read the same two stores.
 function subscribePendingInputs(ref: string, onStoreChange: () => void): () => void {
   const unsubscribePending = pendingTurnsStore.subscribe(() => onStoreChange());
-  const unsubscribeThreads = threadsStore.subscribe((state, previous) => {
+  const unsubscribeThreads = subscribeThreadPresentation((state, previous) => {
     if (
       state.threads.get(ref) !== previous.threads.get(ref) ||
       state.mutationAuthorityRefs !== previous.mutationAuthorityRefs ||
