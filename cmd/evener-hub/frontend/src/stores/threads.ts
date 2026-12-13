@@ -6888,6 +6888,10 @@ let notificationThreadsTransition:
     }
   | undefined;
 
+// A delta can update just a watched delegate. The exact pre-write state
+// distinguishes its publication from any nested write by a subscriber.
+let beforeStreamDelta: ThreadsStoreState | undefined;
+
 export function changedThreadRefs(
   state: ThreadsStoreState,
   previous: ThreadsStoreState,
@@ -7216,9 +7220,11 @@ function handleNotification(n: AnyNotification): void {
       changedRefs: publishableChangedThreads,
     };
   }
+  if (n.method === "overlay/delta") beforeStreamDelta = threadsStore.getState();
   try {
     threadsStore.setState(patch);
   } finally {
+    beforeStreamDelta = undefined;
     notificationThreadsTransition = undefined;
   }
   // Every accepted model was accounted before the synchronous subscriber call.
@@ -9747,6 +9753,41 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
   };
 }
 
+// React reads the live store on every render. Only its wakeups share a deadline;
+// ref-specific listeners compare against the state before the whole burst.
+const presentationListeners = new Set<Parameters<typeof threadsStore.subscribe>[0]>();
+let pendingPresentation: { previous: ThreadsStoreState; timer: ReturnType<typeof setTimeout> } | undefined;
+
+function cancelPresentation(): void {
+  if (!pendingPresentation) return;
+  clearTimeout(pendingPresentation.timer);
+  pendingPresentation = undefined;
+}
+
+function presentThreads(previous: ThreadsStoreState): void {
+  cancelPresentation();
+  for (const listener of presentationListeners) listener(threadsStore.getState(), previous);
+}
+
+threadsStore.subscribe((_state, previous) => {
+  if (presentationListeners.size === 0) return;
+  if (previous === beforeStreamDelta) {
+    pendingPresentation ??= { previous, timer: setTimeout(() => presentThreads(previous), 60) };
+  } else {
+    presentThreads(pendingPresentation?.previous ?? previous);
+  }
+});
+
+export const subscribeThreadPresentation: typeof threadsStore.subscribe = (listener) => {
+  presentationListeners.add(listener);
+  return () => {
+    presentationListeners.delete(listener);
+    if (presentationListeners.size === 0) cancelPresentation();
+  };
+};
+
+const threadPresentation = { ...threadsStore, subscribe: subscribeThreadPresentation };
+
 export function useThreadsStore(): ThreadsStoreState;
 export function useThreadsStore<T>(selector: (state: ThreadsStoreState) => T): T;
 export function useThreadsStore<T>(selector?: (state: ThreadsStoreState) => T): T | ThreadsStoreState {
@@ -9754,7 +9795,7 @@ export function useThreadsStore<T>(selector?: (state: ThreadsStoreState) => T): 
   // useConnectionStore for the full explanation (zustand's useStore has a
   // `selector = identity` JS default param, so both arms run identically).
   // biome-ignore lint/correctness/useHookAtTopLevel: same hook both arms, JS default param not a real conditional - see stores/connection.ts
-  return selector ? useStore(threadsStore, selector) : useStore(threadsStore);
+  return selector ? useStore(threadPresentation, selector) : useStore(threadPresentation);
 }
 
 /**

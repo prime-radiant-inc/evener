@@ -325,8 +325,9 @@ export function useFindInSession({
     () => (isOpen && needle !== "" ? unsearchedBodyItems(rows, config, bodyFor, scannedFor) : []),
     [isOpen, needle, rows, config, bodyFor, scannedFor],
   );
-  const searchOrder = useMemo(() => entrySearchOrder(rows), [rows]);
-  const currentOrder = current === null ? undefined : searchOrder.get(current.itemId);
+  const needsOrder = hits.length > 0 && pendingBodies.length > 0;
+  const searchOrder = useMemo(() => (needsOrder ? entrySearchOrder(rows) : undefined), [needsOrder, rows]);
+  const currentOrder = current === null ? undefined : searchOrder?.get(current.itemId);
   // Bumped whenever the search's causes change: a late read from the previous
   // words or a closed bar is discarded instead of landing.
   const sweepEpoch = useRef(0);
@@ -595,7 +596,7 @@ export function useFindInSession({
     const unreadIds = new Set(pendingBodies.map((pending) => pending.itemId));
     const knownHitOrder = (index: number): number | undefined => {
       const hit = hits[index];
-      return hit === undefined || unreadIds.has(hit.itemId) ? undefined : searchOrder.get(hit.itemId);
+      return hit === undefined || unreadIds.has(hit.itemId) ? undefined : searchOrder?.get(hit.itemId);
     };
     let nextKnownOrder: number | undefined;
     if (currentIndex >= 0) {

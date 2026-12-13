@@ -27,6 +27,7 @@ import {
   removeQueuedPendingTurn,
   resetPendingTurnsStoreForTests,
   usePendingMessages,
+  usePendingTurnEntries,
 } from "./pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./testing/flushPendingTurnsProjection";
 
@@ -134,6 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -252,7 +254,7 @@ test("a press that lands before the process dies leaves exactly one recoverable 
 });
 
 test.each([false, true])(
-  "streamed reply text does no durable projection work (pending row: %s)",
+  "streamed reply text leaves pending history and storage untouched (pending row: %s)",
   async (hasPendingRow) => {
     const ref = "ref_a";
     const key = "stream:r1/0:agentMessage";
@@ -263,6 +265,20 @@ test.each([false, true])(
     const fake = connectVersioned();
     await threadsStore.getState().ensureThread(ref);
     await threadsStore.getState().ensureThread("ref_b");
+    const recordInput = (turnId: string, clientMutationId: string, length: number) =>
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          ref,
+          threadId: "thread_a",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc-1", length },
+          turns: [{ id: turnId, status: "completed", itemsView: "full" }],
+          items: [{ id: `input_${turnId}`, type: "userMessage", turnId, clientMutationId, text: "x" }],
+        },
+      });
+    recordInput("turn_0", "prior", 1);
     await flushPendingTurnsProjectionForTests();
     const sibling = threadsStore.getState().threads.get("ref_b");
     expect(sibling).toBeDefined();
@@ -303,16 +319,46 @@ test.each([false, true])(
     const pendingIds = pending ? [pending.clientMutationId] : [];
     expect((await storage.listOutbox(ref)).map((row) => row.clientMutationId)).toEqual(pendingIds);
     expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
+    const displayedTurn = (id: string) =>
+      threadsStore
+        .getState()
+        .threads.get(ref)
+        ?.turns.find((turn) => turn.id === id);
+    const old = displayedTurn("turn_0");
+    if (!old) throw new Error("missing prior turn");
+    const items = old.items;
+    let historyReads = 0;
+    Object.defineProperty(old, "items", {
+      get() {
+        historyReads++;
+        return items;
+      },
+    });
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders++;
+      return { entries: usePendingTurnEntries(ref), messages: usePendingMessages(ref) };
+    });
+    await flushPendingTurnsProjectionForTests();
+    expect(historyReads).toBeGreaterThan(0);
+    expect(result.current.entries.map((row) => row.id)).toEqual(pendingIds);
+    expect(result.current.messages.map((row) => row.id)).toEqual(pendingIds);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
     const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
     const arm = async (streamKey: string, chunks: number) => {
       reads.mockClear();
       tx.mockClear();
-      for (let i = 0; i < chunks; i++)
-        fake.emitNotification({
-          method: "overlay/delta",
-          params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
+      for (let i = 0; i < chunks; i++) {
+        act(() => {
+          fake.emitNotification({
+            method: "overlay/delta",
+            params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
+          });
+          // Each chunk reaches the view so batching cannot hide a history scan.
+          vi.advanceTimersByTime(65);
         });
+      }
       await flushPendingTurnsProjectionForTests();
       return {
         reads: reads.mock.calls.length,
@@ -323,8 +369,16 @@ test.each([false, true])(
     const idle = await arm(key, 0);
     const ignored = await arm("stream:absent", 10);
     expect(threadsStore.getState().threads.get(ref)?.overlay?.["stream:absent"]).toBeUndefined();
+    historyReads = 0;
+    renders = 0;
     const oneChunk = await arm(key, 1);
     const tenChunks = await arm(key, 10);
+    expect(historyReads).toBe(0);
+    expect(renders).toBe(0);
+    expect(displayedTurn("turn_0")).toBe(old);
+    expect(displayedTurn("turn_1")?.items.find((item) => item.overlayKey === key)?.text).toBe("x".repeat(11));
+    expect(result.current.entries.map((row) => row.id)).toEqual(pendingIds);
+    expect(result.current.messages.map((row) => row.id)).toEqual(pendingIds);
     expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
     expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
     expect(siblingReads).toBe(0);
@@ -334,6 +388,12 @@ test.each([false, true])(
       oneChunk: { reads: 0, transactions: 0, text: "x" },
       tenChunks: { reads: 0, transactions: 0, text: "x".repeat(11) },
     });
+    if (pending) {
+      act(() => recordInput("turn_2", pending.clientMutationId, 2));
+      expect(result.current.entries).toEqual([]);
+      expect(result.current.messages).toEqual([]);
+      await flushPendingTurnsProjectionForTests();
+    }
   },
 );
 

@@ -10,16 +10,21 @@
 
 import type { AnyNotification, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { applyNotification } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { buildFloodChunks, buildFloodStream, hydrateFloodModel } from "@evener/appwire-client/testing/tokenFlood";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { memo } from "react";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { resetThreadsStoreForTests } from "../../stores/threads";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
+import { resetConnectionStoreForTests } from "../../stores/connection";
+import {
+  resetThreadsStoreForTests,
+  settleEntryTranscriptForTests,
+  threadsStore,
+  useThreadsStore,
+} from "../../stores/threads";
+import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../../threadTestUtils";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "./transcript/types";
@@ -97,18 +102,7 @@ describe("token-flood: 10k-delta correctness", () => {
   });
 });
 
-// The mounted-Session render probe below floods this many live deltas -
-// deliberately far smaller than the 10k data-layer correctness flood above,
-// because the two floods cost completely different things. The correctness
-// flood folds deltas through applyNotification only (pure store compute, no
-// React); this one drives a full synchronous React COMMIT of the real
-// mounted Session (VirtualList + transcript + chrome) per delta. The flood
-// size carries no proof strength of its own: a broken render-isolation memo
-// re-renders the settled sibling on EVERY delta, so the toBe(0) bound below
-// fails at any flood size >= 1 and the size sets only how far past 0 a
-// failure reads. Ten separate wire-frame commits, each rebuilding the
-// enclosing turn object, show the isolation holding across repeated commits
-// rather than a single one.
+// The same stream exercises ten independent presentations and one burst.
 const SESSION_FLOOD_SIZE = 10;
 
 function floodThread(ref: string): Thread {
@@ -156,8 +150,29 @@ function floodThread(ref: string): Thread {
         ],
       },
     ],
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_flood_settled" },
+    evener: {
+      ref,
+      capabilities: CAPABILITIES,
+      // A nonempty pending projection can wake the conversation independently of the model selector.
+      queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["Q1"], preview: ["Q1"] },
+      activeTurnId: "turn_flood_settled",
+    },
   };
+}
+
+function connectStream(thread: Thread) {
+  const fake = connectReadyFakeClient();
+  fake.on(
+    "thread/read",
+    () =>
+      ({
+        thread,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc_flood", length: 1 },
+      }) as ThreadReadResponse,
+  );
+  return fake;
 }
 
 // jsdom performs no real layout (every element's offsetHeight is 0, no
@@ -172,23 +187,48 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
   beforeEach(() => {
     resetConnectionStoreForTests();
     resetThreadsStoreForTests();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     resetWorkspaceStoreForTests();
     if (offsetHeightDescriptor) {
       Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
     }
   });
 
-  // This probe intentionally performs one synchronous React commit per delta.
+  test("a delegate watched only by its card presents a burst at the stream deadline", async () => {
+    const { ref, threadId, turnId, notifications, expectedText } = buildFloodStream(2);
+    const fake = connectStream(
+      testThread(ref, { id: threadId, turns: [{ id: turnId, status: "inProgress", itemsView: "full", items: [] }] }),
+    );
+    await threadsStore.getState().watchThread(ref, { includeTurns: true });
+    expect(threadsStore.getState().threads.has(ref)).toBe(false);
+    const card = renderHook(() => useThreadsStore((s) => s.watchedThreads.get(ref)?.turns));
+    for (const n of notifications) {
+      if (n.method === "overlay/end") break;
+      const previous = card.result.current;
+      act(() => fake.emitNotification(n));
+      if (n.method === "overlay/delta") expect(card.result.current).toBe(previous);
+    }
+    expect(threadsStore.getState().watchedThreads.get(ref)?.turns[0]?.items[0]?.text).toBe(expectedText);
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    expect(card.result.current?.[0]?.items[0]?.text).toBe(expectedText);
+    card.unmount();
+    threadsStore.getState().releaseWatchedThread(ref);
+  });
+
+  // The spaced control intentionally performs one React presentation per delta.
   // Its timeout is scoped here because scheduler starvation can stretch that
   // real work without changing the render-isolation contract below. The
   // 60-second ceiling is a hang tripwire, not a performance assertion.
-  test("a flood of deltas on a live item do not re-render an already-settled sibling item in the same turn - render-count probe", async () => {
+  test("a burst shares a presentation and spaced deltas leave the settled sibling alone", async () => {
     // Established pattern for observing per-item render behavior:
     // TurnBlock.test.tsx registers a synthetic item type via
     // registerItemRenderer and asserts against ITS OWN render output/props
@@ -212,19 +252,8 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
     }, ignoringTurn);
     registerItemRenderer("tokenflood-render-probe", RenderCountProbe);
 
-    const fake = new FakeClient("ready");
-    connectionStore.getState().connect(fake);
     const ref = "ref_flood_session";
-    fake.on(
-      "thread/read",
-      () =>
-        ({
-          thread: floodThread(ref),
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc_flood", length: 1 },
-        }) as ThreadReadResponse,
-    );
+    const fake = connectStream(floodThread(ref));
 
     await act(async () => {
       render(
@@ -234,12 +263,14 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
       );
     });
 
+    await act(() => settleEntryTranscriptForTests(ref));
     await flushPendingTurnsProjectionForTests();
-    await waitFor(() => expect(document.querySelector('[data-testid="settled-probe"]')).toBeTruthy());
+    expect(document.querySelector('[data-testid="settled-probe"]')).toBeTruthy();
     const renderCountAfterMount = renderCount;
     expect(renderCountAfterMount).toBeGreaterThan(0);
 
     const chunks = buildFloodChunks(SESSION_FLOOD_SIZE, 2);
+    const key = "stream:round_flood/0:agentMessage";
     // The stream mints its overlay slot once (overlay/upserted); every delta
     // after that is a plain overlay/delta append (spec's "The live overlay" -
     // item/agentMessage/delta's read-model replacement). Only the display
@@ -253,7 +284,7 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
           ref,
           threadId: `thr_${ref}`,
           item: {
-            key: "stream:round_flood/0:agentMessage",
+            key,
             kind: "stream",
             turnId: "turn_flood_settled",
             roundId: "round_flood",
@@ -269,38 +300,63 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
         },
       } as AnyNotification);
     });
-    for (const delta of chunks) {
-      // Each delta emitted in its OWN act() call, not batched together -
-      // faithful to the real world, where each delta arrives as its own
-      // WebSocket frame producing its own separate store commit, rather than
-      // React's auto-batching collapsing many synchronous updates issued in
-      // one call stack into a single render pass (which would silently hide
-      // exactly the per-delta re-render cost this probe exists to measure).
+    await flushPendingTurnsProjectionForTests();
+    const visible = () => document.querySelector('[data-testid="agent-message-stream"]')?.textContent?.trim();
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    let expected = "";
+    // Deliver separate wire frames so React's own batching cannot hide a wakeup.
+    const append = async (delta: string) => {
+      expected += delta;
       await act(async () => {
         fake.emitNotification({
           method: "overlay/delta",
-          params: { ref, threadId: `thr_${ref}`, key: "stream:round_flood/0:agentMessage", field: "text", delta },
+          params: { ref, threadId: `thr_${ref}`, key, field: "text", delta },
         } as AnyNotification);
+        expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe(expected);
       });
-      // Notification subscribers also start durable projection reads. Await
-      // those real completions before delivering the next wire frame.
       await flushPendingTurnsProjectionForTests();
+    };
+    for (const delta of chunks) {
+      await append(delta);
+      advance(65);
+      expect(visible()).toBe(expected.trim());
     }
+    expect(visible()).toBe(chunks.join(""));
 
-    // Asserted synchronously, NOT polled: the live agent message renders its
-    // markdown in the same render pass that applies each delta (Markdown is a
-    // pure function of the joined chunks - there is no layout-effect flush to
-    // wait for), so the final text is in the DOM the instant the loop above
-    // ends. Instrumenting this line showed the polled version finding the
-    // condition already true on its first check in every run, quiet or
-    // starved, yet still costing 40ms idle and up to 2233ms when the box was
-    // oversubscribed: waitFor's interval and RTL's own trailing setTimeout
-    // are wall-clock round trips, and starving them inflates a zero-wait
-    // assertion into seconds of this test's 5000ms budget. Polling for
-    // something already settled is the same mistake as racing a clock for
-    // something that is not. (trimmed: marked closes the document with a
-    // trailing newline, invisible in layout.)
-    expect(document.querySelector('[data-testid="agent-message-stream"]')?.textContent?.trim()).toBe(chunks.join(""));
+    const beforeBurst = visible();
+    for (const delta of chunks) {
+      await append(delta);
+      advance(4);
+      expect(visible()).toBe(beforeBurst);
+    }
+    // The deadline belongs to the first chunk, even if no more frames arrive.
+    advance(65 - 4 * chunks.length);
+    expect(visible()).toBe(expected);
+
+    await append("RESET_PENDING");
+    let reads = 0;
+    const fresh = renderHook(() =>
+      useThreadsStore((state) => {
+        reads++;
+        return state.threads.get(ref)?.overlay?.[key]?.item.text;
+      }),
+    );
+    expect(fresh.result.current).toBe(expected);
+    act(() => {
+      fake.emitNotification({
+        method: "overlay/reset",
+        params: { ref, threadId: `thr_${ref}`, streamId: "round_flood/0" },
+      });
+    });
+    expect(visible()).toBeUndefined();
+    expect(fresh.result.current).toBeUndefined();
+    const resetReads = reads;
+    advance(65);
+    expect(reads).toBe(resetReads);
+    expect(visible()).toBeUndefined();
 
     // The settled sibling's own DOM content must still be correct after the
     // flood regardless of how many times it re-rendered - this probe

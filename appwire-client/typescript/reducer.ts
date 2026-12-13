@@ -82,6 +82,20 @@ function applyResync<M extends ThreadModel>(model: M, params: ThreadResyncParams
   return classifySignal(held, signal) === "invalidate" ? { ...live, history: invalidated(held, signal) } : live;
 }
 
+// Pending projections read the thread's queue, status, mutations and delivery
+// identities. A model gets its own key unless a displayed text append proves
+// those inputs unchanged. Neither the key nor a spread copy retains a model.
+const pendingProjectionKeys = new WeakMap<ThreadModel, object>();
+
+export function pendingProjectionKey(model: ThreadModel): object {
+  let key = pendingProjectionKeys.get(model);
+  if (!key) {
+    key = {};
+    pendingProjectionKeys.set(model, key);
+  }
+  return key;
+}
+
 // overlay/delta appends to one stream, preview or tool item. Only the display
 // turn showing it is rebuilt. A delta for an item the overlay no longer holds
 // (covered, reset or ended) is ignored.
@@ -106,7 +120,11 @@ function applyOverlayDelta<M extends ThreadModel>(model: M, params: OverlayDelta
     { ...source, overlay: source.overlay.map((overlayItem) => (overlayItem === held ? next : overlayItem)) },
     modelImageSessionRoute(model),
   );
-  return { ...live, overlay, turns: model.turns.map((shown, at) => (at === index ? rebuilt : shown)) };
+  const updated = { ...live, overlay, turns: model.turns.map((shown, at) => (at === index ? rebuilt : shown)) };
+  if (params.field === "text" && (held.kind === "stream" || held.kind === "preview")) {
+    pendingProjectionKeys.set(updated, pendingProjectionKey(model));
+  }
+  return updated;
 }
 
 // overlay/upserted, overlay/reset and overlay/end: replace the overlay and
