@@ -168,8 +168,8 @@ func TestLaunchCheckReportsProtocolAndValidatedModel(t *testing.T) {
 	if out.Protocol != appwire.ProtocolVersion || out.Provider != "gw" || out.Model != "glm-5" {
 		t.Fatalf("launch check output=%+v", out)
 	}
-	if !slices.Contains(out.LaunchFlags, "api-log") {
-		t.Fatalf("launch_flags=%v, want it to advertise api-log", out.LaunchFlags)
+	if !slices.Contains(out.LaunchFlags, "api-log") || !slices.Contains(out.LaunchFlags, "provider-availability") {
+		t.Fatalf("launch_flags=%v, want api-log and provider-availability", out.LaunchFlags)
 	}
 	// Literal check: catches a change to the ProtocolVersion constant value.
 	if out.Protocol != "evener-appwire-v7" {

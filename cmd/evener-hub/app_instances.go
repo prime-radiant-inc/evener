@@ -40,6 +40,9 @@ type hubInstancesController struct {
 	reg                 *hubcore.ProviderRegistry
 	providersConfigPath string
 	auth                *hubAuthController
+	// providerAvailabilitySupported checks the selected runtime before writing
+	// provider-level disabled. Nil means this embedder has no process runtime.
+	providerAvailabilitySupported func(context.Context) (bool, error)
 	// mu is held exclusively across every mutation's read, write and reload,
 	// and shared by List across its whole snapshot: a listing must not pair the
 	// authored layer of one generation of providers.toml with the registry view
@@ -3325,6 +3328,15 @@ func (c *hubInstancesController) SetDisabled(params appwire.InstanceSetDisabledP
 	defer c.lockMutation(params.OriginClientId, &err)()
 	if !c.reg.Get().HasInstance(name) {
 		return instanceNotFound(name)
+	}
+	if c.providerAvailabilitySupported != nil {
+		supported, probeErr := c.providerAvailabilitySupported(context.Background())
+		if probeErr != nil {
+			return appwire.Unavailable("cannot check the selected Evener runtime; availability was not changed")
+		}
+		if !supported {
+			return appwire.Unavailable("the selected Evener runtime does not support provider availability; upgrade it first")
+		}
 	}
 	before, _, err := c.read()
 	if err != nil {

@@ -792,6 +792,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		HubID:                     r.sessionToolsHubID,
 		MessageSearch:             r.messageSearch,
 		Spawner:                   r.spawner,
+		AvailabilityProbe:         r.spawner.ProviderAvailabilitySupported,
 		APILogDefault:             cfg.APILog,
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,

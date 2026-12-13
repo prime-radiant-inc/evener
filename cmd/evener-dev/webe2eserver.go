@@ -256,19 +256,16 @@ func initE2EWorkspace(ctx context.Context, workDir string, baseEnv []string) (st
 func renderE2EProvidersConfig(baseURL string) ([]byte, error) {
 	// Shadow curated implicit ollama with an unset template variable so
 	// registry.Load marks it hidden and hub startup discovery only sees fake.
+	fakeProvider := registry.Provider{
+		Base:      "openai-compatible",
+		Transport: registry.Transport{BaseURL: baseURL},
+		APIKey:    "fakellm-not-a-secret",
+	}
 	layer := &registry.Layer{
 		Default: e2eFakeProviderName,
 		Providers: map[string]registry.Provider{
-			e2eFakeProviderName: {
-				Base:      "openai-compatible",
-				Transport: registry.Transport{BaseURL: baseURL},
-				APIKey:    "fakellm-not-a-secret",
-			},
-			e2eFakeSecondaryName: {
-				Base:      "openai-compatible",
-				Transport: registry.Transport{BaseURL: baseURL},
-				APIKey:    "fakellm-not-a-secret",
-			},
+			e2eFakeProviderName:  fakeProvider,
+			e2eFakeSecondaryName: fakeProvider,
 			"ollama": {
 				Transport: registry.Transport{BaseURL: "{E2E_DISABLED_OLLAMA}"},
 			},

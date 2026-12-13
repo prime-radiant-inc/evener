@@ -121,6 +121,24 @@ type HubSpawner struct {
 	NoLaunchConfigUserLayer bool
 }
 
+// ProviderAvailabilitySupported reads the selected runtime's capability without
+// loading providers.toml, enumerating models, or contacting a provider.
+func (h *HubSpawner) ProviderAvailabilitySupported(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, evenerLaunchCheckTimeout)
+	defer cancel()
+	stdout, err := exec.CommandContext(ctx, h.EvenerBinary, "launch-check", "--json").Output()
+	if err != nil {
+		return false, fmt.Errorf("selected runtime launch-check: %w", err)
+	}
+	var response struct {
+		LaunchFlags []string `json:"launch_flags"`
+	}
+	if err := json.Unmarshal(stdout, &response); err != nil {
+		return false, fmt.Errorf("selected runtime launch-check response: %w", err)
+	}
+	return slices.Contains(response.LaunchFlags, appwire.ProviderAvailabilityLaunchFlag), nil
+}
+
 type EvenerLaunchModelLister interface {
 	ListLaunchModels(context.Context) ([]appwire.ModelDescriptor, error)
 }

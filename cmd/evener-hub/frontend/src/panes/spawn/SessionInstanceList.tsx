@@ -61,10 +61,13 @@ export function SessionInstanceList({
                         <a
                           href={settingsURL("credentials", source)}
                           onClick={(event) => {
-                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
-                              return;
-                            event.preventDefault();
-                            navigate(settingsURL("credentials", source));
+                            if (
+                              event.button === 0 &&
+                              !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+                            ) {
+                              event.preventDefault();
+                              navigate(settingsURL("credentials", source));
+                            }
                           }}
                         >
                           disabled

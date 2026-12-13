@@ -115,13 +115,8 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
     keyless,
     instances,
   });
-  return {
-    status,
-    instances,
-    availableProviders,
-    retry,
-    instancesPending: Boolean(client) && connection === "ready" && loading,
-  };
+  const instancesPending = Boolean(client) && connection === "ready" && loading;
+  return { status, instances, availableProviders, retry, instancesPending };
 }
 
 type ProviderSetupStatus = "loading" | "error" | "ready" | "missing";

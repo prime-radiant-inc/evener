@@ -1410,9 +1410,10 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	var instancesController *hubInstancesController
 	if cfg.Registry != nil {
 		instancesController = &hubInstancesController{
-			reg:                 cfg.Registry,
-			providersConfigPath: cfg.ProvidersConfigPath,
-			auth:                authController,
+			reg:                           cfg.Registry,
+			providersConfigPath:           cfg.ProvidersConfigPath,
+			auth:                          authController,
+			providerAvailabilitySupported: cfg.AvailabilityProbe,
 		}
 		// The device login writes its record through the auth controller, so
 		// the instances controller learns of that write here; otherwise the
