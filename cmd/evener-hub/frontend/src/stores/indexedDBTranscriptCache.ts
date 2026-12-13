@@ -166,6 +166,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       upgrade: upgradeTranscriptCache,
       errors: {
         open: () => new Error("transcript cache database open failed"),
+        blocked: () => new Error("transcript cache database open blocked"),
         superseded: () => new Error("transcript cache database connection was superseded"),
         timeout: () => new Error("transcript cache database open timed out"),
       },
@@ -189,7 +190,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         reject(new Error("transcript cache operation timed out; durable outcome is unknown"));
         if (transaction !== undefined) {
           tryAbortTransaction(transaction);
-          if (database !== undefined) this.#connection.retire(database);
+          if (database !== undefined && mode !== "readonly") this.#connection.retire(database);
         }
       }, timeoutMs);
     });
@@ -290,6 +291,32 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     return { ...meta, accessedAt: now };
   }
 
+  async #touchIfCurrent(
+    database: IDBDatabase,
+    ref: string,
+    opened: CachedSessionMeta,
+    fence: CacheFence,
+  ): Promise<void> {
+    const { hubScope, cacheKey, requestedRefs, accessedAt } = opened;
+    const tx = database.transaction(
+      [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE],
+      "readwrite",
+    );
+    const refRow: TranscriptSessionRefRow | undefined = await requestResult(
+      tx.objectStore(SESSION_REF_STORE).get([hubScope, ref]),
+    );
+    // The cache key identifies the session incarnation. A clear or deletion can
+    // recreate that same key, so the original read's fences must still hold.
+    if (refRow?.cacheKey !== cacheKey) return;
+    const durable = await this.#fenceIn(tx, hubScope, requestedRefs);
+    if (!transcriptFenceHolds(fence, durable.clearEpoch, requestedRefs, (r) => durable.refGenerations[r] ?? 0)) return;
+    const store = tx.objectStore(SESSION_META_STORE);
+    const current: CachedSessionMeta | undefined = await requestResult(store.get(cacheKey));
+    if (!current || current.accessedAt >= accessedAt) return;
+    const bumped = this.#touch(current, accessedAt);
+    if (bumped !== current) await requestResult(store.put(bumped));
+  }
+
   /** One pending pass at a time; a quota rejection may pull it forward. */
   #scheduleHousekeeping(quotaKey?: string): void {
     if (quotaKey === undefined && this.#housekeepingTimer !== undefined) return;
@@ -381,10 +408,8 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
     if (readerOpened) this.#isForeground = (meta) => meta.hubScope === hubScope && meta.requestedRefs.includes(ref);
     const now = this.#now();
-    return this.#run(
+    return this.#read(
       [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE, OUTLINE_ITEM_STORE, TURN_STORE],
-      readerOpened ? "readwrite" : "readonly",
-      this.#lookupDeadlineMs,
       async (transaction, complete) => {
         const refRow = (await requestResult(transaction.objectStore(SESSION_REF_STORE).get([hubScope, ref]))) as
           | TranscriptSessionRefRow
@@ -402,9 +427,9 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         }
         const items = await this.#outlineRows(transaction, meta.cacheKey);
         const turns = await this.#turnRows(transaction, meta.cacheKey);
-        const bumped = readerOpened ? this.#touch(meta, now) : meta;
-        if (bumped !== meta) transaction.objectStore(SESSION_META_STORE).put(bumped);
+        const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
         await complete;
+        if (bumped !== meta) void this.#touchIfCurrent(transaction.db, ref, bumped, fence).catch(() => {});
         return { fence, session: { meta: bumped, items, turns } };
       },
     );

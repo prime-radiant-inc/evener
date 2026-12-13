@@ -1056,7 +1056,7 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
-  it("rejects a storage read that outlives the lookup deadline", async () => {
+  it("a read deadline spares a sibling write and keeps their connection reusable", async () => {
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-deadline-${crypto.randomUUID()}`;
     const cache = new IndexedDBTranscriptCachePort({
@@ -1066,12 +1066,22 @@ describe("IndexedDBTranscriptCachePort", () => {
       lookupDeadlineMs: 25,
       now: () => NOW,
     });
+    const open = vi.spyOn(indexedDB, "open");
     const hold = holdNextTransaction(["cacheState", "refGenerations"], "readonly");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await expect(cache.readFence(HUB, [REF])).rejects.toThrow();
+      const timedOut = expect(cache.readFence(HUB, [REF])).rejects.toBeInstanceOf(Error);
+      await hold.reached;
+      const sibling = cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
+      await vi.advanceTimersByTimeAsync(25);
+      await timedOut;
+      expect(await sibling).toBe("applied");
+      expect((await cache.getSessionByRef(HUB, REF)).session?.items).toHaveLength(1);
+      expect(open).toHaveBeenCalledTimes(1);
     } finally {
       hold.release();
       cache.close();
+      vi.useRealTimers();
       await deleteDatabase(indexedDB, name);
     }
   });
@@ -1186,16 +1196,88 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
+  it("foreground lookup shares reads", async () => {
+    const cache = port();
+    await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    try {
+      const { session } = await cache.getSessionByRef(HUB, REF, true);
+      expect(session?.items).toHaveLength(1);
+      const sameHourWriters = transactions.mock.results.filter(({ value }) => value.mode === "readwrite").length;
+      expect(sameHourWriters).toBe(0);
+    } finally {
+      transactions.mockRestore();
+    }
+  });
+
+  it.each(["archive", "clear", "delete and recreate", "foreground open"])(
+    "keeps a newer %s when an hourly read finishes late",
+    async (change) => {
+      let now = NOW;
+      const cache = port({ now: () => now });
+      const write = outlineWrite({ items: [outlineItem(1)] });
+      await cache.putOutline(write);
+      now += 60 * 60 * 1000;
+      const openedAt = now;
+      const hold = holdNextTransaction(
+        ["cacheState", "refGenerations", "sessionRefs", "sessionMeta", "outlineItems", "turns"],
+        "readonly",
+      );
+      try {
+        const lookup = cache.getSessionByRef(HUB, REF, true);
+        expect(await Promise.race([hold.reached.then(() => true), lookup.then(() => false)])).toBe(true);
+        if (change === "archive") await cache.setSessionArchived?.(HUB, [REF], true);
+        else if (change === "clear") await cache.clear(HUB);
+        else if (change === "foreground open") {
+          now += 60 * 60 * 1000;
+          await cache.getSessionByRef(HUB, REF, true);
+        } else {
+          await cache.deleteSessionsByRefs(HUB, [REF]);
+          now = NOW;
+          await cache.putOutline({ ...write, fence: await cache.readFence(HUB, [REF]) });
+        }
+        const { session: latest } = await cache.getSessionByRef(HUB, REF);
+        hold.release();
+        expect((await lookup).session?.items).toHaveLength(1);
+        const reopened = await cache.getSessionByRef(HUB, REF);
+        if (change === "archive") {
+          expect(latest?.meta.archived).toBe(true);
+          expect(reopened.session).toEqual({ ...latest, meta: { ...latest?.meta, accessedAt: openedAt } });
+        } else if (change === "clear") {
+          expect(reopened.session).toBeUndefined();
+          expect(await cache.count(HUB)).toBe(0);
+        } else {
+          expect(latest?.meta.accessedAt).toBe(now);
+          expect(reopened.session).toEqual(latest);
+        }
+      } finally {
+        hold.release();
+      }
+    },
+  );
+
   it("refreshes recency only for foreground opens and at most once an hour", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let now = NOW;
     const cache = port({ now: () => now });
-    await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
-    now += 2 * 60 * 60 * 1000;
-    expect((await cache.getSessionByRef(HUB, REF)).session?.meta.accessedAt).toBe(NOW);
-    expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(now);
-    const refreshed = now;
-    now += 60 * 1000;
-    expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(refreshed);
+    const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+    try {
+      await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
+      await settleHousekeeping();
+      puts.mockClear();
+      now += 2 * 60 * 60 * 1000;
+      expect((await cache.getSessionByRef(HUB, REF)).session?.meta.accessedAt).toBe(NOW);
+      expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(now);
+      expect(puts).not.toHaveBeenCalled();
+      const refreshed = now;
+      now += 60 * 1000;
+      expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(refreshed);
+      expect(puts).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      puts.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("counts a cold archived session instead of expiring it on read", async () => {
