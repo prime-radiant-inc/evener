@@ -1411,6 +1411,7 @@ final class TranscriptTests: EvenerUITestCase {
         type("last_replay", into: "find.field")
         let passage = waitFor("find.passage")
         waitUntil("the code match is in view") { passage.isHittable }
+        checkTimeAtPassage(passage)
         tap("find.done")
         waitUntilGone(element("find.field"))
         waitUntil("the same passage stays in view") { passage.isHittable }
@@ -1511,6 +1512,15 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the sent message match stays in view") { passage.isHittable }
     }
 
+    func testPullingAtALaterReplyParagraphDuringFind() {
+        openLongConversation()
+        tap("conversation.find")
+        type("reconciliation", into: "find.field")
+        let passage = waitFor("find.passage")
+        waitUntil("the late reply match is visible") { passage.isHittable }
+        checkTimeAtPassage(passage)
+    }
+
     func testFindKeepsTheContinuationOfALongSentMessage() {
         openLongConversation()
         let lines = (1...14).map { "Check replay stage \($0) against the delivery log." }
@@ -1529,12 +1539,18 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the sent continuation follows the selected passage") {
             following.exists && following.frame.minY >= passage.frame.maxY - 1
         }
+        checkTimeAtPassage(passage, following: following)
+    }
+
+    private func checkTimeAtPassage(_ passage: XCUIElement, following: XCUIElement? = nil) {
         let start = passage.frame
-        let tail = following.frame.minX
+        let tail = following?.frame.minX
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
         pullLeft(from: passage.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))) { [self] in
             XCTAssertLessThan(passage.frame.minX, start.minX - 40)
-            XCTAssertEqual(tail - following.frame.minX, start.minX - passage.frame.minX, accuracy: 1)
+            if let tail, let following {
+                XCTAssertEqual(tail - following.frame.minX, start.minX - passage.frame.minX, accuracy: 1)
+            }
             let shown = clocks.allElementsBoundByIndex.filter { abs($0.frame.minY - start.minY) < 12 }
             XCTAssertEqual(shown.count, 1)
             if let clock = shown.first { XCTAssertGreaterThan(clockContrast(clock), 40) }

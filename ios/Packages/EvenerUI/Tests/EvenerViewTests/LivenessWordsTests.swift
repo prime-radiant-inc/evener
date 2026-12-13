@@ -35,6 +35,15 @@ import Testing
     }
 
     @Test func aRestingWatchOrJobHasNoWorkingMark() throws {
+        var thread = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        thread.status.type = ThreadStatusValue.idle
+        let facts = LivenessFacts(thread: thread, timeline: [], activity: nil, rowRunningAgents: 0)
+        #expect(facts == nil)
+        #expect(LivenessWords(board: row(.intent("call-a")), live: nil, threadLoaded: false) != nil)
+        for reason in [BoardReason.intent("call-a"), .quiet(silence: .seconds(45)), .stuck(silence: .seconds(650)), .working] {
+            #expect(LivenessWords(board: row(reason), live: facts?.liveness(at: .now)) == nil)
+            #expect(LivenessWords(board: row(reason), live: .waitingOnAgents(2)) == nil)
+        }
         for reason in [BoardReason.armedWatches(1), .jobIntent("Counting"), .jobCommand("wc")] {
             let words = try #require(LivenessWords(board: row(reason, state: .waiting), live: nil))
             #expect(words.signal == nil)
@@ -43,8 +52,10 @@ import Testing
 
     @Test(arguments: [BoardState.working, .waiting])
     func theBoardAgentCountOpensAgents(_ state: BoardState) throws {
-        let words = try #require(LivenessWords(board: row(.runningSubagents(3), state: state), live: tool))
-        #expect(words.signal == .working)
-        guard case .agents = words.destination else { Issue.record("missing agent list"); return }
+        for live in [tool, nil] {
+            let words = try #require(LivenessWords(board: row(.runningSubagents(3), state: state), live: live))
+            #expect(words.signal == .working)
+            guard case .agents = words.destination else { Issue.record("missing agent list"); return }
+        }
     }
 }

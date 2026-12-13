@@ -13,8 +13,8 @@ It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
 Pull the transcript left to see when you sent a message, when the agent
-replied, or when an action started. In a long message, Find shows the time
-beside the selected passage. Let go to hide the times. Scrolling a
+replied, or when an action started. In Find, the time moves from the start
+of the reply to the selected passage. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
 still. Adjacent action groups share one count, even across turns. The unread
 divider keeps the actions you've seen separate from the ones you haven't.

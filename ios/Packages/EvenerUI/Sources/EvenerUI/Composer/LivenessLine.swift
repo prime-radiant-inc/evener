@@ -34,7 +34,7 @@ struct LivenessLine: View {
                         wakes &+= 1
                     }
                 }
-        } else if let words = LivenessWords(board: scope.boardRow, live: nil) {
+        } else if let words = LivenessWords(board: scope.boardRow, live: nil, threadLoaded: scope.thread.model != nil) {
             LivenessPill(words: words, scope: scope)
         }
     }
@@ -138,12 +138,15 @@ struct LivenessWords {
     var spoken: Text
     var signal: Signal? = .working
 
-    init?(board row: BoardRow?, live: Liveness?) {
+    init?(board row: BoardRow?, live: Liveness?, threadLoaded: Bool = true) {
         guard let row, row.state == .working || row.state == .waiting,
               let reason = row.reason, let shown = row.secondLine() else { return nil }
         // The Board keeps the generation's last intent even after the call ends.
         switch (reason, live) {
+        case (.intent, nil), (.quiet, nil), (.stuck, nil), (.working, nil):
+            if threadLoaded { return nil }
         case (.intent, .intent), (.intent, .step), (.intent, .waitingOnAgents),
+             (.quiet, .waitingOnAgents), (.stuck, .waitingOnAgents), (.working, .waitingOnAgents),
              (.jobIntent, .retrying), (.jobCommand, .retrying),
              (.intent, .retrying), (.quiet, .retrying), (.stuck, .retrying): return nil
         case (.runningSubagents, _): destination = .agents

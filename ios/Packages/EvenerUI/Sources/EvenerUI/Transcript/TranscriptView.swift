@@ -739,13 +739,22 @@ private struct TranscriptList: View {
         let selected = find == nil ? presentation.readingPassage : find?.selected
         let blocks = presentation.blocks
         let selectedIndex = selected.flatMap { match in blocks.firstIndex { $0.id == match.id.block } }
+        let measuresInline = activePassageAnchor != nil
+        // A reply's Markdown blocks are consecutive. While navigating, its
+        // one clock belongs to the match instead of the first block.
+        let displayed = { (block: TranscriptBlock) -> TranscriptBlock in
+            guard measuresInline, let index = selectedIndex, case .prose(let reply) = blocks[index].content,
+                  reply.index > 0, block.rowKey == blocks[index].rowKey else { return block }
+            var result = block
+            result.timestamp = block.id == blocks[index].id ? blocks[index - reply.index].timestamp : nil
+            return result
+        }
         let inline = selectedIndex.flatMap { index in
             selected.flatMap { match in
-                let block = blocks[index]
+                let block = displayed(blocks[index])
                 return block.searchText.count <= 480 ? inlinePassage(block, match: match) : nil
             }
         }
-        let measuresInline = activePassageAnchor != nil
         let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
                                        measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
             selected.anchor
@@ -756,8 +765,8 @@ private struct TranscriptList: View {
         } else { nil }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
-                ForEach(blocks[..<index]) { block in row(block, words: words) }
-                matchedRow(blocks[index], match: selected, words: words, finding: find != nil,
+                ForEach(blocks[..<index]) { block in row(displayed(block), words: words) }
+                matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
                            inline: inline, useExactAnchor: exactAnchor == selected.anchor, navigating: measuresInline)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
