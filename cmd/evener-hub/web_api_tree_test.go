@@ -330,7 +330,7 @@ func TestRemoteIdleNavigationPreservesWhetherSessionHasRun(t *testing.T) {
 		acceptedInputTurns int
 		wantDormant        bool
 	}{
-		{turnCount: 2, acceptedInputTurns: 2},
+		{turnCount: 2},
 		{acceptedInputTurns: 1},
 		{wantDormant: true},
 	}

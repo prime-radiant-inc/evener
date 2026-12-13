@@ -423,8 +423,11 @@ A quiet session is `dormant` only when its owning hub's indexed metadata
 records neither a completed model response nor an accepted user input.
 `thread/list` carries both counts (`turnCount` and `acceptedInputTurns`) for
 live and saved rows, and the receiving hub preserves them in remote navigation
-summaries. A previously used idle session therefore keeps its activity age on
-every host; only a genuinely never-run quiet session presents `Not started`.
+summaries. On hubs that exchange this history, a previously used idle session
+keeps its activity age; only a genuinely never-run quiet session presents
+`Not started`. An older owning hub that omits these counts leaves the receiving
+hub without accepted-input evidence, so a used idle session can still present
+`Not started`.
 
 A row speaks for one job, and the command and intent it carries always come
 from that same job, so a row never pairs one command with another job's
