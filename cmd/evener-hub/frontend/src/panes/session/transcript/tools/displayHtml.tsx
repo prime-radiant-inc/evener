@@ -1,19 +1,34 @@
 import { htmlDisplayID } from "@evener/appwire-client";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useThreadsStore } from "../../../../stores/threads";
 import { Button, DisclosureHeading } from "../../../../widgets";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import styles from "./displayHtml.module.css";
 import { useSnapshotWorkspace } from "./SnapshotWorkspace";
 
-function SnapshotSource({ url }: { url: string }) {
+type SnapshotOwner = { url: string; threadRef: string };
+
+function SnapshotSource({ url, threadRef, reopen }: SnapshotOwner & { reopen: number }) {
+  const hydration = useThreadsStore((state) => state.hydrations.get(threadRef));
+  const [read, setRead] = useState({ url, hydration, reopen });
   const [source, setSource] = useState<string>();
   const [interactive, setInteractive] = useState(false);
   const [failed, setFailed] = useState(false);
+  // A read can fail after the owner returns. Only retry a failed attempt,
+  // never interrupt a pending read or reload a live frame.
+  if (failed && (read.hydration !== hydration || read.reopen !== reopen)) {
+    setFailed(false);
+    setRead({ url, hydration, reopen });
+  }
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
       try {
-        const res = await fetch(url, { credentials: "same-origin", redirect: "error", signal: controller.signal });
+        const res = await fetch(read.url, {
+          credentials: "same-origin",
+          redirect: "error",
+          signal: controller.signal,
+        });
         if (!res.ok) throw new Error();
         if (res.headers.get("X-Evener-HTML-Interactive") === "1") {
           await res.body?.cancel();
@@ -28,7 +43,7 @@ function SnapshotSource({ url }: { url: string }) {
     }
     void load();
     return () => controller.abort();
-  }, [url]);
+  }, [read]);
   if (interactive)
     return (
       <iframe className={styles.preview} title="HTML preview" referrerPolicy="no-referrer" src={`${url}?viewer=1`} />
@@ -46,11 +61,20 @@ export function DisplayBody({ item, sessionRef: ref }: ToolRenderProps) {
     item.raw && typeof item.raw === "object" && "path" in item.raw && typeof item.raw.path === "string"
       ? item.raw.path
       : id.slice(0, 12);
-  return <Snapshot key={url} seatKey={`${item.id}:${url}`} url={url} name={name} />;
+  return <Snapshot key={url} seatKey={`${item.id}:${url}`} url={url} name={name} threadRef={ref ?? sessionRef} />;
 }
 
-function Snapshot({ seatKey, url, name }: { seatKey: string; url: string; name: string }) {
+function Snapshot({ seatKey, url, name, threadRef }: SnapshotOwner & { seatKey: string; name: string }) {
   const [open, setOpen] = useState(true);
+  const [reopen, setReopen] = useState(0);
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (next) setReopen((n) => n + 1);
+  };
+  const source = useMemo(
+    () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
+    [url, threadRef, reopen],
+  );
   const workspace = useSnapshotWorkspace();
   const register = workspace?.register;
   const slot = useRef<HTMLDivElement>(null);
@@ -60,21 +84,21 @@ function Snapshot({ seatKey, url, name }: { seatKey: string; url: string; name: 
       return register({
         key: seatKey,
         name,
-        source: <SnapshotSource url={url} />,
+        source,
         slot: slot.current,
         trigger: trigger.current,
       });
-  }, [register, seatKey, name, url]);
+  }, [register, seatKey, name, source]);
   return (
     <div>
-      <DisclosureHeading level={4} label="HTML snapshot" open={open} onOpenChange={setOpen} />
+      <DisclosureHeading level={4} label="HTML snapshot" open={open} onOpenChange={changeOpen} />
       {workspace && (
         <Button ref={trigger} onClick={() => workspace.expand(seatKey)}>
           Expand {name}
         </Button>
       )}
       <div hidden={!open && workspace?.expandedKey !== seatKey} className={styles.source} ref={slot}>
-        {!workspace && <SnapshotSource url={url} />}
+        {!workspace && source}
       </div>
     </div>
   );

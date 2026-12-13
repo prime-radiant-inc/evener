@@ -129,6 +129,12 @@ func TestHTMLDisplayRemoteOwner(t *testing.T) {
 	if got := read().Code; got != 502 {
 		t.Fatalf("mismatched remote response: %d", got)
 	}
+	detached := appsource.NewRemoteHubSource("owner", nil, nil)
+	detached.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return nil, false })
+	web.sources.Add(detached)
+	if got := read().Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("detached owner: %d", got)
+	}
 }
 
 func TestHTMLDisplayVersionsSurviveOwnerRebuild(t *testing.T) {
