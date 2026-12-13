@@ -18,4 +18,4 @@ The second change adds `debug_html` for eligible sessions. Only opted-in convers
 
 ## Evidence and scope
 
-Record one tour covering creation, revision, expansion, reload, fork, phone layout, isolated inspection and the actual unattended provider request. Keep the original draft untouched. Limit cleanup to 310 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately. Reuse the existing session and viewer contracts. When an older interactive session gains authoring, supply its own apps directory without rewriting its saved instructions.
+Record one tour covering creation, revision, expansion, reload, fork, phone layout, isolated inspection and the actual unattended provider request. Keep the original draft untouched. Limit cleanup to 320 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately. Reuse the existing session and viewer contracts. When an older interactive session gains authoring, supply its own apps directory without rewriting its saved instructions.

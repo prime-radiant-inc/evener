@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Preserve the contributor’s branch and history. Limit cleanup to 310 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
+- Preserve the contributor’s branch and history. Limit cleanup to 320 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
 - Keep execution opt-in, visible apps isolated from the debugger, and historical authorization intact. No new services, caches or widget APIs.
 - Exercise real code with scripted responses only at the model boundary. Assert structured data and behavior, never copy.
 
@@ -27,6 +27,9 @@
 7. A relative `--state-dir` selects the same bucket for preview inheritance and rollback during `--resume-with`.
 8. Delegates keep read-only pins for inherited displays. An Aside from the delegate can inherit those pins.
 9. Hub startup collects old unreferenced objects only in existing private preview stores. Keep pinned objects and protect recent writes with Git’s two-week grace period.
+10. Check two full requests after unattended resume. Reloading history must preserve the paired results without restoring the authoring guide.
+11. A relative hub `state_glob` and its absolute equivalent both complete deletion, even without a preview store.
+12. Forks keep distinct editable filenames, including leading spaces, wherever the child filesystem permits them.
 
 ---
 
