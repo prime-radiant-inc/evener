@@ -3,10 +3,10 @@ import Testing
 @testable import EvenerUI
 
 @Suite struct LivenessWordsTests {
-    private func row(_ reason: BoardReason) -> BoardRow {
+    private func row(_ reason: BoardReason, state: BoardState = .working) -> BoardRow {
         BoardRow(
-            summary: .init(ref: "local:s", hostId: "local", sessionId: "s", title: "", project: "", state: "working", kind: "session"),
-            state: .working, unseen: false, reason: reason, pulse: nil)
+            summary: .init(ref: "local:s", hostId: "local", sessionId: "s", title: "", project: "", state: state == .waiting ? "waiting" : "working", kind: "session"),
+            state: state, unseen: false, reason: reason, pulse: nil)
     }
 
     private let tool = Liveness.step(.tool(nil, rowKey: "step:call-b"), startedAt: nil)
@@ -30,8 +30,17 @@ import Testing
         #expect(key == "step:call-b")
     }
 
-    @Test func theBoardAgentCountOpensAgents() throws {
-        let words = try #require(LivenessWords(board: row(.runningSubagents(3)), live: tool))
+    @Test func aRestingWatchOrJobHasNoWorkingMark() throws {
+        for reason in [BoardReason.armedWatches(1), .jobIntent("Counting")] {
+            let words = try #require(LivenessWords(board: row(reason, state: .waiting), live: nil))
+            #expect(words.signal == nil)
+        }
+    }
+
+    @Test(arguments: [BoardState.working, .waiting])
+    func theBoardAgentCountOpensAgents(_ state: BoardState) throws {
+        let words = try #require(LivenessWords(board: row(.runningSubagents(3), state: state), live: tool))
+        #expect(words.signal == .working)
         guard case .agents = words.destination else { Issue.record("missing agent list"); return }
     }
 }

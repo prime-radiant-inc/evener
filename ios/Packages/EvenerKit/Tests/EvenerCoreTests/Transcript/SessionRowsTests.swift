@@ -188,11 +188,12 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
 
     @Test func aNewDayBetweenActionOnlyTurnsKeepsItsClock() {
         let turns = [
-            timedTurn("turn_1", at(23, 0), at(23, 5)),
-            timedTurn("turn_2", at(0, 10, day: 27), at(0, 11, day: 27)),
+            timedTurn("turn_1", at(23, 58), at(23, 59)),
+            timedTurn("turn_2", at(0, 1, day: 27), at(0, 2, day: 27)),
         ]
         let rows = session(
-            [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")], turns: turns)
+            [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
+            turns: turns, verbosity: .chat)
         #expect(shape(rows) == ["time:turn_1", "run:a", "time:turn_2", "run:b"])
     }
 
@@ -221,7 +222,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
 }
 
 @Suite struct RecordedTimeTests {
-    @Test func aRowsTimeIsItsItemsStartElseItsEnd() {
+    @Test func aRowsTimeIsItsItemsStartElseItsEnd() throws {
         let start = Date(timeIntervalSince1970: 10)
         let end = Date(timeIntervalSince1970: 20)
         let rows = session(
@@ -232,7 +233,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
                     $0.startedAt = start
                     $0.completedAt = end
                 },
-                makeItem("undated", "futureItem"),
+                user("undated"),
             ],
             turns: [timedTurn("turn_1")])
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
@@ -244,7 +245,8 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             return
         }
         #expect(run.steps.first?.timestamp == start)
-        #expect(byID["undated"]?.timestamp == nil)
+        let undated = try #require(byID["undated"])
+        #expect(undated.timestamp == nil)
     }
 }
 

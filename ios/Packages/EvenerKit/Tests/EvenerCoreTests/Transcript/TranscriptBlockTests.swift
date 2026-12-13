@@ -631,14 +631,15 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         b.completedAt = firstCall.addingTimeInterval(90)
 
         let blocks = await arrange(
-            [makeTurn([message, answer, a, b, makeItem("undated", "futureItem")])], verbosity: .chat)
+            [makeTurn([message, answer, a, b, makeItem("undated", "userMessage", text: "Later")])], verbosity: .chat)
 
         #expect(blocks.compactMap(\.timestamp) == [sent, replied, firstCall])
         // A reply split into Markdown rows carries its one recorded time once.
         #expect(blocks.filter { $0.timestamp == replied }.count == 1)
         let group = try #require(actionGroup(blocks))
         #expect(group.block.timestamp == firstCall)
-        #expect(blocks.first { $0.rowKey == "undated" }?.timestamp == nil)
+        let undated = try #require(blocks.first { $0.rowKey == "undated" })
+        #expect(undated.timestamp == nil)
     }
 
     @Test func aPlacedWarningKeepsTheClockOfTheRowItStandsOver() async throws {

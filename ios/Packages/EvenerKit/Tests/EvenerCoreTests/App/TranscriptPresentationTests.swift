@@ -594,6 +594,29 @@ struct TranscriptPresentationTests {
         return (hub, scope, try #require(groups.first), try #require(groups.last))
     }
 
+    @Test func aNewTurnInsideTheLastClosedGroupCountsAsNewBelow() async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        presentation.leftEnd()
+        presentation.settled(on: near.id)
+        #expect(!presentation.hasNewBelow)
+
+        let call = Kit.item("turn-4", 14) {
+            $0.type = "commandExecution"
+            $0.toolName = "read_file"
+            $0.callId = "call-14"
+        }
+        scope.thread.receive(Kit.updated([call], [Kit.turn("turn-4", 15)]))
+        try await settled("the last group gains the call") {
+            presentation.blocks.last?.content == .actionGroup(count: 4, isOpen: false)
+        }
+        #expect(presentation.blocks.last?.id == far.id)
+        #expect(presentation.hasNewBelow)
+        presentation.reachedEnd()
+        #expect(!presentation.hasNewBelow)
+    }
+
     @Test func findOpensTheUnreadActionGroupThatHoldsTheMatch() async throws {
         let (hub, scope, near, far) = try await unreadActionGroups()
         defer { hub.shutDown() }

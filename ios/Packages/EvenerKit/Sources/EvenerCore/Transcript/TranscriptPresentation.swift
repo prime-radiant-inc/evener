@@ -211,9 +211,10 @@ public final class TranscriptPresentation {
         return nil
     }
 
+    private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
+
     private func mergedGroupHolding(_ key: String) -> String? {
-        let divider = showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId
-        let groups = arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: divider)
+        let groups = arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: dividerTurnId)
         for case .group(let id, let members, _) in groups where members.contains(where: { $0.key == key }) { return id }
         return nil
     }
@@ -229,11 +230,18 @@ public final class TranscriptPresentation {
         if hasNewBelow { hasNewBelow = false }
     }
 
+    /// A folded group keeps its scroll identity as new calls arrive.
+    private var endKey: String? {
+        guard let block = blocks.last else { return nil }
+        if case .actionGroup(let count, _) = block.content { return "\(block.id):\(count)" }
+        return block.id
+    }
+
     /// The person scrolled away from the live end.
     public func leftEnd() {
         guard isFollowing else { return }
         isFollowing = false
-        endWhenLeft = blocks.last?.id
+        endWhenLeft = endKey
     }
 
     /// The person stopped scrolling with this block at the top, away from
@@ -895,11 +903,10 @@ public final class TranscriptPresentation {
         // arrangement on screen stands until it has; its parse arranges again.
         guard replies.values.allSatisfy({ $0.streaming || $0.parsing == 0 }) else { return }
 
-        let dividerTurnId = showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            findDisclosures: disclosuresForFind(in: rows, dividerTurnId: dividerTurnId),
+            findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
@@ -922,9 +929,9 @@ public final class TranscriptPresentation {
         if !isReady {
             isReady = true
             // A person who comes back to a saved place left the end here.
-            if !isFollowing { endWhenLeft = blocks.last?.id }
+            if !isFollowing { endWhenLeft = endKey }
         }
-        let news = !isFollowing && endWhenLeft != nil && blocks.last?.id != endWhenLeft
+        let news = !isFollowing && endWhenLeft != nil && endKey != endWhenLeft
         if news != hasNewBelow { hasNewBelow = news }
         refreshFind()
         continueSearchingEarlier()
@@ -958,7 +965,7 @@ public final class TranscriptPresentation {
     }
 
     /// Find reveals downloaded matches until the person toggles the call for this query.
-    private func disclosuresForFind(in rows: [TranscriptRow], dividerTurnId: String?) -> [String: Bool] {
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
         guard let find else { return [:] }
         let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [:] }

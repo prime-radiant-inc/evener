@@ -285,6 +285,8 @@ visible when the title scrolls away and uses the Board's reason, such as the
 current intent or a wait on running agents. A newer step or provider retry
 replaces a finished call's intent. A quiet call still opens its evidence.
 Tapping a wait on running agents opens Agents, even after the parent turn ends.
+A pending sandbox or ACP approval takes precedence over current activity.
+The activity returns if work resumes after the decision.
 A pending `ask_user` question or a `communicate` stop with
 `next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
 `awaitingAnswer` names the latter, and a pending approval is a separate reason

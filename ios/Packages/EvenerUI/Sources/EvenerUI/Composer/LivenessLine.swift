@@ -2,9 +2,7 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The one line that says what a working session is doing right now, with
-/// its mark. It shows only while the session works, or rests while agents it
-/// started still run.
+/// The current activity or the Board's reason for waiting.
 ///
 /// The line reads each streaming frame and wakes itself only when
 /// its words would change with the clock.
@@ -100,7 +98,7 @@ private struct LivenessPill: View {
 
     private var line: some View {
         HStack(alignment: .center, spacing: 8) {
-            StatusMark(words.signal)
+            if let signal = words.signal { StatusMark(signal) }
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
@@ -138,8 +136,7 @@ struct LivenessWords {
     var line: Text
     /// The line as VoiceOver says it: the state first, durations in full.
     var spoken: Text
-    /// Working, or needing a look when the session may be stuck.
-    var signal: Signal = .working
+    var signal: Signal? = .working
 
     init?(board row: BoardRow?, live: Liveness?) {
         guard let row, row.state == .working || row.state == .waiting,
@@ -150,9 +147,9 @@ struct LivenessWords {
              (.intent, .retrying), (.quiet, .retrying), (.stuck, .retrying): return nil
         case (.runningSubagents, _): destination = .agents
         case (.quiet, let current?): destination = Self(current).destination
-        case (.stuck, _): signal = .needsYou
         default: break
         }
+        signal = row.signal
         line = shown
         spoken = row.secondLine(spoken: true) ?? shown
     }

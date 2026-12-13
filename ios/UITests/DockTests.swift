@@ -496,9 +496,11 @@ final class DockTests: EvenerUITestCase {
         // The approval is this conversation's own decision: the triage
         // button is away until it is decided.
         XCTAssertFalse(element("conversation.needsYou").exists)
+        XCTAssertFalse(element("conversation.status").exists)
         shot("transcript-approval")
         allow.tap()
         waitUntilGone(approval)
+        waitFor("conversation.status")
         waitFor("dock.field")
         waitFor("conversation.needsYou")
         shot("transcript-approval-allowed")

@@ -83,17 +83,18 @@ extension TranscriptRows {
             }
             if let turnId = row.turnId, turnId != lastTurn {
                 // A run never spans a turn change, marked or not.
+                let previous = open?.run.steps.last ?? out.last
                 closeRun()
                 // One turn can own rows another turn's row sits between, so a
                 // turn is marked at most once.
                 if marked.insert(turnId).inserted {
                     let firstLoadedTurn = lastTurn == nil
                     if !(olderToLoad && firstLoadedTurn),
-                        let marker = timeMarker(byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar),
-                        marker.startsDay || !joinsActionStretch(out.last, verbosity: verbosity)
-                            || !joinsActionStretch(row, verbosity: verbosity)
+                        let marker = timeMarker(
+                            byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar,
+                            withinActions: verbosity.arrangesActionGroups && previous?.joinsActionStretch == true && row.joinsActionStretch)
                     {
-                        out.append(marker.row)
+                        out.append(marker)
                     }
                 }
                 lastTurn = turnId
@@ -174,28 +175,17 @@ private func runKey(_ lead: TranscriptRow) -> String {
     return lead.transcriptKey ?? "run:\(lead.id)"
 }
 
+private extension TranscriptRow {
+    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+}
+
 private func timeMarker(
-    byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar
-) -> (row: TranscriptRow, startsDay: Bool)? {
+    byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar, withinActions: Bool
+) -> TranscriptRow? {
     guard let start = byId[turnId]?.startedAt else { return nil }
     let previous = previousId.flatMap { byId[$0] }
     let previousEnd = previous?.completedAt ?? previous?.startedAt
-    let startsDay = previousEnd.map { !calendar.isDate(start, inSameDayAs: $0) } ?? true
-    let show = startsDay || previousEnd.map { start.timeIntervalSince($0) >= timeMarkerGap } ?? true
-    guard show else { return nil }
-    return (
-        TranscriptRow(id: "time:\(turnId)", content: .time(start), transcriptKey: nil, position: nil, turnId: turnId),
-        startsDay
-    )
-}
-
-/// Whether a row continues a stretch of ordinary calls and thoughts, so a
-/// quiet gap between turns needs no clock.
-private func joinsActionStretch(_ row: TranscriptRow?, verbosity: TranscriptVerbosity) -> Bool {
-    guard verbosity.arrangesActionGroups, let row else { return false }
-    if case .run(let run) = row.content {
-        guard let last = run.steps.last else { return false }
-        return last.isThought || last.isOrdinaryAction
-    }
-    return row.isThought || row.isOrdinaryAction
+    if let end = previousEnd, calendar.isDate(start, inSameDayAs: end),
+        withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
+    return TranscriptRow(id: "time:\(turnId)", content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
 }

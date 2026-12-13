@@ -187,6 +187,32 @@ final class TranscriptTests: EvenerUITestCase {
         shot("leading-transcript", wholeScreen: true)
     }
 
+    /// XCTest pumps the main run loop during the press. Sample after the
+    /// 160-point drag at 250 points per second, before XCTest lifts the finger.
+    private func pullLeft(from start: XCUICoordinate, whileHeld check: @escaping @MainActor () -> Void) {
+        let end = start.withOffset(CGVector(dx: -160, dy: 0))
+        let sample = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { _ in
+            MainActor.assumeIsolated { check() }
+        }
+        defer { sample.invalidate() }
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2)
+        XCTAssertFalse(sample.isValid)
+    }
+
+    /// The clock stays in the accessibility tree. Look for contrasting
+    /// pixels in its otherwise empty gutter in either appearance.
+    private func clockContrast(_ clock: XCUIElement) -> Int {
+        guard let image = clock.screenshot().image.cgImage else { XCTFail(); return 0 }
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height)
+        pixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                    bitsPerComponent: 8, bytesPerRow: image.width,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return Int(pixels.max() ?? 0) - Int(pixels.min() ?? 0)
+    }
+
     func testPullingForTimesLeavesActionsFoldedAndTappable() throws {
         launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
         let sent = waitFor("transcript.row.user")
@@ -204,10 +230,13 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertGreaterThanOrEqual(clock.frame.minX, transcript.frame.minX)
         XCTAssertLessThanOrEqual(clock.frame.maxX, transcript.frame.maxX + 1)
         let before = sent.frame
-
+        XCTAssertLessThan(clockContrast(clock), 10)
         let start = step.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -160, dy: 0)),
-                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        pullLeft(from: start) {
+            XCTAssertLessThan(sent.frame.minX, before.minX)
+            XCTAssertGreaterThan(self.clockContrast(clock), 40)
+        }
+        XCTAssertLessThan(clockContrast(clock), 10)
         XCTAssertEqual(step.value as? String, folded)
         XCTAssertEqual(clock.label, spoken)
         XCTAssertEqual(sent.frame, before)
@@ -1306,7 +1335,7 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-find-closed")
     }
 
-    func testClosingFindRestoresTheCodeBlockAtTheMatchedPassage() {
+    func testClosingFindRestoresTheCodeBlockAtTheMatchedPassage() throws {
         openLongConversation()
         tap("conversation.find")
         type("last_replay", into: "find.field")
@@ -1318,19 +1347,42 @@ final class TranscriptTests: EvenerUITestCase {
         let expand = visibleTranscriptAction("markdown.block.expand", searchEarlier: true)
         shot("find-restored-code-controls", wholeScreen: true)
         XCTAssertTrue(expand.isHittable)
-        // Move the last lines clear of the floating navigation buttons.
+        let viewportWidth = expand.frame.width
+        // Only the first paragraph of the reply carries its clock. Keep
+        // that paragraph on screen above the wide code while panning it.
         let transcript = waitFor("transcript")
-        if expand.frame.minY < transcript.frame.midY { dragBack(transcript) }
-        let code = waitFor(first("markdown.codeLines"))
+        let code = element("markdown.codeLines", holding: waitFor(first("markdown.codeLines")).label)
+        let middle = readableArea().midY
+        for _ in 0..<4 {
+            let dy = middle - code.frame.minY
+            if dy <= 15 { break }
+            drag(transcript, by: min(dy, transcript.frame.height * 0.35))
+        }
+        shot("code-pan")
+        let paragraph = try XCTUnwrap(onScreen("transcript.row.assistant"))
+        let clock = try XCTUnwrap(onScreen("transcript.timestamp"))
+        let resting = clock.screenshot().pngRepresentation
+        let margin = paragraph.frame.minX
         let before = code.frame
-        let button = expand.frame
-        let start = expand.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0))
-            .withOffset(CGVector(dx: 0, dy: -45))
-        XCTAssertTrue(before.contains(start.screenPoint))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -160, dy: 0)),
-                    withVelocity: .slow, thenHoldForDuration: 0.1)
-        XCTAssertEqual(expand.frame.minX, button.minX, accuracy: 1)
-        if before.width > button.width { XCTAssertLessThan(code.frame.minX, before.minX) }
+        // screenPoint uses the unrotated screen, while frames follow the app.
+        let offset = CGVector(dx: min(before.width, viewportWidth) * 0.75, dy: 36)
+        let point = CGPoint(x: before.minX + offset.dx, y: before.minY + offset.dy)
+        XCTAssertTrue(readableArea().intersection(before).contains(point))
+        let start = code.coordinate(withNormalizedOffset: .zero).withOffset(offset)
+        pullLeft(from: start) {
+            XCTAssertLessThan(code.frame.minX, before.minX)
+            if before.width > viewportWidth {
+                XCTAssertEqual(paragraph.frame.minX, margin, accuracy: 1)
+                XCTAssertEqual(clock.screenshot().pngRepresentation, resting)
+            } else {
+                // Code that fits moves with the page instead of panning.
+                XCTAssertLessThan(paragraph.frame.minX, margin)
+                XCTAssertGreaterThan(self.clockContrast(clock), 40)
+            }
+        }
+        XCTAssertEqual(paragraph.frame.minX, margin, accuracy: 1)
+        if before.width > viewportWidth { XCTAssertLessThan(code.frame.minX, before.minX) }
+        else { XCTAssertEqual(code.frame.minX, before.minX, accuracy: 1) }
     }
 
     func testFindRevealsALateParagraphMatchAtTheLargestTextSize() {

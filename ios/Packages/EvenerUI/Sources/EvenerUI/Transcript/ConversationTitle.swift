@@ -28,8 +28,10 @@ private struct ConversationTitle: ViewModifier {
                         heading
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    LivenessLine(scope: scope)
-                        .padding(.horizontal, Metrics.pageMargin)
+                    if scope.attention != .approval {
+                        LivenessLine(scope: scope)
+                            .padding(.horizontal, Metrics.pageMargin)
+                    }
                 }
                 .background(Theme.paper)
             }
