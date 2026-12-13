@@ -23,10 +23,17 @@ private struct ConversationTitle: ViewModifier {
             .navigationTitle(Text(verbatim: scope.title))
             .toolbar(removing: .title)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !hidden {
-                    heading
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(alignment: .leading, spacing: 0) {
+                    if !hidden {
+                        heading
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if scope.attention != .approval {
+                        LivenessLine(scope: scope)
+                            .padding(.horizontal, Metrics.pageMargin)
+                    }
                 }
+                .background(Theme.paper)
             }
             .sheet(isPresented: $showingIdentity) {
                 NavigationStack {
@@ -94,7 +101,6 @@ private struct ConversationTitle: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Metrics.pageMargin)
             .padding(.vertical, 6)
-            .background(Theme.paper)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.heading")
         }
@@ -147,4 +153,6 @@ extension EnvironmentValues {
     /// way while the person reads earlier messages. Transcripts outside a
     /// conversation with a heading leave it false.
     @Entry var conversationHeadingHidden: Binding<Bool> = .constant(false)
+    /// Horizontal travel shared by the visible blocks, zero at rest.
+    @Entry var transcriptTimeReveal: CGFloat = 0
 }

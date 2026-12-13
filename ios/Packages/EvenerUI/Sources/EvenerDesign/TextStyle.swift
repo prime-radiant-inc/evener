@@ -11,7 +11,7 @@ import SwiftUI
 /// the font's point size for the same reason. A style carries no color: pair
 /// it with one of the inks in `Theme`.
 public struct TextStyle: Sendable {
-    let font: Font
+    package let font: Font
     let lineHeight: AttributedString.LineHeight?
     private(set) var usesCodeSize = false
     /// The size of code inside text in this style.

@@ -301,6 +301,7 @@ struct ThoughtLine: View, Equatable {
     let duration: TimeInterval?
     let isOpen: Bool
     let toggle: () -> Void
+    @Environment(\.readingTextScale) private var readingScale
     /// Parsed while the line is still folded, so it opens already set.
     @State private var content = MarkdownContent()
 
@@ -340,7 +341,9 @@ struct ThoughtLine: View, Equatable {
     @ViewBuilder private func line(_ facts: ThoughtLineFacts) -> some View {
         if let opening = facts.opening {
             let words = { (length: Int) in
-                MachineryWords.thought(opening: Self.cut(opening, to: length), tokens: facts.tokens, duration: duration)
+                MachineryWords.thought(
+                    opening: Self.cut(opening, to: length), tokens: facts.tokens, duration: duration,
+                    readingScale: readingScale)
             }
             ViewThatFits(in: .horizontal) {
                 FoldLine.text(words(Self.cuts[0]), isOpen: isOpen).lineLimit(1).fixedSize()

@@ -283,7 +283,7 @@ final class DockTests: EvenerUITestCase {
         tap("dock.send")
         waitFor(element("dock.waiting.row", holding: second))
         type(draft, into: "dock.field")
-        dismissQueueKeyboard()
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         let find = waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -297,7 +297,7 @@ final class DockTests: EvenerUITestCase {
         // Remove takes one out of the queue for good.
         tap("dock.send")
         let queuedForRemoval = waitFor(element("dock.waiting.row", holding: second))
-        dismissQueueKeyboard()
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -309,15 +309,6 @@ final class DockTests: EvenerUITestCase {
         waitFor("dock.field")
         waitForField(second, gone: true)
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
-    }
-
-    private func dismissQueueKeyboard() {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return }
-        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        waitUntilGone(keyboard)
     }
 
     func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {
@@ -359,9 +350,13 @@ final class DockTests: EvenerUITestCase {
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
         stop.tap()
         waitUntilGone(element("dock.stop"))
-        waitUntilGone(element("dock.facts"))
         tap("find.done")
         XCTAssertFalse(waitFor("dock.send").isEnabled)
+        // The turn is over, but the agent it started still runs: the status
+        // names that wait and opens the agent, not the stopped turn's step.
+        waitFor("conversation.status").tap()
+        waitFor("sheet.overview")
+        waitFor("overview.agent")
         shot("dock-stopped")
     }
 
@@ -501,9 +496,11 @@ final class DockTests: EvenerUITestCase {
         // The approval is this conversation's own decision: the triage
         // button is away until it is decided.
         XCTAssertFalse(element("conversation.needsYou").exists)
+        XCTAssertFalse(element("conversation.status").exists)
         shot("transcript-approval")
         allow.tap()
         waitUntilGone(approval)
+        waitFor("conversation.status")
         waitFor("dock.field")
         waitFor("conversation.needsYou")
         shot("transcript-approval-allowed")

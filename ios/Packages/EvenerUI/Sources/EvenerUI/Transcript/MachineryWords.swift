@@ -1,5 +1,6 @@
 import AppWireTypes
 import EvenerCore
+import EvenerDesign
 import Foundation
 import SwiftUI
 
@@ -148,8 +149,8 @@ enum MachineryWords {
     /// A folded thought by its own opening words, in the agent's voice as a
     /// step's intent is, then about how long it is and how long it took in
     /// the app's: "Weighing the retry budget… · ~300 tokens · 12s".
-    static func thought(opening: String, tokens: Int, duration: TimeInterval?) -> Text {
-        let words = Text(verbatim: opening).font(.system(.subheadline, design: .serif, weight: .regular)).italic()
+    static func thought(opening: String, tokens: Int, duration: TimeInterval?, readingScale: CGFloat) -> Text {
+        let words = Text(verbatim: opening).font(TextStyle.aside.font.scaled(by: readingScale)).italic()
         let size = Self.tokens(tokens)
         guard let duration, duration >= 1 else {
             return Text(

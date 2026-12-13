@@ -16,6 +16,8 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
     /// The turn the row belongs to: its item's turn, or the failing turn on a
     /// turn's failure row.
     public var turnId: String?
+    /// When the item was recorded: its start, else its end.
+    public var timestamp: Date? = nil
 
     public enum Content: Hashable, Sendable {
         case user(UserMessage)
@@ -293,7 +295,7 @@ func reasoningText(_ item: ItemModel) -> String {
 private func identified(_ item: ItemModel, _ content: TranscriptRow.Content, id: String? = nil) -> TranscriptRow {
     TranscriptRow(
         id: id ?? item.id, content: content, transcriptKey: item.transcriptKey, position: item.position,
-        turnId: item.turnId.nonEmpty)
+        turnId: item.turnId.nonEmpty, timestamp: item.startedAt ?? item.completedAt)
 }
 
 private func activityState(_ item: ItemModel, turnStatus: String?) -> Activity.State {
