@@ -117,6 +117,12 @@ func TestForkInheritsFileDirectoryCollision(t *testing.T) {
 	for _, order := range []struct{ first, second string }{
 		{"a.html", "a.html/b.html"},
 		{"a.html/b.html", "a.html"},
+		// Case-insensitive volumes treat these as one file, so the
+		// replayed older pin must not clobber the newer draft's bytes.
+		{"Chart.html", "chart.html"},
+		{"chart.html", "Chart.html"},
+		{"a.html", "a.html/sub/b.html"},
+		{"a.html/sub/b.html", "a.html"},
 	} {
 		root := t.TempDir()
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())

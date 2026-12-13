@@ -22,8 +22,7 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 			env.Cleanup()
 		}
 	}()
-	files, dirs := map[string]bool{}, map[string]bool{} // materialized drafts; directories holding them
-	for _, e := range slices.Backward(entries) {        // newest first: the last publish wins a path
+	for _, e := range slices.Backward(entries) { // newest first: the last publish wins a path
 		if e.Turn.Kind != schema.TurnToolResults || e.Turn.Message.Role != llm.RoleTool {
 			continue
 		}
@@ -41,13 +40,6 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 			if err != nil {
 				return err
 			}
-			occupied := files[d.Path] || dirs[d.Path]
-			for dir := filepath.Dir(d.Path); dir != "." && !occupied; dir = filepath.Dir(dir) {
-				occupied = files[dir]
-			}
-			if occupied { // a newer draft already holds this file or one of its ancestors
-				continue
-			}
 			if env == nil {
 				bucket, err := schema.SessionDir(stateDir, child)
 				if err != nil {
@@ -62,12 +54,18 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 					return err
 				}
 			}
+			occupied := env.FileExists(d.Path)
+			for dir := filepath.Dir(d.Path); dir != "." && !occupied; dir = filepath.Dir(dir) {
+				entry, err := env.LstatPath(dir)
+				if err == nil { // walk up through existing parents only
+					occupied = entry.IsRegular
+				}
+			}
+			if occupied {
+				continue
+			}
 			if err := env.WriteFileRaw(d.Path, b, 0600); err != nil {
 				return err
-			}
-			files[d.Path] = true
-			for dir := filepath.Dir(d.Path); dir != "." && !dirs[dir]; dir = filepath.Dir(dir) {
-				dirs[dir] = true
 			}
 		}
 	}
