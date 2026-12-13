@@ -90,7 +90,6 @@ func (r *hubRelay) acquireRelaySession(
 		routesPending := true
 		discovering := false
 		begin := func() {
-			appserver.MarkSlowRead(ctx, "daemon", canonicalRef)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if routesPending && !discovering {
