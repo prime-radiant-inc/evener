@@ -2,7 +2,6 @@ import type { InstanceEntry, ProviderDescriptor } from "@evener/appwire-client";
 import { groupByProvider } from "@evener/appwire-client";
 import { Switch } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { formatProviderLabel } from "../settings/sections/credentials/providerLabel";
 import styles from "./advancedOptions.module.css";
 import { type SessionInstanceSelection, sessionInstanceEnabled, sessionInstanceUsable } from "./instanceAvailability";
 
@@ -32,10 +31,7 @@ export function SessionInstanceList({
       {groupByProvider(instances).map((group) => (
         <div className={CLASS.group} key={group.providerId}>
           <div className={CLASS.heading}>
-            {formatProviderLabel(
-              group.providerId,
-              availableProviders.find((provider) => provider.id === group.providerId)?.name,
-            )}
+            {availableProviders.find((provider) => provider.id === group.providerId)?.name ?? group.providerId}
           </div>
           <ul className={CLASS.list}>
             {group.instances.map((instance) => {

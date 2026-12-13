@@ -10,7 +10,6 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { InstanceRow } from "./InstanceRow";
 import { supportsHostDeviceSignIn } from "./oauthFlow";
 import styles from "./ProviderInstanceGroups.module.css";
-import { formatProviderLabel } from "./providerLabel";
 
 const CLASS = {
   groups: requireClass(styles.groups, "ProviderInstanceGroups.module.css", "groups"),
@@ -73,10 +72,7 @@ export function ProviderInstanceGroups(props: ProviderInstanceGroupsProps) {
           {/* Shared label with InstanceSheet's base selector so both surfaces
               name each provider identically and keep distinct registry ids visible. */}
           <div className={CLASS.groupHeader}>
-            {formatProviderLabel(
-              group.providerId,
-              availableProviders.find((provider) => provider.id === group.providerId)?.name,
-            )}
+            {availableProviders.find((provider) => provider.id === group.providerId)?.name ?? group.providerId}
           </div>
           <ul className={CLASS.list}>
             {group.instances.map((instance) =>

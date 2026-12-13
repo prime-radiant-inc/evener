@@ -30,6 +30,7 @@ import (
 const (
 	e2eDefaultPort        = 4183
 	e2eFakeProviderName   = "fake"
+	e2eFakeSecondaryName  = "fake-secondary"
 	e2eFakeModel          = e2eFakeProviderName + "/" + fakellm.ModelID
 	e2eNotesSentinel      = "E2E_NOTES_SENTINEL_7F3A"
 	e2eToolTrigger        = "E2E_TOOL_TRIGGER"
@@ -259,6 +260,11 @@ func renderE2EProvidersConfig(baseURL string) ([]byte, error) {
 		Default: e2eFakeProviderName,
 		Providers: map[string]registry.Provider{
 			e2eFakeProviderName: {
+				Base:      "openai-compatible",
+				Transport: registry.Transport{BaseURL: baseURL},
+				APIKey:    "fakellm-not-a-secret",
+			},
+			e2eFakeSecondaryName: {
 				Base:      "openai-compatible",
 				Transport: registry.Transport{BaseURL: baseURL},
 				APIKey:    "fakellm-not-a-secret",

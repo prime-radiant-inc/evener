@@ -164,12 +164,12 @@ describe("initial load", () => {
     fake.on("evener/instance/list", () => ({
       instances: [WORK],
       availableProviders: [
-        { id: "anthropic", name: "Anthropic", protocol: "anthropic", auth: "bearer", implicit: true },
+        { id: "anthropic", name: "Anthropic Cloud", protocol: "anthropic", auth: "bearer", implicit: true },
       ],
     }));
     render(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
-    expect(screen.getByText("Anthropic")).toBeTruthy();
+    expect(screen.getByText("Anthropic Cloud")).toBeTruthy();
     expect(screen.queryByText("anthropic")).toBeNull();
   });
 

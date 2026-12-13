@@ -17,7 +17,7 @@ test("Advanced instance switches follow hub defaults and stay draft-scoped", asy
           models: [{ id: "gpt-5" }, { id: "gpt-5-mini" }, { id: "old", disabled: true }],
         },
       ]}
-      availableProviders={[{ id: "openai", name: "OpenAI", protocol: "openai-chat", auth: "bearer", implicit: true }]}
+      availableProviders={[{ id: "openai", name: "OpenAI Codex", protocol: "openai-chat", auth: "bearer", implicit: true }]}
       selection={null}
       source="local"
       onChange={onChange}
@@ -27,7 +27,7 @@ test("Advanced instance switches follow hub defaults and stay draft-scoped", asy
   expect(off.getAttribute("aria-checked")).toBe("false");
   await user.click(off);
   expect(onChange).toHaveBeenCalledWith("off", true);
-  expect(screen.getAllByText("OpenAI")).toHaveLength(1);
+  expect(screen.getAllByText("OpenAI Codex")).toHaveLength(1);
   expect(screen.getByRole("switch", { name: "on" }).closest("li")?.textContent).toContain("gpt-5, gpt-5-mini");
   expect(screen.getByRole("switch", { name: "on" }).closest("li")?.textContent).not.toContain("old");
   expect(off.closest("li")?.textContent).not.toContain("gpt-5");
