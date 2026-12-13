@@ -2317,7 +2317,7 @@ func TestPackTranscriptItemPageServesStrippedCopyForTheNearestItem(t *testing.T)
 	}
 }
 
-func TestWindowIncludesDisplayInMessagesWithoutToolBody(t *testing.T) {
+func TestMessagesWindowExcludesDisplayOnlyTurnItems(t *testing.T) {
 	raw := json.RawMessage(`{"version":1,"display_id":"id"}`)
 	candidates := testWindowTurnCandidates("turn", []appwire.ThreadItem{{ID: "d", Type: "commandExecution", Version: 1, ToolName: "display_html", Status: appwire.TurnStatusCompleted, Raw: raw, ArgumentsJSON: `{"path":"a.html"}`}})
 	options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}})
@@ -2325,8 +2325,64 @@ func TestWindowIncludesDisplayInMessagesWithoutToolBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := flattenTestItems(read.Thread.Turns)
-	if len(items) != 1 || items[0].ID != "d" || string(items[0].Raw) != string(raw) || items[0].ArgumentsJSON != "" {
-		t.Fatalf("items = %+v", items)
+	if len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) != 0 {
+		t.Fatalf("turns = %+v", read.Thread.Turns)
+	}
+	if e := read.Thread.Turns[0].Elision; e == nil || e.ExcludedByType["commandExecution"] != 1 {
+		t.Fatalf("elision = %+v", e)
+	}
+}
+
+func TestPackTranscriptItemWindowDisplaySelection(t *testing.T) {
+	raw := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html"}`)
+	items := []appwire.ThreadItem{
+		{Type: "userMessage", ID: "user", Text: "u1", Version: 1},
+		{Type: "commandExecution", ID: "preview", ToolName: "display_html", CallID: "call", Status: appwire.TurnStatusCompleted, Raw: raw, ArgumentsJSON: `{"path":"a.html"}`, Output: "result", Version: 2},
+		{Type: "agentMessage", ID: "assistant", Text: "a1", Version: 3},
+	}
+	result := testWindowCandidateResult(testWindowTurnCandidates("turn", items))
+	t.Run("chat", func(t *testing.T) {
+		no := false
+		chat := appwire.ThreadContentParams{IncludeToolCalls: &no, IncludeToolCallIntents: &no, IncludeThinking: &no, IncludeSystemMessages: &no}
+		got := chat.Selection().Items(items)
+		if !reflect.DeepEqual(testItemIDs(got), []string{"user", "preview", "assistant"}) || !bytes.Equal(got[1].Raw, raw) || got[1].ArgumentsJSON != "" || got[1].Output != "" {
+			t.Fatalf("chat items = %+v", got)
+		}
+	})
+	for _, tc := range []struct {
+		selector string
+		wantIDs  []string
+	}{
+		{"messages", []string{"user", "assistant"}},
+		{"commandExecution", []string{"preview"}},
+	} {
+		t.Run(tc.selector, func(t *testing.T) {
+			params := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{tc.selector}}
+			options := transcriptWindowOptionsFor(result, params, 2, transcriptWindowAppliedBySavedIndex, appitempaging.FetchCursorOriginSavedIndex)
+			read, err := packThreadReadWindowItemCandidates(result, nil, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(read.Thread.Turns) != 1 {
+				t.Fatalf("turns = %d, want 1", len(read.Thread.Turns))
+			}
+			turn := read.Thread.Turns[0]
+			if got := testItemIDs(turn.Items); !reflect.DeepEqual(got, tc.wantIDs) {
+				t.Errorf("item IDs = %v, want %v", got, tc.wantIDs)
+			} else if tc.selector == "messages" && (turn.Items[0].Text != items[0].Text || turn.Items[1].Text != items[2].Text) {
+				t.Errorf("message bodies = %+v", turn.Items)
+			} else if tc.selector == "commandExecution" {
+				if got := turn.Items[0]; !bytes.Equal(got.Raw, raw) || got.ArgumentsJSON != items[1].ArgumentsJSON || got.Output != items[1].Output {
+					t.Errorf("command = %+v", got)
+				}
+			}
+			page := appwire.ThreadTurnsListResponse{Data: read.Thread.Turns, Window: read.Window, NextCursor: read.OlderCursor}
+			followUps := transcriptReadFollowUps(appwire.ThreadTurnsListParams{ThreadWindowParams: params, ItemLimit: 2, Ref: result.Identity.ThreadRef}, page)
+			if e := turn.Elision; e == nil {
+				t.Error("missing type exclusions")
+			} else if e.CapWithheld != 0 || e.ContinuationCursor != "" || len(followUps) != 0 {
+				t.Errorf("capWithheld=%d continuation=%t followUps=%d, want none", e.CapWithheld, e.ContinuationCursor != "", len(followUps))
+			}
+		})
 	}
 }

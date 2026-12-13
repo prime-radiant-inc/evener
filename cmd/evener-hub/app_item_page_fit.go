@@ -1128,7 +1128,7 @@ func packItemCandidates[T any](
 			preparedTurn := transcriptWindowPreparedTurn{turn: candidateTurn.turn}
 			var selectedCandidates []appitempaging.TranscriptItemCandidate
 			for _, candidate := range candidateTurn.candidates {
-				if _, keep := candidate.Item.WindowItem(windowOptions.Params.ItemTypes); !keep {
+				if !windowOptions.Params.IncludesItem(candidate.Item) {
 					if preparedTurn.excluded == nil {
 						preparedTurn.excluded = make(map[string]int)
 					}
@@ -1155,8 +1155,7 @@ func packItemCandidates[T any](
 						return zero, fmt.Errorf("retain transcript item canonical bytes: %w", err)
 					}
 				}
-				selected, _ := candidate.Item.WindowItem(windowOptions.Params.ItemTypes)
-				item, bodyBytes, truncated := transcriptWindowBoundItem(selected, previewBytes, messageBytes)
+				item, bodyBytes, truncated := transcriptWindowBoundItem(candidate.Item, previewBytes, messageBytes)
 				preparedTurn.selected = append(preparedTurn.selected, transcriptWindowSelectedItem{
 					candidate: candidate, item: item, bodyBytes: bodyBytes, boundTruncated: truncated,
 				})

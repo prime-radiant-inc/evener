@@ -180,15 +180,15 @@ func (item ThreadItem) IsHTMLDisplay() bool {
 	return item.Type == "commandExecution" && item.ToolName == "display_html" && item.Status == TurnStatusCompleted && item.Error == "" && len(item.Raw) > 0
 }
 
-// WindowItem applies the exact-type filter and its conversation-only messages alias.
-func (item ThreadItem) WindowItem(types []string) (ThreadItem, bool) {
-	if len(types) == 0 || slices.Contains(types, item.Type) {
-		return item, true
+// IncludesItem matches exact wire types or the source-aware messages alias.
+func (p ThreadWindowParams) IncludesItem(item ThreadItem) bool {
+	if len(p.ItemTypes) == 0 || slices.Contains(p.ItemTypes, item.Type) {
+		return true
 	}
-	if !slices.Contains(types, "messages") {
-		return ThreadItem{}, false
+	if !slices.Contains(p.ItemTypes, "messages") {
+		return false
 	}
-	return (excludeThinking | excludeToolCalls | excludeToolCallIntents | excludeSystemMessages).Item(item)
+	return item.Type == "userMessage" || item.Type == "agentMessage" || (item.Type == "steering" && item.Source == "user")
 }
 
 // Item projects a value copy. Kept payloads share immutable slices with the

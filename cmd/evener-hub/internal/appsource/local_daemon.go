@@ -1124,7 +1124,7 @@ func localDaemonWindowSelectedBytes(turns []appwire.Turn, params appwire.ThreadW
 	total := 0
 	for _, turn := range turns {
 		for _, item := range turn.Items {
-			if _, keep := item.WindowItem(params.ItemTypes); !keep {
+			if !params.IncludesItem(item) {
 				continue
 			}
 			size := len(item.Text) + len(item.Delta) + len(item.ArgumentsJSON) + len(item.Description) + len(item.Output) + len(item.Error) + len(item.Raw)
