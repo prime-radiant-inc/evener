@@ -108,8 +108,9 @@ to the row's own facts. A failed or hung read cannot keep a sample on screen
 past twenty seconds.
 
 The rail drops a sample when its last reader leaves. It stops sampling when
-hidden, disconnected or out of readers. Returning or reconnecting starts a
-fresh read. A method-not-found answer stops polling for that connection.
+hidden, disconnected or out of readers. This includes the mounted rail that
+slides offscreen to make room for Overview. Returning or reconnecting starts
+a fresh read. A method-not-found answer stops polling for that connection.
 Seen marks take their own sample after the pane becomes visible.
 The working status names
 running subagents first, then `Quiet` or `May be stuck`, then `latestIntent`,

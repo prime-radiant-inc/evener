@@ -132,9 +132,9 @@ and the Live roster sweep even when the rail is hidden.
 [Each working row and card](https://github.com/prime-radiant-inc/evener/issues/8434)
 polls separately. Each request containing a local ref walks the local roster.
 Let [rail activity](../../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-collect distinct refs from mounted working consumers in visible documents on
-one ready client. Share one immediate sample on first demand and one 10-second
-cadence. Join a fresh row sample when its card opens. Send nonempty groups of
+collect distinct refs on one ready client while both the rail and document
+are visible. Working rows share one immediate sample on first demand and one
+10-second cadence. Join a fresh row sample when its card opens. Send nonempty groups of
 at most 500 refs per source so a slow remote cannot hold up local results.
 An empty filter asks for **all** sessions. Never send it.
 

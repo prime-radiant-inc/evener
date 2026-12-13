@@ -18,6 +18,7 @@ import {
 import { waitingOnSubagents, workingJobLine } from "@evener/appwire-client/state/navigation";
 import { useCallback, useSyncExternalStore } from "react";
 import { type ConnectionStoreState, connectionStore } from "../../stores/connection";
+import { usePaneVisible } from "../paneVisibility";
 import type { RailSession } from "./railNodes";
 
 export const RAIL_ACTIVITY_POLL_MS = 10_000;
@@ -165,7 +166,8 @@ function subscribe(ref: string, listener: () => void) {
   };
 }
 
-export function useSessionActivityRead(ref: string, active: boolean): RailActivityRead | null {
+export function useSessionActivityRead(ref: string, working: boolean): RailActivityRead | null {
+  const active = usePaneVisible() && working;
   const watch = useCallback((listener: () => void) => (active ? subscribe(ref, listener) : () => {}), [ref, active]);
   const read = useSyncExternalStore(watch, () => active && sampler?.samples.get(ref)?.read);
   if (!read) return null;
