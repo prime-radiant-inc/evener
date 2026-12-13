@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -180,6 +181,139 @@ func TestDelegateForkContextInheritsDisplayPins(t *testing.T) {
 	if _, err := AsideSession(root.stateDir, delegate.ChildSessionID); err != nil {
 		t.Fatalf("aside from delegate after parent release: %v", err)
 	}
+}
+
+func TestForkKeepsHealthyHTMLDisplay(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}, MaxSubagentDepth: 1, ForceRealIO: true}
+	parent := newSession(t, withDir(workspace), withConfig(cfg), withSteps(
+		fixedStep(agenttest.ToolCallResponse(
+			mkToolCall("good", "display_html", map[string]any{"path": "good.html", "intent": "Preview"}),
+			mkToolCall("empty", "display_html", map[string]any{"path": "empty.html", "intent": "Preview"}),
+			mkToolCall("older", "display_html", map[string]any{"path": "bad.html", "intent": "Preview"}),
+		)), replyStep("first"),
+		fixedStep(agenttest.ToolCallResponse(mkToolCall("bad", "display_html", map[string]any{"path": "bad.html", "intent": "Preview"}))),
+		replyStep("parent"), replyStep("child"), replyStep("child"),
+	))
+	apps := filepath.Join(schema.SessionWorkDir(state, parent.id), "apps")
+	writeTestFile(t, filepath.Join(apps, "good.html"), "<p>1</p>")
+	writeTestFile(t, filepath.Join(apps, "empty.html"), "")
+	writeTestFile(t, filepath.Join(apps, "bad.html"), "<p>0</p>")
+	if _, err := parent.ProcessInput(tripwireCtx(t), "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(apps, "bad.html"), "<p>2</p>")
+	if _, err := parent.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+		t.Fatal(err)
+	}
+	entries := transcriptEntries(t, parent)
+	var good, empty, older, bad htmlapps.Display
+	for call, d := range map[string]*htmlapps.Display{"good": &good, "empty": &empty, "older": &older, "bad": &bad} {
+		r, ok := findToolResultInEntries(entries, call)
+		if err := json.Unmarshal(r.ToolState, d); !ok || r.IsError || err != nil {
+			t.Fatalf("display %s: %+v, %v", call, r, err)
+		}
+	}
+	checkSnapshot := func(t *testing.T, session string, d htmlapps.Display, want string) {
+		t.Helper()
+		if got, b, err := htmlapps.ReadRecorded(t.Context(), state, session, d.DisplayID); err != nil || got != d || string(b) != want {
+			t.Fatalf("%s snapshot %s = %+v, %q, %v", session, d.Path, got, b, err)
+		}
+	}
+	checkChildren := func(t *testing.T, missing bool) []string {
+		var children []string
+		checkPins := func(t *testing.T, child string) {
+			children = append(children, child)
+			checkSnapshot(t, child, good, "<p>1</p>")
+			checkSnapshot(t, child, empty, "")
+			checkSnapshot(t, child, older, "<p>0</p>")
+			if !missing {
+				checkSnapshot(t, child, bad, "<p>2</p>")
+			} else if _, b, err := htmlapps.ReadRecorded(t.Context(), state, child, bad.DisplayID); !errors.Is(err, htmlapps.ErrStorage) || b != nil {
+				t.Fatalf("unavailable snapshot = %q, %v", b, err)
+			}
+		}
+		t.Run("Aside", func(t *testing.T) {
+			child, err := AsideSession(state, parent.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPins(t, child)
+			apps := filepath.Join(schema.SessionWorkDir(state, child), "apps")
+			for path, want := range map[string]string{good.Path: "<p>1</p>", empty.Path: "", bad.Path: "<p>2</p>"} {
+				b, err := os.ReadFile(filepath.Join(apps, path))
+				if missing && path == bad.Path {
+					if !os.IsNotExist(err) {
+						t.Fatalf("substitute draft = %q, %v", b, err)
+					}
+				} else if err != nil || string(b) != want {
+					t.Fatalf("Aside draft %q = %q, %v", path, b, err)
+				}
+			}
+		})
+		t.Run("fork_context", func(t *testing.T) {
+			d := parent.createDelegate(t.Context(), delegateArgs{Task: "child", ForkContext: true, DelegationAllowance: new(0)})
+			if d.Err != nil {
+				t.Fatal(d.Err)
+			}
+			sub := parent.getSub(d.ChildSessionID)
+			waitSubagentRun(t, sub)
+			checkPins(t, d.ChildSessionID)
+			if _, err := os.Stat(filepath.Join(schema.SessionWorkDir(state, d.ChildSessionID), "apps")); !os.IsNotExist(err) || sub.sess.reg.Get("display_html") != nil {
+				t.Fatalf("delegate gained authoring access: apps stat = %v", err)
+			}
+		})
+		return children
+	}
+	checkSnapshot(t, parent.id, bad, "<p>2</p>")
+	t.Run("intact", func(t *testing.T) { checkChildren(t, false) })
+	t.Run("missing", func(t *testing.T) {
+		// Confine the loss to the loose object named by this test's pinned source.
+		repo := filepath.Join(state, "html-apps.git")
+		ref := "refs/evener/displays/" + parent.id + "/" + bad.DisplayID
+		oid := gittest.Run(t, repo, "rev-parse", "--verify", ref+":source.html")
+		if oid != bad.BlobOID || oid == good.BlobOID {
+			t.Fatalf("unexpected source object %s", oid)
+		}
+		store, err := os.OpenRoot(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		object := filepath.Join("objects", oid[:2], oid[2:])
+		if info, err := store.Lstat(object); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("loose source %s: %v, %v", object, info, err)
+		}
+		if err := store.Rename(object, "saved-source"); err != nil {
+			t.Fatal(err)
+		}
+		var pinned htmlapps.Display
+		raw := gittest.Run(t, repo, "cat-file", "blob", ref+":display.json")
+		if err := json.Unmarshal([]byte(raw), &pinned); err != nil || pinned != bad {
+			t.Fatalf("parent pin = %+v, %v", pinned, err)
+		}
+		if _, _, err := htmlapps.ReadRecorded(t.Context(), state, parent.id, bad.DisplayID); !errors.Is(err, htmlapps.ErrStorage) {
+			t.Fatalf("missing source read = %v", err)
+		}
+		checkSnapshot(t, parent.id, good, "<p>1</p>")
+		children := checkChildren(t, true)
+		tree := gittest.Run(t, repo, "rev-parse", "--verify", ref)
+		for _, child := range children {
+			if got := gittest.Run(t, repo, "rev-parse", "--verify", "refs/evener/displays/"+child+"/"+bad.DisplayID); got != tree {
+				t.Fatalf("child tree = %s, want %s", got, tree)
+			}
+		}
+		if err := htmlapps.ReleaseSession(t.Context(), state, parent.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Rename("saved-source", object); err != nil {
+			t.Fatal(err)
+		}
+		for _, child := range children {
+			checkSnapshot(t, child, bad, "<p>2</p>")
+		}
+	})
 }
 
 func TestForkPreservesLeadingSpaceInHTMLDraftNames(t *testing.T) {

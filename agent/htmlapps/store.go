@@ -50,12 +50,16 @@ func validPath(p string) bool {
 }
 
 func git(ctx context.Context, repo string, in []byte, args ...string) ([]byte, error) {
+	return gitCommand(ctx, repo, in, args...).Output()
+}
+
+func gitCommand(ctx context.Context, repo string, in []byte, args ...string) *exec.Cmd {
 	base := []string{"--git-dir=" + filepath.Base(repo), "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsync=all", "-c", "gc.auto=0"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = filepath.Dir(repo)
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "HOME=" + os.DevNull, "LC_ALL=C"}
 	cmd.Stdin = bytes.NewReader(in)
-	return cmd.Output()
+	return cmd
 }
 
 func repoCheck(repo string) error {
@@ -109,9 +113,14 @@ func blob(ctx context.Context, repo, name string, limit int) (string, []byte, er
 		return "", nil, ErrStorage
 	}
 	oid := strings.TrimSpace(string(raw))
-	size, err := git(ctx, repo, nil, "cat-file", "-s", oid)
+	// Only a clean batch missing record means absence. Git can also report
+	// missing alongside diagnostics for a corrupt object.
+	size, err := gitCommand(ctx, repo, raw, "cat-file", "--batch-check=%(objectsize)").CombinedOutput()
 	if err != nil {
 		return "", nil, ErrStorage
+	}
+	if string(size) == oid+" missing\n" {
+		return oid, nil, nil
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(string(size)))
 	if err != nil || n < 0 || n > limit {
@@ -120,6 +129,9 @@ func blob(ctx context.Context, repo, name string, limit int) (string, []byte, er
 	b, err := git(ctx, repo, nil, "cat-file", "blob", oid)
 	if err != nil || len(b) != n {
 		return "", nil, ErrStorage
+	}
+	if b == nil {
+		b = []byte{} // A valid empty blob still seeds a draft.
 	}
 	return oid, b, nil
 }
@@ -130,6 +142,14 @@ func Read(ctx context.Context, root, session, id string) (Display, []byte, error
 	if err != nil {
 		return Display{}, nil, err
 	}
+	d, b, err := readTree(ctx, repo, ref, id)
+	if err != nil || b == nil {
+		return Display{}, nil, ErrStorage
+	}
+	return d, b, nil
+}
+
+func readTree(ctx context.Context, repo, ref, id string) (Display, []byte, error) {
 	_, raw, err := blob(ctx, repo, ref+":display.json", 64<<10)
 	if err != nil {
 		return Display{}, nil, ErrStorage
@@ -139,7 +159,7 @@ func Read(ctx context.Context, root, session, id string) (Display, []byte, error
 		return Display{}, nil, ErrStorage
 	}
 	oid, data, err := blob(ctx, repo, ref+":source.html", MaxBytes)
-	if err != nil || oid != d.BlobOID || len(data) != d.SizeBytes {
+	if err != nil || oid != d.BlobOID || data != nil && len(data) != d.SizeBytes {
 		return Display{}, nil, ErrStorage
 	}
 	return d, data, nil
@@ -224,18 +244,14 @@ func Publish(ctx context.Context, root, session, call, path string, open func(st
 	return d, nil
 }
 
-// Inherit gives a fork its own retention ref. The parent ref and tree metadata
-// must agree with the transcript before any editable bytes are returned.
+// Inherit pins the validated parent tree even when its source blob is missing.
+// A nil draft means the source is unavailable, distinct from an empty file.
 func Inherit(ctx context.Context, root, parent, child string, recorded Display) ([]byte, error) {
-	d, b, err := Read(ctx, root, parent, recorded.DisplayID)
+	repo, src, err := location(root, parent, recorded.DisplayID)
 	if err != nil {
 		return nil, err
 	}
-	if d != recorded {
-		return nil, ErrInvalid
-	}
-	repo, src, _ := location(root, parent, d.DisplayID)
-	_, dst, err := location(root, child, d.DisplayID)
+	_, dst, err := location(root, child, recorded.DisplayID)
 	if err != nil {
 		return nil, err
 	}
@@ -244,9 +260,16 @@ func Inherit(ctx context.Context, root, parent, child string, recorded Display) 
 		return nil, ErrStorage
 	}
 	tree := strings.TrimSpace(string(oid))
+	d, b, err := readTree(ctx, repo, tree, recorded.DisplayID)
+	if err != nil {
+		return nil, err
+	}
+	if d != recorded {
+		return nil, ErrInvalid
+	}
 	if _, err = git(ctx, repo, nil, "update-ref", dst, tree, ""); err != nil {
-		saved, _, rerr := Read(ctx, root, child, d.DisplayID)
-		if rerr != nil || saved != recorded {
+		saved, rerr := git(ctx, repo, nil, "rev-parse", "--verify", dst)
+		if rerr != nil || !bytes.Equal(saved, oid) {
 			return nil, ErrStorage
 		}
 	}

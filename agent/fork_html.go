@@ -20,6 +20,7 @@ import (
 // exclusive to eligible roots.
 func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.Entry, seedDrafts bool) error {
 	var env *execenv.LocalExecutionEnvironment
+	missing := make(map[string]bool)
 	defer func() {
 		if env != nil {
 			env.Cleanup()
@@ -43,7 +44,10 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 			if err != nil {
 				return err
 			}
-			if !seedDrafts {
+			if b == nil {
+				missing[d.Path] = true // An older display must not stand in for the missing draft.
+			}
+			if !seedDrafts || missing[d.Path] {
 				continue
 			}
 			if env == nil {

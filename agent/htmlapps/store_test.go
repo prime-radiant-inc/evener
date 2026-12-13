@@ -7,9 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/gittest"
 )
 
 func TestPublishImmutableAndScoped(t *testing.T) {
@@ -98,7 +101,13 @@ func TestMissingBlobNeverRepublishesSource(t *testing.T) {
 	}
 	// Simulate loss of this test repository's one loose source object. The
 	// metadata tree and ref still exist; a retry may not replace the source.
-	if err = os.Remove(filepath.Join(root, "html-apps.git", "objects", d.BlobOID[:2], d.BlobOID[2:])); err != nil {
+	ctx := t.Context()
+	repo, ref, _ := location(root, "s", d.DisplayID)
+	if oid := gittest.Run(t, repo, "rev-parse", "--verify", ref+":source.html"); oid != d.BlobOID {
+		t.Fatal(oid)
+	}
+	object := filepath.Join(repo, "objects", d.BlobOID[:2], d.BlobOID[2:])
+	if err = os.Remove(object); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(src, []byte("pink"), 0600); err != nil {
@@ -108,6 +117,43 @@ func TestMissingBlobNeverRepublishesSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err = Read(t.Context(), root, "s", d.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	wrong := d
+	wrong.Path = "other.html"
+	if _, err := Inherit(ctx, root, "s", "mismatch", wrong); err == nil {
+		t.Fatal("inherited a mismatched record")
+	}
+	_, dst, _ := location(root, "blocked", d.DisplayID)
+	gittest.Run(t, repo, "update-ref", dst, ref+":display.json")
+	if _, err := Inherit(ctx, root, "s", "blocked", d); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	for range 2 { // Replaying the same pin must also preserve the unavailable source.
+		if b, err := Inherit(ctx, root, "s", "child", d); err != nil || b != nil {
+			t.Errorf("missing draft = %q, %v", b, err)
+		}
+	}
+	if err := os.WriteFile(object, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inherit(ctx, root, "s", "corrupt", d); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+}
+
+func TestInheritRejectsDifferentMissingSource(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	d := publishForCollect(ctx, t, root, "parent", "blue")
+	repo, ref, _ := location(root, "parent", d.DisplayID)
+	entries := gittest.Run(t, repo, "ls-tree", ref)
+	missing := gittest.Run(t, repo, "hash-object", "--stdin")
+	tree, err := git(ctx, repo, []byte(strings.Replace(entries, d.BlobOID, missing, 1)+"\n"), "mktree", "--missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, repo, "update-ref", ref, string(bytes.TrimSpace(tree)))
+	if _, err := Inherit(ctx, root, "parent", "child", d); !errors.Is(err, ErrStorage) {
 		t.Fatal(err)
 	}
 }
@@ -126,6 +172,9 @@ func TestReleaseSessionDropsRefsRetainsObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := Read(ctx, root, "one", parent.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	if _, err := Inherit(ctx, root, "one", "three", parent); !errors.Is(err, ErrStorage) {
 		t.Fatal(err)
 	}
 	if _, b, err := Read(ctx, root, "two", parent.DisplayID); err != nil || string(b) != "forked" {
