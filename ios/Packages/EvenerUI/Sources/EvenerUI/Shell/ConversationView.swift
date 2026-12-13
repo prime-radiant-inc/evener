@@ -46,7 +46,8 @@ struct ConversationView: View {
         let showsDock = holdsDockContent || needsYou != nil
         let showsStopWhenDivided = offersStop && approvalHidesStop
         ConversationFrame(
-            showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided
+            showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided,
+            alignsSendWithRail: duoRail && showsComposer
         ) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
         } dock: {
@@ -129,6 +130,7 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
     /// transcript: below a fold the dock owns its half, so the dock is drawn
     /// there for Stop and the transcript still ends at the fold.
     private let holdsStopWhenDivided: Bool
+    private let alignsSendWithRail: Bool
     private let transcript: Transcript
     private let dock: Dock
     /// How far above the dock the floating triage button reaches, which the
@@ -136,12 +138,13 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
     @State private var floatingTriageHeight: CGFloat = 0
 
     init(
-        showsDock: Bool, holdsOnlyTheQueue: Bool, holdsStopWhenDivided: Bool,
+        showsDock: Bool, holdsOnlyTheQueue: Bool, holdsStopWhenDivided: Bool, alignsSendWithRail: Bool,
         @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock
     ) {
         self.showsDock = showsDock
         self.holdsOnlyTheQueue = holdsOnlyTheQueue
         self.holdsStopWhenDivided = holdsStopWhenDivided
+        self.alignsSendWithRail = alignsSendWithRail
         self.transcript = transcript()
         self.dock = dock()
     }
@@ -166,7 +169,13 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                         showsDock: showsDock, holdsOnlyTheQueue: holdsOnlyTheQueue,
                         holdsContentWhenDivided: holdsStopWhenDivided)
                     {
+                        // The rail button sits one margin below Send at rest,
+                        // but two points above it when the keyboard lifts both.
+                        let bottom = proxy.safeAreaInsets.bottom
+                        let besideRail = alignsSendWithRail && region == .bar && bottom >= Metrics.pageMargin
+                        let railAdjustment: CGFloat = bottom > Metrics.minimumTarget ? 2 : -Metrics.pageMargin
                         DockRegion(arrangement: region, height: proxy.size.height) { dock }
+                            .padding(.bottom, besideRail ? railAdjustment : 0)
                     }
                 }
                 .onPreferenceChange(FloatingTriageHeightKey.self) { floatingTriageHeight = $0 }

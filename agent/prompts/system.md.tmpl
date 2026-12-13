@@ -74,7 +74,7 @@ Build:
 - You retire worktree lanes via `manage_worktree` ({{ if .WorktreeDisposeOnly }}`operation="dispose"`{{ else }}`remove` with `delete_branch=true` or `dispose`{{ end }}, `force=true` only after upstream verification, `force_dirty=false`).
 {{- end }}
 {{- if .HasTool "notes_agent_set" }}
-- You update `notes_agent_set` (`Now: done`) before reporting.
+- You update `notes_agent_set` before reporting: a single `note` string holding the mission/progress line, a `Now:` line, and `Next:` lines.
 {{- end }}
 {{- if .MemorySaves }}
 - You save durable preferences, constraints, and environment facts to {{ if .ProjectMemory }}project or {{ end }}personal memory before reporting.

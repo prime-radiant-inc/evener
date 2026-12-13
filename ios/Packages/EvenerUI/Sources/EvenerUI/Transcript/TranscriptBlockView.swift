@@ -5,6 +5,29 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
+struct TranscriptTime: ViewModifier {
+    let timestamp: Date?
+    @Environment(\.transcriptTimeReveal) private var timeReveal
+    @ScaledMetric(relativeTo: .caption) private var timeGutter: CGFloat = 88
+
+    func body(content: Content) -> some View {
+        content.disabled(timeReveal > 0)
+            .overlay(alignment: .topTrailing) {
+                if let timestamp {
+                    // Keep the clock in bounds for VoiceOver even at rest.
+                    Text(timestamp, style: .time)
+                        .textStyle(.caption)
+                        .foregroundStyle(timeReveal > 0 ? Theme.inkTertiary : Color.clear)
+                        .fixedSize()
+                        .offset(x: timeReveal > 0 ? timeGutter : 0)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("transcript.timestamp")
+                }
+            }
+            .offset(x: -min(timeReveal, timeGutter))
+    }
+}
+
 /// One block of the transcript and the space above it.
 ///
 /// The block is a value, and the view is Equatable on it: a block that did
@@ -57,6 +80,7 @@ struct TranscriptBlockView: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+        .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
         .padding(.top, gap * unit * (comfortableSpacing ? 1 : 0.65))
     }
 
