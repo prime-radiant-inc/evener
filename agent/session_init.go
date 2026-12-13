@@ -1611,6 +1611,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if meta.Skills != nil {
 		s.skillLifecycle = meta.Skills.Clone()
 		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
+			// Retrying a pending delivery would announce the unavailable guide.
+			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+				return obligation.Identity.Name == appsSkillName
+			})
+		}
 	}
 	// Resume a persisted compaction operation: an unpublished forced operation
 	// re-arms its round-tail trigger; automatic state restores its elicitation

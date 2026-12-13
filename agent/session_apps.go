@@ -13,7 +13,8 @@ import (
 
 const (
 	appsPromptSegment = "HTML apps directory ($EVENER_APPS_DIR): "
-	appsCatalogLine   = "- building-html-apps: "
+	appsSkillName     = "building-html-apps"
+	appsCatalogLine   = "- " + appsSkillName + ": "
 )
 
 // appsInventoryRow matches a whole generated tools/skills inventory row
@@ -54,6 +55,27 @@ func sessionAppsEligible(cfg SessionConfig, subagent, unattendedLaunch bool) boo
 		interactiveRootSession(cfg, subagent) && !unattendedLaunch && !cfg.TurnEndsProcess
 }
 
+// Each notification carries one guide; a tool round can carry unrelated results too.
+func projectAppsGuideCarrier(turn *schema.Turn) {
+	if turn.SkillState == nil {
+		return
+	}
+	for _, outcome := range turn.SkillState.Outcomes {
+		if outcome.Identity.Name != appsSkillName {
+			continue
+		}
+		if turn.Kind == schema.TurnSystem {
+			turn.Message = llm.UserMachinery("")
+			return
+		}
+		for _, part := range turn.Message.Content {
+			if part.ToolResult != nil && part.ToolResult.ToolCallID == outcome.ToolCallID {
+				part.ToolResult.Content = ""
+			}
+		}
+	}
+}
+
 // promptWithoutAppsDisclosure rewrites the generated apps rows of a saved prompt
 // against the restored environment; other saved instructions pass unchanged.
 func promptWithoutAppsDisclosure(prompt, sandboxLine string) string {
@@ -70,22 +92,25 @@ func promptWithoutAppsDisclosure(prompt, sandboxLine string) string {
 		}
 		kept = append(kept, line)
 	}
+	if prompt != "" && bound && !strings.Contains(prompt, appsPromptSegment) {
+		kept = append(kept, "Sandbox: "+sandboxLine)
+	}
 	return strings.Join(kept, "\n")
 }
 
-// projectRetainedAppsHistory drops generated inventory rows from retained
-// environment turns of an unbound session, reporting whether anything changed.
+// projectRetainedAppsHistory removes generated disclosures and reports inventory changes.
 func projectRetainedAppsHistory(env execenv.ExecutionEnvironment, history []schema.Turn) bool {
 	if le, ok := env.(*execenv.LocalExecutionEnvironment); ok && le.AppsDir() != "" {
 		return false
 	}
 	changed := false
-	for i, turn := range history {
-		if turn.Kind != schema.TurnEnvironment {
+	for i := range history {
+		projectAppsGuideCarrier(&history[i])
+		if history[i].Kind != schema.TurnEnvironment {
 			continue
 		}
-		text := appsInventoryRow.ReplaceAllString(turn.Message.Text(), "")
-		if text == turn.Message.Text() {
+		text := appsInventoryRow.ReplaceAllString(history[i].Message.Text(), "")
+		if text == history[i].Message.Text() {
 			continue
 		}
 		changed = true

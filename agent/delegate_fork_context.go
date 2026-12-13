@@ -97,6 +97,7 @@ func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry 
 		if !t.Kind.PublicTranscript() {
 			continue // never conversation
 		}
+		projectAppsGuideCarrier(&t) // The copy below drops the skill identity.
 		// Copy conversation and content provenance, without adopting the
 		// parent's delivery receipts, client mutation IDs, usage, or server
 		// continuation handles. Those belong to its execution, not the child.
