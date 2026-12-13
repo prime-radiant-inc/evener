@@ -1105,7 +1105,7 @@ func TestTerminalNotificationFailedShellJobCompletesLastHitContext(t *testing.T)
 	sess, adapter := newNotificationExcerptSession(t)
 	head := "HEAD_MARKER_" + strings.Repeat("h", 4000) + "\n"
 	var middle strings.Builder
-	for i := 0; i < terminalShellFailureHits+2; i++ {
+	for i := range terminalShellFailureHits + 2 {
 		middle.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
 		middle.WriteString("    detail_a_" + strconv.Itoa(i) + "\n")
 		middle.WriteString("    detail_b_" + strconv.Itoa(i) + "\n")

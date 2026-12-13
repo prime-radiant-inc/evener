@@ -254,13 +254,11 @@ func failedJobFailureLines(jm *jobManager, n jobNotification, rec *jobstore.JobR
 		OutputPath: jm.outputPathForJob(rec, n.JobID),
 	}
 	envelope, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
-		Regexp: failureMarkerRe,
-		SearchOptions: jobstore.SearchOptions{
-			StartOffset:        retainedStart,
-			MaxMatches:         terminalShellFailureHits,
-			MaxSerializedBytes: terminalShellFailureSerializedBytes,
-			ContextLines:       terminalShellFailureContext,
-		},
+		Regexp:             failureMarkerRe,
+		StartOffset:        retainedStart,
+		MaxMatches:         terminalShellFailureHits,
+		MaxSerializedBytes: terminalShellFailureSerializedBytes,
+		ContextLines:       terminalShellFailureContext,
 	})
 	if err != nil {
 		return ""
@@ -463,9 +461,10 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 					// A failed job's retained output is searchable; point the model at
 					// the failure lines with the same pattern the evidence block
 					// matched, rather than paging the whole log into context. The
-					// pattern renders raw, not %q-quoted, so its backslashes reach
-					// the model as the regex they are.
-					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=\"%s\", context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
+					// pattern concatenates in raw, not quoted with %q, so its
+					// backslashes reach the model as the regex they are.
+					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, ", ref) +
+						`output_match="` + failureMarkerRe.String() + `", context_lines=5) instead of paging the whole log.`
 				}
 			}
 		}
