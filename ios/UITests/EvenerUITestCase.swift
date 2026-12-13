@@ -157,11 +157,25 @@ class EvenerUITestCase: XCTestCase {
         waitUntilStill(app.windows.firstMatch, "the app came to rest after turning", file: file, line: line)
     }
 
+    /// A hidden keyboard can remain in the accessibility tree. On the unfolded
+    /// Duo its frame follows the window, while the app frame stays portrait.
+    func keyboardIsVisible(_ keyboard: XCUIElement) -> Bool {
+        keyboard.exists && !app.windows.firstMatch.frame.intersection(keyboard.frame).isEmpty
+    }
+
+    /// Typing can finish while the software keyboard is still sliding in.
+    @discardableResult
+    func waitForKeyboard() -> XCUIElement {
+        let keyboard = app.keyboards.firstMatch
+        waitUntil("the software keyboard is on screen") { self.keyboardIsVisible(keyboard) }
+        return keyboard
+    }
+
     /// The transcript extends under the heading, live status and composer.
     /// Start the drag in the gap between them, even with a multiline draft.
     func dismissTranscriptKeyboard() {
         let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists, keyboard.frame.minY < app.frame.maxY else { return }
+        guard keyboardIsVisible(keyboard) else { return }
         let transcript = waitFor("transcript")
         let frame = transcript.frame
         let bars = [element("conversation.heading"), element("conversation.status")]
@@ -173,7 +187,7 @@ class EvenerUITestCase: XCTestCase {
         let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         waitUntil("the keyboard has cleared the conversation") {
-            !keyboard.exists || keyboard.frame.minY >= self.app.frame.maxY
+            !self.keyboardIsVisible(keyboard)
         }
     }
 
