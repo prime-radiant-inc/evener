@@ -1285,11 +1285,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		if commit.actualCompaction && len(usedDeferredTools) > 0 {
 			// Additive like the steering records above: the fold may have
 			// removed the turns carrying these tools' recorded schema
-			// disclosures, so re-queue the now-invisible ones before the
-			// next call fails prevalidation. discloseAutomaticDeferredTools
-			// re-checks live visibility, so folds that hid nothing steer
-			// nothing, superseded or not.
-			s.steerFoldedSchemaRedisclosure(usedDeferredTools)
+			// disclosures, so append the now-invisible ones to resident history
+			// before the request being prepared takes its snapshot. The
+			// visibility re-check inside drops anything the fold left visible,
+			// so folds that hid nothing append nothing, superseded or not.
+			s.appendFoldedSchemaRedisclosure(usedDeferredTools)
 		}
 		if noteCommit != nil {
 			noteCommit()

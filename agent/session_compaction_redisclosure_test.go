@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -36,6 +38,20 @@ func newRedisclosureSession(t *testing.T, steps ...func(llm.Request) llm.Respons
 		t.Fatalf("NewSession: %v", err)
 	}
 	return sess, adapter
+}
+
+// redisclosureTurns returns the session's resident history turns carrying a
+// schema-disclosure notification naming the given tool.
+func redisclosureTurns(sess *Session, name string) []schema.Turn {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	var out []schema.Turn
+	for _, t := range sess.history {
+		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindNotification && strings.Contains(t.Message.Text(), `"name":"`+name+`"`) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // summarizeStep is the standard cheap-model fold responder.
@@ -85,18 +101,15 @@ func TestCompactionProactivelyRedisclosesFoldedToolSchemas(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	msgs := sess.drainSteeringForCommunicate()
-	var schemaNotices []steeringMessage
-	for _, msg := range msgs {
-		if strings.Contains(msg.Text, `"name":"manage_worktree"`) {
-			schemaNotices = append(schemaNotices, msg)
-		}
+	// The fold must have appended the tool's full schema as a retained
+	// machinery turn, with disclosure keys so prevalidation sees it as
+	// disclosed.
+	notices := redisclosureTurns(sess, "manage_worktree")
+	if len(notices) == 0 {
+		t.Fatalf("compaction folded away manage_worktree's recorded schema disclosure, so the next call would fail prevalidation; the fold must proactively re-append the full schema. History: %+v", sess.history)
 	}
-	if len(schemaNotices) == 0 {
-		t.Fatalf("compaction folded away manage_worktree's recorded schema disclosure, so the next call would fail prevalidation; the fold must proactively re-queue the full schema. Drained steering: %+v", msgs)
-	}
-	if len(schemaNotices[0].SchemaDisclosureKeys) == 0 {
-		t.Fatalf("re-disclosure notice carries no SchemaDisclosureKeys, so it would not restore prevalidation visibility: %+v", schemaNotices[0])
+	if keys := notices[0].Message.Content[0].SchemaDisclosureKeys; keys == nil || len(*keys) == 0 {
+		t.Fatalf("re-disclosure turn carries no SchemaDisclosureKeys, so it would not restore prevalidation visibility: %+v", notices[0])
 	}
 }
 
@@ -113,16 +126,49 @@ func TestCompactionWithoutDeferredToolUseSteersNoSchemaNotices(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	for _, msg := range sess.drainSteeringForCommunicate() {
-		if strings.Contains(msg.Text, deferredSchemaNoticeHeading) {
-			t.Fatalf("fold of a span with no deferred tool use still steered a schema disclosure: %+v", msg)
+	sess.mu.Lock()
+	var disclosureTurns []schema.Turn
+	for _, t := range sess.history {
+		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindNotification && strings.Contains(t.Message.Text(), deferredSchemaNoticeHeading) {
+			disclosureTurns = append(disclosureTurns, t)
 		}
+	}
+	sess.mu.Unlock()
+	if len(disclosureTurns) > 0 {
+		t.Fatalf("fold of a span with no deferred tool use still appended a schema disclosure: %+v", disclosureTurns)
+	}
+}
+
+// TestFoldedSchemaRedisclosureRidesTheFirstPostFoldRequest pins the
+// automatic-compaction window: a fold that runs inside request preparation
+// must land the re-disclosure in the very request being prepared — the
+// model's next call in this round is the one the schema must save. A queued
+// notice would arrive one round late, after the failed call it exists to
+// prevent.
+func TestFoldedSchemaRedisclosureRidesTheFirstPostFoldRequest(t *testing.T) {
+	t.Parallel()
+	s := newScriptedSummaryCompactSession(t, "real-round-redisclosure-cheap", func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
+	}, withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir()}))
+
+	used := llm.ToolCallData{ID: "mw-auto-1", Name: "manage_worktree", Type: "function", Arguments: json.RawMessage(`{}`)}
+	runToolRecorded(t, s, used)
+	forceRealRoundSummaryFold(t, s, 0.5, 0.85)
+
+	var rt events.RoundTimings
+	_, _, _, req, _, _, err := s.prepareModelRequestWithError(tripwireCtx(t), 1, &rt)
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError (fold round): %v", err)
+	}
+	text := requestText(req)
+	if !strings.Contains(text, "Compaction folded away") || !strings.Contains(text, `"name":"manage_worktree"`) {
+		t.Fatalf("the first post-fold request omits the re-disclosed manage_worktree schema:\n%s", text)
 	}
 }
 
 // TestFoldedSchemaRedisclosureDeliversInTheNextRequest pins the tail the
 // queue-level assertions trust: the fold's re-queued schema must actually
-// drain into the next model request, so the model sees the schema before its
+// reach the next model request, so the model sees the schema before its
 // next call instead of re-learning it from a failed round trip.
 func TestFoldedSchemaRedisclosureDeliversInTheNextRequest(t *testing.T) {
 	t.Parallel()

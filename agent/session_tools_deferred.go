@@ -512,22 +512,7 @@ func (s *Session) appendDelegateStarterKitDisclosure(input string) {
 	if note == "" {
 		return
 	}
-	// The message is identical to what a queued disclosure would deliver
-	// (steeringMessageToLLM owns the keyed-notification shape), but the turn
-	// is appended directly so it precedes the caller's input turn.
-	msg := s.steeringMessageToLLM(steeringMessage{
-		Text:                 note,
-		Kind:                 events.SteeringKindNotification,
-		SchemaDisclosureKeys: keys,
-	})
-	turn := schema.NewTurn(schema.TurnSteering, msg)
-	turn.SteeringKind = events.SteeringKindNotification
-	if err := s.appendTurnAfterTranscriptWrite(turn,
-		func() error { return s.writeTranscriptSyncedLocked(turn) },
-		func() { s.history = append(s.history, turn) },
-	); err != nil {
-		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("delegate starter kit disclosure failed: %v", err)})
-	}
+	s.appendKeyedNotificationTurn(note, keys, "delegate starter kit disclosure failed")
 }
 
 // deferredToolNamesMentionedIn returns the canonical names of this session's
@@ -611,12 +596,13 @@ func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
 // the fold removed the earlier teaching, the tools remain callable.
 const foldedSchemaRedisclosureLead = "Compaction folded away the schemas this session had already shown for tools you used; they are still available — call them directly by name:"
 
-// steerFoldedSchemaRedisclosure re-queues the full schemas of deferred tools a
-// fold may have made invisible, so the next call does not fail prevalidation
-// first. discloseAutomaticDeferredTools drops any tool whose current schema
-// is still visible in retained context or already queued, so a fold that hid
-// nothing steers nothing.
-func (s *Session) steerFoldedSchemaRedisclosure(names []string) {
+// appendFoldedSchemaRedisclosure appends the full schemas of deferred tools
+// a fold may have made invisible as a machinery turn in resident history, so
+// the request being prepared — not just the next round's — carries them and
+// the model's next call does not fail prevalidation first. The flush runs
+// after the fold's publication, so discloseAutomaticDeferredTools filters
+// against the folded history: a fold that hid nothing appends nothing.
+func (s *Session) appendFoldedSchemaRedisclosure(names []string) {
 	if s == nil || len(names) == 0 {
 		return
 	}
@@ -624,8 +610,29 @@ func (s *Session) steerFoldedSchemaRedisclosure(names []string) {
 	if note == "" {
 		return
 	}
-	if err := s.steerKindWithSchemaKeys(note, events.SteeringKindNotification, keys); err != nil {
-		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("post-compaction tool schema re-disclosure failed: %v", err)})
+	s.appendKeyedNotificationTurn(note, keys, "post-compaction tool schema re-disclosure failed")
+}
+
+// appendKeyedNotificationTurn appends a machinery notification turn carrying
+// keyed deferred-tool schema items directly to resident history, so the next
+// request snapshot carries it — even one being prepared when the append
+// lands (a fold's flush, a delegate preseed).
+func (s *Session) appendKeyedNotificationTurn(note string, keys []string, failLabel string) {
+	// The message is identical to what a queued disclosure would deliver
+	// (steeringMessageToLLM owns the keyed-notification shape), but the turn
+	// is appended directly so it is retained immediately.
+	msg := s.steeringMessageToLLM(steeringMessage{
+		Text:                 note,
+		Kind:                 events.SteeringKindNotification,
+		SchemaDisclosureKeys: keys,
+	})
+	turn := schema.NewTurn(schema.TurnSteering, msg)
+	turn.SteeringKind = events.SteeringKindNotification
+	if err := s.appendTurnAfterTranscriptWrite(turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() { s.history = append(s.history, turn) },
+	); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failLabel, err)})
 	}
 }
 

@@ -2541,12 +2541,22 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 	// Drain compaction's own steering reminders before measuring post-compaction
-	// reactive tool disclosures.
+	// disclosures.
 	_ = sess.drainSteeringForCommunicate()
 
+	// The fold proactively appends the called deferred tool's schema to
+	// resident history, so the model's next call is saved before it fails.
+	if notices := redisclosureTurns(sess, "manage_worktree"); len(notices) != 1 {
+		t.Fatalf("post-compaction history carries %d manage_worktree redisclosure turns, want 1", len(notices))
+	}
+	// The proactive turn already carries the schema, so the reactive refusal
+	// must not attach it again.
 	postBad := runTool(badWorktree)
-	if !postBad.IsError || !strings.Contains(postBad.Output, `"name":"manage_worktree"`) {
-		t.Fatalf("post-compaction invalid manage_worktree did not re-disclose schema: isErr=%v out=%q", postBad.IsError, postBad.Output)
+	if !postBad.IsError {
+		t.Fatalf("post-compaction invalid manage_worktree did not fail: %q", postBad.Output)
+	}
+	if strings.Contains(postBad.Output, `"name":"manage_worktree"`) {
+		t.Fatalf("post-compaction invalid manage_worktree re-attached the schema the proactive turn already carries: %q", postBad.Output)
 	}
 	if repeat := runTool(badWorktree); strings.Contains(repeat.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("post-compaction repeat invalid manage_worktree unexpectedly re-disclosed schema: %q", repeat.Output)
