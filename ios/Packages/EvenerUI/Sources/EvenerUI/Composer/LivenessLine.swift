@@ -6,27 +6,23 @@ import SwiftUI
 /// its mark. It shows only while the session works, or rests while agents it
 /// started still run.
 ///
-/// The line reads the thread on every frame it streams, so it is its own
-/// small view: nothing else in the dock is re-evaluated for a frame. It
-/// wakes itself only when its words would change with the clock.
+/// The line reads each streaming frame and wakes itself only when
+/// its words would change with the clock.
 struct LivenessLine: View {
     let scope: SessionScope
 
     /// Counts the clock's wakes, so a silence that grows is read again.
     @State private var wakes = 0
-    @Environment(\.dockStepsAside) private var stepsAside
 
     var body: some View {
         // `wakes` is read so that a wake re-evaluates the line.
         let _ = wakes
-        if !stepsAside, let facts {
+        if let facts {
             // The thread stamps its last frame with the wall clock, so a
             // silence is measured against the wall clock.
             let now = Date()
             let liveness = facts.liveness(at: now)
-            LivenessPill(
-                words: boardWords(live: liveness) ?? words(for: liveness, agents: facts.inlineAgents),
-                scope: scope)
+            LivenessPill(words: words(for: liveness, agents: facts.inlineAgents), scope: scope)
                 // Restarted when the line changes or starts to depend on the
                 // clock; a frame that leaves both alone lets it sleep on.
                 .task(id: ClockPlan(liveness: liveness, ticks: facts.nextChange(after: now) != nil)) {
@@ -40,7 +36,7 @@ struct LivenessLine: View {
                         wakes &+= 1
                     }
                 }
-        } else if let words = boardWords(live: nil) {
+        } else if let words = LivenessWords(board: scope.boardRow, live: nil) {
             LivenessPill(words: words, scope: scope)
         }
     }
@@ -54,18 +50,8 @@ struct LivenessLine: View {
             rowRunningAgents: scope.boardRow?.summary.subagents?.running)
     }
 
-    /// The Board's words for a working or waiting session, with their destination.
-    private func boardWords(live: Liveness?) -> LivenessWords? {
-        guard let row = scope.boardRow,
-              row.state == .working || row.state == .waiting else { return nil }
-        if case .intent(let stated)? = row.reason,
-            case .intent(let liveStated, _)? = live,
-            stated == liveStated { return nil }
-        return LivenessWords(board: row)
-    }
-
     private func words(for liveness: Liveness, agents: [InlineAgent]) -> LivenessWords {
-        var words = LivenessWords(liveness)
+        var words = LivenessWords(board: scope.boardRow, live: liveness) ?? LivenessWords(liveness)
         if case .evidence = words.destination {
             if agents.count == 1 { words.destination = .agent(agents[0]) }
         }
@@ -108,6 +94,7 @@ private struct LivenessPill: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 6)
         .accessibilityIdentifier("conversation.status")
     }
 
@@ -154,11 +141,20 @@ struct LivenessWords {
     /// Working, or needing a look when the session may be stuck.
     var signal: Signal = .working
 
-    init?(board row: BoardRow) {
-        guard row.reason != nil, let shown = row.secondLine() else { return nil }
+    init?(board row: BoardRow?, live: Liveness?) {
+        guard let row, row.state == .working || row.state == .waiting,
+              let reason = row.reason, let shown = row.secondLine() else { return nil }
+        // The Board keeps the generation's last intent even after the call ends.
+        switch (reason, live) {
+        case (.intent, .intent), (.intent, .step), (.intent, .waitingOnAgents),
+             (.intent, .retrying), (.quiet, .retrying), (.stuck, .retrying): return nil
+        case (.runningSubagents, _): destination = .agents
+        case (.quiet, let current?): destination = Self(current).destination
+        case (.stuck, _): signal = .needsYou
+        default: break
+        }
         line = shown
         spoken = row.secondLine(spoken: true) ?? shown
-        if case .runningSubagents? = row.reason { destination = .agents }
     }
 
     init(_ liveness: Liveness) {

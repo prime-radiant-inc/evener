@@ -1,0 +1,37 @@
+import Testing
+@testable import EvenerCore
+@testable import EvenerUI
+
+@Suite struct LivenessWordsTests {
+    private func row(_ reason: BoardReason) -> BoardRow {
+        BoardRow(
+            summary: .init(ref: "local:s", hostId: "local", sessionId: "s", title: "", project: "", state: "working", kind: "session"),
+            state: .working, unseen: false, reason: reason, pulse: nil)
+    }
+
+    private let tool = Liveness.step(.tool(nil, rowKey: "step:call-b"), startedAt: nil)
+
+    @Test func theGenerationIntentYieldsToTheCurrentCallOrRetry() {
+        let board = row(.intent("call-a"))
+        let retry = Liveness.retrying(.init(cause: .providerError, attempt: 2, attemptCap: nil, stuckFor: nil))
+        #expect(LivenessWords(board: board, live: tool) == nil)
+        #expect(LivenessWords(board: board, live: .intent("call-b", rowKey: "step:call-b")) == nil)
+        #expect(LivenessWords(board: board, live: .waitingOnAgents(2)) == nil)
+        #expect(LivenessWords(board: board, live: retry) == nil)
+        #expect(LivenessWords(board: row(.quiet(silence: .seconds(30))), live: retry) == nil)
+        #expect(LivenessWords(board: row(.stuck(silence: .seconds(650))), live: retry) == nil)
+        #expect(LivenessWords(board: board, live: .working) != nil)
+    }
+
+    @Test func quietKeepsTheRunningToolsEvidence() throws {
+        let board = row(.quiet(silence: .seconds(45)))
+        let words = try #require(LivenessWords(board: board, live: tool))
+        guard case .evidence(let key) = words.destination else { Issue.record("missing tool evidence"); return }
+        #expect(key == "step:call-b")
+    }
+
+    @Test func theBoardAgentCountOpensAgents() throws {
+        let words = try #require(LivenessWords(board: row(.runningSubagents(3)), live: tool))
+        guard case .agents = words.destination else { Issue.record("missing agent list"); return }
+    }
+}
