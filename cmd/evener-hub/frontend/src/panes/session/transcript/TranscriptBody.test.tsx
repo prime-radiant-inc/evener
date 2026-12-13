@@ -1509,6 +1509,51 @@ describe("append height stability", () => {
     } as unknown as ThreadModel;
   }
 
+  test("offscreen estimates share the current port width on each render", async () => {
+    const turns = 100;
+    const model = manyTurns(turns);
+    const geometry = { width: 960, viewportHeight: 300, rowHeights: Array.from({ length: turns }, () => 5000) };
+    const external = installTranscriptGeometry(() => geometry);
+    const listRef = createRef<VirtualListHandle>();
+    const body = () => (
+      <TranscriptBody
+        model={model}
+        config={preset("chat")}
+        surface="live"
+        disclosureScope="live:width"
+        listRef={listRef}
+      />
+    );
+    try {
+      const { rerender } = render(body());
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      await act(async () => rerender(body()));
+      const wide = port.scrollHeight;
+      const reads = vi.spyOn(port, "clientWidth", "get");
+      geometry.width = 480;
+      await act(async () => rerender(body()));
+      expect(port.scrollHeight).toBeGreaterThan(wide);
+      expect(reads.mock.calls.length).toBeLessThan(turns / 2);
+
+      // Leave measured rows offscreen, then resize without a parent render.
+      await act(async () => external.notify());
+      await act(async () => {
+        port.scrollTop = port.scrollHeight / 2;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      const narrow = port.scrollHeight;
+      geometry.width = 800;
+      await act(async () => external.notify());
+      expect(port.scrollHeight).toBeLessThan(narrow);
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
   test("appending a turn never shrinks the transcript's scrollable height", async () => {
     const geometry = {
       width: 480,
