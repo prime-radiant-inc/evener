@@ -796,8 +796,10 @@ private struct TranscriptList: View {
         }
     }
 
-    private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil) -> some View {
-        TranscriptBlockView(block: block, isFound: false, findWords: words, scope: scope, shelf: shelf, openImage: openImage)
+    private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil, showsTime: Bool = true) -> some View {
+        var source = block
+        if !showsTime { source.timestamp = nil }
+        return TranscriptBlockView(block: source, isFound: false, findWords: words, scope: scope, shelf: shelf, openImage: openImage)
             .equatable()
             .id(anchor ?? block.id)
     }
@@ -806,6 +808,10 @@ private struct TranscriptList: View {
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
         inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
+        let passage = FindPassage(result: match, includesContext: !useExactAnchor)
+            .accessibilityIdentifier("find.passage")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(TranscriptTime(timestamp: navigating && block.memberOf == nil ? block.timestamp : nil))
         if let inline, !useExactAnchor {
             inline
                 .equatable()
@@ -825,23 +831,19 @@ private struct TranscriptList: View {
             if !before.isEmpty {
                 fragment(before, style: splitStyle).id(block.id)
             }
-            FindPassage(result: match, includesContext: !useExactAnchor)
+            passage
                 .modifier(splitStyle)
-                .accessibilityIdentifier("find.passage")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(TranscriptTime(timestamp: block.timestamp))
                 .padding(.vertical, 6)
                 .id(match.anchor)
             if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
         } else {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
-            row(block, words: words, anchor: finding ? match.sourceAnchor : nil)
-            FindPassage(result: match, includesContext: !useExactAnchor)
+            row(block, words: words, anchor: finding ? match.sourceAnchor : nil, showsTime: !navigating)
+            passage
                 .textStyle(.message)
                 .padding(.vertical, 8)
                 .id(match.anchor)
-                .accessibilityIdentifier("find.passage")
         }
     }
 

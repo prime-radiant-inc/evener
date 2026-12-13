@@ -28,10 +28,25 @@ import Testing
     }
 
     @Test func quietKeepsTheRunningToolsEvidence() throws {
-        let board = row(.quiet(silence: .seconds(45)))
+        let board = row(.quiet(silence: .seconds(240)))
         let words = try #require(LivenessWords(board: board, live: tool))
         guard case .evidence(let key) = words.destination else { Issue.record("missing tool evidence"); return }
         #expect(key == "step:call-b")
+        var thread = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        thread.status.type = ThreadStatusValue.active
+        let facts = try #require(LivenessFacts(thread: thread, timeline: [], activity: nil, rowRunningAgents: 0))
+        let recent = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(60))
+        #expect(LivenessWords(board: board, live: recent) != nil)
+        let quiet = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(360))
+        #expect(LivenessWords(board: board, live: quiet) == nil)
+        let stuck = row(.stuck(silence: .seconds(610)))
+        #expect(LivenessWords(board: stuck, live: quiet)?.signal == .needsYou)
+        let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(660))
+        for cached in [board, row(.intent("call-a")), stuck] {
+            let selected = LivenessWords(board: cached, live: live)
+            #expect(selected == nil)
+            #expect((selected ?? LivenessWords(live)).signal == .needsYou)
+        }
     }
 
     @Test func aRestingWatchOrJobHasNoWorkingMark() throws {

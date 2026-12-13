@@ -284,8 +284,10 @@ On the phone, current activity appears once, above the transcript. It stays
 visible when the title scrolls away and uses the Board's reason, such as the
 current intent or a wait on running agents. A newer step or provider retry
 replaces a finished call's intent. A live retry also takes priority over a
-background job. A quiet call still opens its evidence. When the thread
-confirms a turn has ended, its activity clears without waiting for the Board
+background job. A quiet call still opens its evidence. The conversation keeps
+the longer silence measured by the Board or the thread, so the stuck warning
+can appear while the Board is offscreen. When the thread confirms a turn
+has ended, its activity clears without waiting for the Board
 to refresh. A wait on agents, jobs or watches can outlast the turn.
 Tapping a wait on running agents opens Agents, even after the parent turn ends.
 A pending sandbox or ACP approval takes precedence over current activity.

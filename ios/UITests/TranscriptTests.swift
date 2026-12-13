@@ -1513,12 +1513,32 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testPullingAtALaterReplyParagraphDuringFind() {
+        checkTimeAtPassage(findReplyPassage("reconciliation"))
+    }
+
+    func testPullingAtAShortCodeExcerptDuringFind() {
+        let query = "bulk_replay_cap"
+        let passage = findReplyPassage(query)
+        let code = waitFor(element("markdown.codeLines", holding: query))
+        let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
+        let sourceTop = code.frame.minY - 50
+        let excerptTop = passage.frame.minY
+        XCTAssertLessThan(code.frame.minY, excerptTop)
+        checkTimeAtPassage(passage)
+        XCTAssertFalse(clocks.allElementsBoundByIndex.contains { (sourceTop..<(excerptTop - 12)).contains($0.frame.minY) })
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        XCTAssertTrue(code.exists)
+        XCTAssertFalse(clocks.allElementsBoundByIndex.contains { abs($0.frame.minY - passage.frame.minY) < 12 })
+    }
+
+    private func findReplyPassage(_ query: String) -> XCUIElement {
         openLongConversation()
         tap("conversation.find")
-        type("reconciliation", into: "find.field")
+        type(query, into: "find.field")
         let passage = waitFor("find.passage")
         waitUntil("the late reply match is visible") { passage.isHittable }
-        checkTimeAtPassage(passage)
+        return passage
     }
 
     func testFindKeepsTheContinuationOfALongSentMessage() {
