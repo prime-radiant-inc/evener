@@ -1,4 +1,4 @@
-import type { InstanceEntry } from "@evener/appwire-client";
+import type { InstanceEntry, LaunchConfigLayer } from "@evener/appwire-client";
 
 /** Draft-only instance choices. A source mismatch means the new host's hub defaults. */
 export interface SessionInstanceSelection {
@@ -44,6 +44,12 @@ export function filterSessionModels<T extends { provider: string; instanceDisabl
     instances.map((instance) => [instance.name, sessionInstanceEnabled(instance, selection, source)]),
   );
   return models.filter((descriptor) => enabled.get(descriptor.provider) !== false);
+}
+
+export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
+  return [overrides.model, overrides.fastCheapModel, ...(overrides.modelFallbacks ?? [])].filter(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
 }
 
 /** Bare model refs inherit the availability-aware registry default and need no provider gate. */

@@ -120,7 +120,7 @@ import {
   heldConfinement,
   mergeAccessModeSandbox,
 } from "./accessMode";
-import { filterSessionModels } from "./instanceAvailability";
+import { filterSessionModels, launchModelRefs, sessionProviderEnabled } from "./instanceAvailability";
 import { MobileSettingRows } from "./MobileSettingRows";
 import { PluginSelectionPanel } from "./PluginSelectionPanel";
 import { preflightDir } from "./preflight";
@@ -878,6 +878,7 @@ function SpawnForm({
     draft: SpawnDraft;
     host: string;
     effective: LaunchConfigLayer;
+    modelsEmpty: boolean | null;
   } | null>(null);
   const [resolveStatus, setResolveStatus] = useState<"pending" | "ready" | "error">("pending");
   // Every unset launch-config control names its entry in this effective layer:
@@ -917,6 +918,13 @@ function SpawnForm({
   // The hub's resolved default model for this cwd ("" until resolve confirms
   // one): what the Effort ladder keys off while Model reads "(default)".
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
+  const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
+  const sessionProviderAllowed = (ref: string, selection = sessionInstances) =>
+    sessionProviderEnabled(ref, providerSetup.instances, selection, submittedSource, providerInstancesSettled);
+  const resolvedDefaultExcluded = resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel);
+  const sessionModelExcluded =
+    usesEvenerModels &&
+    [model, ...launchModelRefs(advancedOverrides)].some((ref) => ref.trim() !== "" && !sessionProviderAllowed(ref));
   const pluginRevision = useExtensionsStore((state) => state.pluginRevision);
   const pluginSelectionSupported = nativeSettings && harnessSupportsPluginSelection(harness, harnesses);
   const combinedOverrides = pluginSelectionSupported
@@ -1209,7 +1217,6 @@ function SpawnForm({
   // settled list is empty).
   const remoteSourceLabel =
     displaySources.find((candidate) => candidate.id === submittedSource)?.label ?? submittedSource;
-  const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
   // The provider verdict is host-scoped (component 07b): providerSetup reads the
   // selected host's own partition, so a remote target with no configured
   // provider on THAT host blocks Start the way a local one does, and the banner
@@ -1239,12 +1246,15 @@ function SpawnForm({
   // label the chip "Choose a model", over a model nothing launches with.
   // A remote launch is exempt: the controller's model state says nothing about
   // the host's, whose own thread/start error is the authority.
+  const noSessionModels =
+    resolvedDefaults !== null &&
+    defaultPreview?.modelsEmpty === true &&
+    (sessionInstances?.source === submittedSource || resolvedDefaultModel === "");
   const modelRequired =
-    !remoteLaunch &&
     usesEvenerModels &&
     model === "" &&
     advancedModel === "" &&
-    (noDefaultModel || providerConnectionScopeMatches);
+    ((!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) || resolvedDefaultExcluded || noSessionModels);
   // What the card's model trigger stands for, in the same order its label is
   // chosen below.
   const modelTriggerState = modelRequired
@@ -2150,7 +2160,12 @@ function SpawnForm({
       ]).then(
         ([result, models]) => {
           if (!active) return;
-          setDefaultPreview({ draft, host: submittedSource, effective: result.effective });
+          setDefaultPreview({
+            draft,
+            host: submittedSource,
+            effective: result.effective,
+            modelsEmpty: models === null ? null : models.length === 0,
+          });
           setResolveStatus("ready");
           const defaultModel = (result.effective.model ?? "").trim();
           // A remote target resolves its own default model from its own host's
@@ -2645,6 +2660,38 @@ function SpawnForm({
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: slashScalars?.reasoningEffort ?? resolved.reasoningEffort,
     };
+    // Re-read the draft after preflight and builtin resolution: a toggle changed
+    // while those awaited must not ride an excluded provider into thread/start.
+    const latestSessionInstances = draft.fields.getState().sessionInstances;
+    const submittedModelRefs = [...launchModelRefs(combinedOverrides)];
+    if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
+    else if (scalars.model) submittedModelRefs.push(scalars.model);
+    const excludedSubmit = submittedModelRefs.some(
+      (ref) =>
+        !sessionProviderEnabled(
+          ref,
+          providerSetup.instances,
+          latestSessionInstances,
+          submittedSource,
+          providerInstancesSettled,
+        ),
+    );
+    const defaultSubmit =
+      !scalars.modelProvider &&
+      !scalars.model &&
+      ((resolvedDefaultModel !== "" &&
+        !sessionProviderEnabled(
+          resolvedDefaultModel,
+          providerSetup.instances,
+          latestSessionInstances,
+          submittedSource,
+          providerInstancesSettled,
+        )) ||
+        (resolvedDefaultModel === "" && latestSessionInstances !== sessionInstances));
+    if (usesEvenerModels && (excludedSubmit || defaultSubmit)) {
+      finishBusy();
+      return;
+    }
     const spawnReq: SpawnRequest = {
       cwd,
       harness: harness || undefined,
@@ -2780,7 +2827,7 @@ function SpawnForm({
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
     // The field's own inline note already says why, so no toast here.
-    if ((modelRequired && slashModelBootstrap === null) || providerRequired) return;
+    if ((modelRequired && slashModelBootstrap === null) || sessionModelExcluded || providerRequired) return;
     if (pluginSelectionBlocked) return;
     // The selected host's harness/schema answers are still in flight, so the
     // draft's launch config has not been reconciled against them yet - a submit
@@ -2927,6 +2974,7 @@ function SpawnForm({
   const startBlocked =
     busy ||
     (modelRequired && slashModelBootstrap === null) ||
+    sessionModelExcluded ||
     providerRequired ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
@@ -2941,7 +2989,7 @@ function SpawnForm({
         ? `This host hasn't offered ${harness}. Choose an available harness to start.`
         : providerRequired
           ? "Connect a provider to start."
-          : modelRequired && slashModelBootstrap === null
+          : (modelRequired || sessionModelExcluded) && slashModelBootstrap === null
             ? "Choose a model to start."
             : explicitSelectionLoading
               ? "Waiting for the host to answer; Start is available when it does."
@@ -3297,7 +3345,7 @@ function SpawnForm({
         {/* The modelRequired note lives with the card's own model trigger
             above: it explains why Start is disabled, so it sits beside the
             control it names rather than in a form row that no longer exists. */}
-        {modelRequired && !providerRequired && (
+        {(modelRequired || sessionModelExcluded) && !providerRequired && (
           <InlineNotice live="alert" data-reason={noDefaultModel ? "no-default-model" : "provider-model"}>
             {noDefaultModel
               ? "This hub has no default model configured — choose one to start."

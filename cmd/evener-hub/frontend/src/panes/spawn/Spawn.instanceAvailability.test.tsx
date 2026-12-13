@@ -1,15 +1,22 @@
-import type { InstanceEntry } from "@evener/appwire-client";
+import "../session/testing/editorGeometry";
+import type { HostRequestParams, InstanceEntry, LaunchOption } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import {
+  chooseHost,
   completionDraft,
+  fillPrompt,
   installSpawnTestHooks,
   modelListRequests,
   modelTrigger,
   modelValue,
+  promptField,
   readyClient,
   renderSpawn,
+  routedDiscoveryDefault,
+  seedSources,
   settled,
   setupUser,
   setWorkingDir,
@@ -76,6 +83,132 @@ test("automatic default fallback reads only session-enabled instances", async ()
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toBe("anthropic/claude-sonnet-4-5"));
+});
+
+function singleHubOffClient() {
+  return readyClient((fake) => {
+    fake.on("evener/instance/list", () => ({
+      instances: [{ ...hubInstance("openai"), disabled: true }],
+      availableProviders: [],
+    }));
+    fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5", instanceDisabled: true }] }));
+    fake.on("evener/launch/resolve", () => ({ effective: { model: "openai/gpt-5" }, layers: {}, provenance: {} }));
+  });
+}
+
+test("an excluded resolved default cannot start through the button or keyboard", async () => {
+  const user = setupUser();
+  const fake = singleHubOffClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a remote launch cannot fall through to its excluded default", async () => {
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient((client) => {
+    client.on("evener/host/request", (params) => {
+      const method = (params as HostRequestParams).method;
+      if (method === "evener/instance/list") {
+        return { instances: [{ ...hubInstance("openai"), disabled: true }], availableProviders: [] };
+      }
+      if (method === "model/list") {
+        return { data: [{ provider: "openai", model: "gpt-5", instanceDisabled: true }] };
+      }
+      if (method === "evener/launch/resolve") {
+        return { effective: { model: "openai/gpt-5" }, layers: {}, provenance: {} };
+      }
+      return routedDiscoveryDefault(method);
+    });
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/remote-availability");
+  renderSpawn(fake);
+  await settled();
+  await chooseHost("buildbox");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  await fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test.each([
+  { model: "openai/gpt-5" },
+  { fastCheapModel: "openai/gpt-5" },
+  { modelFallbacks: ["openai/gpt-5"] },
+])("an excluded Advanced model field blocks submission: %j", async (advancedOverrides) => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  const wireField = Object.keys(advancedOverrides)[0] as "model" | "fastCheapModel" | "modelFallbacks";
+  const option: LaunchOption = {
+    field: wireField,
+    wireField,
+    label: wireField,
+    group: "model",
+    kind: wireField === "modelFallbacks" ? "modelList" : "modelPicker",
+    perLaunch: true,
+  };
+  fake.on("evener/launch/schema", () => ({ options: [option] }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides }));
+  await settled();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a slash model from an excluded instance cannot start", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await fillPrompt(user, "/model openai/gpt-5");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("final reconciliation catches an instance excluded during preflight", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  const validation = deferred<{ path: string; valid: boolean }>();
+  fake.on("evener/path/validate", () => validation.promise);
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
+  act(() => {
+    completionDraft("/tmp/project").fields.setState({
+      sessionInstances: { source: "local", enabled: { anthropic: false } },
+    });
+  });
+  await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
 test("a global refresh preserves a model enabled only for this draft", async () => {
