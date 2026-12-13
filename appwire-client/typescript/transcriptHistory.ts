@@ -799,8 +799,17 @@ export function buildDisplayTurn(
   return turn;
 }
 
+// History merges and body reclamation replace the items array. A streaming
+// reply can reuse its recorded rows without inspecting every tool again.
+const visibleItems = new WeakMap<ItemModel[], ItemModel[]>();
+
 function withoutIdentityOnly(items: ItemModel[]): ItemModel[] {
-  return items.some(itemIsIdentityOnly) ? items.filter((item) => !itemIsIdentityOnly(item)) : items;
+  if (items.length === 0) return items;
+  const cached = visibleItems.get(items);
+  if (cached) return cached;
+  const shown = items.some(itemIsIdentityOnly) ? items.filter((item) => !itemIsIdentityOnly(item)) : items;
+  visibleItems.set(items, shown);
+  return shown;
 }
 
 // The display turns for recorded turns and an overlay: recorded turns in

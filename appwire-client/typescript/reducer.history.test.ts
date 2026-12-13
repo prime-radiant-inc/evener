@@ -1121,6 +1121,33 @@ describe("the live overlay", () => {
     ]);
   });
 
+  test("streaming a reply does not re-enumerate recorded tools in the same turn", () => {
+    const tools = Array.from({ length: 100 }, (_, i) =>
+      item("t1", i, { type: "commandExecution", callId: `c${i}`, text: undefined, output: "x", status: "completed" }),
+    );
+    const model = hydrate([turn("t1", tools.length, tools, "inProgress")], { activeTurnId: "t1" });
+    const recorded = model.history?.turns[0];
+    if (!recorded) throw new Error("Missing recorded turn");
+    let enumerations = 0;
+    recorded.items = recorded.items.map(
+      (tool) =>
+        new Proxy(tool, {
+          ownKeys(target) {
+            enumerations++;
+            return Reflect.ownKeys(target);
+          },
+        }),
+    );
+    const stream = streamOverlay("t1", "r1", 0, "");
+    let live = applyNotification(model, upserted(stream), NOW);
+    enumerations = 0;
+    for (let i = 0; i < 20; i++) live = applyNotification(live, delta(stream.key, "a"), NOW);
+    expect(textOf(live, stream.key)).toBe("a".repeat(20));
+    expect(live.turns[0]?.items).toHaveLength(tools.length + 1);
+    expect(enumerations).toBe(0);
+    expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([["t1", [stream.key]]]);
+  });
+
   test("an overlay delta leaves every other turn's reference untouched", () => {
     const model = hydrate([turn("t1", 1, [item("t1", 0)]), turn("t2", 3, [item("t2", 2)], "inProgress")], {
       activeTurnId: "t2",

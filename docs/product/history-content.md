@@ -512,8 +512,11 @@ leaves the outline row readable and retries on the next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees.
 
-As a reply streams, the browser reuses unchanged turns and messages while
-their bodies stay resident. Reading the whole transcript to build the view
+As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
+checks which recorded rows to show once per item list. Merging new items or
+reclaiming bodies replaces the list, so the next view reflects the change.
+The browser reuses unchanged turns and messages while their bodies stay
+resident. Reading the whole transcript to build the view
 doesn't promote every body in the eviction order. A new live fragment or a
 replacement body, even at the same version, takes effect on the next render.
 Folded groups keep their summaries and Find targets but build their detail
