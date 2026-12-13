@@ -860,6 +860,19 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the parent passage is visible again") { self.row(reading: passage) != nil }
     }
 
+    func testAPendingQuestionAllowsTextSelectionWithoutQuotingIntoAHiddenDraft() {
+        launch("-demo", "-session", "question")
+        waitFor("dock.question")
+        scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
+        let canQuote = waitFor("transcript.menu.quote").isEnabled
+        tap("transcript.menu.select")
+        let words = waitFor("quote.text")
+        words.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 27, dy: 27)).doubleTap()
+        waitFor(app.menuItems.firstMatch)
+        XCTAssertFalse(waitFor("quote.insert").isEnabled)
+        XCTAssertFalse(canQuote)
+    }
+
     func testQuotingAPassageKeepsTheDraftAndPlacesTheNextWordsAfterTheQuote() {
         openLongConversation()
         let field = element("dock.field")

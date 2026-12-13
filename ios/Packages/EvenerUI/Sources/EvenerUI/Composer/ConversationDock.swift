@@ -2,15 +2,11 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// What sits under a conversation's transcript, from top to bottom, each
-/// part present only when it has something to say: the
-/// latest failure in Chat, messages waiting to reach the agent, a harness
-/// permission choice, and the composer. A question's card is a row of the
-/// transcript; the dock keeps only the Send that resolves it, so sending is
-/// always in reach. The Needs you button floats over this first row, on the
-/// way to the next session that needs the person; beside a system rail it
-/// lives in the rail instead. A sandbox approval's card is a row of the
-/// transcript too, and while the hub can take its Deny it stands in for the
+/// The dock holds the latest failure in Chat, messages waiting to reach the
+/// agent, a harness permission choice, and the composer. A question replaces
+/// the composer with one form in the transcript. The Needs you button floats
+/// over the first row or lives in the system rail. A sandbox approval's card
+/// is a transcript row too. While the hub can take its Deny it stands in for the
 /// composer, Stop and the Needs you button alike: with no messages waiting,
 /// there is no dock. Below a fold, where the dock owns its half, Stop stays,
 /// since there it takes nothing from the transcript.
@@ -30,7 +26,6 @@ struct ConversationDock: View {
     /// instead.
     let needsYou: NeedsYouEntries?
     let showsComposer: Bool
-    let showsQuestion: Bool
     /// Stop on its own, in the composer's place while the composer is away
     /// and no approval in front of the person stands in for it. Passed in so
     /// the button and the conversation's decision to show the dock read one
@@ -47,10 +42,9 @@ struct ConversationDock: View {
     /// since it came on screen: an answer sent, or a decision confirmed.
     @Binding var resolved: Int
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// The height of the composer and a question's Send when present.
+    /// The height of the dock's fixed controls.
     @State private var essentialsHeight: CGFloat = 0
     private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
-    private var showsDecision: Bool { showsQuestion || showsAcpPermission }
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -85,26 +79,18 @@ struct ConversationDock: View {
                 // first row to share cannot float up across the fold: the
                 // scroll's slot holds its line above the composer instead.
                 .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
-                // What sends a question's answers never scrolls: it is in sight
-                // whatever the room, keyboard or not. In a short window,
-                // as with the keyboard up in landscape, there is no height
-                // for it above the composer, so it sits beside it. One
-                // layout either way, so the field keeps the keyboard.
+                // In a short window, permission actions sit beside the
+                // composer. One layout keeps the field's keyboard in place.
                 let essentials =
                     verticalSizeClass == .compact
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
                 essentials {
-                    if showsDecision {
-                        VStack(alignment: .trailing, spacing: Self.gap) {
-                            AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
-                            if showsQuestion {
-                                QuestionDockActions(scope: scope, answered: { resolved += 1 })
-                            }
-                        }
-                        .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("dock.decisions")
+                    if showsAcpPermission {
+                        AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
+                            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("dock.decisions")
                     }
                     if showsComposer {
                         // The composer keeps its whole height whatever is above it.
@@ -170,7 +156,7 @@ struct ConversationDock: View {
 
     /// What the dock always keeps: the decisions and the composer. A short
     /// window, as with the keyboard up in landscape, puts the decision
-    /// beside the composer; a question's details scroll with the transcript.
+    /// beside the composer.
     private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)

@@ -142,7 +142,7 @@ public final class SessionScope {
     /// permission choice is not counted: it sits in the dock, beside that
     /// way.
     public var awaitsQuestionOrApproval: Bool {
-        !approvals.pending.isEmpty || !questions.batches.isEmpty
+        !approvals.pending.isEmpty || questions.hasPending
     }
 
     /// A pending approval stands in for Stop while the hub can take its
@@ -396,7 +396,7 @@ public final class SessionScope {
         _ model: ThreadModel, questions: QuestionStore, approvals: ApprovalStore, acpPermissions: AcpPermissionStore
     ) -> SessionAttention {
         if model.runningTurnId == nil, model.turns.last?.error != nil { return .failed }
-        if !questions.questions.isEmpty || !questions.missingBodies.isEmpty { return .question }
+        if questions.hasPending { return .question }
         if !approvals.pending.isEmpty || !acpPermissions.pending.isEmpty { return .approval }
         if model.waitingForReply { return .awaitingAnswer }
         return .nothing

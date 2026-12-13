@@ -18,12 +18,14 @@ struct MessageQuoteMenu: View {
     let passage: () -> String
     let source: () -> String
     @Environment(\.messageQuotes) private var actions
+    @Environment(\.canRevealDraft) private var canRevealDraft
 
     var body: some View {
         if let actions {
             Button { actions.quote(passage()) } label: {
                 Label("Quote in reply", systemImage: "text.quote")
             }
+            .disabled(!canRevealDraft)
             .accessibilityIdentifier("transcript.menu.quote")
             Button { actions.select(source()) } label: {
                 Label("Select text…", systemImage: "selection.pin.in.out")
@@ -37,8 +39,11 @@ struct QuoteSelectionSheet: View {
     let source: String
     let quote: (String) throws -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.canRevealDraft) private var canRevealDraft
     @State private var selection = ""
     @State private var saveFailed = false
+
+    private var canInsert: Bool { canRevealDraft && !selection.isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -53,14 +58,14 @@ struct QuoteSelectionSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(action: insert) { Label("Quote in reply", systemImage: "text.quote") }
-                        .disabled(selection.isEmpty)
+                        .disabled(!canInsert)
                         .accessibilityIdentifier("quote.insert")
                     }
                 }
                 .alert("Couldn’t save the quote to your draft", isPresented: $saveFailed) { Button("OK") {} }
         }
         .presentationDetents([.large])
-        .shortcutCommands(selection.isEmpty ? [:] : [.quote: insert])
+        .shortcutCommands(canInsert ? [.quote: insert] : [:])
     }
 
     private func insert() {
