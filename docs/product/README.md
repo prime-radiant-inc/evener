@@ -11,6 +11,8 @@ changes; keep implementation history in Git and pull requests.
 - [Product principles](principles.md): the experience changes should produce.
 - [Subsystem map](subsystems.md): responsibilities, sources of truth, entry
   points, dependencies, and recovery ownership across the product.
+- [Browser data flows](browser-data-flows.md): what the web client keeps locally,
+  what it asks the hub for, and what triggers each update.
 - [Lifecycles](lifecycles.md): the declared state machine for sessions, turns,
   jobs, delegates, watches, tasks, goals, host operations and client mutations,
   with owners, legal transitions and client classes.

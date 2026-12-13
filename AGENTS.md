@@ -16,6 +16,8 @@ Before changing product behavior, read [the product guide](docs/product/README.m
 
 Keep product docs evergreen in the same change as the code: update subsystem ownership, contracts, and owning guides using stable filenames and present-tense behavior, omitting dated narratives, rollout logs, and PR progress. Verify recovery contracts with behavior tests, and remove resolved punchlist cases without renumbering remaining ones. Before changing session activity, navigation, or delegate projections, read [the session activity guide](docs/product/session-activity.md): keep navigation shallow, preserve explicit session/subtree scope and shared subscription lifetimes, align views on a settled run generation, and cover producer, routing, multi-page refresh/reconnect, and client-lifetime behavior.
 
+When changing how the browser reads, stores, syncs or sends data, update the [browser data flows](docs/product/browser-data-flows.md) in the same change.
+
 ## Testing
 
 Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).

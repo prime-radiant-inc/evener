@@ -70,6 +70,9 @@ executable provides the commands that launch these processes. See
 
 ## Clients and interaction
 
+For the browser workspace (S02), follow [browser data flows](browser-data-flows.md)
+from user actions and hub events to the stores and views they update.
+
 The [Playdate client](playdate-client.md) is a small additional client surface.
 Its [separate C repository](https://github.com/prime-radiant-inc/evener-client-playdate) owns paged navigation,
 chat projection, scrolling, immediate microphone capture, recoverable audio,
