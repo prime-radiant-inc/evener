@@ -142,6 +142,23 @@ live stream. These guarantees apply to every AppWire client, including browser
 tabs and background subscriptions and native clients. Reads alone
 never launch or stop a daemon.
 
+### Stalled reads
+
+If a connection waits 30 seconds for a slow-read slot, the [dispatcher](../internal/appserver/dispatch.go)
+reports the occupied slots once for that wait. It counts methods and phases,
+distinct resolved relay roots (`owners`), queued outbound frames (`outbound`)
+and the oldest slot's age (`oldest_ms`). Unresolved reads add no root. No
+request IDs, session refs or message content enter the summary.
+
+`handler` covers work without a finer marker. History reads distinguish source
+resolution (`resolve`), a direct read (`source`), relay acquisition and waiting
+for its command gate (`relay`), the upstream transfer (`daemon`), route publication
+and acknowledgement (`publish`), remaining hub work (`hub`), and saved history
+(`saved`). `reply` includes queue admission and subscription finalization.
+Several reads at `relay` with one owner and one at `daemon` can mean children
+are waiting behind one root read. The snapshot shows where each read was at
+that instant, not how long it spent in each phase.
+
 ## Session document reads
 
 The [document server](../cmd/evener-hub/doc_serve.go) resolves a file against its

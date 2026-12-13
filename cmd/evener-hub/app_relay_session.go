@@ -5,6 +5,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/internal/appserver"
 )
 
 func (r *hubRelay) acquireRelaySession(
@@ -89,6 +90,7 @@ func (r *hubRelay) acquireRelaySession(
 		routesPending := true
 		discovering := false
 		begin := func() {
+			appserver.MarkSlowRead(ctx, "daemon", canonicalRef)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if routesPending && !discovering {
@@ -107,6 +109,7 @@ func (r *hubRelay) acquireRelaySession(
 			r.signalRouteChangeLocked(handle)
 		}
 		publish := func(publicationCtx context.Context, thread appwire.Thread) error {
+			appserver.MarkSlowRead(publicationCtx, "publish", canonicalRef)
 			var retirementHandle *hubRelayHandle
 			var retirementState *relayKeyState
 			restoreRetirementLocked := func() {

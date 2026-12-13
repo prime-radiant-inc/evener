@@ -1338,6 +1338,7 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 }
 
 func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
+	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, err

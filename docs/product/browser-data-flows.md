@@ -137,10 +137,11 @@ wait for the background queue.
    Ordinary windows replace their ranges. Saved fallback after a failed or
    empty live read adds evidence without erasing held history. A stale held
    snapshot causes a retry without it. See [serving facts](history-content.md#serving-facts-and-status-comparison).
-   The [hub dispatcher](../../internal/appserver/dispatch.go) limits concurrent
-   slow reads per connection. Waiting for a slot holds up later requests on
-   that connection, including writes. A browser request timeout stops the
-   caller waiting; it does not cancel a history read already on the hub.
+   The [hub dispatcher](../../internal/appserver/dispatch.go) admits 16 concurrent
+   slow reads per connection. Waiting for a slot holds up later ordered requests,
+   including writes. A browser timeout stops the caller waiting; it does not
+   cancel a history read on the hub. After 30 seconds the hub logs a single
+   [snapshot of the occupied slots](../evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
    A resync or gap can request another read. `history/updated` publishes a

@@ -476,6 +476,7 @@ func pastEntryItemReadResponseOwned(
 	entry hubcore.PastEntry,
 	configureWindow func(*transcriptWindowPackOptions),
 ) (appwire.ThreadReadResponse, bool, error) {
+	appserver.MarkSlowRead(ctx, "saved", appwire.Ref{})
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
