@@ -140,10 +140,9 @@ func TestOneShotOmitsCeremonyTools(t *testing.T) {
 	})
 }
 
-// The whiteboard guidance must teach the call's real shape. The old aside
-// `(`Now: done`)` read like a field name: production models sent {Now: ...}
-// / {text} / {notes} objects and the schema rejected them (2026-12-13 fleet
-// audit: 378 notes_agent_set rejections in 72h).
+// The whiteboard guidance must teach the call's real shape. An aside like
+// `(Now: done)` reads like a field name, and models reach for {Now: ...} /
+// {text} / {notes} objects the schema rejects.
 func TestOperationalPromptTeachesWhiteboardShape(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(SessionConfig{

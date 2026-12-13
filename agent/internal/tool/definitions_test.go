@@ -1342,12 +1342,11 @@ func TestAllBuiltinParametersCarryDescriptions(t *testing.T) {
 	}
 }
 
-// TestDefNotesAgentSetTeachesSingleNoteArg pins the anti-confusion contract
-// harvested from production (2026-12-13 fleet audit: 378 notes_agent_set
-// rejections in 72h): "Write three parts" read as three arguments, and models
-// sent {text}/{Now}/{notes}/{summary,now,next}. The schema has one argument,
-// so the description must say the whole whiteboard is a single `note` string
-// holding all three parts.
+// TestDefNotesAgentSetTeachesSingleNoteArg pins the anti-confusion
+// contract: "Write three parts" reads as three arguments, and models reach
+// for {text}/{Now}/{notes}/{summary,now,next} object shapes the schema
+// rejects. The schema has one argument, so the description must say the
+// whole whiteboard is a single `note` string holding all three parts.
 func TestDefNotesAgentSetTeachesSingleNoteArg(t *testing.T) {
 	t.Parallel()
 	def := DefNotesAgentSet()

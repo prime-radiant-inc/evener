@@ -485,11 +485,11 @@ func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string
 }
 
 // delegateStarterKitTools are disclosed to every delegate child before its
-// first turn. The 72h fleet audit (~/tool-failure-audit) found 446 calls to
-// deferred tools the child never loaded — a fresh child's history is empty,
-// so the per-round disclosure triggers have nothing to fire on — and these
-// three tools cover 405 of them: the memory pair plus the status note every
-// delegate owes its parent.
+// first turn: a fresh child's history is empty, so the per-round disclosure
+// triggers have nothing to fire on until its first calls have already gone
+// out. These three are the ones a delegate reliably reaches for first — its
+// memory context and the status note it owes its parent — so preloading them
+// spares a cold start the tool_search round trips.
 var delegateStarterKitTools = []string{"memory_read", "memory_search", "notes_agent_set"}
 
 // delegateStarterKitLead introduces a boot notice whose items include the

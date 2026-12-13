@@ -10,10 +10,9 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// The 72h fleet audit (~/tool-failure-audit) showed models sending intuitive
-// argument names that only differ from the real schema by spelling, with
-// string values (verified by sampling the transcripts). Each case below must
-// fail raw validation (unknown property) and pass after the alias rename, so
+// Models sometimes send the intuitive argument name in place of the
+// schema's spelling, with a plain string value. Each case below must fail
+// raw validation (unknown property) and pass after the alias rename, so
 // prepareToolCall heals the call instead of refusing it.
 func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 	t.Parallel()
@@ -83,13 +82,11 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 	}
 }
 
-// The 72h fleet audit found every observed `ids` value on urls_remove (46
-// calls) and every `patterns` value on grep (2 calls) was an ARRAY of
-// strings, never a bare string, so a key rename can never heal these calls:
-// the renamed value would still fail the string schema. The alias table
-// deliberately has no entries for them; the calls must stay refused with the
-// plain missing-required error that names the real field. Pin that so the
-// entries cannot silently come back as an unhealing "repair" that emits a
+// Array-valued arguments can never be healed by a key rename — the renamed
+// value still fails the string schema — so the alias table deliberately has
+// no entries for the plural names below. Those calls must stay refused with
+// the plain missing-required error that names the real field; pin that so
+// the entries cannot silently come back as an unhealing "repair" that emits a
 // rename notice on a call that still fails.
 func TestPrepareToolCall_ArrayValuedPluralArgsAreNotRenamed(t *testing.T) {
 	t.Parallel()

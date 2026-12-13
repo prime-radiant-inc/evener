@@ -11,15 +11,14 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// The 72h fleet audit (~/tool-failure-audit) found 446 calls to deferred
-// tools that delegate children never loaded: a fresh child's history is
-// empty, so the per-round disclosure triggers (skills, guides) have nothing
-// to fire on, and nothing scans the brief itself. These tests pin the fix:
-// a delegate's first input preloads the schemas of the deferred tools its
-// text names, plus the starter kit every delegate ends up needing (memory
-// lookup and the status note), so the child's first calls need no
-// tool_search. The notice rides as a machinery turn BEFORE the brief: the
-// assignment must stay the newest user message a fresh delegate sees, or
+// A delegate child starts with an empty history: the per-round disclosure
+// triggers (skills, guides) have nothing to fire on, and nothing else scans
+// the brief itself. These tests pin the fix: a delegate's first input
+// preloads the schemas of the deferred tools its text names, plus the
+// starter kit every delegate ends up needing (memory lookup and the status
+// note), so the child's first calls need no tool_search. The notice rides as
+// a machinery turn BEFORE the brief: the assignment must stay the newest
+// user message a fresh delegate sees, or
 // anything that dispatches on the trailing user text (titles, prefills,
 // scripted providers) reads the schema dump instead of the assignment.
 
