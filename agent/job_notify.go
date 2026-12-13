@@ -456,7 +456,10 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 			instruction = "Output is available through read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
-				if n.ExitCode != nil && *n.ExitCode != 0 {
+				// Only a command that ran to a failed exit has findings to search
+				// for; a killed job keeps the neutral availability line, since
+				// whatever it printed before the signal is not "failures".
+				if n.Status == string(jobstore.StatusCommandExitedNonzero) {
 					// A failed job's whole output is retained; point the model at
 					// the failure lines with a bounded search rather than paging
 					// the whole log into context.
