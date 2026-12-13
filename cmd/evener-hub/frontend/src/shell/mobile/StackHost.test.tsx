@@ -5,6 +5,7 @@ import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { bindFilePath } from "@evener/appwire-client/docContent";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
 import { testEscalation } from "@evener/appwire-client/testing/reducerTestKit";
+import { subagentCallItems } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { DockviewApi } from "dockview-core";
@@ -39,6 +40,7 @@ import {
   activityDetailsThread,
   activitySummary,
 } from "../../stores/sessionActivityTestUtils";
+import { threadsStore } from "../../stores/threads";
 import { topNotesStore } from "../../stores/topNotes";
 import { initTranscriptDisplay, resetTranscriptDisplayStoreForTests } from "../../stores/transcriptDisplay";
 import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
@@ -979,6 +981,43 @@ test("renders the new activity sidebar over the mobile stack with the selected t
 
   expect(await screen.findByTestId("activity-sidebar")).toBeTruthy();
   expect(screen.getByRole("tab", { name: /Jobs/ })).toBeTruthy();
+});
+
+test("phone Overview pauses a mounted delegate's history watch until the conversation is revealed", async () => {
+  const restoreViewport = installMobileViewport();
+  const geometry = installTranscriptGeometry(() => ({ width: 390, viewportHeight: 500, rowHeights: [200] }));
+  const parent = "local:covered-parent";
+  const client = activityClient();
+  const items = subagentCallItems().filter((item) => item.toolName === "delegate");
+  client.on("thread/read", ({ ref }) =>
+    activityDetailsThread(ref, {
+      turns: ref === parent ? [{ id: "turn_1", status: "completed", itemsView: "full", items }] : [],
+    }),
+  );
+  connectionStore.getState().connect(client);
+  workspaceStore.getState().openPane("session", { ref: parent });
+  try {
+    render(
+      <ClientProvider client={client}>
+        <StackHost />
+      </ClientProvider>,
+    );
+    const card = await screen.findByTestId("subagent-row");
+    const watches = () => [...threadsStore.getState().watchedThreads.keys()];
+    await waitFor(() => expect(watches()).toHaveLength(1));
+    const before = watches();
+    await act(async () => activitySidebarStore.getState().openWith("about"));
+    expect(screen.getByTestId("activity-sidebar").isConnected).toBe(true);
+    expect(watches()).toEqual([]);
+    expect(threadsStore.getState().threads.has(parent)).toBe(true);
+    await act(async () => activitySidebarStore.getState().close());
+    await waitFor(() => expect(watches()).toEqual(before));
+    expect(card.isConnected).toBe(true);
+  } finally {
+    cleanup();
+    geometry.restore();
+    restoreViewport();
+  }
 });
 
 test.each(["Hide", "Escape"])(
