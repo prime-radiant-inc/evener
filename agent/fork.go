@@ -505,7 +505,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		childMeta.LaunchEnvBaseline = parentMeta.LaunchEnvBaseline
 	}
 
-	if err := inheritHTMLDisplays(stateDir, parentID, childID, prefixEntries, true); err != nil {
+	if err := inheritHTMLDisplays(stateDir, parentID, childID, prefixEntries, config == nil); err != nil {
 		return "", fmt.Errorf("inherit HTML displays: %w", err)
 	}
 	if err := deps.saveMeta(fs, stateDir, childMeta); err != nil {
