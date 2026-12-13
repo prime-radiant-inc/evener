@@ -97,13 +97,24 @@ export function SnapshotWorkspace({ children, sessionRef, serving }: WorkspacePr
   const focusClose = useCallback((node: HTMLButtonElement | null) => {
     node?.focus({ preventScroll: true });
   }, []);
-  const returning = useRef<SnapshotSeat>(undefined);
+  const [returning, setReturning] = useState<SnapshotSeat>();
   const restore = useRef<{ key: string; port?: HTMLElement; top?: number }>(undefined);
   const pendingFocus = useRef<string>(undefined);
   const mobile = useIsMobile();
   // Clear replaces the session that owns the pins but keeps the workspace and host.
   const host = sessionRef?.slice(0, sessionRef.indexOf(":") + 1) ?? "";
   const resolved = serving ? host + serving.replace(/^[^:]*:/, "") : sessionRef;
+  const owner = useRef(resolved);
+  useLayoutEffect(() => {
+    if (owner.current === resolved) return;
+    owner.current = resolved;
+    // Clear swaps the resolved owner; the predecessor's seat keys embed its
+    // session URL and can never re-register, so release its previews and focus.
+    select(undefined);
+    setReturning(undefined);
+    restore.current = undefined;
+    pendingFocus.current = undefined;
+  }, [resolved]);
   const register = useCallback((seat: SnapshotSeat) => {
     setSeats((old) => new Map(old).set(seat.key, seat));
     return () =>
@@ -133,15 +144,14 @@ export function SnapshotWorkspace({ children, sessionRef, serving }: WorkspacePr
     if (trigger) {
       trigger.focus({ preventScroll: true });
       pendingFocus.current = undefined;
-      returning.current = undefined;
+      setReturning(undefined);
     }
   }, [selected, seats]);
   const active = new Map(seats);
   if (selected && !active.has(selected.key)) active.set(selected.key, selected);
-  if (!selected && returning.current && !active.has(returning.current.key))
-    active.set(returning.current.key, returning.current);
+  if (!selected && returning && !active.has(returning.key)) active.set(returning.key, returning);
   const close = () => {
-    returning.current = selected;
+    setReturning(selected);
     select(undefined);
   };
   const controls = selected && (

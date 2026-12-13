@@ -2,7 +2,7 @@
 
 The default authenticated `GET /api/html-displays/{qualifiedSessionRef}/{displayID}` returns the original source as `text/plain` with `nosniff`, a sandbox CSP, no subresource loading, no referrer and no caching. Callers authorize snapshot access before writing the response. The route requires the local session’s Git pin and matching metadata on a successful `display_html` tool-result record. Host-qualified reads use `evener/htmlDisplay/read` on that host; an unavailable owner never falls back to a local file.
 
-After Clear, the workspace keeps its subscription. Preview reads use the replacement session’s ID on the same host, because the session owns the snapshot pins.
+Clear closes the previous session’s expanded preview and releases its viewer. The conversation stays mounted and keeps its subscription. Preview reads use the replacement session’s ID on the same host, because the session owns the snapshot pins.
 
 ## Local interactive preview
 

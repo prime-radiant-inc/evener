@@ -31,11 +31,14 @@ const turn: TurnModel = { id: "t", status: "completed", items: [item] };
 // stamps imageSessionId verbatim and ConversationBody hands it to the workspace.
 const hydratedServing = (sessionId: string) =>
   hydrateThread(activityDetailsThread("remote:work", { id: sessionId, sessionId }), "remote:work", 1000).imageSessionId;
-const workspaceTree = (serving?: string) => (
+const clearedItem: ItemModel = { ...item, id: "i2", raw: { version: 1, display_id: "b".repeat(64) } };
+const ownerTree = (serving: string | undefined, row?: ItemModel) => (
   <SnapshotWorkspace sessionRef="remote:work" serving={serving}>
-    <ToolCallItem item={item} turn={turn} live={false} sessionRef="remote:work" />
+    <div data-testid="conversation" />
+    {row && <ToolCallItem item={row} turn={turn} live={false} sessionRef="remote:work" />}
   </SnapshotWorkspace>
 );
+const workspaceTree = (serving?: string) => ownerTree(serving, item);
 const inertSource = (resolved: string) => new Response(`source:${resolved}`);
 const displayUrl = (resolved: string) => `/api/html-displays/${encodeURIComponent(resolved)}/${id}`;
 
@@ -233,5 +236,51 @@ test("a phone without atomic moves keeps the expanded app inside the dialog", as
     else Reflect.deleteProperty(Element.prototype, "moveBefore");
     if (show) Object.defineProperty(HTMLElement.prototype, "showPopover", show);
     else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  }
+});
+
+test("clearing the serving owner closes the predecessor's selected preview", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(ownerTree(hydratedServing("remote:s3"), item));
+  const conversation = screen.getByTestId("conversation");
+  const source = await screen.findByText("source:remote:s3");
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
+  expect(screen.getByRole("complementary").contains(source)).toBe(true);
+  view.rerender(ownerTree(hydratedServing("remote:next"), clearedItem));
+  await screen.findByText("source:remote:next");
+  await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+  expect(screen.queryByText("source:remote:s3")).toBeNull();
+  expect(conversation.isConnected).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("clearing the serving owner releases the predecessor's parked preview", async () => {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
+  try {
+    const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3"));
+    vi.stubGlobal("fetch", fetch);
+    const view = render(ownerTree(hydratedServing("remote:s3"), item));
+    const source = await screen.findByText("source:remote:s3");
+    const conversation = screen.getByTestId("conversation");
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
+    // The virtualized row is dropped while the same owner still serves it.
+    view.rerender(ownerTree(hydratedServing("remote:s3")));
+    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button"));
+    expect(source.closest("div[hidden]")).toBeTruthy();
+    // Clear hands the workspace to a new owner that renders no display row.
+    view.rerender(ownerTree(hydratedServing("remote:next")));
+    expect(screen.queryByText("source:remote:s3")).toBeNull();
+    expect(conversation.isConnected).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
   }
 });
