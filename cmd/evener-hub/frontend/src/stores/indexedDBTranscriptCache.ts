@@ -8,7 +8,7 @@ import type {
 } from "@evener/appwire-client";
 import { comparePositions, isCompleteChat, isTranscriptChat } from "@evener/appwire-client";
 import { normalizeItemToOutline } from "./bodyHydrator";
-import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
+import { IDBConnection, nextTask, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
 import { SESSION_CACHE_DATABASE_NAME, SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import type {
   TranscriptBodyRow,
@@ -291,6 +291,22 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     return { ...meta, accessedAt: now };
   }
 
+  async #recordOpen(db: IDBDatabase, ref: string, opened: CachedSessionMeta, fence: CacheFence): Promise<void> {
+    // The preview still needs a second fence read. Queue its transaction before
+    // this optional writer can take the same stores.
+    await nextTask();
+    await this.#run(
+      [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE],
+      "readwrite",
+      TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
+      async (tx, committed) => {
+        await this.#touchIfCurrent(tx, ref, opened, fence);
+        await committed;
+      },
+      db,
+    );
+  }
+
   async #touchIfCurrent(tx: IDBTransaction, ref: string, opened: CachedSessionMeta, fence: CacheFence): Promise<void> {
     const { hubScope, cacheKey, requestedRefs, accessedAt } = opened;
     const refRow: TranscriptSessionRefRow | undefined = await requestResult(
@@ -420,18 +436,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const turns = await this.#turnRows(transaction, meta.cacheKey);
         const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
         await complete;
-        if (bumped !== meta) {
-          void this.#run(
-            [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE],
-            "readwrite",
-            TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
-            async (tx, committed) => {
-              await this.#touchIfCurrent(tx, ref, bumped, fence);
-              await committed;
-            },
-            transaction.db,
-          ).catch(() => {});
-        }
+        if (bumped !== meta) void this.#recordOpen(transaction.db, ref, bumped, fence).catch(() => {});
         return { fence, session: { meta: bumped, items, turns } };
       },
     );

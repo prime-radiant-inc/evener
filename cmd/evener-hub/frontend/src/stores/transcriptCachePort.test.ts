@@ -1203,6 +1203,7 @@ describe("IndexedDBTranscriptCachePort", () => {
     try {
       const { session } = await cache.getSessionByRef(HUB, REF, true);
       expect(session?.items).toHaveLength(1);
+      await nextRealTask();
       const sameHourWriters = transactions.mock.results.filter(({ value }) => value.mode === "readwrite").length;
       expect(sameHourWriters).toBe(0);
     } finally {
@@ -1271,6 +1272,7 @@ describe("IndexedDBTranscriptCachePort", () => {
         else if (change === "foreground open") {
           now += 60 * 60 * 1000;
           await cache.getSessionByRef(HUB, REF, true);
+          await nextRealTask();
         } else {
           await cache.deleteSessionsByRefs(HUB, [REF]);
           now = NOW;
@@ -1279,6 +1281,7 @@ describe("IndexedDBTranscriptCachePort", () => {
         const { session: latest } = await cache.getSessionByRef(HUB, REF);
         hold.release();
         expect((await lookup).session?.items).toHaveLength(1);
+        await nextRealTask();
         const reopened = await cache.getSessionByRef(HUB, REF);
         if (change === "archive") {
           expect(latest?.meta.archived).toBe(true);
@@ -1307,8 +1310,10 @@ describe("IndexedDBTranscriptCachePort", () => {
       puts.mockClear();
       now += 2 * 60 * 60 * 1000;
       expect((await cache.getSessionByRef(HUB, REF)).session?.meta.accessedAt).toBe(NOW);
+      await nextRealTask();
       expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(now);
       expect(puts).not.toHaveBeenCalled();
+      await nextRealTask();
       const refreshed = now;
       now += 60 * 1000;
       expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(refreshed);

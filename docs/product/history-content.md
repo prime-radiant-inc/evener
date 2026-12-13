@@ -486,8 +486,8 @@ cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
 Opening a conversation immediately protects it from local eviction. The lookup
-is read-only. On a hit from an earlier hour, the browser separately updates
-the last access time without waiting for the write to commit. That write checks
+is read-only. On a hit from an earlier hour, the browser queues the preview's
+fence check before the separate last-access write. That write checks
 the ref, incarnation and original fences, then updates only the latest metadata.
 It has the same deadline as other cache writes.
 

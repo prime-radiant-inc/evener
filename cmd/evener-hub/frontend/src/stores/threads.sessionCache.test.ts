@@ -31,7 +31,7 @@ import {
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { deleteIndexedDatabase, neverSettlingFactory } from "./testing/stalledIndexedDB";
+import { deleteIndexedDatabase, neverSettlingFactory, nextRealTask } from "./testing/stalledIndexedDB";
 import {
   clearCachedSessions,
   countCachedSessions,
@@ -374,6 +374,27 @@ describe("cross-tab cache fences", () => {
 });
 
 describe("cached shell load seam", () => {
+  it("validates a foreground preview before its hourly recency write", async () => {
+    const name = `session-cache-recency-${crypto.randomUUID()}`;
+    let now = 1;
+    const port = new IndexedDBTranscriptCachePort({ databaseName: name, now: () => now });
+    setTranscriptCachePortForTests(port);
+    const ref = "local:hourly";
+    try {
+      await seedSession(port, ref);
+      now += 60 * 60 * 1000;
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      const preview = await openCachedOutline(undefined, ref, { readerOpened: true });
+      expect(preview?.model?.turns[0]?.items[0]?.id).toBe(`item_${ref}`);
+      expect(puts).not.toHaveBeenCalled();
+      await nextRealTask();
+      expect((await port.getSessionByRef(HUB, ref)).session?.meta.accessedAt).toBe(now);
+      expect(puts).toHaveBeenCalledTimes(1);
+    } finally {
+      await deleteIndexedDatabase(name);
+    }
+  });
+
   it("a miss arms the ordinary cold hydration with no heldSnapshot", async () => {
     const name = `session-cache-miss-${crypto.randomUUID()}`;
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ databaseName: name }));
