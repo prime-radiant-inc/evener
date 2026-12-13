@@ -127,6 +127,9 @@ func (e *LocalExecutionEnvironment) EnsureCommandWorkingDirectory(abs string) er
 	if e.Sandbox == nil || !e.Sandbox.FileToolConfined() {
 		return nil
 	}
+	if dir := e.AppsDir(); dir != "" && pathWithinRoot(abs, dir) && e.Sandbox.FileToolCanRead(resolveSymlinksBestEffort(abs)) {
+		return nil
+	}
 	return e.ensureUnderRoot(abs)
 }
 

@@ -1457,7 +1457,8 @@ type pastThreadSkillCatalog struct {
 // memory-capable root.
 func pastThreadSkillAvailability(meta schema.SessionMeta) skill.SessionAvailability {
 	return skill.SessionAvailability{
-		MemorySaveAvailable: !meta.MemorySaveUnavailable && !meta.IsSubagent && !meta.Config.DisableMemory,
+		DisplayHTMLAvailable: meta.DisplayHTMLAvailable,
+		MemorySaveAvailable:  !meta.MemorySaveUnavailable && !meta.IsSubagent && !meta.Config.DisableMemory,
 	}
 }
 

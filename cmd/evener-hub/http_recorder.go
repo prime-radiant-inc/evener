@@ -88,7 +88,8 @@ func newHTTPRequestRecorder(stateRoot string) func(http.Handler) http.Handler {
 				Query:   query.Encode(),
 				Headers: headers,
 			}
-			if r.Body != nil {
+			// Inspection submissions contain a single-use claim credential and private browser observations.
+			if r.Body != nil && !strings.HasPrefix(path, "/api/html-debug/") {
 				// Read a capped copy for the recording, then restore the body so the
 				// downstream handler still sees every byte.
 				capped, _ := io.ReadAll(io.LimitReader(r.Body, httpRecorderMaxBodyBytes)) //nolint:errcheck

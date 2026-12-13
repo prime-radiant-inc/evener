@@ -29,6 +29,7 @@ func TestSessionAvailability(t *testing.T) {
 		name      string
 		available SessionAvailability
 	}{
+		{"building-html-apps", SessionAvailability{DisplayHTMLAvailable: true}},
 		{RunningJobsSkillName, SessionAvailability{RunningJobsAvailable: true}},
 		{UsingWorktreesSkillName, SessionAvailability{WorktreeAvailable: true}},
 		{ReadingTranscriptsSkillName, SessionAvailability{TranscriptsAvailable: true}},

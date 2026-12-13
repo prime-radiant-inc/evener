@@ -630,6 +630,24 @@ func TestRunServeNonInteractiveFlagReachesTheSession(t *testing.T) {
 	}
 }
 
+func TestServeWorkspaceExplicitProject(t *testing.T) {
+	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
+	wd := t.TempDir()
+	want, bucket, err := cmdutil.DefaultProjectStateDir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{bucket, t.TempDir()} {
+		_, sd, project, err := serveWorkspace(serveDeps{}, &launchFlags{workDir: &wd, stateDir: &state})
+		if err != nil || sd != state {
+			t.Fatalf("state=%q err=%v", sd, err)
+		}
+		if state == bucket && (project != want || project.ID == "") || state != bucket && project.ID != "" {
+			t.Fatalf("state=%q project=%+v", state, project)
+		}
+	}
+}
+
 func TestRunServeRecordsAbsoluteStateDirectory(t *testing.T) {
 	for _, fromEnv := range []bool{false, true} {
 		t.Run(strconv.FormatBool(fromEnv), func(t *testing.T) {
@@ -2361,5 +2379,39 @@ func TestBuildInitialProfileRosterMembership(t *testing.T) {
 				t.Fatalf("listing fetches = %d, want 1", *hits)
 			}
 		})
+	}
+}
+
+func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	wd, runDir := t.TempDir(), t.TempDir()
+	_, bucket, err := cmdutil.DefaultProjectStateDir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := defaultServeDeps()
+	deps.newClient = func(string, io.Writer) (*llm.Client, func() error, error) {
+		client := llm.NewClient()
+		client.Register(serveLoggingAdapter{})
+		return client, func() error { return nil }, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runServeWithDeps([]string{"--model", "openai/test", "--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", bucket, "--run-dir", runDir}, deps)
+	}()
+	entry := waitForServeTestRendezvous(t, runDir)
+	if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	dir, err := schema.SessionDir(bucket, entry.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "apps"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("missing session apps directory: %v", err)
 	}
 }

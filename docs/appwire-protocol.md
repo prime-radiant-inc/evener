@@ -201,7 +201,7 @@ no router (reserved).
 | `evener/hub/session-tools/identify` | connection | [SessionToolsPeerParams](#sessiontoolspeerparams) | [SessionToolsPeerResponse](#sessiontoolspeerresponse) | Private peer identity exchange on an authenticated, negotiated hub bridge; a hub ID is not a credential. |
 | `evener/runtime/session/bind` | connection | [SessionBinding](#sessionbinding) | [SessionBinding](#sessionbinding) | Private authenticated hub-to-runtime binding, accepted only by explicitly installed daemon handlers after initialize. |
 | `evener/runtime/session/state` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [ManagerView](#managerview) | Private reverse request on a bound runtime connection, reads the session's own start-time Manager property. |
-| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation. |
+| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request on a live runtime binding for a session-scoped HTML inspection or Manager-authorized fleet operation. |
 | `evener/runtime/session/watch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request for a Manager observation lease through the Manager's bound hub and shared subscriptions for local or remote targets, with initial snapshot, live events and accepted-terminal completion. |
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
@@ -368,6 +368,8 @@ no router (reserved).
 | `evener/host/provision/run` | hub | [HostProvisionRunParams](#hostprovisionrunparams) | [HostProvisionRunResponse](#hostprovisionrunresponse) | Starts one durable provisioning run for a named host: validates the client operation ID, the intended (generation, incarnationId) pair, and the selected plan item IDs; dedups on the client operation ID first; fences an open teardown remnant and the per-host gate; writes one pending `provision` operation record under the gate; and answers with it while a worker under the controller-lifetime context executes the selections. Controller-local: it admits no remote origin. |
 | `evener/session/image` | hub | [SessionImageParams](#sessionimageparams) | [SessionImageResponse](#sessionimageresponse) | Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route. |
 | `evener/session/document` | hub | [SessionDocumentParams](#sessiondocumentparams) | [SessionDocumentResponse](#sessiondocumentresponse) | Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route. |
+| `evener/htmlDebug/browser` | hub | [HTMLDebugBrowserParams](#htmldebugbrowserparams) | [HTMLDebugBrowserResponse](#htmldebugbrowserresponse) | Forwards a bounded browser claim or result to the opted-in owning hub over an authenticated bridge. Never relays onward. |
+| `evener/htmlDisplay/read` | hub | [HTMLDisplayReadParams](#htmldisplayreadparams) | [HTMLDisplayReadResponse](#htmldisplayreadresponse) | Reads immutable HTML source only when the recipient owns a matching successful display in the named local session. |
 | `evener/session/documentDownloadChunk` | hub | [SessionDocumentChunkParams](#sessiondocumentchunkparams) | [SessionDocumentChunkResponse](#sessiondocumentchunkresponse) | Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route. |
 
 ## Notifications (server → client)
@@ -1627,6 +1629,84 @@ Underlying Go kind: `string` (no struct fields).
 | `threadId` | string |  |  |
 | `ref` | string |  |  |
 | `goal` | \*[appwire.GoalState](#goalstate) |  |  |
+
+
+### `HTMLDebugBrowserClaim`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `runId` | string |  |  |
+| `claimToken` | string |  |  |
+| `snapshotRef` | string |  |  |
+| `javascript` | string |  |  |
+| `viewport` | [appwire.HTMLDebugViewport](#htmldebugviewport) |  |  |
+| `deadlineMs` | int64 |  |  |
+
+
+### `HTMLDebugBrowserParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `sessionId` | string |  |  |
+| `action` | string |  |  |
+| `payload` | jsontext.Value |  |  |
+
+
+### `HTMLDebugBrowserResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `status` | int |  |  |
+| `claim` | \*[appwire.HTMLDebugBrowserClaim](#htmldebugbrowserclaim) | yes |  |
+
+
+### `HTMLDebugRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `callId` | string |  |  |
+| `snapshotRef` | string |  |  |
+| `javascript` | string |  |  |
+| `viewport` | [appwire.HTMLDebugViewport](#htmldebugviewport) |  |  |
+| `deadlineMs` | int64 |  |  |
+
+
+### `HTMLDebugResult`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `snapshot_ref` | string |  |  |
+| `ok` | bool |  |  |
+| `value` | jsontext.Value | yes |  |
+| `reason` | string | yes |  |
+| `console` | []string | yes |  |
+| `errors` | []string | yes |  |
+| `elapsed_ms` | int64 |  |  |
+| `truncated` | bool |  |  |
+
+
+### `HTMLDebugViewport`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `width` | int |  |  |
+| `height` | int |  |  |
+
+
+### `HTMLDisplayReadParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `sessionId` | string |  |  |
+| `displayId` | string |  |  |
+
+
+### `HTMLDisplayReadResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `displayId` | string |  |  |
+| `data` | []uint8 |  |  |
 
 
 ### `HarnessActionParams`
@@ -4818,6 +4898,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `htmlDebug` | \*[appwire.HTMLDebugRequest](#htmldebugrequest) | yes |  |
 | `discover` | \*[appwire.ThreadListParams](#threadlistparams) | yes |  |
 | `read` | \*[appwire.ThreadReadParams](#threadreadparams) | yes |  |
 | `turns` | \*[appwire.ThreadTurnsListParams](#threadturnslistparams) | yes |  |
@@ -4840,6 +4921,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `htmlDebug` | \*[appwire.HTMLDebugResult](#htmldebugresult) | yes |  |
 | `actor` | [appwire.SessionActor](#sessionactor) |  |  |
 | `discover` | \*[appwire.SessionDiscovery](#sessiondiscovery) | yes |  |
 | `read` | \*[appwire.ThreadHistoryReadResponse](#threadhistoryreadresponse) | yes |  |

@@ -249,6 +249,22 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(GoalStatus.self, from: json)
     case "GoalUpdatedParams":
         return try reencode(GoalUpdatedParams.self, from: json)
+    case "HTMLDebugBrowserClaim":
+        return try reencode(HTMLDebugBrowserClaim.self, from: json)
+    case "HTMLDebugBrowserParams":
+        return try reencode(HTMLDebugBrowserParams.self, from: json)
+    case "HTMLDebugBrowserResponse":
+        return try reencode(HTMLDebugBrowserResponse.self, from: json)
+    case "HTMLDebugRequest":
+        return try reencode(HTMLDebugRequest.self, from: json)
+    case "HTMLDebugResult":
+        return try reencode(HTMLDebugResult.self, from: json)
+    case "HTMLDebugViewport":
+        return try reencode(HTMLDebugViewport.self, from: json)
+    case "HTMLDisplayReadParams":
+        return try reencode(HTMLDisplayReadParams.self, from: json)
+    case "HTMLDisplayReadResponse":
+        return try reencode(HTMLDisplayReadResponse.self, from: json)
     case "HarnessActionParams":
         return try reencode(HarnessActionParams.self, from: json)
     case "HarnessActionResponse":
@@ -1671,6 +1687,10 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<SessionImageParams, SessionImageResponse>.evenerSessionImage, named: method, from: json)
     case "evener/session/document":
         return try decodeParams(WireMethod<SessionDocumentParams, SessionDocumentResponse>.evenerSessionDocument, named: method, from: json)
+    case "evener/htmlDebug/browser":
+        return try decodeParams(WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse>.evenerHtmlDebugBrowser, named: method, from: json)
+    case "evener/htmlDisplay/read":
+        return try decodeParams(WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse>.evenerHtmlDisplayRead, named: method, from: json)
     case "evener/session/documentDownloadChunk":
         return try decodeParams(WireMethod<SessionDocumentChunkParams, SessionDocumentChunkResponse>.evenerSessionDocumentDownloadChunk, named: method, from: json)
     default:
@@ -2026,6 +2046,10 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<SessionImageParams, SessionImageResponse>.evenerSessionImage, named: method, from: json)
     case "evener/session/document":
         return try decodeResult(WireMethod<SessionDocumentParams, SessionDocumentResponse>.evenerSessionDocument, named: method, from: json)
+    case "evener/htmlDebug/browser":
+        return try decodeResult(WireMethod<HTMLDebugBrowserParams, HTMLDebugBrowserResponse>.evenerHtmlDebugBrowser, named: method, from: json)
+    case "evener/htmlDisplay/read":
+        return try decodeResult(WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse>.evenerHtmlDisplayRead, named: method, from: json)
     case "evener/session/documentDownloadChunk":
         return try decodeResult(WireMethod<SessionDocumentChunkParams, SessionDocumentChunkResponse>.evenerSessionDocumentDownloadChunk, named: method, from: json)
     default:
@@ -2259,6 +2283,14 @@ func generatedTypeNamesAreUnambiguous() {
     let _: GoalState? = nil
     let _: GoalStatus? = nil
     let _: GoalUpdatedParams? = nil
+    let _: HTMLDebugBrowserClaim? = nil
+    let _: HTMLDebugBrowserParams? = nil
+    let _: HTMLDebugBrowserResponse? = nil
+    let _: HTMLDebugRequest? = nil
+    let _: HTMLDebugResult? = nil
+    let _: HTMLDebugViewport? = nil
+    let _: HTMLDisplayReadParams? = nil
+    let _: HTMLDisplayReadResponse? = nil
     let _: HarnessActionParams? = nil
     let _: HarnessActionResponse? = nil
     let _: HarnessConfigOption? = nil

@@ -50,6 +50,7 @@ set them by hand.
 | `EVENER_HUB_SPAWNED` | Set by `evener hub` for spawned `evener serve` daemons. |
 | `EVENER_HUB_TOKEN` | Per-hub bearer token passed to spawned `evener serve` daemons. |
 | `EVENER_RUN_DIR` | Rendezvous directory passed by `evener hub` to spawned daemons. |
+| `EVENER_APPS_DIR` | Project-bound sessions export their private, persistent HTML authoring directory. It follows the conversation across workspace changes and restore. Relative tool paths still refer to the workspace. |
 | `EVENER_SCRATCH_DIR` | Evener-provided private scratch directory for one session, at `<tmp>/evener-scratch-<root session id>/<session id>`. It is kept across the session's ends and reopened on resume, with its Go (including its private GOPATH), npm and cargo caches pruned at each end; it is deleted when the hub archives or deletes the root session (by an explicit archive, by age, or by archiving its project) and its daemon is not running. Move durable artifacts into the workspace or another durable location. A detached shell command (`mode="detached"`) does not get it, because the disowned process may outlive the scratch; the `TMPDIR` row says what its environment names instead. |
 
 ## Provider Configuration

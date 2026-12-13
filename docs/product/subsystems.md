@@ -70,6 +70,8 @@ executable provides the commands that launch these processes. See
 
 ## Clients and interaction
 
+The session owner manages [HTML app storage](html-app-storage.md). The hub owns the [HTML snapshot viewer policy](html-viewer.md). The [web transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/displayHtml.tsx) requires the hub's explicit interactive response header to embed a viewer. Browser layout capabilities determine how the workspace expands an app. The [tool registry](../../agent/session_tool_definitions.go) keeps HTML display and inspection as direct calls across tool modes so each has its own transcript entry.
+
 The [Playdate client](playdate-client.md) is a small additional client surface.
 Its [separate C repository](https://github.com/prime-radiant-inc/evener-client-playdate) owns paged navigation,
 chat projection, scrolling, immediate microphone capture, recoverable audio,

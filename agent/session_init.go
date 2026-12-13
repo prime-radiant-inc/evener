@@ -510,6 +510,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if cfg.spawn.parentSessionID == "" {
 		nameRootScratch(env, sessionID, sessionID)
 	}
+	env, err = bindSessionApps(env, cfg, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1302,6 +1306,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 
+	env, err = bindSessionApps(env, cfg, meta.ID)
+	if err != nil {
+		return nil, err
+	}
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()

@@ -4,6 +4,8 @@ Set variables in the shell or supervisor that starts Evener on the execution hos
 
 This user reference is derived from the public declarations in [envvars/envvars.go](../envvars/envvars.go). Internal coordination, development-only switches, and retired-interface controls are intentionally outside this guide. The registry remains the authority for names and visibility; subsystem guides own precedence and reload behavior.
 
+`EVENER_HTML_INTERACTIVE=1` enables the [experimental HTML viewer](product/html-viewer.md) on the hub. Without this opt-in, snapshots are shown as source. It does not change session shell network permissions.
+
 ## Use variables safely
 
 Do not paste secrets into shell arguments, history, logs, prompts, or launch `[env]` tables. Prefer the masked [provider connection form](connecting-a-provider.md) or a secret manager that injects the process environment. Never diagnose access by dumping `env`, `printenv`, or an entire credential file.

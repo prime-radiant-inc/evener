@@ -36,6 +36,8 @@ func serveWorkspace(deps serveDeps, lf *launchFlags) (wd, sd string, project ide
 			err = fmt.Errorf("resolve project state: %w", err)
 			return
 		}
+	} else {
+		project = cmdutil.ProjectForExplicitStateDir(wd, sd)
 	}
 	// Discovery and the owner must address the same files from different working directories.
 	sd, err = filepath.Abs(sd)

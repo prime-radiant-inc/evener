@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -77,5 +79,5 @@ func RemoveSessionArtifacts(stateDir, sessionID string) error {
 	if err := os.RemoveAll(filepath.Join(base, sessionID)); err != nil {
 		return err
 	}
-	return nil
+	return htmlapps.ReleaseSession(context.Background(), stateDir, sessionID)
 }

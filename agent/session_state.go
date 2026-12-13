@@ -376,6 +376,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	// s.cfg and the tool registry, and every meta save must persist the current
 	// answer rather than a value cached at construction.
 	memorySaveUnavailable := !s.memorySaveInstructionsEnabled()
+	displayHTMLAvailable := s.canInstructTool("display_html")
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -487,6 +488,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		ForkLabel:                s.fork.label,
 		IsSubagent:               isSubagent,
 		MemorySaveUnavailable:    memorySaveUnavailable,
+		DisplayHTMLAvailable:     displayHTMLAvailable,
 		Origin:                   s.origin,
 		Goal:                     s.goalSnapshotForMeta(),
 		PinnedNote:               s.pinnedNoteText,

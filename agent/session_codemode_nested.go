@@ -216,7 +216,7 @@ type nestedToolOutcome struct {
 // inside a run_code cell.
 func isCodeForbiddenTool(canonical, resultToolName string) bool {
 	switch canonical {
-	case "run_code", "communicate", "ask_user", "update_goal", "use_skill", "compact_context":
+	case "run_code", "communicate", "ask_user", "update_goal", "use_skill", "compact_context", "display_html", "debug_html":
 		return true
 	}
 	return resultToolName != "" && canonical == resultToolName

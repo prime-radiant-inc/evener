@@ -38,6 +38,7 @@ changes; keep implementation history in Git and pull requests.
   boundary between the controller and that host.
 - [History content](history-content.md): selectable conversation, reasoning, tool,
   intent, system and diagnostics content on reads, pages and subscriptions.
+- [HTML app storage](html-app-storage.md) and [viewer policy](html-viewer.md): how a display survives edits and which clients may execute it.
 - [Device pairing protocol](../device-pairing.md): self-hosted invitations, device comparison, encrypted credential delivery, QR and acoustic wire formats.
 - [Playdate client](playdate-client.md): direct session browsing, chat transcripts,
   voice review, acoustic setup, native enrollment and device-owned draft recovery.

@@ -1234,11 +1234,11 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
 func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
-	server, hostAdmin, hostManage, notices, authController, pairings, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	server, hostAdmin, hostManage, notices, authController, pairings, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace, nil)
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace, broker *htmlDebugBroker) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1443,7 +1443,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
-	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve, htmlDebug: broker})
 	schedules := newHubSchedules(cfg, sources, relay, operations, server)
 	operations.schedules = schedules
 	registerScheduleHandlers(server, schedules)
@@ -1597,6 +1597,7 @@ func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
 // are constructed by newHubAppServer and passed in so the handlers close over
 // the same relay state.
 type sessionControlOwners struct {
+	htmlDebug  *htmlDebugBroker
 	navigation *NavigationService
 	resolve    topLevelSessionResolver
 }
@@ -1616,6 +1617,9 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionImage, func(ctx context.Context, params appwire.SessionImageParams) (appwire.SessionImageResponse, error) {
 		return sessionImageFromHub(ctx, cfg, sources, params)
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHTMLDisplayRead, func(ctx context.Context, params appwire.HTMLDisplayReadParams) (appwire.HTMLDisplayReadResponse, error) {
+		return localHTMLDisplay(ctx, cfg, params)
+	})
 	// evener/session/document is the AppWire counterpart of the raw /doc/file
 	// read, for the controller's /doc/file proxy (S7).
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocument, func(ctx context.Context, params appwire.SessionDocumentParams) (appwire.SessionDocumentResponse, error) {
@@ -1633,9 +1637,11 @@ func registerThreadHandlers(
 	})
 	operations := &sessionOperations{cfg: cfg, sources: sources, hubID: cfg.HubID, relays: relays, server: server}
 	if len(owners) != 0 {
+		operations.htmlDebug = owners[0].htmlDebug
 		operations.navigation, operations.resolve = owners[0].navigation, owners[0].resolve
 	}
 
+	registerHTMLDebugBrowser(server, operations.htmlDebug)
 	readThread := operations.Read
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)

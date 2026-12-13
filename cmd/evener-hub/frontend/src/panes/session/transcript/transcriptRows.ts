@@ -18,6 +18,7 @@ import {
   entryDisplayKey,
   hasFailedNotification,
   hasItemFailure,
+  htmlDisplayID,
   isActiveItem,
   isErrorEvent,
   isParentSteer,
@@ -242,7 +243,7 @@ type ToolCardMembership = "row" | "suppressed" | "other";
 function toolCardMembership(entry: ProjectedEntry | ToolRun): ToolCardMembership {
   if (entry.kind === "run") return "row";
   if (entry.kind === "intent") return "other";
-  if (entry.item.type !== "commandExecution") return "other";
+  if (entry.item.type !== "commandExecution" || htmlDisplayID(entry.item)) return "other";
   return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) ? "suppressed" : "row";
 }
 

@@ -1,6 +1,7 @@
 package execenv
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -17,6 +18,7 @@ import (
 // machine, rooted at RootDir and governed by EnvPolicy. It tracks the PIDs of
 // started processes so they can be terminated on cleanup.
 type LocalExecutionEnvironment struct {
+	apps        *os.File      // Pinned session authoring directory; never copied to a child environment.
 	RootDir     string        // directory that file operations and commands are rooted at
 	EnvPolicy   EnvVarPolicy  // which env vars child processes inherit
 	runningPIDs *sync.Map     // pid (int) → commandRuntime; legacy marker entries are tolerated by Cleanup
@@ -286,6 +288,11 @@ func (e *LocalExecutionEnvironment) commands() commandRuntimeFactory {
 }
 
 func (e *LocalExecutionEnvironment) commandEnvironment(extra map[string]string) []string {
+	if _, override := extra[envvars.EVENERAppsDir.Name]; override && e.apps != nil {
+		// The authoring root is owned by the session, including for per-command overrides.
+		extra = maps.Clone(extra)
+		delete(extra, envvars.EVENERAppsDir.Name)
+	}
 	return layerCommandEnv(e.EnvPolicy, e.baseEnvironment(), extra)
 }
 
@@ -326,12 +333,13 @@ func (e *LocalExecutionEnvironment) baseEnvironment() []string {
 }
 
 // sessionOverlay is the overlay this environment contributes to every spawn: the
-// developer-PATH override (LoginPATH) and, for an unsandboxed session, its
+// developer-PATH override (LoginPATH), the bound apps directory and, for an unsandboxed session, its
 // always-on scratch vars. It is also the cache key for the derived base: every
 // field changes what that base contains. The caller's per-command extra map is
 // layered on later and never part of this value.
 type sessionOverlay struct {
 	loginPATH string
+	appsDir   string
 	sandboxed bool
 	scratch   string
 	tmpDir    string
@@ -343,7 +351,7 @@ type sessionOverlay struct {
 // (DisposeUnsandboxedScratch), or newly provisioned after a failure changes
 // the value the next spawn exports instead of leaving a stale one cached.
 func (e *LocalExecutionEnvironment) readSessionOverlay() sessionOverlay {
-	s := sessionOverlay{loginPATH: e.LoginPATH, sandboxed: e.Wrapper != nil}
+	s := sessionOverlay{loginPATH: e.LoginPATH, appsDir: e.AppsDir(), sandboxed: e.Wrapper != nil}
 	if s.sandboxed {
 		return s
 	}
@@ -375,6 +383,9 @@ func (s sessionOverlay) overlay() map[string]string {
 	overlay := map[string]string{}
 	if s.loginPATH != "" {
 		overlay[envvars.Path.Name] = s.loginPATH
+	}
+	if s.appsDir != "" {
+		overlay[envvars.EVENERAppsDir.Name] = s.appsDir
 	}
 	if !s.sandboxed {
 		// EVENER_SCRATCH_DIR and TMPDIR are provisioned INDEPENDENTLY. They answer

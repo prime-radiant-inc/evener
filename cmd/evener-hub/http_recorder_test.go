@@ -240,3 +240,20 @@ func bodyLen(recs []recordedHTTPRequest) int {
 	}
 	return len(recs[0].Body)
 }
+
+func TestHTTPRecorderOmitsHTMLDebugClaimBody(t *testing.T) {
+	t.Setenv(envvars.EVENERRecordHTTP.Name, "1")
+	root := t.TempDir()
+	const body = `{"claimToken":"test-token"}`
+	handler := newHTTPRequestRecorder(root)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if string(got) != body || err != nil {
+			t.Fatal("debug result changed")
+		}
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/html-debug/session/result", strings.NewReader(body)))
+	records := readHTTPRecordings(t, filepath.Join(root, "hub-http.jsonl"))
+	if len(records) != 1 || records[0].Body != "" {
+		t.Fatal("private browser result recorded")
+	}
+}

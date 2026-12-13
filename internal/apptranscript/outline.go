@@ -313,7 +313,7 @@ func OutlineStorageNeeded(item appwire.ThreadItem) bool {
 		return len(item.ArgumentsJSON) > argsLimit ||
 			len(item.ArgumentsJSON) > outlineStoreBodyLimit ||
 			len(item.Output) > outlineCommandOutputLimit ||
-			len(item.Raw) > outlineCommandRawLimit
+			(len(item.Raw) > outlineCommandRawLimit && !item.IsHTMLDisplay())
 	case "reasoning":
 		return len(item.Text) > outlineReasoningInlineLimit
 	}
@@ -428,7 +428,7 @@ func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 		item.Output = ""
 		stripped = true
 	}
-	if originalRaw > outlineCommandRawLimit {
+	if originalRaw > outlineCommandRawLimit && !item.IsHTMLDisplay() {
 		item.Raw = nil
 		stripped = true
 	}

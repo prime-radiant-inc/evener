@@ -74,6 +74,9 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		if err := next.SandboxReRootError(); err != nil {
 			return nil, fmt.Errorf("sandbox re-root refused for %s: %w", dir, err)
 		}
+		if err := next.ContinueAppsDir(local); err != nil {
+			return nil, err
+		}
 		next.AdoptSessionScratch(local)
 		return next, nil
 	}
