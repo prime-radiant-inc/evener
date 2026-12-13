@@ -276,8 +276,8 @@ func (o *sessionOperations) install() {
 func (o *sessionOperations) installSource(source appsource.Source) {
 	if local, ok := source.(*appsource.LocalDaemonSource); ok {
 		local.SetSessionTools(func(binding appwire.SessionBinding) (appwire.SessionHubClient, error) {
-			// Both workers and Managers can inspect their own recorded snapshots.
-			// Fleet operations still require the caller’s start-time Manager bit.
+			// Ordinary workers need a binding to authenticate incoming Manager
+			// input. Outbound operations still check the caller's Manager bit.
 			_, err := local.SessionToolsThread(binding)
 			if err != nil {
 				return nil, err

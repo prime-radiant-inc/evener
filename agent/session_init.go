@@ -415,6 +415,12 @@ func (s *Session) installContextStrategy() error {
 	return nil
 }
 
+func releaseConstructorApps(env execenv.ExecutionEnvironment, complete *bool) {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && !*complete {
+		local.CloseAppsDir()
+	}
+}
+
 // NewSession creates a new Session from the given client, provider profile,
 // execution environment, and config. It validates the inputs, initializes the
 // environment, applies config defaults, performs the shared session-state setup
@@ -514,6 +520,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err != nil {
 		return nil, err
 	}
+	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1314,6 +1321,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err != nil {
 		return nil, err
 	}
+	defer releaseConstructorApps(env, &restoreComplete)
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()

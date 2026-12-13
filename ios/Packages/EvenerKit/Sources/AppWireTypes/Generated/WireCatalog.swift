@@ -105,7 +105,7 @@ extension WireMethod where Params == SessionRuntimeRequest, Result == ManagerVie
 }
 
 extension WireMethod where Params == SessionRuntimeRequest, Result == SessionOperationResponse {
-    /// Private reverse request on a live runtime binding for a session-scoped HTML inspection or Manager-authorized fleet operation.
+    /// Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation.
     public static var evenerRuntimeSessionInvoke: WireMethod<SessionRuntimeRequest, SessionOperationResponse> { WireMethod<SessionRuntimeRequest, SessionOperationResponse>("evener/runtime/session/invoke") }
 }
 
