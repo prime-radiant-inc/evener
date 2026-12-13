@@ -70,8 +70,10 @@ location-first path, so a nested session still opens beside its owner instead
 of landing in main.
 
 The route holds its [placement](product/browser-data-flows.md#finding-a-session)
-until the requested ref changes or the route unmounts. A rail reveal releases
-its claim when it finishes or the target changes. A pending mutation can keep
+until the requested ref changes or the route unmounts. A visible session pane
+shares that placement without another read, so the parent's pin controls stay
+current when a child opens beside it. A rail reveal releases its claim when
+it finishes or the target changes. A pending mutation can keep
 the same placement active until the affected views agree with the hub. Once
 the last claim ends, a late reply cannot restore the old placement.
 

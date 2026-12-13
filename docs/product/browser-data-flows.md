@@ -60,10 +60,10 @@ have separate cursor reads and reset on connection replacement or recovery.
 
 `evener/navigation/invalidated` refreshes matching resources. Because targets
 omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
-also refreshes every **active** location. A route, pending reveal, one-shot
-lookup or mutation awaiting confirmation can share the same placement. The
-last owner releases it. A later visit asks again, so it can discover a move or
-deletion. A sequence gap or an advanced sequence on reconnect refreshes all
+also refreshes every **active** location. A route, visible session pane,
+pending reveal, one-shot lookup or mutation awaiting confirmation can share
+the same placement. The last owner releases it. A later visit checks for moves
+and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) write

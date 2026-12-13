@@ -119,9 +119,9 @@ triggered 1, 5 and 24 location refresh callbacks after loading 1, 5 and 24 refs.
 The [navigation store](../../../appwire-client/typescript/state/navigation/store.ts)
 keeps route and reveal lookups loaded. Invalidations lack per-location targets.
 
-Keep demand only while a route needs placement, a reveal is resolving or a
-mutation needs convergence. Share by ref and release on completion, supersession
-or unmount. At last release remove the location from refresh demand; treat any
+Keep demand only while a route or visible pane needs placement, a reveal is
+resolving or a mutation needs convergence. Share by ref and release on completion,
+supersession, hide or unmount. At last release stop refreshing the location; treat any
 retained value as stale on reuse. Late replies cannot renew demand. Refresh all
 **active** locations on an untargeted invalidation, sequence gap or reconnect
 that advanced. Preserve moved/deleted routing, mutation waiters, visible pages

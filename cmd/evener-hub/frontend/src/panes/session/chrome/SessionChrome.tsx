@@ -34,10 +34,11 @@
 import type { NavigationSessionLocation } from "@evener/appwire-client";
 import { SHUT_DOWN_STATUSES, sessionActionError } from "@evener/appwire-client";
 import { isNavigationUnavailable } from "@evener/appwire-client/state/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useActivitySidebarOpenFor } from "../../../shell/activitybar/activitySidebarStore";
 import { useClient } from "../../../shell/clientContext";
 import { closePanesForDeletedSessions } from "../../../shell/deletedSessionPanes";
+import { usePaneVisible } from "../../../shell/paneVisibility";
 import { assignSessionPin, deleteSession, setArchived, unpinSession } from "../../../shell/rail/actions";
 import { isConfirmedCrashedSession, isTopLevelSession } from "../../../shell/rail/sessionKind";
 import { navigate, paneToURL, refParam } from "../../../shell/routing";
@@ -137,8 +138,12 @@ export function SessionChrome({
   const subagents = useSubagentCounts(sessionRef);
   const activitySummary = activitySnapshot?.summary;
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
-  // Route-demanded locations carry the authoritative owner/tier/pin metadata;
-  // no project is expanded merely to decide menu eligibility.
+  // Following a child link changes the route but can leave the parent's menu
+  // visible. Share the route's placement without starting another lookup.
+  const visible = usePaneVisible();
+  useEffect(() => {
+    if (visible) return navigationStore.getState().retainLocation(sessionRef);
+  }, [visible, sessionRef]);
   const navigation = useNavigationStore();
   const locationResource = selectLocation(sessionRef)(navigation);
   const location = isNavigationUnavailable(locationResource?.error)
