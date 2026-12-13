@@ -236,8 +236,9 @@ when Background App Refresh is off or Low Power Mode stops it. The icon badge
 counts the Needs-you band of the hub in use. Permission is asked only
 when the person turns a notification on or accepts the Board's one-time offer. A
 Board question keeps its attention signal and opens the conversation
-to read and answer it. A Board approval summary opens the pending decision in
-the live transcript. Stop stays available during the approval when the turn can
+to read and answer it. The question form scrolls with the transcript while
+the message composer and its draft stay hidden. A Board approval summary opens
+the pending decision in the live transcript. Stop stays available when the turn can
 be interrupted. Project launch sets the working directory and the
 project's owning host together. Archived sessions unfold within the project by
 local calendar recency and older months. They use bounded cursor pages and

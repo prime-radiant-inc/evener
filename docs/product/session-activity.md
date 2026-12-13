@@ -1091,12 +1091,20 @@ does or while the open conversation's own question or approval waits on the
 person. From
 a conversation pushed over another, the queue keeps the one beneath, and the
 tap returns to it when it is the next that needs attention. The first row of
-the dock stops short of it, and it stays in reach with the keyboard up. The
-question's card is a row of the transcript and scrolls with it, while its
-Send stays above the composer. Where the device draws a vertical rail, as
-the Duo cover and open poses do, the control lives in the rail with the
-conversation's other toolbar actions. Beside the composer, the control stays
-level with Send as the keyboard opens or closes and as the draft grows.
+the dock stops short of it, and it stays in reach with the keyboard up.
+On both Duo displays, the control sits in the vertical rail with the other
+toolbar actions. It stays level with Send as the keyboard opens or closes
+and as the draft grows.
+
+The question, options, answer field and Next or Send button scroll together
+as one transcript card. Next brings the new prompt into view. A question on
+the Board hides the message composer while the conversation opens. After the
+first read, the thread alone determines whether a question is pending, even
+while its body loads. Clearing the last question restores the draft without
+waiting for the Board to refresh. While a question or approval hides the draft,
+Quote and queued-message Edit wait. Selecting text and removing a queued
+message remain available.
+
 The Board keeps recent conversations and New session; the system chevron
 and edge swipe return there. A Board row's
 Session info shortcut inspects that row without selecting its conversation.

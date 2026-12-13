@@ -146,9 +146,7 @@ extension View {
         modifier(DockCardSurface())
     }
 
-    /// The surface under Allow and Deny or a question's Send. In a short
-    /// window they sit beside the composer, as high as it and no higher,
-    /// so they go bare there.
+    /// Permission actions go bare beside the composer in a short window.
     func dockDecisionSurface() -> some View {
         modifier(DockDecisionSurface())
     }

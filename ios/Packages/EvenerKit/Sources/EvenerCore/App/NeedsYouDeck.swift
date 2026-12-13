@@ -113,8 +113,7 @@ public final class NeedsYouDeck {
     public func next(from scope: SessionScope) -> String? {
         guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
         let decidedHere = scope.attention != nil
-            && ((mine.row.state == .question
-                && scope.questions.batches.isEmpty && scope.questions.missingBodies.isEmpty)
+            && ((mine.row.state == .question && !scope.questions.hasPending)
                 || (mine.row.state == .approval
                     && scope.approvals.pending.isEmpty && scope.acpPermissions.pending.isEmpty))
         guard decidedHere else { return next(after: scope.ref) }

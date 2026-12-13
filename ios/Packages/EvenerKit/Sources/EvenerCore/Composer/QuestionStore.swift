@@ -68,7 +68,10 @@ public final class QuestionStore {
         batches = next
     }
 
-    /// The batches' questions in order: what the dock shows.
+    /// An outline can identify a pending question before its choices arrive.
+    var hasPending: Bool { !batches.isEmpty || !missingBodies.isEmpty }
+
+    /// The batches' questions in transcript order.
     public var questions: [AskQuestion] { batches.flatMap(\.questions) }
 
     /// Sets a question's resolution. A one-tap answer (a single-select
