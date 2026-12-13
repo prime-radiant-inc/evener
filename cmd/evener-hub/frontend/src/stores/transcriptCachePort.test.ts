@@ -1210,6 +1210,46 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
+  it("rolls back a stalled hourly recency write so later lookups can read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let now = NOW;
+    const cache = port({ now: () => now, lookupDeadlineMs: 25 });
+    let keepAlive = true;
+    const put = IDBObjectStore.prototype.put;
+    const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+    try {
+      await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
+      await settleHousekeeping();
+      now += 60 * 60 * 1000;
+      const writing = new Promise<void>((resolve) => {
+        puts.mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+          // Pending requests keep the actual writer lock until abort or release.
+          const pulse = () => {
+            if (keepAlive) this.count().addEventListener("success", pulse);
+          };
+          pulse();
+          const request = put.apply(this, args);
+          request.addEventListener("success", () => resolve());
+          return request;
+        });
+      });
+      const lookup = cache.getSessionByRef(HUB, REF, true);
+      await writing;
+      const opened = await Promise.race([lookup, nextRealTask().then(() => undefined)]);
+      expect(opened?.session?.meta.accessedAt).toBe(now);
+      const queued = expect(cache.getSessionByRef(HUB, REF)).rejects.toBeInstanceOf(Error);
+      await vi.advanceTimersByTimeAsync(25);
+      await queued;
+      await vi.advanceTimersByTimeAsync(15_000 - 25);
+      keepAlive = false;
+      expect((await cache.getSessionByRef(HUB, REF)).session?.meta.accessedAt).toBe(NOW);
+    } finally {
+      keepAlive = false;
+      puts.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["archive", "clear", "delete and recreate", "foreground open"])(
     "keeps a newer %s when an hourly read finishes late",
     async (change) => {

@@ -181,8 +181,8 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     mode: IDBTransactionMode,
     timeoutMs: number,
     operation: (transaction: IDBTransaction, complete: Promise<void>) => Promise<T>,
+    database?: IDBDatabase,
   ): Promise<T> {
-    let database: IDBDatabase | undefined;
     let transaction: IDBTransaction | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -195,7 +195,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       }, timeoutMs);
     });
     try {
-      database = await Promise.race([this.#connection.open(), deadline]);
+      database ??= await Promise.race([this.#connection.open(), deadline]);
       const opened = database.transaction([...stores], mode);
       transaction = opened;
       const complete = transactionCompletion(opened, "abort");
@@ -291,17 +291,8 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     return { ...meta, accessedAt: now };
   }
 
-  async #touchIfCurrent(
-    database: IDBDatabase,
-    ref: string,
-    opened: CachedSessionMeta,
-    fence: CacheFence,
-  ): Promise<void> {
+  async #touchIfCurrent(tx: IDBTransaction, ref: string, opened: CachedSessionMeta, fence: CacheFence): Promise<void> {
     const { hubScope, cacheKey, requestedRefs, accessedAt } = opened;
-    const tx = database.transaction(
-      [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE],
-      "readwrite",
-    );
     const refRow: TranscriptSessionRefRow | undefined = await requestResult(
       tx.objectStore(SESSION_REF_STORE).get([hubScope, ref]),
     );
@@ -429,7 +420,18 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const turns = await this.#turnRows(transaction, meta.cacheKey);
         const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
         await complete;
-        if (bumped !== meta) void this.#touchIfCurrent(transaction.db, ref, bumped, fence).catch(() => {});
+        if (bumped !== meta) {
+          void this.#run(
+            [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE],
+            "readwrite",
+            TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
+            async (tx, committed) => {
+              await this.#touchIfCurrent(tx, ref, bumped, fence);
+              await committed;
+            },
+            transaction.db,
+          ).catch(() => {});
+        }
         return { fence, session: { meta: bumped, items, turns } };
       },
     );
