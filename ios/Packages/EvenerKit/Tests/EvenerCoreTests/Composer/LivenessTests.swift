@@ -69,6 +69,14 @@ private func agents(_ active: Int, known: Bool = true) -> SessionActivitySummary
         #expect(liveness([step], status: ThreadStatusValue.idle, activity: agents(0), tally: 3) == nil)
     }
 
+    @Test func aStoppedTurnLeavesNoLine() {
+        // Stop interrupts the turn's running step; with nothing else live the
+        // status has no current work to name.
+        let step = tool("a", "shell")
+        #expect(liveness([step], turnStatus: "interrupted", status: ThreadStatusValue.idle) == nil)
+        #expect(liveness([step], turnStatus: "interrupted", status: ThreadStatusValue.idle, tally: 0) == nil)
+    }
+
     /// A session whose turn ended, with `configure` applied.
     private func rested(
         status: String, activity: SessionActivitySummary? = nil, tally: Int? = nil,
@@ -104,11 +112,19 @@ private func agents(_ active: Int, known: Bool = true) -> SessionActivitySummary
         #expect(rested(status: ThreadStatusValue.systemError, tally: 2) == nil)
     }
 
-    @Test func theRunningTurnsNewestStatedIntentWinsEvenAfterItsToolFinished() {
+    @Test func aLaterLiveStepLeavesAFinishedToolsIntent() {
         let line = liveness([
             tool("a", "read_file", status: "completed", intent: "Read the retry budget"),
             tool("b", "grep", status: "completed", intent: "  "),
             makeItem("c", "reasoning", status: "inProgress"),
+        ], after: 45)
+        #expect(line == .step(.thinking, startedAt: nil))
+    }
+
+    @Test func aFinishedToolsIntentStandsWhileTheTurnHasNothingLive() {
+        let line = liveness([
+            tool("a", "read_file", status: "completed", intent: "Read the retry budget"),
+            tool("b", "grep", status: "completed", intent: "  "),
         ], after: 45)
         #expect(line == .intent("Read the retry budget", rowKey: "step:call-a"))
     }
@@ -206,11 +222,13 @@ private func agents(_ active: Int, known: Bool = true) -> SessionActivitySummary
                 == .retrying(.init(cause: .rateLimited, attempt: 3, attemptCap: 5, stuckFor: nil)))
     }
 
-    @Test func aStatedIntentOutranksARetryAndSilence() {
+    @Test func aRetryOutranksAFinishedToolsIntent() {
         let line = liveness(
             [tool("a", "read_file", status: "completed", intent: "Read the retry budget")], after: 900,
             configure: retrying(3))
-        #expect(line == .intent("Read the retry budget", rowKey: "step:call-a"))
+        #expect(
+            line
+                == .retrying(.init(cause: .rateLimited, attempt: 3, attemptCap: 5, stuckFor: .seconds(900))))
     }
 
     @Test func theNextChangeIsWhenTheLineWouldNextReadDifferently() {

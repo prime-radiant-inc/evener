@@ -127,8 +127,10 @@ public struct LivenessFacts: Hashable, Sendable {
             switch row.content {
             case .activity(let activity):
                 if running != nil, intent == nil, activity.family == .tool, let stated = activity.intent {
-                    intent = .intent(stated, rowKey: row.key)
-                    inlineAgents = thread.agentResolver.inlineAgents(for: activity.item)
+                    if activity.state == .running || (newestStep == nil && !writing && retry == nil) {
+                        intent = .intent(stated, rowKey: row.key)
+                        inlineAgents = thread.agentResolver.inlineAgents(for: activity.item)
+                    }
                 }
                 if newestStep == nil, !writing, activity.state == .running { newestStep = (activity, row.key) }
             case .assistant(let message):

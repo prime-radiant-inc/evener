@@ -922,7 +922,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         waitFor("transcript")
         waitFor(first("transcript.row."))
-        waitFor("dock.facts")
+        waitFor("conversation.status")
         let transcript = element("transcript")
         transcript.swipeDown()
         transcript.swipeDown()
@@ -933,7 +933,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         // The agent writes on at the end, and the control says so.
         waitFor("transcript.newBelow")
-        XCTAssertFalse(element("dock.facts").exists)
+        waitFor("conversation.status")
 
         // What the person was reading has not moved.
         XCTAssertEqual(row(reading: label)?.frame, before)

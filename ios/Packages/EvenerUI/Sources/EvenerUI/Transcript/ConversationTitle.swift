@@ -23,9 +23,14 @@ private struct ConversationTitle: ViewModifier {
             .navigationTitle(Text(verbatim: scope.title))
             .toolbar(removing: .title)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !hidden {
-                    heading
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(alignment: .leading, spacing: 0) {
+                    if !hidden {
+                        heading
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    LivenessLine(scope: scope)
+                        .padding(.horizontal, Metrics.pageMargin)
+                        .padding(.bottom, 6)
                 }
             }
             .sheet(isPresented: $showingIdentity) {

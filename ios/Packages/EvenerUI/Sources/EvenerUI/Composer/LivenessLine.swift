@@ -24,7 +24,9 @@ struct LivenessLine: View {
             // silence is measured against the wall clock.
             let now = Date()
             let liveness = facts.liveness(at: now)
-            LivenessPill(words: words(for: liveness, agents: facts.inlineAgents), scope: scope)
+            LivenessPill(
+                words: boardWords(live: liveness) ?? words(for: liveness, agents: facts.inlineAgents),
+                scope: scope)
                 // Restarted when the line changes or starts to depend on the
                 // clock; a frame that leaves both alone lets it sleep on.
                 .task(id: ClockPlan(liveness: liveness, ticks: facts.nextChange(after: now) != nil)) {
@@ -38,6 +40,8 @@ struct LivenessLine: View {
                         wakes &+= 1
                     }
                 }
+        } else if let words = boardWords(live: nil) {
+            LivenessPill(words: words, scope: scope)
         }
     }
 
@@ -48,6 +52,16 @@ struct LivenessLine: View {
             timeline: scope.transcript.timeline,
             activity: scope.activity.summary,
             rowRunningAgents: scope.boardRow?.summary.subagents?.running)
+    }
+
+    /// The Board's words for a working or waiting session, with their destination.
+    private func boardWords(live: Liveness?) -> LivenessWords? {
+        guard let row = scope.boardRow,
+              row.state == .working || row.state == .waiting else { return nil }
+        if case .intent(let stated)? = row.reason,
+            case .intent(let liveStated, _)? = live,
+            stated == liveStated { return nil }
+        return LivenessWords(board: row)
     }
 
     private func words(for liveness: Liveness, agents: [InlineAgent]) -> LivenessWords {
@@ -94,7 +108,7 @@ private struct LivenessPill: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("dock.facts")
+        .accessibilityIdentifier("conversation.status")
     }
 
     private var line: some View {
@@ -139,6 +153,13 @@ struct LivenessWords {
     var spoken: Text
     /// Working, or needing a look when the session may be stuck.
     var signal: Signal = .working
+
+    init?(board row: BoardRow) {
+        guard row.reason != nil, let shown = row.secondLine() else { return nil }
+        line = shown
+        spoken = row.secondLine(spoken: true) ?? shown
+        if case .runningSubagents? = row.reason { destination = .agents }
+    }
 
     init(_ liveness: Liveness) {
         switch liveness {

@@ -129,6 +129,18 @@ final class ShellTests: EvenerUITestCase {
         XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
     }
 
+    func testTheWaitingSessionsStatusStaysAtTheTopAndOpensItsAgents() {
+        launch("-fresh", "-demo", "busy", "-session", "waiting")
+        waitFor(first("transcript.row."))
+        let status = waitFor("conversation.status")
+        XCTAssertFalse(element("dock.facts").exists)
+        let window = app.windows.firstMatch.frame
+        XCTAssertLessThan(status.frame.midY, window.height / 3, "status belongs at the top")
+        status.tap()
+        waitFor("sheet.overview")
+        waitFor("overview.agent")
+    }
+
     func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
         launch("-demo", "-session", "long")
         waitFor("conversation.needsYou")

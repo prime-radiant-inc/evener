@@ -359,9 +359,13 @@ final class DockTests: EvenerUITestCase {
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
         stop.tap()
         waitUntilGone(element("dock.stop"))
-        waitUntilGone(element("dock.facts"))
         tap("find.done")
         XCTAssertFalse(waitFor("dock.send").isEnabled)
+        // The turn is over, but the agent it started still runs: the status
+        // names that wait and opens the agent, not the stopped turn's step.
+        waitFor("conversation.status").tap()
+        waitFor("sheet.overview")
+        waitFor("overview.agent")
         shot("dock-stopped")
     }
 

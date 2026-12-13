@@ -68,9 +68,6 @@ struct ConversationDock: View {
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
                         if showsComposer {
-                            if !showsDecision && scope.presentation.isFollowing {
-                                LivenessLine(scope: scope)
-                            }
                             ChatFailureStatus(scope: scope)
                         }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
