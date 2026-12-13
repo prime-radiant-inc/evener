@@ -269,7 +269,7 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 	if err != nil {
 		return ""
 	}
-	defer source.Close()
+	defer func() { _ = source.Close() }()
 	envelope, err := searchRetainedOutput(source, retainedSearchOptions{
 		Regexp:             failureMarkerRe,
 		StartOffset:        visibleStart,
