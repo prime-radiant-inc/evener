@@ -2,24 +2,20 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The one line that says what a working session is doing right now, with
-/// its mark. It shows only while the session works, or rests while agents it
-/// started still run.
+/// The current activity or the Board's reason for waiting.
 ///
-/// The line reads the thread on every frame it streams, so it is its own
-/// small view: nothing else in the dock is re-evaluated for a frame. It
-/// wakes itself only when its words would change with the clock.
+/// The line reads each streaming frame and wakes itself only when
+/// its words would change with the clock.
 struct LivenessLine: View {
     let scope: SessionScope
 
     /// Counts the clock's wakes, so a silence that grows is read again.
     @State private var wakes = 0
-    @Environment(\.dockStepsAside) private var stepsAside
 
     var body: some View {
         // `wakes` is read so that a wake re-evaluates the line.
         let _ = wakes
-        if !stepsAside, let facts {
+        if let facts {
             // The thread stamps its last frame with the wall clock, so a
             // silence is measured against the wall clock.
             let now = Date()
@@ -38,6 +34,8 @@ struct LivenessLine: View {
                         wakes &+= 1
                     }
                 }
+        } else if let words = LivenessWords(board: scope.boardRow, live: nil, threadLoaded: scope.thread.model != nil) {
+            LivenessPill(words: words, scope: scope)
         }
     }
 
@@ -51,7 +49,7 @@ struct LivenessLine: View {
     }
 
     private func words(for liveness: Liveness, agents: [InlineAgent]) -> LivenessWords {
-        var words = LivenessWords(liveness)
+        var words = LivenessWords(board: scope.boardRow, live: liveness) ?? LivenessWords(liveness)
         if case .evidence = words.destination {
             if agents.count == 1 { words.destination = .agent(agents[0]) }
         }
@@ -70,9 +68,9 @@ private struct LivenessPill: View {
     let scope: SessionScope
 
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let line = LivenessLabel(words: words)
         Group {
             if let destination = words.destination {
                 Button {
@@ -94,16 +92,29 @@ private struct LivenessPill: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("dock.facts")
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("conversation.status")
+    }
+}
+
+struct LivenessLabel: View {
+    let words: LivenessWords
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var lineLimit: Int? {
+        // A stuck warning ends with the duration, even during a retry.
+        if words.signal == .needsYou { return nil }
+        return typeSize.isAccessibilitySize ? 2 : 1
     }
 
-    private var line: some View {
+    var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            StatusMark(words.signal)
+            if let signal = words.signal { StatusMark(signal) }
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .lineLimit(lineLimit)
                 .truncationMode(.tail)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")
@@ -137,8 +148,33 @@ struct LivenessWords {
     var line: Text
     /// The line as VoiceOver says it: the state first, durations in full.
     var spoken: Text
-    /// Working, or needing a look when the session may be stuck.
-    var signal: Signal = .working
+    var signal: Signal? = .working
+
+    init?(board row: BoardRow?, live: Liveness?, threadLoaded: Bool = true) {
+        guard let row, row.state == .working || row.state == .waiting,
+              let reason = row.reason, let shown = row.secondLine() else { return nil }
+        // The Board keeps the generation's last intent even after the call ends.
+        switch (reason, live) {
+        case (.intent, nil), (.quiet, nil), (.stuck, nil), (.working, nil):
+            if threadLoaded { return nil }
+        case (.intent, .intent), (.intent, .step), (.intent, .stuck), (.quiet, .stuck),
+             (.intent, .waitingOnAgents), (.quiet, .waitingOnAgents), (.stuck, .waitingOnAgents), (.working, .waitingOnAgents),
+             (.intent, .retrying), (.quiet, .retrying), (.jobIntent, .retrying), (.jobCommand, .retrying): return nil
+        // The Board stops polling offscreen, but its silence can predate this connection.
+        case (.stuck(let saved), .retrying(var retry)):
+            retry.stuckFor = max(saved, retry.stuckFor ?? .zero)
+            self = Self(.retrying(retry))
+            return
+        case (.quiet(let saved), .quiet(let elapsed)), (.stuck(let saved), .stuck(let elapsed)):
+            if elapsed > saved { return nil }
+        case (.runningSubagents, _): destination = .agents
+        case (.quiet, let current?): destination = Self(current).destination
+        default: break
+        }
+        signal = reason.asksForALook ? .needsYou : row.signal
+        line = shown
+        spoken = row.secondLine(spoken: true) ?? shown
+    }
 
     init(_ liveness: Liveness) {
         switch liveness {

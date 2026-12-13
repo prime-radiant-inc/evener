@@ -157,6 +157,40 @@ class EvenerUITestCase: XCTestCase {
         waitUntilStill(app.windows.firstMatch, "the app came to rest after turning", file: file, line: line)
     }
 
+    /// A hidden keyboard can remain in the accessibility tree. On the unfolded
+    /// Duo its frame follows the window, while the app frame stays portrait.
+    func keyboardIsVisible(_ keyboard: XCUIElement) -> Bool {
+        keyboard.exists && !app.windows.firstMatch.frame.intersection(keyboard.frame).isEmpty
+    }
+
+    /// Typing can finish while the software keyboard is still sliding in.
+    @discardableResult
+    func waitForKeyboard() -> XCUIElement {
+        let keyboard = app.keyboards.firstMatch
+        waitUntil("the software keyboard is on screen") { self.keyboardIsVisible(keyboard) }
+        return keyboard
+    }
+
+    /// The transcript extends under the heading, live status and composer.
+    /// Start the drag in the gap between them, even with a multiline draft.
+    func dismissTranscriptKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboardIsVisible(keyboard) else { return }
+        let transcript = waitFor("transcript")
+        let frame = transcript.frame
+        let bars = [element("conversation.heading"), element("conversation.status")]
+        let top = bars.filter(\.exists).map(\.frame.maxY).max() ?? frame.minY
+        let waiting = element("dock.waiting")
+        let bottom = (waiting.exists ? waiting : waitFor("dock.composer")).frame.minY
+        let start = transcript.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.width * 0.45, dy: (top + bottom) / 2 - frame.minY))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntil("the keyboard has cleared the conversation") {
+            !self.keyboardIsVisible(keyboard)
+        }
+    }
+
     /// Waits for the element with `identifier`, then taps it.
     func flip(_ setting: XCUIElement) {
         let toggle = setting.elementType == .switch ? setting : setting.switches.firstMatch

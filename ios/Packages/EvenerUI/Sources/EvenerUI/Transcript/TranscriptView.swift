@@ -166,6 +166,9 @@ private struct TranscriptPage: View {
     @State private var isAtEnd = false
     /// The changing title inset can briefly put the list at a scroll boundary.
     @State private var headingMoving = false
+    @GestureState private var revealedTime: CGFloat = 0
+    /// While a wide block or photo strip moves sideways, the page stays still.
+    @State private var sidewaysScrolling = false
 
     init(
         scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?,
@@ -396,6 +399,7 @@ private struct TranscriptPage: View {
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
+                    else if new.viewportHeight < old.viewportHeight, let opening, presentation.find?.selected?.anchor == opening { show(opening) }
                     return
                 }
                 if opening != nil {
@@ -464,10 +468,15 @@ private struct TranscriptPage: View {
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0).onChanged { value in
-                    headingFollowsFinger(value)
-                }
+                DragGesture(minimumDistance: 0)
+                    .updating($revealedTime) { value, reveal, _ in
+                        let pull = -value.translation.width
+                        reveal = pull > max(12, abs(value.translation.height)) ? pull : 0
+                    }
+                    .onChanged(headingFollowsFinger)
             )
+            .environment(\.transcriptTimeReveal, sidewaysScrolling ? 0 : revealedTime)
+            .onPreferenceChange(SidewaysScrolling.self) { sidewaysScrolling = $0 }
     }
 
     private var followed: some View {
@@ -730,13 +739,22 @@ private struct TranscriptList: View {
         let selected = find == nil ? presentation.readingPassage : find?.selected
         let blocks = presentation.blocks
         let selectedIndex = selected.flatMap { match in blocks.firstIndex { $0.id == match.id.block } }
+        let measuresInline = activePassageAnchor != nil
+        // A reply's Markdown blocks are consecutive. While navigating, its
+        // one clock belongs to the match instead of the first block.
+        let displayed = { (block: TranscriptBlock) -> TranscriptBlock in
+            guard measuresInline, let index = selectedIndex, case .prose(let reply) = blocks[index].content,
+                  reply.index > 0, block.rowKey == blocks[index].rowKey else { return block }
+            var result = block
+            result.timestamp = block.id == blocks[index].id ? blocks[index - reply.index].timestamp : nil
+            return result
+        }
         let inline = selectedIndex.flatMap { index in
             selected.flatMap { match in
-                let block = blocks[index]
+                let block = displayed(blocks[index])
                 return block.searchText.count <= 480 ? inlinePassage(block, match: match) : nil
             }
         }
-        let measuresInline = activePassageAnchor != nil
         let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
                                        measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
             selected.anchor
@@ -747,8 +765,8 @@ private struct TranscriptList: View {
         } else { nil }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
-                ForEach(blocks[..<index]) { block in row(block, words: words) }
-                matchedRow(blocks[index], match: selected, words: words, finding: find != nil,
+                ForEach(blocks[..<index]) { block in row(displayed(block), words: words) }
+                matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
                            inline: inline, useExactAnchor: exactAnchor == selected.anchor, navigating: measuresInline)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
@@ -778,8 +796,10 @@ private struct TranscriptList: View {
         }
     }
 
-    private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil) -> some View {
-        TranscriptBlockView(block: block, isFound: false, findWords: words, scope: scope, shelf: shelf, openImage: openImage)
+    private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil, showsTime: Bool = true) -> some View {
+        var source = block
+        if !showsTime { source.timestamp = nil }
+        return TranscriptBlockView(block: source, isFound: false, findWords: words, scope: scope, shelf: shelf, openImage: openImage)
             .equatable()
             .id(anchor ?? block.id)
     }
@@ -788,6 +808,10 @@ private struct TranscriptList: View {
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
         inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
+        let passage = FindPassage(result: match, includesContext: !useExactAnchor)
+            .accessibilityIdentifier("find.passage")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(TranscriptTime(timestamp: navigating && block.memberOf == nil ? block.timestamp : nil))
         if let inline, !useExactAnchor {
             inline
                 .equatable()
@@ -807,21 +831,19 @@ private struct TranscriptList: View {
             if !before.isEmpty {
                 fragment(before, style: splitStyle).id(block.id)
             }
-            FindPassage(result: match, includesContext: !useExactAnchor)
+            passage
                 .modifier(splitStyle)
                 .padding(.vertical, 6)
                 .id(match.anchor)
-                .accessibilityIdentifier("find.passage")
             if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
         } else {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
-            row(block, words: words, anchor: finding ? match.sourceAnchor : nil)
-            FindPassage(result: match, includesContext: !useExactAnchor)
+            row(block, words: words, anchor: finding ? match.sourceAnchor : nil, showsTime: !navigating)
+            passage
                 .textStyle(.message)
                 .padding(.vertical, 8)
                 .id(match.anchor)
-                .accessibilityIdentifier("find.passage")
         }
     }
 
@@ -871,6 +893,7 @@ private struct TranscriptList: View {
             .modifier(style)
             .foregroundStyle(Theme.ink)
             .textSelection(.enabled)
+            .modifier(TranscriptTime(timestamp: nil))
     }
 
     private enum PassageStyle: ViewModifier {

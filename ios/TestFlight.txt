@@ -1,5 +1,7 @@
-Each tool call in a conversation now leads with a small icon for the kind of work it did, so a run of calls reads as its kinds before its words, the same way the web transcript does. The icon is decorative: the call's own words are unchanged.
+Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
-Deleting a session now evicts it from local history and recents even when part of the tree could not be deleted, and Session info names the targets it skipped.
+Adjacent actions now fold into one group. Thoughts and intent lines follow the same text size. Current activity appears once at the top, including when the session is waiting on other agents.
+
+On iPhone Duo, Send lines up with the next-session arrow beside it, even with a multiline draft.
 
 Evener requires iOS 27.1 or later.

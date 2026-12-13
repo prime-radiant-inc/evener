@@ -3,7 +3,7 @@ import EvenerDesign
 import SwiftUI
 
 /// What sits under a conversation's transcript, from top to bottom, each
-/// part present only when it has something to say: the liveness line, the
+/// part present only when it has something to say: the
 /// latest failure in Chat, messages waiting to reach the agent, a harness
 /// permission choice, and the composer. A question's card is a row of the
 /// transcript; the dock keeps only the Send that resolves it, so sending is
@@ -20,9 +20,6 @@ import SwiftUI
 /// between the transcript's top and the keyboard, and takes what it needs of
 /// that, up to a share: past it, what is above the composer scrolls before
 /// the dock covers the transcript.
-///
-/// Every part is its own view reading its own store, so a frame of a
-/// streaming reply re-evaluates the liveness line and nothing else here.
 struct ConversationDock: View {
     let scope: SessionScope
     /// The triage queue the floating Needs you button offers, passed in by
@@ -68,9 +65,6 @@ struct ConversationDock: View {
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
                         if showsComposer {
-                            if !showsDecision && scope.presentation.isFollowing {
-                                LivenessLine(scope: scope)
-                            }
                             ChatFailureStatus(scope: scope)
                         }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)

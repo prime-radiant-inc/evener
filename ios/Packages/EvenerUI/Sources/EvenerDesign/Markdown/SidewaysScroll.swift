@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// A horizontal scroll takes precedence over a pull for timestamps.
+package struct SidewaysScrolling: PreferenceKey {
+    package static let defaultValue = false
+
+    package static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+package struct SidewaysPan: ViewModifier {
+    @State private var dragging = false
+
+    package init() {}
+
+    package func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, phase in dragging = phase == .interacting }
+            .preference(key: SidewaysScrolling.self, value: dragging)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+}
+
 /// Content that scrolls sideways inside its own bounds when it is wider
 /// than they are: a line of code, a table.
 ///
@@ -24,8 +47,7 @@ struct SidewaysScroll<Content: View>: View {
         ScrollView(.horizontal) {
             content
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .modifier(SidewaysPan())
         .onScrollGeometryChange(for: Hidden.self) { geometry in
             let offset = geometry.contentOffset.x + geometry.contentInsets.leading
             let past = geometry.contentSize.width - offset - geometry.containerSize.width

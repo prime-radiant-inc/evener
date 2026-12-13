@@ -182,8 +182,7 @@ private struct DiffLines: View {
                     .fixedSize()
                     .padding(.trailing, BlockMetrics.inset)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .modifier(SidewaysPan())
         }
         .font(TextStyle.code.font)
         .lineHeight(.exact(points: lineHeight))

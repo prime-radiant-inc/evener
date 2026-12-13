@@ -83,13 +83,16 @@ extension TranscriptRows {
             }
             if let turnId = row.turnId, turnId != lastTurn {
                 // A run never spans a turn change, marked or not.
+                let previous = open?.run.steps.last ?? out.last
                 closeRun()
                 // One turn can own rows another turn's row sits between, so a
                 // turn is marked at most once.
                 if marked.insert(turnId).inserted {
                     let firstLoadedTurn = lastTurn == nil
                     if !(olderToLoad && firstLoadedTurn),
-                        let marker = timeMarker(byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar)
+                        let marker = timeMarker(
+                            byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar,
+                            withinActions: verbosity.arrangesActionGroups && previous?.joinsActionStretch == true && row.joinsActionStretch)
                     {
                         out.append(marker)
                     }
@@ -106,7 +109,7 @@ extension TranscriptRows {
                     open = (
                         TranscriptRow(
                             id: "run:\(row.id)", content: .run(run), transcriptKey: row.transcriptKey,
-                            position: row.position, turnId: row.turnId),
+                            position: row.position, turnId: row.turnId, timestamp: row.timestamp),
                         run
                     )
                 }
@@ -172,16 +175,15 @@ private func runKey(_ lead: TranscriptRow) -> String {
     return lead.transcriptKey ?? "run:\(lead.id)"
 }
 
+func timeMarkerKey(_ turnId: String) -> String { "time:\(turnId)" }
+
 private func timeMarker(
-    byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar
+    byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar, withinActions: Bool
 ) -> TranscriptRow? {
     guard let start = byId[turnId]?.startedAt else { return nil }
     let previous = previousId.flatMap { byId[$0] }
     let previousEnd = previous?.completedAt ?? previous?.startedAt
-    let show =
-        previousEnd.map { end in
-            start.timeIntervalSince(end) >= timeMarkerGap || !calendar.isDate(start, inSameDayAs: end)
-        } ?? true
-    guard show else { return nil }
-    return TranscriptRow(id: "time:\(turnId)", content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
+    if let end = previousEnd, calendar.isDate(start, inSameDayAs: previous?.startedAt ?? end),
+        withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
+    return TranscriptRow(id: timeMarkerKey(turnId), content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
 }

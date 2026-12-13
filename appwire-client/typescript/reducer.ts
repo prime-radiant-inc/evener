@@ -96,10 +96,38 @@ export function pendingProjectionKey(model: ThreadModel): object {
   return key;
 }
 
-// overlay/delta appends to one stream, preview or tool item. Only the display
-// turn showing it is rebuilt. A delta for an item the overlay no longer holds
-// (covered, reset or ended) is ignored.
-function applyOverlayDelta<M extends ThreadModel>(model: M, params: OverlayDeltaParams, now: number): M {
+// Spreading a snapshot reads its turns. A background fold uses the plain
+// inputs instead, so even intervening status updates need no display work.
+const unreadDeltas = new WeakMap<ThreadModel, ThreadModel>();
+
+function deferDeltaDisplay(live: ThreadModel): ThreadModel {
+  const { history, overlay } = live;
+  if (!history || !overlay) return live;
+  let turns = live.turns;
+  const snapshot = {
+    ...live,
+    get turns() {
+      const pending = unreadDeltas.get(snapshot);
+      if (pending) {
+        turns = withDisplay(pending, history, overlay).turns;
+        unreadDeltas.delete(snapshot);
+      }
+      return turns;
+    },
+  };
+  unreadDeltas.set(snapshot, live);
+  return snapshot;
+}
+
+// overlay/delta appends to one stream, preview or tool item. An immediate
+// display rebuilds only the affected turn. Ignore deltas for items the
+// overlay no longer holds (covered, reset or ended).
+function applyOverlayDelta<M extends ThreadModel>(
+  model: M,
+  params: OverlayDeltaParams,
+  now: number,
+  defer: boolean,
+): M {
   const held = model.overlay?.[params.key];
   const live = { ...model, lastFrameAt: now };
   if (!held || !historyIsLive(model.history)) return live;
@@ -109,6 +137,10 @@ function applyOverlayDelta<M extends ThreadModel>(model: M, params: OverlayDelta
       : { ...held.item, text: (held.item.text ?? "") + params.delta };
   const next: OverlayItem = { ...held, item };
   const overlay = { ...model.overlay, [params.key]: next };
+  if (defer) {
+    live.overlay = overlay;
+    return live;
+  }
   const index = model.turns.findIndex((turn) => displayTurnSources.get(turn)?.overlay.includes(held));
   const turn = model.turns[index];
   const source = turn && displayTurnSources.get(turn);
@@ -120,11 +152,7 @@ function applyOverlayDelta<M extends ThreadModel>(model: M, params: OverlayDelta
     { ...source, overlay: source.overlay.map((overlayItem) => (overlayItem === held ? next : overlayItem)) },
     modelImageSessionRoute(model),
   );
-  const updated = { ...live, overlay, turns: model.turns.map((shown, at) => (at === index ? rebuilt : shown)) };
-  if (params.field === "text" && (held.kind === "stream" || held.kind === "preview")) {
-    pendingProjectionKeys.set(updated, pendingProjectionKey(model));
-  }
-  return updated;
+  return { ...live, overlay, turns: model.turns.map((shown, at) => (at === index ? rebuilt : shown)) };
 }
 
 // overlay/upserted, overlay/reset and overlay/end: replace the overlay and
@@ -237,8 +265,21 @@ export function applyNotification<M extends ThreadModel>(
   model: M,
   n: AnyNotification,
   now: number,
+  deltaDisplay: "immediate" | "onRead" = "immediate",
 ): ThreadModel & ModelExtras<M> {
-  const next = applyNotificationToThread(model, n, now);
+  const defer = deltaDisplay === "onRead";
+  const base = defer ? (unreadDeltas.get(model) ?? model) : model;
+  const folded = applyNotificationToThread(base, n, now, defer);
+  if (folded === base) return publicModel<M>(model);
+  // A structural change derives a new display from the latest overlay. Until
+  // then the old turns are only reuse candidates, never a published view.
+  const appended = n.method === "overlay/delta" && folded.overlay !== base.overlay;
+  const next =
+    defer && (appended || (base !== model && folded.turns === base.turns)) ? deferDeltaDisplay(folded) : folded;
+  if (appended && n.params.field === "text") {
+    const kind = model.overlay?.[n.params.key]?.kind;
+    if (kind === "stream" || kind === "preview") pendingProjectionKeys.set(next, pendingProjectionKey(model));
+  }
   if (!next.modelRetry || !notificationTargetsThread(n, model)) return publicModel<M>(next);
   // A pending retry is sticky (design doc Component 1): it survives deltas
   // and other mid-grind item completions, clearing only on a turn boundary or
@@ -314,7 +355,12 @@ export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
 }
 
-function applyNotificationToThread<M extends ThreadModel>(model: M, n: AnyNotification, now: number): M {
+function applyNotificationToThread<M extends ThreadModel>(
+  model: M,
+  n: AnyNotification,
+  now: number,
+  defer: boolean,
+): M {
   switch (n.method) {
     case "history/updated": {
       if (!notificationTargetsThread(n, model)) return model;
@@ -334,7 +380,7 @@ function applyNotificationToThread<M extends ThreadModel>(model: M, n: AnyNotifi
 
     case "overlay/delta": {
       if (!notificationTargetsThread(n, model)) return model;
-      return applyOverlayDelta(model, n.params, now);
+      return applyOverlayDelta(model, n.params, now, defer);
     }
 
     case "overlay/reset": {

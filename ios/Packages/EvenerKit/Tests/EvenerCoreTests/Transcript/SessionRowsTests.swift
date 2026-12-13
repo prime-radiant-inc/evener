@@ -42,7 +42,7 @@ private func timedTurn(_ id: String, _ start: Date? = nil, _ end: Date? = nil) -
 /// pipeline.
 private func session(
     _ items: [ItemModel], turns: [TurnModel] = [timedTurn("turn_1")], status: String = "completed",
-    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = []
+    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = [], verbosity: TranscriptVerbosity = .tools
 ) -> [TranscriptRow] {
     var grouped: [TurnModel] = []
     for item in items {
@@ -53,7 +53,8 @@ private func session(
         }
     }
     let rows = TranscriptRows.timeline(turns: grouped, openAskCalls: openAsks)
-    return TranscriptRows.session(rows, turns: turns, olderToLoad: olderToLoad, calendar: utc)
+    return TranscriptRows.session(
+        rows, turns: turns, olderToLoad: olderToLoad, calendar: utc, verbosity: verbosity)
 }
 
 private func shape(_ rows: [TranscriptRow]) -> [String] {
@@ -162,9 +163,39 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(date == at(12, 0))
     }
 
-    @Test func aMarkedTurnBoundarySplitsARun() {
-        let rows = session([tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns)
+    @Test func aGapBetweenActionOnlyTurnsLeavesOutTheClockButKeepsTheRunBoundary() {
+        let rows = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
+        #expect(shape(rows) == ["time:turn_2", "run:a", "run:b"])
+    }
+
+    @Test func aGapBetweenActionOnlyTurnsKeepsItsClockWithoutActionGroups() {
+        let rows = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns)
         #expect(shape(rows) == ["time:turn_2", "run:a", "time:turn_3", "run:b"])
+    }
+
+    @Test func aFailureAtTheEndOfARunKeepsTheNextTurnsClock() {
+        let rows = session(
+            [
+                tool("a", "read_file", turnId: "turn_2"),
+                tool("b", "shell", turnId: "turn_2", status: "failed"),
+                tool("c", "grep", turnId: "turn_3"),
+            ], turns: turns, verbosity: .chat)
+        #expect(shape(rows) == ["time:turn_2", "run:a,b", "time:turn_3", "run:c"])
+    }
+
+    @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])
+    func aNewDayBetweenActionOnlyTurnsKeepsItsClock(previousEnd: Date, minute: Int) {
+        let turns = [
+            timedTurn("turn_1", at(23, 58), previousEnd),
+            timedTurn("turn_2", at(0, minute, day: 27), at(0, minute + 1, day: 27)),
+        ]
+        let rows = session(
+            [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
+            turns: turns, verbosity: .chat)
+        #expect(shape(rows) == ["time:turn_1", "run:a", "time:turn_2", "run:b"])
     }
 
     @Test func theFirstLoadedTurnIsUnmarkedWhileOlderHistoryWaits() {
@@ -188,6 +219,35 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
             turns: [timedTurn("turn_1", at(12, 0), at(12, 5)), timedTurn("turn_2", at(12, 8))])
         #expect(shape(rows) == ["time:turn_1", "run:a", "run:b"])
+    }
+}
+
+@Suite struct RecordedTimeTests {
+    @Test func aRowsTimeIsItsItemsStartElseItsEnd() throws {
+        let start = Date(timeIntervalSince1970: 10)
+        let end = Date(timeIntervalSince1970: 20)
+        let rows = session(
+            [
+                makeItem("sent", "userMessage", text: "hi") { $0.completedAt = end },
+                makeItem("replied", "agentMessage", text: "ok") { $0.startedAt = start },
+                tool("called", "read_file") {
+                    $0.startedAt = start
+                    $0.completedAt = end
+                },
+                user("undated"),
+            ],
+            turns: [timedTurn("turn_1")])
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+
+        #expect(byID["sent"]?.timestamp == end)
+        #expect(byID["replied"]?.timestamp == start)
+        guard case .run(let run) = byID["run:called"]?.content else {
+            Issue.record("the call did not fold into a run")
+            return
+        }
+        #expect(run.steps.first?.timestamp == start)
+        let undated = try #require(byID["undated"])
+        #expect(undated.timestamp == nil)
     }
 }
 

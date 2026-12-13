@@ -287,10 +287,20 @@ line says what will wake it. A row waiting on running subagents draws the
 working ring or pulse, since work runs on its behalf; a row only a job or an
 armed watch will wake draws no mark, like an idle one, and its line names the
 job or the watches. What asks whether the session's own turn runs (the Stop
-control, the wire's `active` state, the conversation's title state line) does
-not count a waiting session. On the phone, the conversation of a session
-resting on its running agents shows the composer's liveness line waiting on
-them, which opens the Agents list.
+control and the wire's `active` state) does not count a waiting session.
+On the phone, current activity appears once, above the transcript. It stays
+visible when the title scrolls away and uses the Board's reason, such as the
+current intent or a wait on running agents. A newer step or provider retry
+replaces a finished call's intent. A live retry also takes priority over a
+background job. A quiet call still opens its evidence. The conversation keeps
+the longer silence measured by the Board or the thread, so the stuck warning
+can appear while the Board is offscreen. During a retry, the warning wraps
+to keep the cause, attempt and duration visible. When the thread confirms a
+turn has ended, its activity clears without waiting for the Board to refresh.
+A wait on agents, jobs or watches can outlast the turn.
+Tapping a wait on running agents opens Agents, even after the parent turn ends.
+A pending sandbox or ACP approval takes precedence over current activity.
+The activity returns if work resumes after the decision.
 A pending `ask_user` question or a `communicate` stop with
 `next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
 `awaitingAnswer` names the latter, and a pending approval is a separate reason
@@ -1075,8 +1085,10 @@ the dock stops short of it, and it stays in reach with the keyboard up. The
 question's card is a row of the transcript and scrolls with it, while its
 Send stays above the composer. Where the device draws a vertical rail, as
 the Duo cover and open poses do, the control lives in the rail with the
-conversation's other toolbar actions. The Board keeps recent conversations
-and New session; the system chevron and edge swipe return there. A Board row's
+conversation's other toolbar actions. Beside the composer, the control stays
+level with Send as the keyboard opens or closes and as the draft grows.
+The Board keeps recent conversations and New session; the system chevron
+and edge swipe return there. A Board row's
 Session info shortcut inspects that row without selecting its conversation.
 The Session actions menu offers Archive only from an eligible stopped top-level
 session's own selected conversation, including a fork continuation. Delegate

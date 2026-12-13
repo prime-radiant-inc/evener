@@ -6872,7 +6872,9 @@ function foldCanonicalNotification(
   previous: ThreadModel = model,
 ): { model: ThreadModel; endedResumeOnly: boolean } {
   const endedRefs: string[] = [];
-  const updated = settleResumeOnlyOffShutdown(previous, applyNotification(model, notification, now), endedRefs);
+  const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
+  const folded = applyNotification(model, notification, now, display);
+  const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
 }
 
@@ -7010,7 +7012,10 @@ function handleNotification(n: AnyNotification): void {
   const nextThreads = applyThreadUpdates(threads, threadUpdates, (ref, model) => {
     const captured = liveHistory ? captureOutlineHistory(ref, model, threads.get(ref), true) : model;
     if (liveOverlay) captureOutlineOverlay(ref, captured);
-    const displayed = isEntryTranscriptBackgroundOnly(ref) ? normalizeBackgroundHistoryBodies(ref, captured) : captured;
+    const displayed =
+      n.method !== "overlay/delta" && isEntryTranscriptBackgroundOnly(ref)
+        ? normalizeBackgroundHistoryBodies(ref, captured)
+        : captured;
     // A fresh foreground lifetime is restoring this display from the durable
     // outline; frames that land during the lookup keep their live bodies but
     // must not publish the held notices.
