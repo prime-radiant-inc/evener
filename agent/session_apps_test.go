@@ -17,7 +17,6 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -31,6 +30,14 @@ func requestAllText(req llm.Request) string {
 		b.WriteString(m.Text())
 	}
 	return b.String()
+}
+
+// captureAppsRequest returns a scripted capture recording its request into dst.
+func captureAppsRequest(dst *llm.Request) func(llm.Request) llm.Response {
+	return func(r llm.Request) llm.Response {
+		*dst = r
+		return agenttest.FinalResponse("done")
+	}
 }
 
 // requireAppsSurface checks the whole HTML authoring surface of a session
@@ -102,11 +109,7 @@ func TestSessionAppsEligibility(t *testing.T) {
 			c.AskResponderAttached = true
 		}, false},
 		{"one shot", func(_ *testing.T, c *SessionConfig) { c.TurnEndsProcess = true }, false},
-		{"delegate spawn", func(_ *testing.T, c *SessionConfig) {
-			c.spawn.parentSessionID = "parent-session"
-			c.spawn.inheritedContext = []transcript.Entry{{Turn: schema.NewTurn(schema.TurnEnvironment,
-				llm.UserMachinery("<environment_context>\ntools: read_file, display_html\nadded skills: building-html-apps\n</environment_context>"))}}
-		}, false},
+		{"delegate spawn", func(_ *testing.T, c *SessionConfig) { c.spawn.parentSessionID = "parent-session" }, false},
 		{"code mode root", func(t *testing.T, c *SessionConfig) {
 			c.ToolMode = ToolModeCodeModeOnly
 			c.CodeMode = true
@@ -449,17 +452,13 @@ func TestSessionAppsForkChildPromptUsesOwnAppsPath(t *testing.T) {
 	t.Parallel()
 	workspace, state := t.TempDir(), t.TempDir()
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
-	var reqs []llm.Request
-	capture := func(r llm.Request) llm.Response {
-		reqs = append(reqs, r)
-		return agenttest.FinalResponse("done")
-	}
-	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(capture, capture))
+	var first, second llm.Request
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(captureAppsRequest(&first), captureAppsRequest(&second)))
 	if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
 		t.Fatal(err)
 	}
 	parentApps := s.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
-	requireAppsSurface(t, s, reqs[0], true) // sanity: the parent prompt names its own path
+	requireAppsSurface(t, s, first, true) // sanity: the parent prompt names its own path
 	s.Close()
 
 	childID, err := ForkSession(state, s.id, 2, "forked task", "label")
@@ -478,15 +477,15 @@ func TestSessionAppsForkChildPromptUsesOwnAppsPath(t *testing.T) {
 	if _, err := r.ProcessInput(tripwireCtx(t), "continue", nil); err != nil {
 		t.Fatal(err)
 	}
-	requireAppsSurface(t, r, reqs[1], true) // the child is fully eligible on its own
+	requireAppsSurface(t, r, second, true) // the child is fully eligible on its own
 	childApps := r.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
 	if childApps == "" || childApps == parentApps {
 		t.Fatalf("child apps dir = %q, want the child's own, not the parent's %q", childApps, parentApps)
 	}
-	if text := requestAllText(reqs[1]); !strings.Contains(text, childApps) || !strings.Contains(text, "building-html-apps") {
+	if text := requestAllText(second); !strings.Contains(text, childApps) || !strings.Contains(text, "building-html-apps") {
 		t.Errorf("fork child request text lacks the child apps dir %q or building-html-apps", childApps)
 	}
-	if strings.Contains(requestAllText(reqs[1]), parentApps) {
+	if strings.Contains(requestAllText(second), parentApps) {
 		t.Errorf("fork child request names the parent apps path %q; want only the child's %q", parentApps, childApps)
 	}
 }
@@ -495,17 +494,29 @@ func TestSessionAppsUnattendedResumeDropsRetainedDisclosure(t *testing.T) {
 	t.Parallel()
 	workspace, state := t.TempDir(), t.TempDir()
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
-	var reqs []llm.Request
-	capture := func(r llm.Request) llm.Response {
-		reqs = append(reqs, r)
-		return agenttest.FinalResponse("done")
-	}
-	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(capture, capture))
+	var first, second llm.Request
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(captureAppsRequest(&first), captureAppsRequest(&second)))
 	s.envTracker.RequireFullInventory()
 	if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
 		t.Fatal(err)
 	}
-	requireAppsSurface(t, s, reqs[0], true)
+	requireAppsSurface(t, s, first, true)
+	snap, err := s.snapshotDelegateContextWithWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := false
+	for _, e := range snap.entries {
+		if e.Turn.Kind != schema.TurnEnvironment {
+			continue
+		}
+		for _, p := range e.Turn.Message.Content {
+			inventory = inventory || strings.Contains(p.Text, "display_html")
+		}
+	}
+	if !inventory {
+		t.Fatalf("inherited context %d entries lack a display_html environment turn", len(snap.entries))
+	}
 	s.Close()
 	meta, err := schema.LoadSessionMeta(state, s.id)
 	if err != nil {
@@ -519,5 +530,12 @@ func TestSessionAppsUnattendedResumeDropsRetainedDisclosure(t *testing.T) {
 	if _, err := r.ProcessInput(tripwireCtx(t), "again", nil); err != nil {
 		t.Fatal(err)
 	}
-	requireAppsSurface(t, r, reqs[1], false)
+	requireAppsSurface(t, r, second, false)
+	var childRequest llm.Request
+	child := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: state, Project: cfg.Project,
+		spawn: spawnConfig{parentSessionID: s.id, inheritedContext: snap.entries}}), withSteps(captureAppsRequest(&childRequest)))
+	if _, err := child.ProcessInput(tripwireCtx(t), "child task", nil); err != nil {
+		t.Fatal(err)
+	}
+	requireAppsSurface(t, child, childRequest, false)
 }

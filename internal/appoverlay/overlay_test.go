@@ -3,6 +3,7 @@ package appoverlay
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1018,8 +1019,18 @@ func TestDisplayHTMLOverlayProjectsOnlySnapshotMetadata(t *testing.T) {
 			continue
 		}
 		matched++
-		if string(item.Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` || item.Output != "" {
-			t.Fatalf("recorded item = %+v", item)
+		// The projected state must be exactly the six snapshot fields in any
+		// byte order, with no source leakage.
+		var got map[string]any
+		if err := json.Unmarshal(item.Raw, &got); err != nil {
+			t.Fatalf("decode recorded tool state: %v", err)
+		}
+		want := map[string]any{
+			"version": float64(1), "display_id": "id", "snapshot_ref": "html:id",
+			"path": "a.html", "blob_oid": "oid", "size_bytes": float64(0),
+		}
+		if !maps.Equal(got, want) || item.Output != "" {
+			t.Fatalf("recorded item state = %v, output %q; want exactly %v", got, item.Output, want)
 		}
 	}
 	if matched == 0 {

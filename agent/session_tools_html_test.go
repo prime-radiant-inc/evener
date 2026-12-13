@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
@@ -119,7 +120,7 @@ func TestForkInheritsFileDirectoryCollision(t *testing.T) {
 	} {
 		root := t.TempDir()
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-		defer env.Cleanup()
+		t.Cleanup(env.Cleanup)
 		if err := env.BindAppsDir(root, "sessions/parent/apps"); err != nil {
 			t.Fatal(err)
 		}
@@ -152,15 +153,32 @@ func TestForkInheritsFileDirectoryCollision(t *testing.T) {
 		first, d1 := publish(order.first)
 		second, d2 := publish(order.second)
 		entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{first, second}})}
-		if err := inheritHTMLDisplays(root, "parent", "child", []transcript.Entry{entry}); err != nil {
-			t.Errorf("inherit with pins %s then %s: %v", order.first, order.second, err)
+		if err := schema.SaveSessionMeta(root, schema.SessionMeta{ID: "parent", ProfileID: "openai", Model: "gpt-5.2", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, "parent"), transcript.Header{SessionID: "parent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("fork me")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		child, err := ForkSession(root, "parent", 2, "forked task", "")
+		if err != nil {
+			t.Fatalf("fork with pins %s then %s: %v", order.first, order.second, err)
 		}
 		for _, d := range []htmlapps.Display{d1, d2} {
-			if _, b, err := htmlapps.Read(t.Context(), root, "child", d.DisplayID); err != nil || string(b) != d.Path {
+			if _, b, err := htmlapps.ReadRecorded(t.Context(), root, child, d.DisplayID); err != nil || string(b) != d.Path {
 				t.Errorf("child pin %s: read %q, err %v", d.DisplayID, b, err)
 			}
 		}
-		apps := filepath.Join(schema.SessionWorkDir(root, "child"), "apps")
+		apps := filepath.Join(schema.SessionWorkDir(root, child), "apps")
 		seeded, err := os.ReadFile(filepath.Join(apps, order.second))
 		if err != nil || string(seeded) != order.second {
 			t.Errorf("child editable %s = %q, err %v; want the latest draft's bytes", order.second, seeded, err)
