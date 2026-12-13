@@ -359,10 +359,15 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
-The browser applies every `overlay/delta` as it arrives. The first delta
-starts a 60 ms window for notifying the view. Later deltas share that deadline;
-any other thread store change notifies the view immediately. A render or a
-command during the window reads the latest state.
+The browser applies every `overlay/delta` as it arrives. For a Live session
+held only in the background, each fragment updates the in-memory reply or
+tool output. The first reader of the display turns gets all the fragments
+received so far in one projection, even before a pane claims the session.
+The browser reuses that projection for repeated reads of the same snapshot.
+
+The first delta starts a 60 ms window for notifying the view. Later deltas
+share that deadline; any other thread store change notifies the view
+immediately. A render or a command during the window reads the latest state.
 
 Offscreen rows share one scrollport width when the browser estimates their
 heights during a transcript render. A resize can change line wrapping without
