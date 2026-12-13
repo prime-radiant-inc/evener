@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Preserve the contributor’s branch and history. Limit cleanup to 250 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
+- Preserve the contributor’s branch and history. Limit cleanup to 310 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
 - Keep execution opt-in, visible apps isolated from the debugger, and historical authorization intact. No new services, caches or widget APIs.
 - Exercise real code with scripted responses only at the model boundary. Assert structured data and behavior, never copy.
 
@@ -23,6 +23,10 @@
 3. A phone without atomic DOM moves keeps keyboard access to the app and returns focus on close.
 4. An ordinary chat or source-only preview sends zero inspection requests.
 5. Two previews share one inspection client. Leaving the session cancels its outstanding claim.
+6. Clear closes the previous session’s expanded preview without remounting the conversation.
+7. A relative `--state-dir` selects the same bucket for preview inheritance and rollback during `--resume-with`.
+8. Delegates keep read-only pins for inherited displays. An Aside from the delegate can inherit those pins.
+9. Hub startup collects old unreferenced objects only in existing private preview stores. Keep pinned objects and protect recent writes with Git’s two-week grace period.
 
 ---
 
