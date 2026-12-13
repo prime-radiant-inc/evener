@@ -15,7 +15,9 @@ import {
   SYSTEM_PRELUDE_TURN_ID,
   str,
 } from "@evener/appwire-client";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { usePaneDocument } from "../../../../shell/paneDocument";
+import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
@@ -159,8 +161,68 @@ function JobDetailSection({ row, stable }: { row: SubagentRow; stable: DelegateP
   );
 }
 
-// One headless card for one delegate. Its full child watch drives quote,
-// counts, and the expanded recent-activity region.
+// Overscan mounts cards before the reader sees them. Only the quote and
+// counts need a child transcript; status stays live through the parent.
+function useChildHistory(ref: string | undefined, preview: boolean) {
+  const card = useRef<HTMLDivElement>(null);
+  const doc = usePaneDocument();
+  const visible = usePaneVisible() && !preview;
+  const turns = useThreadsStore((s) =>
+    ref === undefined || s.deletedRefs.has(ref) ? null : s.watchedThreads.get(ref)?.turns,
+  );
+  const detail = useMemo(() => {
+    if (!turns) return;
+    const realTurns = turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID);
+    return {
+      ref,
+      quotes: deriveQuotes(turns.flatMap((t) => t.items)).slice(-RECENT_QUOTES_CAP),
+      turnCount: realTurns.length,
+      callCount: realTurns.flatMap((t) => t.items).filter((it) => it.type === "commandExecution").length,
+    };
+  }, [ref, turns]);
+  // Keep the reader's place across tab switches without retaining the child model.
+  const [paused, setPaused] = useState<typeof detail>();
+  const release = useEffectEvent((watchedRef: string) => {
+    if (detail?.ref === watchedRef) setPaused(detail);
+    threadsStore.getState().releaseWatchedThread(watchedRef);
+  });
+  useEffect(() => {
+    if (!visible || ref === undefined || !card.current) return;
+    const Observer = doc.defaultView?.IntersectionObserver;
+    let inView = !Observer;
+    let watching = false;
+    const sync = () => {
+      const needed = inView && doc.visibilityState !== "hidden";
+      if (needed === watching) return;
+      watching = needed;
+      if (needed)
+        threadsStore
+          .getState()
+          .watchThread(ref, { includeTurns: true })
+          .catch(() => {});
+      else release(ref);
+    };
+    let disposed = false;
+    const observer =
+      Observer &&
+      new Observer((entries) => {
+        if (disposed) return;
+        inView = entries.at(-1)?.isIntersecting ?? false;
+        sync();
+      });
+    observer?.observe(card.current);
+    doc.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      doc.removeEventListener("visibilitychange", sync);
+      if (watching) release(ref);
+    };
+  }, [ref, doc, visible]);
+  return { card, detail: detail ?? (turns !== null && paused?.ref === ref ? paused : undefined) };
+}
+
 function SubagentCard({
   row,
   turnId,
@@ -174,20 +236,9 @@ function SubagentCard({
   const context = useTranscriptRenderContext();
   const entities = useEntityViews();
   const entityOwner = useEntityOwnerRef() ?? sessionRef;
-  // Captured once so the effect closures below reference this narrowed local,
-  // not row.transcriptRef re-read through a closure TS can't narrow.
   const transcriptRef = row.transcriptRef;
+  const { card, detail } = useChildHistory(transcriptRef, context.surface === "preview");
 
-  useEffect(() => {
-    if (transcriptRef === undefined || context.surface === "preview") return;
-    threadsStore
-      .getState()
-      .watchThread(transcriptRef, { includeTurns: true })
-      .catch(() => {});
-    return () => threadsStore.getState().releaseWatchedThread(transcriptRef);
-  }, [transcriptRef, context.surface]);
-
-  const model = useThreadsStore((s) => (transcriptRef !== undefined ? s.watchedThreads.get(transcriptRef) : undefined));
   const storedStable = useThreadsStore((s) => {
     if (sessionRef === undefined || row.delegateId === undefined) return undefined;
     const owner = s.threads.get(sessionRef) ?? s.watchedThreads.get(sessionRef);
@@ -209,20 +260,13 @@ function SubagentCard({
   const displayKind = effectiveRowKind(row, stable);
   const childRunning = displayKind === "running";
 
-  const items = model ? model.turns.flatMap((t) => t.items) : [];
-  const quotes = deriveQuotes(items);
+  const { quotes = [], turnCount, callCount } = detail ?? {};
   // A stable delegate's reason is a code; its ending in words (#3327).
   const reason = stable ? delegateEndingText(stable) : row.resultPreview;
   // Failures lead with their reason; other cards use the child's latest words.
   const latestQuote = quotes.at(-1)?.text;
   const quoteText = displayKind === "failed" && reason ? `✕ ${reason}` : (latestQuote ?? (reason || undefined));
 
-  // Missing snapshots omit counts rather than fabricating zeroes.
-  const realTurns = model ? model.turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID) : undefined;
-  const turnCount = realTurns?.length;
-  const callCount = realTurns
-    ? realTurns.flatMap((t) => t.items).filter((it) => it.type === "commandExecution").length
-    : undefined;
   const stableUsage = stable?.usage;
   // A half-present usage pair would be a guess, so omit it.
   const usage =
@@ -247,12 +291,8 @@ function SubagentCard({
   const disclosureId = `subagent-quotes-${encodeURIComponent(scopeKey)}-${encodeURIComponent(row.rowKey)}`;
   const open = isDisclosureOpen(disclosureId, false);
 
-  // Keep true feed ordinals when slicing the recent chronological window.
-  const windowStart = Math.max(0, quotes.length - RECENT_QUOTES_CAP);
-  const recentQuotes = quotes.slice(windowStart).map((q, i) => ({ ...q, ordinal: windowStart + i + 1 }));
-
   return (
-    <div className={CLASS.card} data-testid="subagent-row" data-kind={displayKind}>
+    <div ref={card} className={CLASS.card} data-testid="subagent-row" data-kind={displayKind}>
       <VisuallyHidden>{`Delegate ${row.delegateId ?? row.rowKey.replace(/^[^:]+:/, "")}`}</VisuallyHidden>
       <VisuallyHidden>{`Status: ${displayKind}`}</VisuallyHidden>
       {/* The card's FIRST line is the status line: the lifecycle word leads,
@@ -315,7 +355,7 @@ function SubagentCard({
         <em className={CLASS.quote} data-testid="subagent-quote">
           {quoteText}
         </em>
-      ) : model ? (
+      ) : detail ? (
         <div data-testid="subagent-quotes-empty">
           <EmptyState size="compact" title="No activity yet" reason="empty" />
         </div>
@@ -331,11 +371,11 @@ function SubagentCard({
           className={CLASS.quotes}
           data-testid="subagent-quotes"
         >
-          {recentQuotes.length > 0 ? (
+          {quotes.length > 0 ? (
             <ol className={CLASS.quotesList}>
-              {recentQuotes.map((q) => {
+              {quotes.map((q) => {
                 // The chronologically last quote is live while the child runs.
-                const live = childRunning && q.ordinal === quotes.length;
+                const live = childRunning && q === quotes.at(-1);
                 // In-flight stamped work gets an ellipsis; missing stamps omit time.
                 const runtime =
                   q.startedAt !== undefined && q.completedAt !== undefined
@@ -366,8 +406,8 @@ function SubagentCard({
           ) : (
             <EmptyState
               size="compact"
-              title={model ? "No activity yet" : "Activity unavailable"}
-              reason={model ? "empty" : "unavailable"}
+              title={detail ? "No activity yet" : "Activity unavailable"}
+              reason={detail ? "empty" : "unavailable"}
             />
           )}
           {row.receiptStatus !== undefined && (
@@ -496,7 +536,7 @@ registerToolRenderer({
   statusLine: DelegateStatusLine,
   // A delegate call is a status card, not a fold-to-open tool row: opening
   // at settle makes the card visible without a click. Child watching exists
-  // only while the body is expanded, for quotes and stats; the collapsed
+  // only while the body is in view, for quotes and stats; the collapsed
   // lifecycle word comes from the stable owner projection. A manual collapse
   // afterward still sticks (ToolCallItem's own autoDefault vs. store-backed
   // toggle). This descriptor's own autoExpand is the delegate's posture -

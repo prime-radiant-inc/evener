@@ -252,6 +252,14 @@ mounted delegate card, notification, or inline entity reference misses in an
 incomplete subtree delegate result, it advances that binding's pagination to
 recover settled state under the resolved session owner.
 
+The web [delegate card](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx)
+watches the child transcript for quotes and counts only while the card is in
+view in a visible pane and tab. Scrolling away, hiding the pane or tab, or
+collapsing the card releases its share of the watch. A mounted card keeps its
+last five quotes and counts so the reader keeps their place while the watch
+reconnects on return. The parent still supplies status, and an open child
+conversation keeps its own subscription. Preview cards never start a watch.
+
 On iPhone, the child transcript uses its activity alias as the compact title.
 Tapping the title reveals the conversation name and the immediate parent from
 the child's activity context, including when a link opens a nested child directly.
