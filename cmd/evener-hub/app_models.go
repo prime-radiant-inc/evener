@@ -41,6 +41,15 @@ func hubModelList(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	if err != nil {
 		return resp, err
 	}
+	if !params.IncludeDisabled {
+		data := make([]appwire.ModelDescriptor, 0, len(resp.Data))
+		for _, descriptor := range resp.Data {
+			if !descriptor.InstanceDisabled {
+				data = append(data, descriptor)
+			}
+		}
+		resp.Data = data
+	}
 	resp = enrichModelListResponse(resp)
 	return attachRecentModels(cfg, resp), nil
 }

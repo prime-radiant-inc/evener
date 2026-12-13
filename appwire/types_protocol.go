@@ -173,6 +173,7 @@ const (
 	MethodEvenerInstanceEdit             = "evener/instance/edit"
 	MethodEvenerInstanceRemove           = "evener/instance/remove"
 	MethodEvenerInstanceSetDefault       = "evener/instance/setDefault"
+	MethodEvenerInstanceSetDisabled      = "evener/instance/setDisabled"
 	MethodEvenerInstanceSetModelDisabled = "evener/instance/setModelDisabled"
 	MethodEvenerInstanceRefreshModels    = "evener/instance/refreshModels"
 	MethodEvenerInstanceModelGet         = "evener/instance/modelGet"

@@ -48,3 +48,28 @@ func TestLaunchCheckRejectsDisabledModel(t *testing.T) {
 		t.Fatalf("stdout=%q, want empty on failure", stdout.String())
 	}
 }
+
+func TestLaunchCheckMarksHubOffInstanceModels(t *testing.T) {
+	launchCheckGateway(t, http.StatusOK, `{"data":[{"id":"gpt-live"}]}`, "disabled = true\n")
+	var stdout, stderr bytes.Buffer
+	if err := RunLaunchCheck([]string{"--protocol", appwire.ProtocolVersion, "--models", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("RunLaunchCheck: %v stderr=%s", err, stderr.String())
+	}
+	var out struct {
+		Models []appwire.ModelDescriptor `json:"models"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Models) != 1 || out.Models[0].Provider != "gw" || !out.Models[0].InstanceDisabled {
+		t.Fatalf("models = %+v, want the usable hub-off row marked", out.Models)
+	}
+}
+
+func TestLaunchCheckAcceptsExplicitHubOffModel(t *testing.T) {
+	launchCheckGateway(t, http.StatusOK, `{"data":[{"id":"gpt-live"}]}`, "disabled = true\n")
+	var stdout, stderr bytes.Buffer
+	if err := RunLaunchCheck([]string{"--protocol", appwire.ProtocolVersion, "--model", "gw/gpt-live", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("explicit hub-off model must remain resumable: %v stderr=%s", err, stderr.String())
+	}
+}

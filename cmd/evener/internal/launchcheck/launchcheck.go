@@ -205,8 +205,11 @@ func launchCheckModelsWithClient(client *llm.Client) ([]appwire.ModelDescriptor,
 	}
 	out := make([]appwire.ModelDescriptor, 0, totalModels)
 	diagnostics := make([]appwire.ModelListDiagnostic, 0, totalDiags)
-	for _, res := range results {
-		out = append(out, res.models...)
+	for i, res := range results {
+		for _, model := range res.models {
+			model.InstanceDisabled = instances[i].Disabled
+			out = append(out, model)
+		}
 		if res.diagnostic != nil {
 			diagnostics = append(diagnostics, *res.diagnostic)
 		}

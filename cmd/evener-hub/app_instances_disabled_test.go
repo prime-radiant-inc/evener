@@ -300,3 +300,65 @@ func TestInstances_SetModelDisabledRefusals(t *testing.T) {
 		t.Fatal("an unknown row must be refused")
 	}
 }
+
+func TestInstances_SetDisabledShadowsImplicitInstance(t *testing.T) {
+	f := newInstancesFixture(t, map[string]string{"OPENAI_API_KEY": "sk"})
+	if err := f.ctl.SetDisabled(appwire.InstanceSetDisabledParams{Name: "openai", Disabled: true}); err != nil {
+		t.Fatalf("SetDisabled: %v", err)
+	}
+	p := authoredEntry(t, f.tomlPath, "openai")
+	if !registry.BoolValue(p.Disabled) || p.Base != "" || p.APIKey != "" || p.Transport.BaseURL != "" || len(p.Models) != 0 {
+		t.Fatalf("implicit shadow = %+v, want only disabled=true", p)
+	}
+	got := entry(t, f.ctl.List(), "openai")
+	if !got.Disabled || !got.BaseURLIsDefault {
+		t.Fatalf("entry = %+v, want hub-off with default endpoint metadata", got)
+	}
+	if _, err := f.ctl.reg.Get().Resolve("openai/gpt-5.6"); err != nil {
+		t.Fatalf("explicit saved model must still resolve: %v", err)
+	}
+	if err := f.ctl.SetDisabled(appwire.InstanceSetDisabledParams{Name: "openai", Disabled: false}); err != nil {
+		t.Fatalf("SetDisabled(false): %v", err)
+	}
+	if p := authoredEntry(t, f.tomlPath, "openai"); p.Disabled == nil || *p.Disabled {
+		t.Fatalf("re-enabled shadow disabled = %v, want explicit false", p.Disabled)
+	}
+}
+
+func TestInstances_SetDisabledPreservesAuthoredFieldsAndSiblings(t *testing.T) {
+	f := newInstancesFixture(t, nil)
+	cfg := "[providers.base]\nbase = \"anthropic\"\napi_key = \"sk-inline\"\ndefault_model = \"claude-opus-4-6\"\n[providers.base.models.\"claude-opus-4-6\"]\ndisabled = true\n[providers.other]\nbase = \"anthropic\"\napi_key = \"other-key\"\n"
+	if err := os.WriteFile(f.tomlPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ctl.reg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ctl.SetDisabled(appwire.InstanceSetDisabledParams{Name: "base", Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	p := authoredEntry(t, f.tomlPath, "base")
+	if !registry.BoolValue(p.Disabled) || p.Base != "anthropic" || p.APIKey != "sk-inline" || p.DefaultModel != "claude-opus-4-6" || !registry.BoolValue(p.Models["claude-opus-4-6"].Disabled) {
+		t.Fatalf("authored fields changed with availability: %+v", p)
+	}
+	other := authoredEntry(t, f.tomlPath, "other")
+	if other.Disabled != nil || other.APIKey != "other-key" {
+		t.Fatalf("sibling changed: %+v", other)
+	}
+	if entry(t, f.ctl.List(), "other").Disabled {
+		t.Fatal("sibling became hub-off")
+	}
+}
+
+func TestInstances_SetDisabledRefusesBrokenProviderFile(t *testing.T) {
+	f := newInstancesFixture(t, nil)
+	if err := os.WriteFile(f.tomlPath, []byte("[providers.base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ctl.reg.Reload(); err == nil {
+		t.Fatal("fixture must retain a broken provider file")
+	}
+	if err := f.ctl.SetDisabled(appwire.InstanceSetDisabledParams{Name: "base", Disabled: true}); err == nil {
+		t.Fatal("availability write must be refused while the provider file is broken")
+	}
+}

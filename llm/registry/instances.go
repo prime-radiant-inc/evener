@@ -43,6 +43,8 @@ type Instance struct {
 	Vars             map[string]string `json:"vars,omitempty"`
 	DefaultModel     string            `json:"default_model,omitempty"`
 	Implicit         bool              `json:"implicit"`
+	Disabled         bool              `json:"disabled,omitempty"`
+	BaseURLIsDefault bool              `json:"base_url_is_default,omitempty"`
 	Hidden           bool              `json:"hidden,omitempty"`
 	Default          bool              `json:"default,omitempty"`
 	CredentialSource string            `json:"credential_source"`
@@ -1306,22 +1308,28 @@ var errNoDefaultInstance = errors.New("no default instance: set `default` in pro
 func (r *Registry) DefaultInstance() (string, []string, error) {
 	var warnings []string
 	if r.userDefault != "" {
-		if _, ok := r.instances[r.userDefault]; ok {
-			return r.userDefault, nil, nil
-		}
-		rec := r.curated[r.userDefault]
-		switch {
-		case r.broken[r.userDefault] != nil:
-			warnings = append(warnings, fmt.Sprintf("default = %q: %v; falling through", r.userDefault, r.broken[r.userDefault]))
-		case rec == nil:
-			return "", nil, fmt.Errorf("default = %q is not an instance", r.userDefault)
-		case rec.head.Hidden:
-			warnings = append(warnings, fmt.Sprintf("default = %q: provider is hidden (base URL variable unset); falling through", r.userDefault))
-		default:
-			warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+		if inst, ok := r.instances[r.userDefault]; ok {
+			if !BoolValue(inst.rec.head.Disabled) {
+				return r.userDefault, nil, nil
+			}
+			warnings = append(warnings, fmt.Sprintf("default = %q: instance is disabled; falling through", r.userDefault))
+		} else {
+			rec := r.curated[r.userDefault]
+			switch {
+			case r.broken[r.userDefault] != nil:
+				warnings = append(warnings, fmt.Sprintf("default = %q: %v; falling through", r.userDefault, r.broken[r.userDefault]))
+			case rec == nil:
+				return "", nil, fmt.Errorf("default = %q is not an instance", r.userDefault)
+			case rec.head.Hidden:
+				warnings = append(warnings, fmt.Sprintf("default = %q: provider is hidden (base URL variable unset); falling through", r.userDefault))
+			default:
+				warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+			}
 		}
 	}
-	ranked := r.rankedInstances()
+	ranked := slices.DeleteFunc(r.rankedInstances(), func(inst *instance) bool {
+		return BoolValue(inst.rec.head.Disabled)
+	})
 	if len(ranked) == 0 {
 		return "", warnings, errNoDefaultInstance
 	}
@@ -1385,10 +1393,15 @@ func (r *Registry) instanceView(inst *instance, def string) Instance {
 	if !h.Hidden {
 		baseURL, _, _ = r.resolveBaseURL(inst.rec, t)
 	}
+	baseURLIsDefault := false
+	if curated := r.curated[inst.rec.providerID]; curated != nil && baseURL != "" {
+		defaultURL, _, _ := r.resolveBaseURLWith(curated, curated.head.Transport, r.defaultVarLookup(curated, curated.head.Transport))
+		baseURLIsDefault = sameEndpointURL(baseURL, defaultURL)
+	}
 	return Instance{
 		Name: inst.name, ProviderID: inst.rec.providerID, Base: base, Protocol: r.connectionProtocol(inst.rec), Surface: h.Surface,
 		Auth: t.Auth, BaseURL: baseURL, Vars: maps.Clone(inst.rec.userVars), DefaultModel: h.DefaultModel,
-		Implicit: inst.implicit, Hidden: h.Hidden, Default: inst.name == def,
+		Implicit: inst.implicit, Disabled: BoolValue(h.Disabled), BaseURLIsDefault: baseURLIsDefault, Hidden: h.Hidden, Default: inst.name == def,
 		CredentialSource: cred.Source, Warnings: warns,
 		ShadowedEnvVar: r.shadowedEnvVar(inst.rec, t, cred),
 	}

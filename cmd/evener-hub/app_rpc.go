@@ -2166,6 +2166,9 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetDefault, func(_ context.Context, params appwire.InstanceSetDefaultParams) (appwire.InstanceListResponse, error) {
 		return instanceWrite(listAfter(func() error { return instancesController.SetDefault(params) }))
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetDisabled, func(_ context.Context, params appwire.InstanceSetDisabledParams) (appwire.InstanceListResponse, error) {
+		return instanceWrite(listAfter(func() error { return instancesController.SetDisabled(params) }))
+	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetModelDisabled, func(_ context.Context, params appwire.InstanceSetModelDisabledParams) (appwire.InstanceListResponse, error) {
 		return instanceWrite(listAfter(func() error { return instancesController.SetModelDisabled(params) }))
 	})

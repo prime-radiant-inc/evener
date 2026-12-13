@@ -18,7 +18,7 @@
 - No new widget or widget prop; compose the existing left-aligned `Switch` and separate edit button.
 - Tests assert structured state and behavior, never human-readable copy.
 - Production size target: at most 200 Go and 250 TypeScript/CSS changed lines. Measure after backend and again after frontend; stop with a measured breakdown if the minimum exceeds it.
-- Advance the exact-match AppWire protocol and run `make generate`; commit generated artifacts.
+- Keep AppWire at v7; run `make generate` for the additive fields and commit generated artifacts.
 
 ## Review Focus
 
@@ -50,7 +50,7 @@
 - [ ] **Step 2: Run the registry tests and verify RED.** Run `go test ./llm/registry`; expect missing fields/behavior only from the new cases.
 - [ ] **Step 3: Implement registry availability.** Fold `disabled` through provider layers, mark listing rows, skip disabled rows in `DefaultInstance` and `FindModel`, and compute `BaseURLIsDefault` with default variable lookup plus `sameEndpointURL`.
 - [ ] **Step 4: Run `go test ./llm/registry` and verify GREEN.**
-- [ ] **Step 5: Write failing AppWire, launch-check, model-list, and mutation tests.** Cover protocol v8, descriptor markers, cached full/default responses, implicit sparse shadows, write refusal, endpoint metadata, notifications, and preservation of authored fields.
+- [ ] **Step 5: Write failing AppWire, launch-check, model-list, and mutation tests.** Cover unchanged protocol v7, descriptor markers, cached full/default responses, implicit sparse shadows, write refusal, endpoint metadata, notifications, and preservation of authored fields.
 - [ ] **Step 6: Run focused hub/launch/AppWire tests and verify RED.**
 - [ ] **Step 7: Implement the wire and hub behavior.** Mark launch-check rows, filter after cache reads, register the focused mutation through the existing serialized transaction, and map registry metadata into `InstanceEntry`.
 - [ ] **Step 8: Run focused tests and `make generate`; verify GREEN and inspect generated diffs.**

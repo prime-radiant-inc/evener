@@ -1755,6 +1755,9 @@ func (r *Registry) buildHeaders(layers ...map[string]string) map[string]string {
 func (r *Registry) FindModel(id string) []Ref {
 	var out []Ref
 	for _, inst := range r.rankedInstances() {
+		if BoolValue(inst.rec.head.Disabled) {
+			continue
+		}
 		if hit := r.lookupRow(inst.rec, id); !hit.synthesized {
 			if r.recordMayDisable(inst.rec) && r.modelDisabled(inst.rec, Ref{Instance: inst.name, Model: id}, hit) {
 				continue

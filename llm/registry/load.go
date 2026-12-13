@@ -512,12 +512,14 @@ func (r *Registry) instanceRecord(p Provider) (*record, error) {
 	return rec, nil
 }
 
-// inherit copies the base record's merged form (spec §4.2). Implicit and
-// Hidden are never inherited; ID stays the record's own.
+// inherit copies the base record's merged form (spec §4.2). Implicit,
+// Hidden, and the instance-local availability choice are never inherited;
+// ID stays the record's own.
 func (rec *record) inherit(base *record) {
 	h := base.head
 	h.ID = rec.name
 	h.Implicit = nil
+	h.Disabled = nil
 	h.Hidden = false
 	h.Models = make(map[string]Model, len(base.head.Models))
 	for id, m := range base.head.Models {
@@ -582,6 +584,7 @@ func cloneProviderView(p Provider) Provider {
 	out.InheritModels = clonePointer(p.InheritModels)
 	out.InheritModelsMatching = slices.Clone(p.InheritModelsMatching)
 	out.Implicit = clonePointer(p.Implicit)
+	out.Disabled = clonePointer(p.Disabled)
 	out.Transport = cloneTransportView(p.Transport)
 	out.APIKeyEnv = slices.Clone(p.APIKeyEnv)
 	out.Headers = maps.Clone(p.Headers)
@@ -840,6 +843,9 @@ func (rec *record) fold(src Provider, tag string, presets map[string]Transport) 
 	setIfNonEmpty(&h.CheapModel, src.CheapModel)
 	if src.Implicit != nil {
 		h.Implicit = src.Implicit
+	}
+	if src.Disabled != nil {
+		h.Disabled = clonePointer(src.Disabled)
 	}
 	if src.InheritModels != nil {
 		h.InheritModels = src.InheritModels
