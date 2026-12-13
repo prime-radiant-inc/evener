@@ -452,8 +452,6 @@ func arrangedRows(
     _ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String? = nil
 ) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
-    // A turn change or a quiet gap does not end a stretch of ordinary calls:
-    // the person reads one run of work. The unread boundary does end it.
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call
     // has joined it.

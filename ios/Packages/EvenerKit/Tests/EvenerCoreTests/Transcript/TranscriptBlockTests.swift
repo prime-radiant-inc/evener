@@ -609,10 +609,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let found = await arrange(turns, findDisclosures: [farGroupID: true], verbosity: .chat, dividerTurnId: "turn-3")
         #expect(found.first { $0.id == farGroupID }?.content == .actionGroup(count: 3, isOpen: true))
         let farMembers = found.filter { $0.memberOf == farGroupID }
-        #expect(farMembers.compactMap { block -> String? in
-            guard case .step(let row, _) = block.content else { return nil }
-            return row.id
-        } == ["t12", "t13", "t14"])
+        #expect(stepBlocks(farMembers).map { $0.row.id } == ["t12", "t13", "t14"])
         #expect(farMembers.contains { $0.searchText.contains("far side needle") })
         #expect(!found.contains { $0.memberOf == groups[0].id })
     }

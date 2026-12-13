@@ -8,11 +8,9 @@ import Foundation
 // estimate and the pulse counts. Added here: a session resting on agents it
 // started reads as waiting on them, where the reference shows no line.
 
-/// What a working session is doing right now, as facts for the line above
-/// the composer. The view chooses the words.
+/// What a working session is doing now. The view chooses the words.
 public enum Liveness: Hashable, Sendable {
     /// What the running turn last set out to do, in the agent's own words.
-    /// It stands until the turn ends, whatever else is true.
     case intent(String, rowKey: String)
     /// A model call failed and waits to be tried again.
     case retrying(Retry)
