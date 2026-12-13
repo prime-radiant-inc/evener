@@ -326,7 +326,8 @@ supplies the actions for the native edge rail and handles taps for that
 screen.
 
 S02's [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts)
-applies live changes synchronously and groups [streaming display updates](history-content.md#live-message-handoff).
+applies live changes synchronously, derives background stream turns on first
+read and groups [streaming display updates](history-content.md#live-message-handoff).
 Appending reply text leaves S11's queue and delivery evidence intact.
 
 S02's workspace store owns current logical pane slots; DockHost mirrors only
