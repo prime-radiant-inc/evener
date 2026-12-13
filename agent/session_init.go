@@ -423,6 +423,13 @@ func (s *Session) installContextStrategy() error {
 // persistence is enabled, installs the configured context strategy, and emits
 // the initial SessionStart envelope. It returns an error if any input is nil or
 // if initialization fails.
+// releaseConstructorApps closes the apps binding this constructor installed when it fails before returning a Session.
+func releaseConstructorApps(env execenv.ExecutionEnvironment, complete *bool) {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && !*complete {
+		local.CloseAppsDir()
+	}
+}
+
 func NewSession(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg SessionConfig) (*Session, error) {
 	idleTimeout, err := ParseProviderIdleTimeout(cfg.ProviderIdleTimeout)
 	if err != nil {
@@ -514,6 +521,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err != nil {
 		return nil, err
 	}
+	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1313,6 +1321,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err != nil {
 		return nil, err
 	}
+	defer releaseConstructorApps(env, &restoreComplete)
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()
