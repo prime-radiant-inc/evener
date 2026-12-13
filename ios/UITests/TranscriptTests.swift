@@ -705,14 +705,19 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.jumpToLatest").exists, "opened away from the live end")
         XCTAssertFalse(element("transcript.newBelow").exists, "opened away from the live end")
 
-        // The last row stands clear of the dock.
+        // The dock's accessibility frame includes the floating Needs you
+        // button above it. The composer is the full-width reading boundary.
         let rows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.row.")).allElementsBoundByIndex
             .filter(\.exists)
         let last = rows.max { $0.frame.maxY < $1.frame.maxY }
         let dock = waitFor("conversation.dock.bar")
+        let composer = waitFor(first("dock.composer", in: dock))
         XCTAssertNotNil(last)
-        if let last { XCTAssertLessThanOrEqual(last.frame.maxY, dock.frame.minY + 1) }
+        if let last {
+            XCTAssertTrue(last.isHittable)
+            XCTAssertLessThanOrEqual(last.frame.maxY, composer.frame.minY)
+        }
         shot("transcript-opened-at-end")
     }
 
