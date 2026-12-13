@@ -1509,6 +1509,10 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// TurnCount is the daemon's total completed model-response count. It stays
     /// independent of Turns so a bounded metadata read never loads the transcript.
     public var turnCount: Int
+    /// AcceptedInputTurns counts accepted user inputs, including one whose turn
+    /// has not produced a model response. Together with TurnCount it distinguishes
+    /// a used session from one that has never run.
+    public var acceptedInputTurns: Int
     public var activeTurnId: String
     public var quietForMs: Int?
     public var probeState: ThreadProbeState
@@ -1741,6 +1745,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         forkLabel: String = "",
         profile: String = "",
         turnCount: Int = 0,
+        acceptedInputTurns: Int = 0,
         activeTurnId: String = "",
         quietForMs: Int? = nil,
         probeState: ThreadProbeState = ThreadProbeState(rawValue: ""),
@@ -1803,6 +1808,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.forkLabel = forkLabel
         self.profile = profile
         self.turnCount = turnCount
+        self.acceptedInputTurns = acceptedInputTurns
         self.activeTurnId = activeTurnId
         self.quietForMs = quietForMs
         self.probeState = probeState
@@ -1867,6 +1873,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case forkLabel
         case profile
         case turnCount
+        case acceptedInputTurns
         case activeTurnId
         case quietForMs
         case probeState
@@ -1936,6 +1943,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.forkLabel = try container.decodeIfPresent(String.self, forKey: .forkLabel) ?? ""
         self.profile = try container.decodeIfPresent(String.self, forKey: .profile) ?? ""
         self.turnCount = try container.decodeIfPresent(Int.self, forKey: .turnCount) ?? 0
+        self.acceptedInputTurns = try container.decodeIfPresent(Int.self, forKey: .acceptedInputTurns) ?? 0
         self.activeTurnId = try container.decodeIfPresent(String.self, forKey: .activeTurnId) ?? ""
         self.quietForMs = try container.decodeIfPresent(Int.self, forKey: .quietForMs)
         self.probeState = try container.decodeIfPresent(ThreadProbeState.self, forKey: .probeState) ?? ThreadProbeState(rawValue: "")
@@ -2022,6 +2030,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         }
         if self.turnCount != 0 {
             try container.encode(self.turnCount, forKey: .turnCount)
+        }
+        if self.acceptedInputTurns != 0 {
+            try container.encode(self.acceptedInputTurns, forKey: .acceptedInputTurns)
         }
         if !self.activeTurnId.isEmpty {
             try container.encode(self.activeTurnId, forKey: .activeTurnId)

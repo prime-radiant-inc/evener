@@ -1109,7 +1109,9 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		LastMessage: thread.Evener.LastMessage,
 		// The role comes from the same remote thread projection, so an ended or
 		// offline host's last-known row keeps the badge its live row showed.
-		Manager: thread.Evener.Manager,
+		Manager:            thread.Evener.Manager,
+		TurnCount:          thread.Evener.TurnCount,
+		AcceptedInputTurns: thread.Evener.AcceptedInputTurns,
 	}
 	// Issue #152: a hub-synthesized fork (parent set, not a subagent) must
 	// stamp DivergenceTurn so the 96cp invariant (ParentSessionID != "" &&
