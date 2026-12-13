@@ -175,13 +175,24 @@ func publishForCollect(ctx context.Context, t *testing.T, stateDir, session, bod
 }
 
 func TestCollectPrunesAgedUnreferencedObjects(t *testing.T) {
-	t.Parallel()
+	// Not parallel: checkCollectPrunes changes the working directory.
+	t.Run("absolute", func(t *testing.T) {
+		base := t.TempDir()
+		checkCollectPrunes(t, filepath.Join(base, "[state]"), filepath.Join(base, `\[state\]`, "projects", "*"))
+	})
+	t.Run("relative", func(t *testing.T) {
+		checkCollectPrunes(t, filepath.Join(t.TempDir(), "[state]"), "projects/*")
+	})
+}
+
+func checkCollectPrunes(t *testing.T, cwd, glob string) {
 	ctx := t.Context()
-	root := t.TempDir()
+	root := filepath.Join(cwd, "projects")
 	aged := filepath.Join(root, "aged-0000000000")
 	fresh := filepath.Join(root, "fresh-0000000000")
 	empty := filepath.Join(root, "empty-0000000000")
-	for _, dir := range []string{aged, fresh, empty} {
+	unmatched := filepath.Join(aged, "projects", filepath.Base(aged))
+	for _, dir := range []string{aged, fresh, empty, unmatched} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -202,14 +213,35 @@ func TestCollectPrunesAgedUnreferencedObjects(t *testing.T) {
 	if err := ReleaseSession(ctx, fresh, "recent"); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := Collect(ctx, filepath.Join(root, "*")); err != nil {
+	other := publishForCollect(ctx, t, unmatched, "other", "unmatched-unreferenced")
+	if err := ReleaseSession(ctx, unmatched, "other"); err != nil {
 		t.Fatal(err)
 	}
+	ageStoreObjects(t, unmatched)
 
+	t.Chdir(cwd)
 	repo := filepath.Join(aged, "html-apps.git")
+	otherRepo := filepath.Join(unmatched, "html-apps.git")
+	for _, blob := range []struct{ repo, oid string }{
+		{repo, gone.BlobOID}, {repo, forked.BlobOID},
+		{filepath.Join(fresh, "html-apps.git"), recent.BlobOID}, {otherRepo, other.BlobOID},
+	} {
+		if _, err := git(ctx, blob.repo, nil, "cat-file", "-e", blob.oid); err != nil {
+			t.Fatalf("missing blob %s in %s before collection: %v", blob.oid, blob.repo, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(empty, "html-apps.git")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("unexpected store before collection:", err)
+	}
+
+	if err := Collect(ctx, glob); err != nil {
+		t.Errorf("Collect(%q): %v", glob, err)
+	}
 	if _, err := git(ctx, repo, nil, "cat-file", "-e", gone.BlobOID); err == nil {
-		t.Fatal("aged unreferenced blob survived collection")
+		t.Error("aged unreferenced blob survived collection")
+	}
+	if _, err := git(ctx, otherRepo, nil, "cat-file", "-e", other.BlobOID); err != nil {
+		t.Errorf("unmatched blob %s missing after collection: %v", other.BlobOID, err)
 	}
 	if _, b, err := Read(ctx, aged, "child", forked.DisplayID); err != nil || string(b) != "forked-source" {
 		t.Fatal(string(b), err)

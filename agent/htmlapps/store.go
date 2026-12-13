@@ -50,7 +50,7 @@ func validPath(p string) bool {
 }
 
 func git(ctx context.Context, repo string, in []byte, args ...string) ([]byte, error) {
-	base := []string{"--git-dir=" + repo, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsync=all", "-c", "gc.auto=0"}
+	base := []string{"--git-dir=" + filepath.Base(repo), "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsync=all", "-c", "gc.auto=0"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = filepath.Dir(repo)
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "HOME=" + os.DevNull, "LC_ALL=C"}
