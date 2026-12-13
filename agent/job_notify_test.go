@@ -938,7 +938,7 @@ func TestTerminalNotificationFailedShellJobCarriesFailureLines(t *testing.T) {
 		`exit_code="1"`,
 		"excerpt:\nfirst failure lines:\n--- FAIL: TestWidget",
 		"widget_test.go:42: want 3, got 4",
-		"HEAD_MARKER_",
+		"excerpt:\nHEAD_MARKER_",
 		"_TAIL_MARKER",
 	} {
 		if !strings.Contains(text, want) {

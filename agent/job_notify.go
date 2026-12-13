@@ -171,12 +171,7 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 			return notificationExcerpt{}
 		}
 		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.canInstructTool("read_transcript"))
-		// A failed command prints its findings mid-run, in exactly the bytes the
-		// head+tail excerpt elides, so the notice must carry them separately. A
-		// complete excerpt already shows the whole output inline.
-		if rec.ExitCode != nil && *rec.ExitCode != 0 && !excerpt.complete {
-			excerpt.failureLines = failedJobFailureLines(jm, n, rec, parts.retainedStart)
-		}
+		attachFailedShellEvidence(&excerpt, jm.outputPathForJob(rec, n.JobID), n, rec, parts.retainedStart)
 		return excerpt
 	}
 	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, terminalExcerptBytes)
@@ -241,17 +236,31 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 	return fmt.Sprintf("[... %d bytes elided%s ...]", elidedBytes, retention)
 }
 
+// attachFailedShellEvidence fills a failed shell job's excerpt with the
+// first failure-marker lines from its retained output. A failed command
+// prints its findings mid-run, in exactly the bytes the head+tail excerpt
+// elides, so the notice must carry them separately; a complete excerpt
+// already shows the whole output inline. Both live delivery and daemon-restart
+// replay route through this, so a pending notification keeps its evidence
+// across a restart.
+func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobNotification, rec *jobstore.JobRecord, retainedStart int64) {
+	if rec.ExitCode == nil || *rec.ExitCode == 0 || excerpt.complete {
+		return
+	}
+	excerpt.failureLines = failedJobFailureLines(path, n, rec, retainedStart)
+}
+
 // failedJobFailureLines returns the first failure-marker lines from a failed
 // job's retained output, searched through the same validated window
 // read_transcript serves — the scan starts at the retained window, so the
 // notice never shows bytes the model cannot retrieve. Each match keeps its
 // terminalShellFailureContext lines of what printed under it; lines and the
 // whole block are capped. A marker-free log or unreadable output returns "".
-func failedJobFailureLines(jm *jobManager, n jobNotification, rec *jobstore.JobRecord, retainedStart int64) string {
+func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, retainedStart int64) string {
 	target := localJobRetainedTarget{
 		JobID:      n.JobID,
 		Record:     rec,
-		OutputPath: jm.outputPathForJob(rec, n.JobID),
+		OutputPath: path,
 	}
 	envelope, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
 		Regexp:             failureMarkerRe,
@@ -475,11 +484,13 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
 	// The failure-lines block rides inside the excerpt section: the web and
 	// native cards parse the body from "excerpt:" onward, so evidence placed
-	// before it would reach the model but never the card.
+	// before it would reach the model but never the card. Its own excerpt
+	// label closes the block, so preview consumers can split the bounded
+	// diagnostic from the log excerpt that follows.
 	if excerpt.failureLines != "" {
 		body += "\nexcerpt:\nfirst failure lines:\n" + escapeNotificationBody(excerpt.failureLines)
 		if excerpt.text != "" {
-			body += "\n" + escapeNotificationBody(excerpt.text)
+			body += "\nexcerpt:\n" + escapeNotificationBody(excerpt.text)
 		}
 	} else if excerpt.text != "" {
 		body += "\nexcerpt:\n" + escapeNotificationBody(excerpt.text)

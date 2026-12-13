@@ -5,6 +5,10 @@
 import { AnsiTailBuffer, isPlainObject, type ParsedNotification, parseAnsiLines } from "@evener/appwire-client";
 
 const EXCERPT_PREVIEW = 500;
+const FAILURE_LINES_LABEL = "first failure lines:";
+// The failure head the preview keeps before the log tail: enough for a
+// marker and its first detail lines, bounded like every other field.
+const FAILURE_PREVIEW = 200;
 const MESSAGE_MAX = 8000;
 // The structured table's bounds, the message's MESSAGE_MAX for rows and
 // cells: the daemon accepts results up to a megabyte
@@ -64,18 +68,31 @@ export function hiddenResultRows(total: number): number {
 /** An empty cell's word, as the card shows it. */
 export const STRUCTURED_NONE = "(none)";
 
-// boundedShellTailPreview bounds a shell excerpt to its FINAL EXCERPT_PREVIEW
-// characters, not its first: the producer's own excerpt is already a tail of
-// retained output (agent/job_notify.go), so a head-cut on top of that hides
-// the command's newest, usually most useful lines behind its oldest ones.
-// AnsiTailBuffer is the shared ANSI tail-state machinery (also used live by
-// shellTool.tsx's ShellBody) - reused here rather than a second control
-// parser - so a cut landing inside an SGR sequence never leaks a raw
-// fragment, and styling active at the kept boundary is reconstructed as a
-// normalized SGR sequence right before the kept text.
+/** boundedShellTailPreview bounds a shell excerpt to its FINAL EXCERPT_PREVIEW
+ * characters, not its first: the producer's own excerpt is already a tail of
+ * retained output (agent/job_notify.go), so a head-cut on top of that hides
+ * the command's newest, usually most useful lines behind its oldest ones.
+ * AnsiTailBuffer is the shared ANSI tail-state machinery (also used live by
+ * shellTool.tsx's ShellBody) - reused here rather than a second control
+ * parser - so a cut landing inside an SGR sequence never leaks a raw
+ * fragment, and styling active at the kept boundary is reconstructed as a
+ * normalized SGR sequence right before the kept text. */
 function boundedShellTailPreview(decoded: string): string {
   const tail = new AnsiTailBuffer(EXCERPT_PREVIEW).update(decoded);
   return tail.truncated ? `…${tail.renderedText}` : tail.renderedText;
+}
+
+/** A failed shell excerpt's two sections, when the producer closed its
+ * failure block with the second excerpt label: the bounded diagnostic lines
+ * and the log excerpt that follows. Anything else returns undefined so the
+ * caller keeps the existing whole-body preview. */
+function failureBlockSections(body: string): { failure: string; log: string } | undefined {
+  if (!body.startsWith(`${FAILURE_LINES_LABEL}\n`)) return undefined;
+  const afterLabel = FAILURE_LINES_LABEL.length + 1;
+  const logLabel = "\nexcerpt:\n";
+  const split = body.indexOf(logLabel, afterLabel);
+  if (split === -1) return undefined;
+  return { failure: body.slice(afterLabel, split), log: body.slice(split + logLabel.length) };
 }
 
 /** An excerpt as its card previews it: empty where the card renders nothing,
@@ -87,7 +104,20 @@ export function excerptPreview(decoded: string, ansi: boolean): string {
   // (non-ansi) keeps its existing head-truncated preview.
   const body = decoded.trim();
   if (body === "") return "";
-  if (ansi) return boundedShellTailPreview(body);
+  if (ansi) {
+    // A failed gate's diagnostics ride at the head of the shell excerpt;
+    // the tail bound alone would cut exactly the lines the notice carries
+    // them for, so the preview keeps a bounded head of them beside the tail.
+    const sections = failureBlockSections(body);
+    if (sections) {
+      const head =
+        sections.failure.length <= FAILURE_PREVIEW
+          ? sections.failure
+          : `${sections.failure.slice(0, FAILURE_PREVIEW)}…`;
+      return `${FAILURE_LINES_LABEL}\n${head}\n…\n${boundedShellTailPreview(sections.log)}`;
+    }
+    return boundedShellTailPreview(body);
+  }
   return body.length <= EXCERPT_PREVIEW ? body : `${body.slice(0, EXCERPT_PREVIEW)}…`;
 }
 

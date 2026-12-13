@@ -209,4 +209,21 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(facts.searchText.contains("retry-survey"))
         #expect(facts.searchText.contains("Found three endpoints."))
     }
+
+    @Test func aFailedJobsRowShowsItsFirstDiagnosticBeforeTheLogsLastLine() throws {
+        let frame = #"""
+            <job-notification job_id="job_8" event="command_exited_nonzero" job_type="shell" status="command_exited_nonzero" exit_code="1" transcript_ref="job:job_8">
+            Job job_8 command_exited_nonzero. The retained output is searchable; search failures with read_transcript(transcript_ref="job:job_8", output_match="(?i)(--- FAIL|^FAIL|FAILED|\.go:[0-9]+:|error|panic:|fatal|command not found|permission denied|no such file or directory)", context_lines=5) instead of paging the whole log.
+            excerpt:
+            first failure lines:
+            --- FAIL: TestWidget
+                widget_test.go:42: want 3, got 4
+            excerpt:
+            HEAD_MARKER hhhhhhhhhhhhh
+            </job-notification>
+            """#
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.evidence == .output("--- FAIL: TestWidget"))
+        #expect(facts.searchText.contains("--- FAIL: TestWidget"))
+    }
 }
