@@ -71,6 +71,7 @@ func projectAppsGuideCarrier(turn *schema.Turn) {
 		for _, part := range turn.Message.Content {
 			if part.ToolResult != nil && part.ToolResult.ToolCallID == outcome.ToolCallID {
 				part.ToolResult.Content = ""
+				turn.Stored = nil // Hydrating the original transcript line would restore the guide.
 			}
 		}
 	}

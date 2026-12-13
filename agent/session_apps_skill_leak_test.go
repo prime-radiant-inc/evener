@@ -155,13 +155,13 @@ func withoutAppsRows(prompt string) string {
 	return strings.Join(kept, "\n")
 }
 
-func TestSessionAppsSkillCarrierPreservesPairedToolResults(t *testing.T) {
-	t.Parallel()
+func startAppsSkillCarrierWithSibling(t *testing.T, followups ...func(llm.Request) llm.Response) (*Session, string) {
+	t.Helper()
 	workspace, state := t.TempDir(), t.TempDir()
 	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
 	writeTestFile(t, filepath.Join(workspace, "note.txt"), "SIBLING_7d93")
-	var live, restored llm.Request
-	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(
+	var live llm.Request
+	steps := []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(
 				useSkillCall("skill-1", "building-html-apps"),
@@ -169,27 +169,80 @@ func TestSessionAppsSkillCarrierPreservesPairedToolResults(t *testing.T) {
 			)
 		},
 		captureAppsRequest(&live),
-		captureAppsRequest(&restored),
-	))
-	sendOneUserInput(t, s, "load the guide")
+	}
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(append(steps, followups...)...))
+	sendOneUserInput(t, s, "ORIGIN_195c")
 	if lifecycleInventory(s)["building-html-apps"].Ordinary == nil || len(lifecycleObligations(s)) != 0 {
 		t.Fatalf("tool activation not delivered: inventory=%+v obligations=%+v", lifecycleInventory(s), lifecycleObligations(s))
 	}
 	if result := findRequestToolResult(live.Messages, "skill-1"); result == nil || !strings.Contains(result.Content.(string), "<skill-context>") {
 		t.Fatal("interactive request lacks the skill envelope")
 	}
-	r := restoreAppsOneShot(t, s, workspace)
-	requireAppsSurface(t, r, restored, false)
-	result := findRequestToolResult(restored.Messages, "skill-1")
-	if result == nil {
-		t.Fatal("restored request lost the use_skill tool result")
+	sibling := findRequestToolResult(live.Messages, "sib-1")
+	if sibling == nil || !strings.Contains(sibling.Content.(string), "SIBLING_7d93") {
+		t.Fatal("missing original sibling payload")
 	}
-	if body, ok := result.Content.(string); !ok || strings.Contains(body, "<skill-context>") || strings.Contains(body, "display_html") || strings.Contains(body, "building-html-apps") {
-		t.Error("restored tool result still carries the skill envelope")
+	return s, sibling.Content.(string)
+}
+
+func requireProjectedAppsRound(t *testing.T, r *Session, req llm.Request, sibling string) {
+	t.Helper()
+	requireAppsSurface(t, r, req, false)
+	if req.HistoryMode != llm.HistoryModeFullHistory || !requestContainsUserMarker(req, "ORIGIN_195c") {
+		t.Fatalf("expected full replay, mode=%q", req.HistoryMode)
 	}
-	before := findRequestToolResult(live.Messages, "sib-1")
-	sibling := findRequestToolResult(restored.Messages, "sib-1")
-	if before == nil || sibling == nil || !strings.Contains(before.Content.(string), "SIBLING_7d93") || sibling.Content != before.Content {
-		t.Error("unrelated sibling result altered or lost")
+	paired := slices.ContainsFunc(req.Messages, func(msg llm.Message) bool {
+		calls := map[string]string{}
+		for _, call := range assistantToolCalls(msg) {
+			calls[call.ID] = call.Name
+		}
+		return msg.Role == llm.RoleAssistant && calls["skill-1"] == "use_skill" && calls["sib-1"] == "read_file"
+	})
+	if !paired {
+		t.Fatal("missing paired calls")
 	}
+	for id, want := range map[string]string{"skill-1": "", "sib-1": sibling} {
+		if err := validateSingleSuccessfulToolResult(req.Messages, id); err != nil {
+			t.Fatal(err)
+		}
+		if findRequestToolResult(req.Messages, id).Content != want {
+			t.Errorf("unexpected replay payload for %s", id)
+		}
+	}
+}
+
+func TestSessionAppsSkillCarrierPreservesPairedToolResults(t *testing.T) {
+	t.Parallel()
+	var restored llm.Request
+	s, sibling := startAppsSkillCarrierWithSibling(t, captureAppsRequest(&restored))
+	r := restoreAppsOneShot(t, s, s.cfg.Project.CanonicalPath)
+	requireProjectedAppsRound(t, r, restored, sibling)
+}
+
+func TestSessionAppsSkillCarrierPreservesPairedToolResultsAfterHydration(t *testing.T) {
+	t.Parallel()
+	var first, second llm.Request
+	finish := func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }
+	s, sibling := startAppsSkillCarrierWithSibling(t, finish, finish, captureAppsRequest(&first), captureAppsRequest(&second))
+	// Age the tool round past the normal recent window by the end of the first resumed input.
+	sendOneUserInput(t, s, "OLDER_721c")
+	sendOneUserInput(t, s, "OLDER_66dc")
+	s.Close()
+	env := execenv.NewLocalExecutionEnvironment(s.cfg.Project.CanonicalPath)
+	r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, env, loadMetaForTest(t, s), RestoreSessionConfig{
+		StateDir: s.stateDir, Project: s.cfg.Project, NonInteractiveLaunch: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	serveSession(t, r)
+	before := residentStubCount(t, r)
+	sendOneUserInput(t, r, "RESUME_163c")
+	requireProjectedAppsRound(t, r, first, sibling)
+	if residentStubCount(t, r) <= before {
+		t.Fatal("expected a completed history sweep")
+	}
+	sendOneUserInput(t, r, "RESUME_f42d")
+	requireProjectedAppsRound(t, r, second, sibling)
 }
