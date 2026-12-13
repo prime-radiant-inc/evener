@@ -90,7 +90,8 @@ extension TranscriptRows {
                     let firstLoadedTurn = lastTurn == nil
                     if !(olderToLoad && firstLoadedTurn),
                         let marker = timeMarker(byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar),
-                        marker.startsDay || !joinsActionStretch(out.last) || !joinsActionStretch(row)
+                        marker.startsDay || !joinsActionStretch(out.last, verbosity: verbosity)
+                            || !joinsActionStretch(row, verbosity: verbosity)
                     {
                         out.append(marker.row)
                     }
@@ -190,14 +191,11 @@ private func timeMarker(
 
 /// Whether a row continues a stretch of ordinary calls and thoughts, so a
 /// quiet gap between turns needs no clock.
-private func joinsActionStretch(_ row: TranscriptRow?) -> Bool {
-    guard let row else { return false }
-    switch row.content {
-    case .run(let run): return run.steps.contains(where: \.isOrdinaryAction)
-    case .activity(let activity): return activity.family == .reasoning || row.isOrdinaryAction
-    case .failure(let failure):
-        if case .thought = failure.kind { return true }
-        return false
-    default: return false
+private func joinsActionStretch(_ row: TranscriptRow?, verbosity: TranscriptVerbosity) -> Bool {
+    guard verbosity.arrangesActionGroups, let row else { return false }
+    if case .run(let run) = row.content {
+        guard let last = run.steps.last else { return false }
+        return last.isThought || last.isOrdinaryAction
     }
+    return row.isThought || row.isOrdinaryAction
 }

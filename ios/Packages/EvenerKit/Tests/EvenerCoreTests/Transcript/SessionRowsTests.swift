@@ -42,7 +42,7 @@ private func timedTurn(_ id: String, _ start: Date? = nil, _ end: Date? = nil) -
 /// pipeline.
 private func session(
     _ items: [ItemModel], turns: [TurnModel] = [timedTurn("turn_1")], status: String = "completed",
-    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = []
+    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = [], verbosity: TranscriptVerbosity = .tools
 ) -> [TranscriptRow] {
     var grouped: [TurnModel] = []
     for item in items {
@@ -53,7 +53,8 @@ private func session(
         }
     }
     let rows = TranscriptRows.timeline(turns: grouped, openAskCalls: openAsks)
-    return TranscriptRows.session(rows, turns: turns, olderToLoad: olderToLoad, calendar: utc)
+    return TranscriptRows.session(
+        rows, turns: turns, olderToLoad: olderToLoad, calendar: utc, verbosity: verbosity)
 }
 
 private func shape(_ rows: [TranscriptRow]) -> [String] {
@@ -163,8 +164,26 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
     }
 
     @Test func aGapBetweenActionOnlyTurnsLeavesOutTheClockButKeepsTheRunBoundary() {
-        let rows = session([tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns)
+        let rows = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
         #expect(shape(rows) == ["time:turn_2", "run:a", "run:b"])
+    }
+
+    @Test func aGapBetweenActionOnlyTurnsKeepsItsClockWithoutActionGroups() {
+        let rows = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns)
+        #expect(shape(rows) == ["time:turn_2", "run:a", "time:turn_3", "run:b"])
+    }
+
+    @Test func aFailureAtTheEndOfARunKeepsTheNextTurnsClock() {
+        let rows = session(
+            [
+                tool("a", "read_file", turnId: "turn_2"),
+                tool("b", "shell", turnId: "turn_2", status: "failed"),
+                tool("c", "grep", turnId: "turn_3"),
+            ], turns: turns, verbosity: .chat)
+        #expect(shape(rows) == ["time:turn_2", "run:a,b", "time:turn_3", "run:c"])
     }
 
     @Test func aNewDayBetweenActionOnlyTurnsKeepsItsClock() {
