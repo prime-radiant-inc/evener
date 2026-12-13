@@ -498,6 +498,8 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		DivergenceTurn:        divergenceTurn,
 		ForkLabel:             "", // child carries no fork label; parent gets it
 		MemorySaveUnavailable: memorySaveUnavailable,
+		// --resume-with publishes an explicit config before applying its one-shot flags.
+		DisplayHTMLAvailable: config == nil && inheritsPrompt && parentMeta.DisplayHTMLAvailable,
 	}
 	if childHeader.SystemPrompt != "" { // an inheriting child replays onto the parent's baseline
 		childMeta.LaunchEnvBaseline = parentMeta.LaunchEnvBaseline
