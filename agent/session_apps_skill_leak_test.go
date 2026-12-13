@@ -222,8 +222,9 @@ func TestSessionAppsSkillCarrierPreservesPairedToolResults(t *testing.T) {
 func TestSessionAppsSkillCarrierPreservesPairedToolResultsAfterHydration(t *testing.T) {
 	t.Parallel()
 	var first, second llm.Request
-	finish := func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }
-	s, sibling := startAppsSkillCarrierWithSibling(t, finish, finish, captureAppsRequest(&first), captureAppsRequest(&second))
+	s, sibling := startAppsSkillCarrierWithSibling(t,
+		replyStep("first reply"), replyStep("second reply"),
+		captureAppsRequest(&first), captureAppsRequest(&second))
 	// Age the tool round past the normal recent window by the end of the first resumed input.
 	sendOneUserInput(t, s, "OLDER_721c")
 	sendOneUserInput(t, s, "OLDER_66dc")
