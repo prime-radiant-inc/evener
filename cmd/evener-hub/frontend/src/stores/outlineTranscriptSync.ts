@@ -472,7 +472,10 @@ export function waitForOutlineBase(
 
 export async function outlineWriteFence(ref: string): Promise<OutlineOpen | undefined> {
   const session = sessions.get(ref);
-  const fence = session && session.fence !== NO_CACHE_FENCE ? session.fence : await readOutlineFenceNow(ref);
+  const fence =
+    session && session.fence !== NO_CACHE_FENCE
+      ? session.fence
+      : await readOutlineFenceNow(session?.requestedRefs ?? [ref]);
   return fence === undefined ? undefined : { fence };
 }
 
@@ -732,11 +735,11 @@ async function putOutlineSafely(write: OutlineCacheWrite): Promise<CacheWriteOut
   }
 }
 
-async function readOutlineFenceNow(ref: string): Promise<CacheFence | undefined> {
+async function readOutlineFenceNow(refs: readonly string[]): Promise<CacheFence | undefined> {
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
   return withTimeout(
-    port.readFence(transcriptCacheHubScope(), [ref]).catch(() => undefined),
+    port.readFence(transcriptCacheHubScope(), refs).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as CacheFence | undefined,
   );
@@ -913,13 +916,14 @@ function pauseOutlineSession(
 ): void {
   const newlyPaused = !session.paused;
   session.paused = true;
-  if (
-    !newlyPaused ||
-    client === undefined ||
-    outcome === "stale-fence" ||
-    sessions.get(session.ref) !== session ||
-    suppressionReader(session.ref)
-  ) {
+  if (outcome === "stale-fence") {
+    // Clear or deletion retired both the fence and its predecessor. Only a
+    // subsequent source read may capture a new fence and seed a full window.
+    session.cacheWritten = false;
+    session.fence = NO_CACHE_FENCE;
+    return;
+  }
+  if (!newlyPaused || client === undefined || sessions.get(session.ref) !== session || suppressionReader(session.ref)) {
     return;
   }
   repairRequester?.(client, session.ref);
@@ -1094,7 +1098,7 @@ async function commitOutlineReadNow(
   const fence =
     input.fence ??
     deferredOpen?.fence ??
-    (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
+    (input.readFreshFence === true ? await readOutlineFenceNow([input.ref]) : undefined);
   if (
     (deferredOpen !== undefined || input.readFreshFence === true) &&
     (input.stillValid?.() === false || suppressionReader(input.ref))
