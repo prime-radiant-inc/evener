@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
@@ -481,6 +482,77 @@ func formatDeferredToolItemsWithLead(leadNote string, items []string) string {
 func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string, claimed map[string]bool) (string, []string) {
 	items, keys := s.automaticDeferredSchemaDisclosures(names, claimed)
 	return formatDeferredToolItemsWithLead(leadNote, items), keys
+}
+
+// delegateStarterKitTools are disclosed to every delegate child before its
+// first turn. The 72h fleet audit (~/tool-failure-audit) found 446 calls to
+// deferred tools the child never loaded — a fresh child's history is empty,
+// so the per-round disclosure triggers have nothing to fire on — and these
+// three tools cover 405 of them: the memory pair plus the status note every
+// delegate owes its parent.
+var delegateStarterKitTools = []string{"memory_read", "memory_search", "notes_agent_set"}
+
+const delegateStarterKitLead = "Preloaded for your first turn: the deferred tools your input names, plus the memory and status tools every delegate ends up needing."
+
+// appendDelegateStarterKitDisclosure appends a machinery turn BEFORE the
+// caller appends the delegate's first input, so the schemas of the deferred
+// tools the input names, plus the starter kit, are already retained when the
+// first model turn runs — and the assignment remains the newest user message
+// a fresh delegate sees. discloseAutomaticDeferredTools drops names that are
+// not deferred tools in this session and skips schemas already visible in
+// retained context, so a revival preseed appends nothing new.
+func (s *Session) appendDelegateStarterKitDisclosure(input string) {
+	names := append([]string(nil), delegateStarterKitTools...)
+	names = append(names, s.deferredToolNamesMentionedIn(input)...)
+	note, keys := s.discloseAutomaticDeferredTools(delegateStarterKitLead, names, nil)
+	if note == "" {
+		return
+	}
+	msg := llm.User(note)
+	if k := schemaKeysForPart(keys); k != nil {
+		msg.Content[0].SchemaDisclosureKeys = k // keyed notices are text-only
+	}
+	for i := range msg.Content {
+		if msg.Content[i].Kind == llm.ContentText {
+			msg.Content[i].Machinery = true
+		}
+	}
+	turn := schema.NewTurn(schema.TurnSteering, msg)
+	turn.SteeringKind = events.SteeringKindNotification
+	if err := s.appendTurnAfterTranscriptWrite(turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() { s.history = append(s.history, turn) },
+	); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("delegate starter kit disclosure failed: %v", err)})
+	}
+}
+
+// deferredToolNamesMentionedIn returns the canonical names of this session's
+// deferred tools that appear as whole words in text, sorted so the notice is
+// deterministic. A near-miss token ("job_lists") never matches.
+func (s *Session) deferredToolNamesMentionedIn(text string) []string {
+	if s == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	tokens := make(map[string]bool)
+	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
+		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+	}) {
+		tokens[token] = true
+	}
+	if len(tokens) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var mentioned []string
+	for name := range s.cachedDeferredFullDefs {
+		if tokens[name] {
+			mentioned = append(mentioned, name)
+		}
+	}
+	slices.Sort(mentioned)
+	return mentioned
 }
 
 // deferredToolsCalledInLocked returns the canonical names of deferred tools
