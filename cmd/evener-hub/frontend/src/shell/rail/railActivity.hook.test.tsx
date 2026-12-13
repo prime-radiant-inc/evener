@@ -297,3 +297,33 @@ test("a hub without the method stops polling for good", async () => {
   await advance();
   expect(calls).toBe(1);
 });
+
+test.each([false, true])("unsupported activity after the last row resumes (reconnected: %s)", async (reconnected) => {
+  vi.useFakeTimers();
+  const { client, batches } = wireBatches();
+  readyWith(client);
+  const { result, rerender } = renderHook(({ active }) => useSessionActivityRead(ACTIVITY.ref, active), {
+    initialProps: { active: true },
+  });
+  await advance();
+  await act(async () => batches[0]!.reject(new WireError("method not found", -32601)));
+  rerender({ active: false });
+  if (reconnected) {
+    connectionStore.setState({ state: "reconnecting" });
+    readyWith(client);
+  }
+  await advance(RAIL_ACTIVITY_POLL_MS);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(batches).toHaveLength(1);
+
+  rerender({ active: true });
+  await advance(RAIL_ACTIVITY_POLL_MS);
+  if (reconnected) {
+    expect(batches).toHaveLength(2);
+    await act(async () => batches[1]!.resolve({ sessions: [ACTIVITY] }));
+    expect(result.current?.activity.ref).toBe(ACTIVITY.ref);
+  } else {
+    expect(batches).toHaveLength(1);
+    expect(result.current).toBeNull();
+  }
+});
