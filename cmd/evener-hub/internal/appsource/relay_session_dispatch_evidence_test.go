@@ -3,11 +3,15 @@ package appsource
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -47,6 +51,63 @@ func TestRelayLeaseReadWithRoutePublicationNilArms(t *testing.T) {
 	if _, err := emptySession.ReadWithRoutePublication(t.Context(), params, &RelayRoutePublication{}); err == nil {
 		t.Fatal("nil session ReadWithRoutePublication should fail")
 	}
+}
+
+func TestRelaySessionSlowReadPhaseBracketsTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("first"), relayEntry("second")})
+		stall := make(chan string, 1)
+		server := appserver.NewServer(appserver.ServerConfig{Logf: func(format string, args ...any) {
+			if line := fmt.Sprintf(format, args...); strings.Contains(line, "oldest_ms=") {
+				stall <- line
+			}
+		}})
+		appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			owner := appwire.Ref{SourceID: "local", ThreadID: params.ThreadID}
+			appserver.MarkSlowRead(ctx, "relay", owner)
+			lease, err := source.AcquireRelaySession(owner)
+			if err != nil {
+				return appwire.ThreadReadResponse{}, err
+			}
+			defer lease.Close()
+			result, err := lease.ReadWithRoutePublication(ctx, params, &RelayRoutePublication{
+				Publish: func(ctx context.Context, _ appwire.Thread) error {
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			})
+			return result.Response, err
+		})
+		transport, err := server.NewInProcessTransport(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer transport.Close()
+		send := func(id int64, method string, params any) {
+			if err := transport.Send(t.Context(), appwire.RequestMessage(appwire.NewIntID(id), method, params)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(1, appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
+		if msg, err := transport.Recv(t.Context()); err != nil || msg.Response == nil {
+			t.Fatalf("initialize: %+v, %v", msg, err)
+		}
+		// One response has returned to the hub but publication hasn't begun.
+		// The other root is in the transfer with 14 siblings behind its gate.
+		send(2, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "first"})
+		call := <-daemon.reads
+		call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("first", "snapshot"))
+		for i := range int64(16) {
+			send(i+3, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "second"})
+		}
+		<-daemon.reads
+		line := <-stall
+		for _, field := range []string{"daemon=1 ", "hub=1 ", "relay=14;", "owners=2 "} {
+			if !strings.Contains(line, field) {
+				t.Fatalf("missing %s in %s", field, line)
+			}
+		}
+	})
 }
 
 func TestRelayListenerForwardStopsWhenDoneClosesMidDelivery(t *testing.T) {

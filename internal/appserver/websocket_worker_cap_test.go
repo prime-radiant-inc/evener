@@ -23,7 +23,19 @@ func parkedSlowReadServer(t *testing.T) (*Server, func() string, chan string, ch
 	server, logged := captureLogfServer()
 	started := make(chan string, slowReadDispatchCap*2+4)
 	releases := make(chan struct{}, slowReadDispatchCap*2+4)
-	HandleTyped(server.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		owner := appwire.Ref{SourceID: "private-source", ThreadID: "private-shared"}
+		switch params.ThreadID {
+		case "private-read-2": // still resolving, no known owner
+		case "private-read-3":
+			MarkSlowRead(ctx, "relay", owner)
+			MarkSlowRead(ctx, "daemon", appwire.Ref{})
+		case "private-read-4":
+			owner.ThreadID = "private-other"
+			MarkSlowRead(ctx, "publish", owner)
+		default:
+			MarkSlowRead(ctx, "relay", owner)
+		}
 		started <- params.ThreadID
 		<-releases
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: params.ThreadID}}, nil
@@ -98,10 +110,8 @@ func TestServeWebSocketSlowReadCapBlocksNextReadWithOneAdvisory(t *testing.T) {
 }
 
 // rawParkedCapConnection stands up the raw-transport fixture the ordering and
-// teardown cases share: slowReadDispatchCap reads parked via pipelined frames
-// (ids 2..cap+1), a dequeue signal for when the worker has dequeued the
-// beyond-cap read (id cap+2), which is the deterministic "worker is parked in
-// the acquire" marker.
+// teardown cases share: slowReadDispatchCap parked reads with distinctive
+// request IDs and a dequeue signal when the worker reaches the beyond-cap read.
 func rawParkedCapConnection(t *testing.T, server *Server, started chan string) (*appwire.WSTransport, *Connection) {
 	t.Helper()
 	beyondCapDequeued := make(chan struct{})
@@ -120,10 +130,10 @@ func rawParkedCapConnection(t *testing.T, server *Server, started chan string) (
 	conn := registeredConnection(t, server)
 
 	for i := int64(2); i < slowReadDispatchCap+2; i++ {
-		sendRaw(t, transport, rawRequest(t, i, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: fmt.Sprintf("read-%d", i)}))
+		sendRaw(t, transport, rawRequest(t, 87654000+i, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: fmt.Sprintf("private-read-%d", i)}))
 		waitFor(t, "a slow read to park in its handler", started)
 	}
-	sendRaw(t, transport, rawRequest(t, slowReadDispatchCap+2, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "read-beyond-cap"}))
+	sendRaw(t, transport, rawRequest(t, 87654000+slowReadDispatchCap+2, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "read-beyond-cap"}))
 	waitFor(t, "the worker to dequeue the beyond-cap read", beyondCapDequeued)
 	return transport, conn
 }
@@ -300,7 +310,7 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 		return strings.Contains(logged(), methodCount)
 	})
 	stall := logged()
-	for _, field := range []string{fmt.Sprintf("handler=%d", slowReadDispatchCap), "owners=0"} {
+	for _, field := range []string{"daemon=1 ", "handler=1 ", "publish=1 ", fmt.Sprintf("relay=%d;", slowReadDispatchCap-3), "owners=2 "} {
 		if !strings.Contains(stall, field) {
 			t.Errorf("missing %s in %s", field, stall)
 		}
@@ -310,8 +320,8 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 	if _, err := fmt.Sscanf(fields, "%d oldest_ms=%d", &depth, &millis); err != nil || depth < 0 || depth > 1 || millis < server.slowReadStallThreshold.Milliseconds() {
 		t.Errorf("unexpected queue depth or in-flight age: %s", stall)
 	}
-	if strings.Contains(stall, "read-2") || strings.Contains(stall, "read-beyond-cap") {
-		t.Errorf("logged thread identifiers: %s", stall)
+	if strings.Contains(stall, "private-") || strings.Contains(stall, "read-beyond-cap") || strings.Contains(stall, "876540") {
+		t.Errorf("logged request or owner identifiers: %s", stall)
 	}
 	select {
 	case <-serialStarted:
