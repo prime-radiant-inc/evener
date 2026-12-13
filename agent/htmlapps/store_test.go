@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPublishImmutableAndScoped(t *testing.T) {
@@ -107,5 +109,169 @@ func TestMissingBlobNeverRepublishesSource(t *testing.T) {
 	}
 	if _, _, err = Read(t.Context(), root, "s", d.DisplayID); !errors.Is(err, ErrStorage) {
 		t.Fatal(err)
+	}
+}
+
+// Release removes this session's refs. Collection runs separately at startup.
+func TestReleaseSessionDropsRefsRetainsObjects(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir()
+	parent := publishForCollect(ctx, t, root, "one", "forked")
+	if _, err := Inherit(ctx, root, "one", "two", parent); err != nil {
+		t.Fatal(err)
+	}
+	solo := publishForCollect(ctx, t, root, "solo", "unpinned")
+	if err := ReleaseSession(ctx, root, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Read(ctx, root, "one", parent.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	if _, b, err := Read(ctx, root, "two", parent.DisplayID); err != nil || string(b) != "forked" {
+		t.Fatal(string(b), err)
+	}
+	if err := ReleaseSession(ctx, root, "solo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Read(ctx, root, "solo", solo.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatal(err)
+	}
+	if _, err := git(ctx, filepath.Join(root, "html-apps.git"), nil, "cat-file", "-e", solo.BlobOID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Git protects objects reachable from a recent tree, so age the whole store.
+func ageStoreObjects(t *testing.T, stateDir string) {
+	t.Helper()
+	old := time.Now().Add(-3 * 7 * 24 * time.Hour)
+	err := filepath.WalkDir(filepath.Join(stateDir, "html-apps.git", "objects"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		return os.Chtimes(path, old, old)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func publishForCollect(ctx context.Context, t *testing.T, stateDir, session, body string) Display {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "app.html")
+	if err := os.WriteFile(src, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := func(string) (*os.File, error) { return os.Open(src) }
+	d, err := Publish(ctx, stateDir, session, "call", "app.html", open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestCollectPrunesAgedUnreferencedObjects(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir()
+	aged := filepath.Join(root, "aged-0000000000")
+	fresh := filepath.Join(root, "fresh-0000000000")
+	empty := filepath.Join(root, "empty-0000000000")
+	for _, dir := range []string{aged, fresh, empty} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := publishForCollect(ctx, t, aged, "gone", "aged-unreferenced")
+	if err := ReleaseSession(ctx, aged, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	forked := publishForCollect(ctx, t, aged, "parent", "forked-source")
+	if _, err := Inherit(ctx, aged, "parent", "child", forked); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseSession(ctx, aged, "parent"); err != nil {
+		t.Fatal(err)
+	}
+	ageStoreObjects(t, aged)
+	recent := publishForCollect(ctx, t, fresh, "recent", "recent-unreferenced")
+	if err := ReleaseSession(ctx, fresh, "recent"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Collect(ctx, filepath.Join(root, "*")); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(aged, "html-apps.git")
+	if _, err := git(ctx, repo, nil, "cat-file", "-e", gone.BlobOID); err == nil {
+		t.Fatal("aged unreferenced blob survived collection")
+	}
+	if _, b, err := Read(ctx, aged, "child", forked.DisplayID); err != nil || string(b) != "forked-source" {
+		t.Fatal(string(b), err)
+	}
+	if _, err := git(ctx, repo, nil, "cat-file", "-e", forked.BlobOID); err != nil {
+		t.Fatal("blob pinned by the fork's retained ref was collected")
+	}
+	if _, err := git(ctx, filepath.Join(fresh, "html-apps.git"), nil, "cat-file", "-e", recent.BlobOID); err != nil {
+		t.Fatal("recent released blob collected inside the grace")
+	}
+	if _, err := os.Lstat(filepath.Join(empty, "html-apps.git")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("collection created a store:", err)
+	}
+}
+
+func TestCollectSkipsSymlinkedStores(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	target := t.TempDir()
+	linked := publishForCollect(ctx, t, target, "gone", "symlinked-target")
+	if err := ReleaseSession(ctx, target, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	ageStoreObjects(t, target)
+	root := t.TempDir()
+	linkedProj := filepath.Join(root, "failing-0000000000")
+	healthyProj := filepath.Join(root, "healthy-0000000000")
+	for _, dir := range []string{linkedProj, healthyProj} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The store symlink points at a real store, and a project symlink
+	// resolves to the same store: neither route may collect it. The failing
+	// store sorts first, so a pass that stopped at it would skip the healthy one.
+	if err := os.Symlink(filepath.Join(target, "html-apps.git"), filepath.Join(linkedProj, "html-apps.git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "mirror-0000000000")); err != nil {
+		t.Fatal(err)
+	}
+	released := publishForCollect(ctx, t, healthyProj, "gone", "aged-unreferenced")
+	if err := ReleaseSession(ctx, healthyProj, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	ageStoreObjects(t, healthyProj)
+
+	err := Collect(ctx, filepath.Join(root, "*"))
+	if !errors.Is(err, ErrStorage) {
+		t.Fatal("symlinked store was not reported:", err)
+	}
+	if _, err := git(ctx, filepath.Join(target, "html-apps.git"), nil, "cat-file", "-e", linked.BlobOID); err != nil {
+		t.Fatal("collection followed a symlink to the target store")
+	}
+	if _, err := git(ctx, filepath.Join(healthyProj, "html-apps.git"), nil, "cat-file", "-e", released.BlobOID); err == nil {
+		t.Fatal("pass stopped at the unsafe store")
+	}
+}
+
+func TestCollectReportsMalformedGlob(t *testing.T) {
+	t.Parallel()
+	if err := Collect(t.Context(), filepath.Join(t.TempDir(), "[")); !errors.Is(err, filepath.ErrBadPattern) {
+		t.Fatal("malformed pattern was not reported:", err)
 	}
 }

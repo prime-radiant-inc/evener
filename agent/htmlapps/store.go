@@ -58,15 +58,16 @@ func git(ctx context.Context, repo string, in []byte, args ...string) ([]byte, e
 	return cmd.Output()
 }
 
-func ensureRepo(ctx context.Context, repo string) error {
-	check := func() error {
-		fi, err := os.Lstat(repo)
-		if err == nil && (!fi.IsDir() || fi.Mode().Perm()&0077 != 0) {
-			return ErrStorage
-		}
-		return err
+func repoCheck(repo string) error {
+	fi, err := os.Lstat(repo)
+	if err == nil && (!fi.IsDir() || fi.Mode().Perm()&0077 != 0) {
+		return ErrStorage
 	}
-	if err := check(); err == nil {
+	return err
+}
+
+func ensureRepo(ctx context.Context, repo string) error {
+	if err := repoCheck(repo); err == nil {
 		return fsatomic.SyncDir(filepath.Dir(repo))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -80,7 +81,7 @@ func ensureRepo(ctx context.Context, repo string) error {
 		return err
 	}
 	if err = os.Rename(tmp, repo); err != nil {
-		if err := check(); err != nil {
+		if err := repoCheck(repo); err != nil {
 			return err
 		}
 	}
@@ -281,4 +282,22 @@ func ReleaseSession(ctx context.Context, root, session string) error {
 		return ErrStorage
 	}
 	return nil
+}
+
+// Collect prunes each store the state glob finds, keeping every object a
+// retained ref pins; the two-week prune grace protects in-flight publications.
+func Collect(ctx context.Context, glob string) error {
+	repos, err := filepath.Glob(filepath.Join(glob, "html-apps.git"))
+	errs := []error{err}
+	for _, repo := range repos {
+		fi, err := os.Lstat(filepath.Dir(repo))
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if err = repoCheck(repo); err == nil {
+			_, err = git(ctx, repo, nil, "prune", "--expire=2.weeks.ago")
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
