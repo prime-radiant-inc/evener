@@ -401,14 +401,12 @@ identifies a pending approval, its tool and target travel together into the
 Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
 
-The rail's title card and its working rows are the navigation surfaces that
-also consume the [session pulse meter](pulse-meter.md): while the card is
-open on a working row, and while a Live row works, each asks the [rail
-activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-for that row's ref on the read's documented cadence and ground rules, so a
-working row's second line names the session's latest tool intent over the
-job it is running, the way the phone Board's row does; the card keeps its
-own read while it is open.
+Working Live rows and their open title cards share the [session pulse
+meter](pulse-meter.md) sample for each ref. The [rail activity
+hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) batches
+reads by source. Opening a card on a sampled row reuses its status. The
+row's second line prefers the latest tool intent over the running job,
+as the phone Board does.
 
 The card settles a working status in the phone Board's order: running
 subagents, then the shared quiet/stuck rule, then `latestIntent`, then the
@@ -1493,7 +1491,7 @@ collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. Transcript watch
 references use the transcript's own watch evidence. This view lifetime does not
 cause an `evener/thread/*` activity read for every session in the navigation
-rail; the rail's open title card makes only its own one-ref pulse read, as
+rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
 Interactive root sessions write entity references as Markdown links with
