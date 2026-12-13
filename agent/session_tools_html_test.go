@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -178,6 +179,63 @@ func TestDelegateForkContextInheritsDisplayPins(t *testing.T) {
 	}
 	if _, err := AsideSession(root.stateDir, delegate.ChildSessionID); err != nil {
 		t.Fatalf("aside from delegate after parent release: %v", err)
+	}
+}
+
+func TestForkPreservesLeadingSpaceInHTMLDraftNames(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	var apps string
+	drafts := []struct{ id, path, body string }{
+		{"spaced", " chart.html", "<p>1</p>"},
+		{"plain", "chart.html", "<p>2</p>"},
+		{"nested", " plots.html/detail.html", "<p>3</p>"},
+		{"file", "plots.html", "<p>4</p>"},
+	}
+	var steps []func(llm.Request) llm.Response
+	for _, d := range drafts {
+		steps = append(steps, func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(mkToolCall("write_"+d.id, "write_file", map[string]any{
+				"file_path": filepath.Join(apps, d.path), "content": d.body, "intent": "Write draft",
+			}))
+		}, func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(mkToolCall(d.id, "display_html", map[string]any{"path": d.path, "intent": "Preview draft"}))
+		})
+	}
+	steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(steps...))
+	apps = s.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
+	if !filepath.IsAbs(apps) {
+		t.Fatalf("authoring root = %q", apps)
+	}
+	if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.appendTurn(schema.TurnUserInput, llm.User("fork here"))
+	s.Close()
+	entries := readPersistedTranscriptEntries(t, state, s.id)
+	child, err := ForkSession(state, s.id, len(entries), "forked task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childApps := filepath.Join(schema.SessionWorkDir(state, child), "apps")
+	for _, d := range drafts {
+		if b, err := os.ReadFile(filepath.Join(apps, d.path)); err != nil || string(b) != d.body {
+			t.Fatalf("parent draft %q = %q, %v", d.path, b, err)
+		}
+		r, ok := findToolResultInEntries(entries, d.id)
+		var published htmlapps.Display
+		if err := json.Unmarshal(r.ToolState, &published); !ok || r.IsError || err != nil {
+			t.Fatalf("publish %q: %+v, %v", d.path, r, err)
+		}
+		display, b, err := htmlapps.ReadRecorded(t.Context(), state, child, published.DisplayID)
+		if err != nil || display.Path != d.path || string(b) != d.body {
+			t.Fatalf("child snapshot %s = %q: %q, %v", d.id, display.Path, b, err)
+		}
+		if draft, err := os.ReadFile(filepath.Join(childApps, d.path)); err != nil || string(draft) != d.body {
+			t.Errorf("child draft %q = %q, %v; pinned bytes = %q", d.path, draft, err, b)
+		}
 	}
 }
 

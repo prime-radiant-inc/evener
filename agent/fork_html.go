@@ -60,8 +60,10 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 					return err
 				}
 			}
-			occupied := env.FileExists(d.Path)
-			for dir := filepath.Dir(d.Path); dir != "." && !occupied; dir = filepath.Dir(dir) {
+			// Anchor the path so the file resolver preserves leading spaces in app names.
+			draft := filepath.Join(env.RootDir, d.Path)
+			occupied := env.FileExists(draft)
+			for dir := filepath.Dir(draft); dir != env.RootDir && !occupied; dir = filepath.Dir(dir) {
 				entry, err := env.LstatPath(dir)
 				if err == nil { // walk up through existing parents only
 					occupied = entry.IsRegular
@@ -70,7 +72,7 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 			if occupied {
 				continue
 			}
-			if err := env.WriteFileRaw(d.Path, b, 0600); err != nil {
+			if err := env.WriteFileRaw(draft, b, 0600); err != nil {
 				return err
 			}
 		}
