@@ -1040,6 +1040,12 @@ export interface EvenerThread {
    * independent of Turns so a bounded metadata read never loads the transcript.
    */
   turnCount?: number;
+  /**
+   * AcceptedInputTurns counts accepted user inputs, including one whose turn
+   * has not produced a model response. Together with TurnCount it distinguishes
+   * a used session from one that has never run.
+   */
+  acceptedInputTurns?: number;
   activeTurnId?: string;
   quietForMs?: number;
   probeState?: ThreadProbeState;

@@ -617,8 +617,9 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
-	// The merge copies only identity, title, timestamps, paths, and the harness
-	// label — everything pastRowThreadBase derives from the resident row. The
+	// The merge copies only identity, title, timestamps, paths, turn history,
+	// and the harness label — everything pastRowThreadBase derives from the
+	// resident row. The
 	// full construction (persisted-note read, roster ownership walk, cost and
 	// reasoning facts, resume requirement, roots, capabilities) pays for fields
 	// the merge discards — the list-path twin of the read path's #4692
@@ -672,6 +673,12 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if live.Evener.Profile == "" {
 		live.Evener.Profile = past.Evener.Profile
+	}
+	if live.Evener.TurnCount == 0 {
+		live.Evener.TurnCount = past.Evener.TurnCount
+	}
+	if live.Evener.AcceptedInputTurns == 0 {
+		live.Evener.AcceptedInputTurns = past.Evener.AcceptedInputTurns
 	}
 	if harness := past.Evener.Harness; harness != "" {
 		live.Evener.Harness = harness

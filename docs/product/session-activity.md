@@ -419,6 +419,13 @@ not derive a subagent line from the row's tally, which the card's own Subagents
 row already names. The non-working statuses keep their existing vocabulary
 (`Not started`, `Failed`, or the humanized state).
 
+A quiet session is `dormant` only when its owning hub's indexed metadata
+records neither a completed model response nor an accepted user input.
+`thread/list` carries both counts (`turnCount` and `acceptedInputTurns`) for
+live and saved rows, and the receiving hub preserves them in remote navigation
+summaries. A previously used idle session therefore keeps its activity age on
+every host; only a genuinely never-run quiet session presents `Not started`.
+
 A row speaks for one job, and the command and intent it carries always come
 from that same job, so a row never pairs one command with another job's
 purpose. Which job is a stated rule rather than list order, which is not

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -316,6 +317,91 @@ func TestNavigationTreeInputsUsesRemoteCarriedProject(t *testing.T) {
 	}
 	if live[0].Project != project {
 		t.Fatalf("remote carried project = %+v, want %+v", live[0].Project, project)
+	}
+}
+
+func TestRemoteIdleNavigationPreservesWhetherSessionHasRun(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "remote-history-0000000000")
+	now := time.Unix(1_700_000_000, 0).UTC()
+	fixtures := []struct {
+		id                 string
+		turnCount          int
+		acceptedInputTurns int
+		wantDormant        bool
+	}{
+		{turnCount: 2, acceptedInputTurns: 2},
+		{acceptedInputTurns: 1},
+		{wantDormant: true},
+	}
+	for i := range fixtures {
+		id, err := identifier.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixtures[i].id = id
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+			ID:                 id,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+			TurnCount:          fixtures[i].turnCount,
+			AcceptedInputTurns: fixtures[i].acceptedInputTurns,
+		}); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	listed := make([]appwire.Thread, 0, len(fixtures))
+	for _, fixture := range fixtures {
+		thread, err := mergePastMetadataForList(t.Context(), cfg, "local", appwire.Thread{
+			ID:        fixture.id,
+			SessionID: fixture.id,
+			Source:    "local",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener:    appwire.EvenerThread{Ref: "local:" + fixture.id},
+		})
+		if err != nil {
+			t.Fatalf("merge %s: %v", fixture.id, err)
+		}
+		thread.Source = "remote"
+		thread.Evener.Ref = "remote:" + fixture.id
+		listed = append(listed, thread)
+	}
+	// Remote hosts cross a real JSON boundary before their rows enter the cache.
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received []appwire.Thread
+	if err := json.Unmarshal(wire, &received); err != nil {
+		t.Fatal(err)
+	}
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(hubcore.RemoteThreadSnapshot{Threads: received, Complete: true}, nil)
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: cache})
+	metas, live, _ := web.navigationTreeInputs(t.Context())
+	tree := buildTreeAtResolved(metas, live, nil, now)
+
+	got := make(map[string][]bool)
+	for _, row := range tree.Live {
+		got[row.ID] = append(got[row.ID], row.Dormant)
+	}
+	for _, project := range tree.Projects {
+		for _, row := range project.Current {
+			got[row.ID] = append(got[row.ID], row.Dormant)
+		}
+	}
+	for _, fixture := range fixtures {
+		ref := "remote:" + fixture.id
+		rows := got[ref]
+		if len(rows) != 2 {
+			t.Errorf("%s appears in %d merged idle navigation rows, want live and project rows", ref, len(rows))
+		}
+		for _, dormant := range rows {
+			if dormant != fixture.wantDormant {
+				t.Errorf("%s dormant = %v, want %v", ref, dormant, fixture.wantDormant)
+			}
+		}
 	}
 }
 
