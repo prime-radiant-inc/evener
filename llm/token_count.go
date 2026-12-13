@@ -514,7 +514,7 @@ func estimateMessageInputParts(t targetInfo, m Message) (int, int) {
 					// The cross-provider strip drops the id with the blob.
 					kept.ID = ""
 					kept.EncryptedContent = ""
-					chars += responsesReasoningChars(&kept)
+					chars += responsesReasoningChars(&kept, t.responsesLite)
 				}
 			} else if t.protocol == registry.ProtocolOpenAIChat || t.namedChat {
 				chatReasoning.add(t, p)
@@ -575,7 +575,7 @@ func thinkingReplayChars(target targetInfo, p ContentPart) int {
 				// summaries included.
 				return 0
 			}
-			return responsesReasoningChars(t)
+			return responsesReasoningChars(t, target.responsesLite)
 		case registry.ProtocolGoogle:
 			if p.Kind != ContentThinking || !t.ReplayableGoogleThoughtFor(target.instance, target.wireID) {
 				return 0
@@ -637,9 +637,9 @@ func anthropicThinkingChars(t *ThinkingData) int {
 	return len(t.Text) + len(t.Signature)
 }
 
-func responsesReasoningChars(t *ThinkingData) int {
-	encrypted := !t.ResponsesIncomplete && t.EncryptedContent != "" && !IsOpenAICompatEncryptedReasoning(t.EncryptedContent)
-	if !encrypted && !t.ReplayableResponsesPlaintext() {
+func responsesReasoningChars(t *ThinkingData, lite bool) int {
+	content, replay := t.ResponsesReplayContent(lite)
+	if !replay {
 		return 0
 	}
 	chars := len(t.EncryptedContent)
@@ -647,17 +647,15 @@ func responsesReasoningChars(t *ThinkingData) int {
 		for _, part := range t.ResponsesSummaryParts {
 			chars += len(part.Text)
 		}
-	} else if encrypted {
+	} else if t.EncryptedContent != "" {
 		for _, s := range t.Summary {
 			if s = strings.TrimSpace(s); s != "" {
 				chars += len(s)
 			}
 		}
 	}
-	if !encrypted {
-		for _, part := range t.ResponsesContentParts {
-			chars += len(part.Text)
-		}
+	for _, part := range content {
+		chars += len(part.Text)
 	}
 	if id := strings.TrimSpace(t.ID); id != "" {
 		chars += len(id)
@@ -759,6 +757,7 @@ type targetInfo struct {
 	// keeps the reasoning fields and the reasoning_details array off the wire
 	// (chatcompletions/messages.go).
 	reasoningOff       bool
+	responsesLite      bool
 	chatThinkingAsText bool
 	chatUsesDetails    bool
 	namedChat          bool
@@ -908,6 +907,7 @@ func targetFromResolved(res registry.Resolved, provider, model string) targetInf
 		resolved: true, providerFromCaller: providerFromCaller,
 		imageDetail:           registry.StringValue(res.Caps.ImageDetail),
 		reasoningOff:          res.Caps.ReasoningDisabled(),
+		responsesLite:         registry.BoolValue(res.Caps.ResponsesLite),
 		chatThinkingAsText:    registry.BoolValue(res.Caps.ThinkingAsText),
 		chatUsesDetails:       registry.StringValue(res.Caps.ReasoningField) == "reasoning_details",
 		dropsToolResultImages: dropsToolResultImages(res),
@@ -1265,6 +1265,9 @@ func EstimatorTargetsEquivalent(a, b registry.Resolved) bool {
 		return false
 	}
 	if registry.BoolValue(a.Caps.ThinkingAsText) != registry.BoolValue(b.Caps.ThinkingAsText) {
+		return false
+	}
+	if a.Protocol == registry.ProtocolOpenAIResponses && registry.BoolValue(a.Caps.ResponsesLite) != registry.BoolValue(b.Caps.ResponsesLite) {
 		return false
 	}
 	if a.Protocol == registry.ProtocolOpenAIChat && !a.Caps.ReasoningDisabled() && !registry.BoolValue(a.Caps.ThinkingAsText) &&

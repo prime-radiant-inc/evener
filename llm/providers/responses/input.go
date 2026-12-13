@@ -421,17 +421,11 @@ func replayedOutputItem(p llm.ContentPart, caps *registry.Caps) (map[string]any,
 }
 
 func reasoningItem(t *llm.ThinkingData, lite bool) (map[string]any, bool) {
-	// Lite rejects nonempty reasoning content. Check replayability on a copy
-	// so a summary or ciphertext can still ride and other targets keep the text.
-	if lite && len(t.ResponsesContentParts) > 0 {
-		projected := *t
-		projected.ResponsesContentParts = nil
-		t = &projected
-	}
-	encrypted := !t.ResponsesIncomplete && t.EncryptedContent != "" && !llm.IsOpenAICompatEncryptedReasoning(t.EncryptedContent)
-	if !encrypted && !t.ReplayableResponsesPlaintext() {
+	content, replay := t.ResponsesReplayContent(lite)
+	if !replay {
 		return nil, false
 	}
+	encrypted := t.EncryptedContent != ""
 	var summary []any
 	if len(t.ResponsesSummaryParts) > 0 {
 		summary = reasoningTypedInput(t.ResponsesSummaryParts) // display deduplication empties Summary, not this
@@ -443,8 +437,8 @@ func reasoningItem(t *llm.ThinkingData, lite bool) (map[string]any, bool) {
 	item := map[string]any{"type": "reasoning", "summary": summary}
 	if encrypted {
 		item["encrypted_content"] = t.EncryptedContent
-	} else if len(t.ResponsesContentParts) > 0 {
-		item["content"] = reasoningTypedInput(t.ResponsesContentParts)
+	} else if len(content) > 0 {
+		item["content"] = reasoningTypedInput(content)
 	}
 	if id := strings.TrimSpace(t.ID); id != "" {
 		item["id"] = id

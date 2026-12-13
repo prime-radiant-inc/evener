@@ -846,6 +846,32 @@ func TestGoogleInteractionThinkingZeroTokensOnNonGoogleTargets(t *testing.T) {
 	}
 }
 
+func TestResponsesLiteReasoningEstimate(t *testing.T) {
+	t.Parallel()
+	standard := registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}
+	lite := standard
+	lite.Caps.ResponsesLite = new(true)
+	content := []ResponsesReasoningPart{{Type: "reasoning_text", Text: strings.Repeat("r", 400)}}
+	msg := Message{Role: RoleAssistant, Content: []ContentPart{
+		{Kind: ContentThinking, Thinking: &ThinkingData{ID: "rs_1", ResponsesContentParts: content}},
+		{Kind: ContentThinking, Thinking: &ThinkingData{ID: "rs_2", ResponsesContentParts: content,
+			ResponsesSummaryParts: []ResponsesReasoningPart{{Type: "summary_text", Text: "kept"}}}},
+	}}
+	estimator := TokenPartEstimatorFor(lite)
+	if got := estimator.Parts(msg).Chars; got != len("rs_2kept") {
+		t.Errorf("Lite billed %d chars, want only the summary and its id", got)
+	}
+	if got := estimator.PartsForeignReasoning(msg).Chars; got != len("kept") {
+		t.Errorf("foreign Lite turn billed %d chars, want only the summary", got)
+	}
+	if got := TokenPartEstimatorFor(standard).Parts(msg).Chars; got != 2*len(content[0].Text)+len("rs_1rs_2kept") {
+		t.Errorf("standard Responses billed %d chars, want both full items", got)
+	}
+	if EstimatorTargetsEquivalent(standard, lite) {
+		t.Error("Lite and standard Responses cannot share a cached estimate")
+	}
+}
+
 func TestGoogleInteractionThinkingAndSignatureProvenanceBilling(t *testing.T) {
 	t.Parallel()
 	res := registry.Resolved{
