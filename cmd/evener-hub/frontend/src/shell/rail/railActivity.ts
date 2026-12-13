@@ -17,7 +17,7 @@ import {
 } from "@evener/appwire-client";
 import { waitingOnSubagents, workingJobLine } from "@evener/appwire-client/state/navigation";
 import { useCallback, useSyncExternalStore } from "react";
-import { connectionStore } from "../../stores/connection";
+import { type ConnectionStoreState, connectionStore } from "../../stores/connection";
 import type { RailSession } from "./railNodes";
 
 export const RAIL_ACTIVITY_POLL_MS = 10_000;
@@ -46,7 +46,7 @@ function notify(ref: string) {
   for (const listener of demand.get(ref) ?? []) listener();
 }
 const MAX_REFS = 500; // maxActivityReadRefs on the hub
-let unsupported: AppwireClientLike | null = null;
+const unsupported = new WeakSet<ConnectionStoreState>();
 
 function startSampler(client: AppwireClientLike) {
   const samples = new Map<string, Sample>();
@@ -79,7 +79,7 @@ function startSampler(client: AppwireClientLike) {
       }
     } catch (error) {
       if (isMethodNotFound(error) && batch.some((s) => samples.get(s.ref) === s)) {
-        unsupported = client;
+        unsupported.add(connectionStore.getState());
         syncClient();
       }
     } finally {
@@ -124,10 +124,14 @@ function startSampler(client: AppwireClientLike) {
 let sampler: ReturnType<typeof startSampler> | undefined;
 let disconnect: (() => void) | undefined;
 function syncClient() {
-  const { client, state } = connectionStore.getState();
-  const ready = demand.size && state === "ready" ? client : null;
-  if (ready !== unsupported) unsupported = null;
-  const next = ready !== unsupported && document.visibilityState === "visible" ? ready : null;
+  const connection = connectionStore.getState();
+  const next =
+    demand.size &&
+    connection.state === "ready" &&
+    !unsupported.has(connection) &&
+    document.visibilityState === "visible"
+      ? connection.client
+      : null;
   if ((sampler?.client ?? null) === next) return;
   sampler?.stop();
   sampler = next ? startSampler(next) : undefined;
