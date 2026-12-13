@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -782,17 +781,18 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 // succeeds. Returns the output path.
 func writeFinishedJobWithOutput(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string) string {
 	t.Helper()
-	return writeFinishedJobWithResult(t, jm, jobID, jobType, content, jobstore.StatusCompleted, "exit_zero", nil)
+	return writeFinishedJobWithResult(t, jm, jobID, jobType, content, maxJobOutputRetentionBytes, jobstore.StatusCompleted, "exit_zero", nil)
 }
 
 // writeFinishedJobWithResult is writeFinishedJobWithOutput for a job that
-// finished with a given terminal result: a gate run that exited nonzero is
-// StatusCommandExitedNonzero with its exit code, matching job_shell.go's
-// terminal status mapping. Returns the output path.
-func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string, status jobstore.Status, reason string, exitCode *int) string {
+// finished with a given terminal result under a given output retention cap:
+// a gate run that exited nonzero is StatusCommandExitedNonzero with its exit
+// code, matching job_shell.go's terminal status mapping. Returns the output
+// path.
+func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string, retentionBytes int64, status jobstore.Status, reason string, exitCode *int) string {
 	t.Helper()
 	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
-	out, err := jobstore.OpenOutput(outputPath, maxJobOutputRetentionBytes)
+	out, err := jobstore.OpenOutput(outputPath, retentionBytes)
 	if err != nil {
 		t.Fatalf("open output: %v", err)
 	}
@@ -927,7 +927,7 @@ func TestTerminalNotificationFailedShellJobCarriesFailureLines(t *testing.T) {
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_fail", jobstore.JobShell, content, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_fail", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -936,10 +936,8 @@ func TestTerminalNotificationFailedShellJobCarriesFailureLines(t *testing.T) {
 	text := deliveredNotificationText(t, adapter)
 	for _, want := range []string{
 		`exit_code="1"`,
-		"first failure lines:",
-		"--- FAIL: TestWidget",
+		"excerpt:\nfirst failure lines:\n--- FAIL: TestWidget",
 		"widget_test.go:42: want 3, got 4",
-		"excerpt:",
 		"HEAD_MARKER_",
 		"_TAIL_MARKER",
 	} {
@@ -962,24 +960,33 @@ func TestTerminalNotificationFailedShellJobInstructsOutputMatch(t *testing.T) {
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_fmatch", jobstore.JobShell, content, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_fmatch", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
 
 	text := deliveredNotificationText(t, adapter)
-	want := `Full output is retained; search failures with read_transcript(transcript_ref="job:job_fmatch", output_match="FAIL|error|Error", context_lines=5) instead of paging the whole log.`
-	if !strings.Contains(text, want) {
-		t.Errorf("failed shell notification missing output_match instruction %q:\n%s", want, text)
+	markerPattern := `(?i)(--- FAIL|^FAIL|FAILED|\.go:[0-9]+:|error|panic:|fatal|command not found|permission denied|no such file or directory)`
+	for _, want := range []string{
+		`The retained output is searchable; search failures with read_transcript(transcript_ref="job:job_fmatch", `,
+		`output_match="` + markerPattern + `", context_lines=5) instead of paging the whole log.`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("failed shell notification missing instruction %q:\n%s", want, text)
+		}
 	}
-	if strings.Contains(text, "Output is available through read_transcript") {
-		t.Errorf("failed shell notification must not fall back to the generic availability line:\n%s", text)
+	for _, stale := range []string{"Full output is retained", "Output is available through read_transcript"} {
+		if strings.Contains(text, stale) {
+			t.Errorf("failed shell notification must not fall back to %q:\n%s", stale, text)
+		}
 	}
 }
 
 // A completed job that merely printed marker-shaped lines mid-log must not
 // grow a failure-lines section: the section is evidence of a failed command.
+// The explicit zero exit code is the shape real successful jobs record, so
+// this pins the gate against an exit-code-present-any mutation.
 func TestTerminalNotificationCompletedShellJobHasNoFailureLines(t *testing.T) {
 	t.Parallel()
 	sess, adapter := newNotificationExcerptSession(t)
@@ -989,7 +996,8 @@ func TestTerminalNotificationCompletedShellJobHasNoFailureLines(t *testing.T) {
 		strings.Repeat("m", 10000) + "\n"
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
-	writeFinishedJobWithOutput(t, sess.jobManager, "job_ok", jobstore.JobShell, content)
+	zero := 0
+	writeFinishedJobWithResult(t, sess.jobManager, "job_ok", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCompleted, "exit_zero", &zero)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -1015,7 +1023,7 @@ func TestTerminalNotificationFailedShellJobInlineOutputHasNoFailureLines(t *test
 	sess, adapter := newNotificationExcerptSession(t)
 	content := "--- FAIL: TestWidget\n    widget_test.go:42: want 3, got 4\n"
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_fail_small", jobstore.JobShell, content, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_fail_small", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -1033,63 +1041,134 @@ func TestTerminalNotificationFailedShellJobInlineOutputHasNoFailureLines(t *test
 	}
 }
 
-// The failure-lines block is a bounded digest: only the first
-// terminalShellFailureHits marker lines are kept, each with its detail lines
-// under it, and nothing past the hit cap leaks in.
-func TestReadClosedJobFailureMarkersCapsHits(t *testing.T) {
+// The failure-lines block must show only bytes the model can retrieve: a job
+// whose output exceeded its retention cap has its oldest bytes pruned from
+// the visible window, so markers printed there must never reach the notice.
+func TestTerminalNotificationFailedShellJobSkipsPrunedOutput(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "job_fail.log")
-	var content strings.Builder
-	for i := range terminalShellFailureHits + 2 {
-		content.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
-		content.WriteString("    detail_a_" + strconv.Itoa(i) + "\n")
-		content.WriteString("    detail_b_" + strconv.Itoa(i) + "\n")
-		content.WriteString("filler line\n")
+	sess, adapter := newNotificationExcerptSession(t)
+	jm := sess.jobManager
+	outputPath := filepath.Join(jm.dir, "jobs", "job_pruned.log")
+	const retention = 64 << 10
+	out, err := jobstore.OpenOutput(outputPath, retention)
+	if err != nil {
+		t.Fatalf("open output: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(content.String()), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
+	var total int64
+	// The pruned prefix carries a marker the notice must not show.
+	for _, chunk := range []string{
+		"--- FAIL: TestPrunedEarly\n",
+		strings.Repeat("pruned filler line\n", 6000),
+		"--- FAIL: TestRetained\n",
+		"    retained_test.go:7: want 3, got 4\n",
+		strings.Repeat("retained filler line\n", 100),
+	} {
+		n, err := out.Append([]byte(chunk))
+		if err != nil {
+			t.Fatalf("append output: %v", err)
+		}
+		total += int64(n)
 	}
-	got := readClosedJobFailureMarkers(path)
-	last := strconv.Itoa(terminalShellFailureHits - 1)
-	if !strings.Contains(got, "TestN"+last) {
-		t.Errorf("marker block missing last in-cap hit TestN%s:\n%s", last, got)
+	if err := out.Close(); err != nil {
+		t.Fatalf("close output: %v", err)
+	}
+	ended := time.Unix(1001, 0).UTC()
+	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobStarted, TS: ended, JobID: "job_pruned", Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, OutputPath: outputPath}); err != nil {
+		t.Fatalf("append started: %v", err)
+	}
+	exit := 1
+	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: "job_pruned", Status: jobstore.StatusCommandExitedNonzero, Reason: "exit_nonzero", ExitCode: &exit, EndedAt: &ended, OutputBytes: total, TerminalGen: "GEN_job_pruned"}); err != nil {
+		t.Fatalf("append finished: %v", err)
+	}
+	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "job_pruned", TerminalGen: "GEN_job_pruned"}); err != nil {
+		t.Fatalf("append pending: %v", err)
+	}
+	jm.enqueue(jobNotification{JobID: "job_pruned"})
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	if !strings.Contains(text, "--- FAIL: TestRetained") {
+		t.Errorf("pruned job's notice must carry retained-window markers:\n%s", text)
+	}
+	if strings.Contains(text, "TestPrunedEarly") {
+		t.Errorf("pruned job's notice must not carry pruned-window markers the model cannot retrieve:\n%s", text)
+	}
+}
+
+// The last accepted marker keeps its context lines, and markers past the hit
+// cap stay out: the block is a bounded digest whose every entry is complete.
+func TestTerminalNotificationFailedShellJobCompletesLastHitContext(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000) + "\n"
+	var middle strings.Builder
+	for i := 0; i < terminalShellFailureHits+2; i++ {
+		middle.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
+		middle.WriteString("    detail_a_" + strconv.Itoa(i) + "\n")
+		middle.WriteString("    detail_b_" + strconv.Itoa(i) + "\n")
+		middle.WriteString("filler line\n")
+	}
+	middle.WriteString(strings.Repeat("m", 10000) + "\n")
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle.String() + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_lasthit", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	last := terminalShellFailureHits - 1
+	for _, want := range []string{
+		"--- FAIL: TestN" + strconv.Itoa(last),
+		"detail_a_" + strconv.Itoa(last),
+		"detail_b_" + strconv.Itoa(last),
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("last in-cap hit must keep its context lines, missing %q:\n%s", want, text)
+		}
 	}
 	for _, absent := range []string{
 		"TestN" + strconv.Itoa(terminalShellFailureHits),
 		"TestN" + strconv.Itoa(terminalShellFailureHits+1),
-		"filler line",
 	} {
-		if strings.Contains(got, absent) {
-			t.Errorf("marker block must drop content past the hit cap: %q present:\n%s", absent, got)
+		if strings.Contains(text, absent) {
+			t.Errorf("failure block must drop content past the hit cap: %q present:\n%s", absent, text)
 		}
 	}
 }
 
-// Long lines are truncated per line and the whole block stays within
-// terminalShellFailureBytes even when the log's failures would overflow it.
-func TestReadClosedJobFailureMarkersBoundsBytes(t *testing.T) {
+// Long lines in the failure block are truncated per line so a single
+// minified line cannot eat the block's byte budget.
+func TestTerminalNotificationFailedShellJobTruncatesLongLines(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "job_fail.log")
-	var content strings.Builder
-	for i := range terminalShellFailureHits {
-		content.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
-		content.WriteString("    " + strings.Repeat("d", 500) + "\n")
-		content.WriteString("    " + strings.Repeat("e", 500) + "\n")
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestWidget\n" +
+		"    " + strings.Repeat("d", 1000) + "\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_longline", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	if err := os.WriteFile(path, []byte(content.String()), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
+
+	text := deliveredNotificationText(t, adapter)
+	// The 1000-char detail line lives only in the elided middle, so the only
+	// place it can appear is the failure block — truncated to the per-line cap.
+	if strings.Contains(text, strings.Repeat("d", terminalShellFailureLineChars+1)) {
+		t.Fatalf("failure block must truncate lines past the %d-char cap:\n%s", terminalShellFailureLineChars, text)
 	}
-	got := readClosedJobFailureMarkers(path)
-	if !strings.Contains(got, "TestN0") {
-		t.Fatalf("marker block must keep the first hit:\n%s", got)
-	}
-	if n := len(got); n > terminalShellFailureBytes {
-		t.Fatalf("marker block = %d bytes, must stay within %d:\n%s", n, terminalShellFailureBytes, got)
-	}
-	for line := range strings.SplitSeq(strings.TrimSuffix(got, "\n"), "\n") {
-		if l := len([]rune(line)); l > terminalShellFailureLineChars {
-			t.Fatalf("line of %d chars exceeds per-line cap %d:\n%q", l, terminalShellFailureLineChars, line)
-		}
+	if !strings.Contains(text, strings.Repeat("d", 200)) {
+		t.Fatalf("failure block must keep the truncated detail line:\n%s", text)
 	}
 }
 

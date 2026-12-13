@@ -19,7 +19,7 @@ func TestSystemPromptShellBulletTeachesRunBare(t *testing.T) {
 	}
 	for _, want := range []string{
 		"run tests/linters bare rather than piping to `head`/`tail`",
-		"read_transcript(output_match=..., context_lines=N)",
+		"retains the output for `read_transcript(output_match=..., context_lines=N)`",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("rendered system prompt missing %q", want)

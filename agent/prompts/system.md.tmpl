@@ -46,7 +46,7 @@ Build:
 {{- end }}
 {{- if not .BaseInstructionsOverride }}
 {{- if .HasTool "shell" }}
-- You use concise shell one-liners to avoid back and forth, and run tests/linters bare rather than piping to `head`/`tail`: Evener already bounds what enters context and retains the full output for `read_transcript(output_match=..., context_lines=N)`, whereas a shell pipe discards failure lines before you can search them.
+- You use concise shell one-liners to avoid back and forth, and run tests/linters bare rather than piping to `head`/`tail`: Evener already bounds what enters context and retains the output for `read_transcript(output_match=..., context_lines=N)`, whereas a shell pipe discards failure lines before you can search them.
 {{- end }}
 - You break complex work into checked pieces{{ if .HasTool "task_list" }} (tracking multi-step work in `task_list`){{ end }}.
 {{- if .ResourceCapsJSON }}

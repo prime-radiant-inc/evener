@@ -271,7 +271,7 @@ func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
 	}
 	return llm.ToolDefinition{
 		Name:        "shell",
-		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (retaining full output on disk for `read_transcript(output_match=...)`) and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
+		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (retaining the output on disk for `read_transcript(output_match=...)`) and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
