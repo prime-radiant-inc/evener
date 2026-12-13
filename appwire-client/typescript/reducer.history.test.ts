@@ -1121,7 +1121,7 @@ describe("the live overlay", () => {
     ]);
   });
 
-  test("streaming a reply does not re-enumerate recorded tools in the same turn", () => {
+  test.each([false, true])("streaming a reply does not re-enumerate recorded tools (timings: %s)", (timings) => {
     const tools = Array.from({ length: 100 }, (_, i) =>
       item("t1", i, { type: "commandExecution", callId: `c${i}`, text: undefined, output: "x", status: "completed" }),
     );
@@ -1140,12 +1140,19 @@ describe("the live overlay", () => {
     );
     const stream = streamOverlay("t1", "r1", 0, "");
     let live = applyNotification(model, upserted(stream), NOW);
+    const notice = noticeOverlay(1, 50, "t1");
+    notice.item.eventKind = "round_timings";
+    if (timings) live = applyNotification(live, upserted(notice), NOW);
     enumerations = 0;
     for (let i = 0; i < 20; i++) live = applyNotification(live, delta(stream.key, "a"), NOW);
     expect(textOf(live, stream.key)).toBe("a".repeat(20));
-    expect(live.turns[0]?.items).toHaveLength(tools.length + 1);
+    const ids = tools.map((tool) => tool.id);
+    if (timings) ids.splice(50, 0, notice.key);
+    expect(shown(live)).toEqual([["t1", [...ids, stream.key]]]);
     expect(enumerations).toBe(0);
-    expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([["t1", [stream.key]]]);
+    expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([
+      ["t1", timings ? [notice.key, stream.key] : [stream.key]],
+    ]);
   });
 
   test("an overlay delta leaves every other turn's reference untouched", () => {

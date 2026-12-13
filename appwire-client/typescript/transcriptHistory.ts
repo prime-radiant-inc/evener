@@ -763,12 +763,11 @@ export function buildDisplayTurn(
   const laid = new Map<string, OverlayItem>();
   const trailing: ItemModel[] = [];
   let items = source.recorded?.items ?? [];
-  let noticeItems: ItemModel[] | undefined;
+  let notices: ItemModel[] | undefined;
   for (const overlayItem of source.overlay) {
     if (overlayItem.kind === "notice") {
-      noticeItems ??= [...items];
-      const notice = overlayDisplayItem(overlayItem, imageSessionRoute);
-      noticeItems.splice(itemsBefore(noticeItems, notice.position), 0, notice);
+      notices ??= [];
+      notices.push(overlayDisplayItem(overlayItem, imageSessionRoute));
     } else if (
       overlayItem.kind === "tool" &&
       overlayItem.historyKey &&
@@ -779,7 +778,6 @@ export function buildDisplayTurn(
       trailing.push(overlayDisplayItem(overlayItem, imageSessionRoute));
     }
   }
-  items = noticeItems ?? items;
   if (laid.size > 0) {
     items = items.map((item) => {
       const overlayItem = item.transcriptKey === undefined ? undefined : laid.get(item.transcriptKey);
@@ -791,6 +789,10 @@ export function buildDisplayTurn(
   // Filtering here, before the turn is registered, keeps displayTurnSources
   // pointing at the exact object a reader renders.
   items = withoutIdentityOnly(items);
+  if (notices) {
+    items = [...items];
+    for (const notice of notices) items.splice(itemsBefore(items, notice.position), 0, notice);
+  }
   const turn: TurnModel = {
     ...(source.recorded ?? { id, status: "inProgress" }),
     items: trailing.length > 0 ? [...items, ...trailing] : items,
