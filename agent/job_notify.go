@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -243,28 +246,33 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 // already shows the whole output inline. Both live delivery and daemon-restart
 // replay route through this, so a pending notification keeps its evidence
 // across a restart.
-func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobNotification, rec *jobstore.JobRecord, retainedStart int64) {
+func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) {
 	if rec.ExitCode == nil || *rec.ExitCode == 0 || excerpt.complete {
 		return
 	}
-	excerpt.failureLines = failedJobFailureLines(path, n, rec, retainedStart)
+	excerpt.failureLines = failedJobFailureLines(path, n, rec, visibleStart)
 }
 
 // failedJobFailureLines returns the first failure-marker lines from a failed
-// job's retained output, searched through the same validated window
-// read_transcript serves — the scan starts at the retained window, so the
-// notice never shows bytes the model cannot retrieve. Each match keeps its
-// terminalShellFailureContext lines of what printed under it; lines and the
-// whole block are capped. A marker-free log or unreadable output returns "".
-func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, retainedStart int64) string {
+// job's retained output, searching from visibleStart — the first byte the
+// reader can retrieve — so the notice never shows bytes the model cannot.
+// Each match keeps its terminalShellFailureContext lines of what printed
+// under it; lines and the whole block are capped. A marker-free log or
+// unreadable output returns "".
+func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) string {
 	target := localJobRetainedTarget{
 		JobID:      n.JobID,
 		Record:     rec,
 		OutputPath: path,
 	}
-	envelope, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
+	source, err := newValidatedJobSearchSource(target)
+	if err != nil {
+		return ""
+	}
+	defer source.Close()
+	envelope, err := searchRetainedOutput(source, retainedSearchOptions{
 		Regexp:             failureMarkerRe,
-		StartOffset:        retainedStart,
+		StartOffset:        visibleStart,
 		MaxMatches:         terminalShellFailureHits,
 		MaxSerializedBytes: terminalShellFailureSerializedBytes,
 		ContextLines:       terminalShellFailureContext,
@@ -284,6 +292,79 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 		}
 	}
 	return b.String()
+}
+
+// validatedJobSearchSource serves windowed reads over a terminal job's output
+// file that the snapshot machinery validated once at open. The search engine
+// pages a large log in 16 KiB windows, and the per-window snapshot path
+// re-validates the whole file for every window; a terminal job's output is
+// immutable, so one validation holds for the entire scan. Reads stay above
+// visibleStart, the first byte the reader can retrieve — the file can hold
+// older bytes awaiting compaction, and those are exactly what the notice must
+// not show.
+type validatedJobSearchSource struct {
+	target        localJobRetainedTarget
+	f             *os.File
+	visibleStart  int64
+	physicalStart int64
+	total         int64
+}
+
+// newValidatedJobSearchSource opens and validates a closed job's output once,
+// returning a window source over the retained bytes. It refuses a job whose
+// record disagrees with the file, exactly as the per-window reader would.
+func newValidatedJobSearchSource(target localJobRetainedTarget) (*validatedJobSearchSource, error) {
+	snapshot, err := readLocalJobRetainedMetadata(target)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(target.OutputPath)
+	if err != nil {
+		return nil, localJobRetainedReadError(target, 0, jobstore.OutputWindowSnapshot{}, err)
+	}
+	return &validatedJobSearchSource{
+		target:        target,
+		f:             f,
+		visibleStart:  snapshot.RetainedStart,
+		physicalStart: snapshot.TotalBytes - snapshot.FileBytes,
+		total:         snapshot.TotalBytes,
+	}, nil
+}
+
+// ReadWindow returns raw retained bytes at a lifetime offset. The one-shot
+// validation happened at open; the guards mirror the per-window source's
+// contract so the search engine sees the same shapes. Bytes below
+// visibleStart await compaction and are refused like every reader refuses
+// them; physicalStart maps lifetime offsets onto the file's own index space.
+func (s *validatedJobSearchSource) ReadWindow(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
+	if offset < s.visibleStart {
+		return jobstore.OutputWindowSnapshot{RetainedStart: s.visibleStart, TotalBytes: s.total}, jobstore.ErrOutputPruned
+	}
+	if offset > s.total {
+		return jobstore.OutputWindowSnapshot{RetainedStart: s.visibleStart, TotalBytes: s.total}, jobstore.ErrInvalidOffset
+	}
+	n := min(int64(maxBytes), s.total-offset)
+	content := make([]byte, int(n))
+	if n > 0 {
+		read, err := s.f.ReadAt(content, offset-s.physicalStart)
+		if err != nil && (!errors.Is(err, io.EOF) || read != len(content)) {
+			return jobstore.OutputWindowSnapshot{}, fmt.Errorf("read retained output window: %w", err)
+		}
+		if read != len(content) {
+			return jobstore.OutputWindowSnapshot{}, fmt.Errorf("read retained output window: %w", io.ErrUnexpectedEOF)
+		}
+	}
+	return jobstore.OutputWindowSnapshot{
+		Content:       content,
+		Start:         offset,
+		End:           offset + n,
+		TotalBytes:    s.total,
+		RetainedStart: s.visibleStart,
+	}, nil
+}
+
+func (s *validatedJobSearchSource) Close() error {
+	return s.f.Close()
 }
 
 func notificationTranscriptRef(n jobNotification) string {
