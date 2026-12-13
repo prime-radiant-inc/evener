@@ -277,7 +277,7 @@ describe("listing reads and writes", () => {
     });
   });
 
-  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<boolean>]>([
+  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<unknown>]>([
     [
       "create",
       "evener/instance/create",
@@ -286,6 +286,11 @@ describe("listing reads and writes", () => {
     ["edit", "evener/instance/edit", (s: CredentialInstancesState) => s.edit({ name: "work", baseUrl: "https://a" })],
     ["remove", "evener/instance/remove", (s: CredentialInstancesState) => s.remove("work")],
     ["setDefault", "evener/instance/setDefault", (s: CredentialInstancesState) => s.setDefault("work")],
+    [
+      "setDisabled",
+      "evener/instance/setDisabled",
+      (s: CredentialInstancesState) => s.setDisabled({ name: "work", disabled: true }),
+    ],
   ])("a superseded instance %s schedules the core's own reconcile read", async (_label, method, issue) => {
     vi.useFakeTimers();
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
@@ -301,7 +306,8 @@ describe("listing reads and writes", () => {
     // A read starts after the write and supersedes its answer.
     const read = store.getState().fetch();
     write.resolve(LISTING);
-    expect(await issued).toBe(false);
+    const verdict = await issued;
+    if (typeof verdict === "boolean") expect(verdict).toBe(false);
     const reads = listReads(fake);
     readAnswer.resolve(LISTING);
     await read;

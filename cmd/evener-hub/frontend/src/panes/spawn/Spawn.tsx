@@ -1480,7 +1480,7 @@ function SpawnForm({
           // A /model invocation is explicit intent too, bare included.
           if (matchBuiltinInvocation(current.prompt, spawnBuiltinCommands())?.command.id === "model") return;
           if (name === undefined || name.trim() === "") return;
-          const marked = (response.data ?? []).filter(
+          const marked = (filterCatalog(response).data ?? []).filter(
             (model) => model.instanceDefault === true && model.provider === name,
           );
           if (marked.length !== 1) return;
@@ -1508,7 +1508,7 @@ function SpawnForm({
         });
       }
     },
-    [providerSetup.retry, loadModelList, setDefaultModelFallback, setModel, setStaleNotice],
+    [providerSetup.retry, loadModelList, filterCatalog, setDefaultModelFallback, setModel, setStaleNotice],
   );
   // An EMPTY Go slice marshals as JSON null rather than [] - a hub with no
   // remembered projects. types.gen.ts declares `data: string[]`, so the compiler

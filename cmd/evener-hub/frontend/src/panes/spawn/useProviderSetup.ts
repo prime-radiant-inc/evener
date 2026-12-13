@@ -84,7 +84,7 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
       !configured &&
       implicitKeyless
     ) {
-      void hostRequest(client, host, "model/list", {}).then(
+      void hostRequest(client, host, "model/list", { includeDisabled: true }).then(
         (response) => {
           if (cancelled) return;
           const available = (response.data ?? []).some((model) =>

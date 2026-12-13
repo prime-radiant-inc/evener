@@ -1132,9 +1132,11 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
 
     async setDisabled(params) {
       const client = requireWritableClient();
-      await applyMutation((origin) => client.request("evener/instance/setDisabled", { ...params, ...origin }), {
-        instance: params.name,
-      });
+      const { applied } = await applyMutation(
+        (origin) => client.request("evener/instance/setDisabled", { ...params, ...origin }),
+        { instance: params.name },
+      );
+      settleMutation(applied);
     },
 
     async setModelDisabled(params) {
