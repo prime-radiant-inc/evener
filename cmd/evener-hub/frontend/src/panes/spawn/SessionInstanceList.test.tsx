@@ -41,10 +41,12 @@ test("an unusable Advanced instance has a disabled switch and settings link", ()
       instances={[{ ...hubInstance("openai"), name: "broken", loadError: "invalid" }]}
       availableProviders={[]}
       selection={null}
-      source="local"
+      source="buildbox"
       onChange={() => {}}
     />,
   );
   expect((screen.getByRole("switch", { name: "broken" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("link", { name: "disabled" }).getAttribute("href")).toBe("/settings/credentials");
+  expect(screen.getByRole("link", { name: "disabled" }).getAttribute("href")).toBe(
+    "/settings/credentials?host=buildbox",
+  );
 });

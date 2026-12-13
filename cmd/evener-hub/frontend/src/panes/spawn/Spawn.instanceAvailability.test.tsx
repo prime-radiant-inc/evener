@@ -114,6 +114,31 @@ function singleHubOffClient() {
   });
 }
 
+test("Start waits for the selected host's instance discovery", async () => {
+  const user = setupUser();
+  const instances = deferred<{ instances: InstanceEntry[]; availableProviders: never[] }>();
+  const fake = readyClient((client) => {
+    client.on("evener/instance/list", () => instances.promise);
+    client.on("model/list", () => ({
+      data: [
+        { provider: "openai", model: "gpt-5", instanceDisabled: true },
+        { provider: "anthropic", model: "claude-sonnet-4-5" },
+      ],
+    }));
+    client.on("evener/launch/resolve", () => ({
+      effective: { model: "openai/gpt-5" },
+      layers: {},
+      provenance: {},
+    }));
+  });
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
 test("an excluded resolved default cannot start through the button or keyboard", async () => {
   const user = setupUser();
   const fake = singleHubOffClient();
@@ -185,6 +210,39 @@ test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { mode
     expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
   },
 );
+
+test("a valid slash model overrides an excluded Advanced primary model", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/schema", () => ({
+    options: [
+      {
+        field: "model",
+        wireField: "model",
+        label: "Model",
+        group: "model",
+        kind: "modelPicker",
+        perLaunch: true,
+      } satisfies LaunchOption,
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides: { model: "openai/gpt-5" } }));
+  await fillPrompt(user, "/model anthropic/claude-sonnet-4-5");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    modelProvider: "anthropic",
+    model: "claude-sonnet-4-5",
+  });
+});
 
 test("a slash model from an excluded instance cannot start", async () => {
   const user = setupUser();

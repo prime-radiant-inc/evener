@@ -2,6 +2,7 @@ import type { InstanceEntry, ProviderDescriptor } from "@evener/appwire-client";
 import { groupByProvider } from "@evener/appwire-client";
 import { Switch } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { settingsURL } from "../settings/settingsHost";
 import styles from "./advancedOptions.module.css";
 import { type SessionInstanceSelection, sessionInstanceEnabled, sessionInstanceUsable } from "./instanceAvailability";
 
@@ -50,7 +51,9 @@ export function SessionInstanceList({
                     checked={enabled}
                     disabled={!usable}
                     onChange={(next) => onChange(instance.name, next)}
-                    description={usable ? models || undefined : <a href="/settings/credentials">disabled</a>}
+                    description={
+                      usable ? models || undefined : <a href={settingsURL("credentials", source)}>disabled</a>
+                    }
                   />
                 </li>
               );

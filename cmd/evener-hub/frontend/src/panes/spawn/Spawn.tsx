@@ -925,12 +925,10 @@ function SpawnForm({
   // one): what the Effort ladder keys off while Model reads "(default)".
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
   const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
+  const providerInstancesPending = usesEvenerModels && providerSetup.instancesPending && resolvedDefaults !== null;
   const sessionProviderAllowed = (ref: string, selection = sessionInstances) =>
     sessionProviderEnabled(ref, providerSetup.instances, selection, submittedSource, providerInstancesSettled);
   const resolvedDefaultExcluded = resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel);
-  const sessionModelExcluded =
-    usesEvenerModels &&
-    [model, ...launchModelRefs(advancedOverrides)].some((ref) => ref.trim() !== "" && !sessionProviderAllowed(ref));
   const pluginRevision = useExtensionsStore((state) => state.pluginRevision);
   const pluginSelectionSupported = nativeSettings && harnessSupportsPluginSelection(harness, harnesses);
   const combinedOverrides = pluginSelectionSupported
@@ -2557,6 +2555,20 @@ function SpawnForm({
           return findBuiltinArgument(resolveSpawnModelItems(scopedModelCatalog), value) !== undefined ? value : null;
         })()
       : null;
+  const slashOverridesPrimary =
+    pluginSelectionSupported &&
+    attachments.items.length === 0 &&
+    skillNames.length === 0 &&
+    commandNames.length === 0 &&
+    matchBuiltinInvocation(prompt, spawnBuiltinCommands())?.command.id === "model";
+  // /model replaces the primary chip and Advanced model. Other model-valued
+  // fields (fast/cheap and fallbacks) still apply and remain availability-gated.
+  const sessionModelExcluded =
+    usesEvenerModels &&
+    [
+      ...(slashOverridesPrimary ? [] : [model, advancedOverrides.model ?? ""]),
+      ...launchModelRefs({ ...advancedOverrides, model: undefined }),
+    ].some((ref) => ref.trim() !== "" && !sessionProviderAllowed(ref));
 
   function captureLaunchPrompt() {
     const { promptRevision, pendingShares } = draft.fields.getState();
@@ -2671,30 +2683,18 @@ function SpawnForm({
     // Re-read the draft after preflight and builtin resolution: a toggle changed
     // while those awaited must not ride an excluded provider into thread/start.
     const latestSessionInstances = draft.fields.getState().sessionInstances;
-    const submittedModelRefs = [...launchModelRefs(combinedOverrides)];
+    const submittedModelRefs = [
+      ...launchModelRefs(
+        builtinMatch?.command.id === "model" ? { ...combinedOverrides, model: undefined } : combinedOverrides,
+      ),
+    ];
     if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
     else if (scalars.model) submittedModelRefs.push(scalars.model);
-    const excludedSubmit = submittedModelRefs.some(
-      (ref) =>
-        !sessionProviderEnabled(
-          ref,
-          providerSetup.instances,
-          latestSessionInstances,
-          submittedSource,
-          providerInstancesSettled,
-        ),
-    );
+    const excludedSubmit = submittedModelRefs.some((ref) => !sessionProviderAllowed(ref, latestSessionInstances));
     const defaultSubmit =
       !scalars.modelProvider &&
       !scalars.model &&
-      ((resolvedDefaultModel !== "" &&
-        !sessionProviderEnabled(
-          resolvedDefaultModel,
-          providerSetup.instances,
-          latestSessionInstances,
-          submittedSource,
-          providerInstancesSettled,
-        )) ||
+      ((resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel, latestSessionInstances)) ||
         (resolvedDefaultModel === "" && latestSessionInstances !== sessionInstances));
     if (usesEvenerModels && (excludedSubmit || defaultSubmit)) {
       finishBusy();
@@ -2835,7 +2835,13 @@ function SpawnForm({
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
     // The field's own inline note already says why, so no toast here.
-    if ((modelRequired && slashModelBootstrap === null) || sessionModelExcluded || providerRequired) return;
+    if (
+      (modelRequired && slashModelBootstrap === null) ||
+      sessionModelExcluded ||
+      providerRequired ||
+      providerInstancesPending
+    )
+      return;
     if (pluginSelectionBlocked) return;
     // The selected host's harness/schema answers are still in flight, so the
     // draft's launch config has not been reconciled against them yet - a submit
@@ -2984,6 +2990,7 @@ function SpawnForm({
     (modelRequired && slashModelBootstrap === null) ||
     sessionModelExcluded ||
     providerRequired ||
+    providerInstancesPending ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
     harnessUnavailable ||
