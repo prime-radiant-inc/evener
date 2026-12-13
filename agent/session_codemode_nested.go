@@ -201,6 +201,7 @@ type NestedToolRequest struct {
 type nestedToolOutcome struct {
 	Result         tool.ExecResult
 	Record         schema.CodeToolCallRecord
+	Limit          schema.ToolOutputLimit
 	OK             bool
 	ErrorCode      string
 	ErrorMessage   string
@@ -654,6 +655,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 
 	return nestedToolOutcome{
 		Result:         res,
+		Limit:          registered.Limit,
 		OK:             !res.IsError,
 		ErrorCode:      errCode,
 		ErrorMessage:   nestedErrorMessage(res),

@@ -1716,7 +1716,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 		if out.ArtifactRef == "" {
 			t.Fatalf("expected non-empty ArtifactRef when grep output is truncated")
 		}
-		raw, err := json.Marshal(attachArtifactRefToStructuredValue(sv, out.ArtifactRef))
+		raw, err := json.Marshal(projectNestedStructuredValue(sv, out.ArtifactRef, out.Limit))
 		if err != nil {
 			t.Fatalf("marshal grep result: %v", err)
 		}

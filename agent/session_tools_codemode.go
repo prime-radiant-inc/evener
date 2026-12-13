@@ -385,20 +385,65 @@ func (s *Session) mcpToolNamespaces() map[string]string {
 	return out
 }
 
-func attachArtifactRefToStructuredValue(val any, artifactRef string) any {
-	if artifactRef == "" || val == nil {
-		return val
-	}
+// nestedStructuredTextFields are the top-level keys that carry a nested
+// tool's model-visible text. A direct call projects those characters through
+// the tool's output limit; the value handed to JS must show the same bounded
+// text, or a cell that returns one of these fields copies the raw output (up
+// to the bridge's 256 KiB safety cap) into the run_code result and every
+// later request. The uncut text stays reachable through artifactRef.
+var nestedStructuredTextFields = [...]string{"output", "stdout", "stderr", "content"}
+
+// projectNestedStructuredValue returns the structured tool value as JS sees
+// it: text fields projected through lim and artifactRef attached when the
+// caller has one. It clones the map at most once, and only when it changes
+// something.
+func projectNestedStructuredValue(val any, artifactRef string, lim schema.ToolOutputLimit) any {
 	m, ok := val.(map[string]any)
 	if !ok {
 		return val
 	}
-	if existing, ok := m["artifactRef"].(string); ok && existing != "" {
+	var projected map[string]any
+	ensure := func() map[string]any {
+		if projected == nil {
+			projected = maps.Clone(m)
+		}
+		return projected
+	}
+	if artifactRef != "" {
+		if existing, _ := m["artifactRef"].(string); existing == "" {
+			ensure()["artifactRef"] = artifactRef
+		}
+	}
+	if lim.MaxChars > 0 || lim.MaxLines > 0 {
+		var prevRaw, prevBounded string
+		var prevReason tool.TruncationReason
+		havePrev := false
+		var truncated bool
+		for _, key := range nestedStructuredTextFields {
+			text, ok := m[key].(string)
+			if !ok {
+				continue
+			}
+			bounded, reason := tool.ApplyOutputLimit(text, lim)
+			if havePrev && text == prevRaw {
+				bounded, reason = prevBounded, prevReason
+			} else {
+				prevRaw, prevBounded, prevReason, havePrev = text, bounded, reason, true
+			}
+			if reason == "" {
+				continue
+			}
+			ensure()[key] = bounded
+			truncated = true
+		}
+		if truncated {
+			ensure()["truncated"] = true
+		}
+	}
+	if projected == nil {
 		return val
 	}
-	cloned := maps.Clone(m)
-	cloned["artifactRef"] = artifactRef
-	return cloned
+	return projected
 }
 
 func withCodeModeShellTimeoutParam(params map[string]any) map[string]any {
@@ -490,11 +535,12 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 		ExtendTimeout: req.ExtendTimeout,
 		OnHookStop:    req.OnHookStop,
 	})
+	projected := projectNestedStructuredValue(out.Result.StructuredValue, out.ArtifactRef, out.Limit)
 	res := codemode.BridgeToolResult{
 		OK:              out.OK,
 		ErrorCode:       out.ErrorCode,
 		ErrorMessage:    out.ErrorMessage,
-		StructuredError: out.Result.StructuredValue,
+		StructuredError: projected,
 		ArtifactRef:     out.ArtifactRef,
 		BreakerHint:     out.Result.BreakerHint,
 		SettledJob:      out.SettledJob,
@@ -506,7 +552,7 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 	}
 	if out.OK {
 		if out.Result.StructuredValue != nil {
-			res.Value = attachArtifactRefToStructuredValue(out.Result.StructuredValue, out.ArtifactRef)
+			res.Value = projected
 		} else {
 			envelope := map[string]any{
 				"text":      out.Result.Output,

@@ -1298,9 +1298,25 @@ func IsTruncatedOutput(text string) bool {
 // ApplyOutputLimit applies lim's character limit, line limit, and truncation
 // strategy to text, returning the truncated text and the primary reason any
 // content was removed (empty when text fit within lim).
+// fitsOutputLimit reports whether text is provably within lim. Byte length
+// bounds rune count, and the newline count is the line count truncateLines
+// splits into. It lets the common untouched case avoid both allocations.
+func fitsOutputLimit(text string, lim schema.ToolOutputLimit) bool {
+	if lim.MaxChars > 0 && len(text) > lim.MaxChars {
+		return false
+	}
+	if lim.MaxLines > 0 && strings.Count(text, "\n")+1 > lim.MaxLines {
+		return false
+	}
+	return true
+}
+
 func ApplyOutputLimit(text string, lim schema.ToolOutputLimit) (string, TruncationReason) {
 	if lim.Strategy == schema.TruncHeadCount {
 		return truncateHeadCountReason(text, lim.MaxLines, lim.MaxChars)
+	}
+	if fitsOutputLimit(text, lim) {
+		return text, ""
 	}
 	out := text
 	var reason TruncationReason
@@ -1404,8 +1420,12 @@ func numberedLineAt(runes []rune, pos int) (int, bool) {
 }
 
 func truncateChars(s string, limit int, strategy schema.TruncationStrategy) (string, bool) {
+	// Byte length bounds rune count, so this proves the fit without allocating.
+	if limit <= 0 || len(s) <= limit {
+		return s, false
+	}
 	runes := []rune(s)
-	if limit <= 0 || len(runes) <= limit {
+	if len(runes) <= limit {
 		return s, false
 	}
 	removed := len(runes) - limit

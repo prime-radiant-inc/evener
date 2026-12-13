@@ -495,6 +495,65 @@ func TestNestedShellResultOmitsDuplicateTextMirrorAtJSBoundary(t *testing.T) {
 	}
 }
 
+func TestNestedShellStructuredOutputUsesDirectOutputLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-cap-1", "cell-cap-1", &nestedCallScheduler{})
+	args, _ := json.Marshal(map[string]any{"command": "seq 1 5000", "intent": "Generating output far past the direct shell limit"})
+	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
+		CallID: "hc-cap-1",
+		Name:   "shell",
+		Args:   args,
+	})
+	if !got.OK {
+		t.Fatalf("ExecTool(shell) failed: code=%q msg=%q", got.ErrorCode, got.ErrorMessage)
+	}
+	valMap, ok := got.Value.(map[string]any)
+	if !ok {
+		t.Fatalf("got.Value type = %T, want map[string]any", got.Value)
+	}
+	output, _ := valMap["output"].(string)
+	registered := sess.reg.Get("shell")
+	if registered == nil {
+		t.Fatal("shell tool is not registered")
+	}
+	if runes := len([]rune(output)); runes > registered.Limit.MaxChars {
+		t.Fatalf("nested shell output = %d runes, want <= the direct shell limit %d; JS must see the same bounded text as a direct call", runes, registered.Limit.MaxChars)
+	}
+	if truncated, _ := valMap["truncated"].(bool); !truncated {
+		t.Fatalf("valMap[truncated] = %v, want true for an output bound cut", valMap["truncated"])
+	}
+	totalBytes, ok := valMap["total_bytes"].(int64)
+	if !ok || totalBytes <= int64(registered.Limit.MaxChars) {
+		t.Fatalf("valMap[total_bytes] = %v, want the uncut byte count above %d", valMap["total_bytes"], registered.Limit.MaxChars)
+	}
+	if got.ArtifactRef != "" && valMap["artifactRef"] != got.ArtifactRef {
+		t.Fatalf("valMap[artifactRef] = %v, got.ArtifactRef = %q; the full output must stay reachable", valMap["artifactRef"], got.ArtifactRef)
+	}
+	fullRef, _ := valMap["transcript_ref"].(string)
+	if fullRef == "" {
+		fullRef = got.ArtifactRef
+	}
+	if fullRef == "" {
+		t.Fatalf("valMap has neither transcript_ref nor artifactRef; keys=%v", valMap)
+	}
+	read, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{Op: "read", Ref: fullRef})
+	if err != nil {
+		t.Fatalf("artifacts.read(%q): %v", fullRef, err)
+	}
+	retained, _ := read.(map[string]any)["data"].(string)
+	if len(retained) <= registered.Limit.MaxChars || !strings.Contains(retained, "4999\n") {
+		t.Fatalf("retained output at %q is len %d and missing the tail; the full shell output must remain readable", fullRef, len(retained))
+	}
+}
+
 func TestReadFileStructuredValue_SetsNumberedFlagForHugeUnnumberedTail(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
