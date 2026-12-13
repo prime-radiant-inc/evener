@@ -58,12 +58,14 @@ conditional replies. A known root opens while [location lookup](../evener-hub-we
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
 
-`evener/navigation/invalidated` refreshes matching resources. The
-[revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts) also refreshes **every loaded location**
-because targets omit individual refs. Route and reveal lookups stay loaded
-after the user moves on. A sequence gap or an advanced sequence on reconnect
-refreshes all loaded keys. A new generation starts over. At the same sequence
-the store retries stale and failed resources.
+`evener/navigation/invalidated` refreshes matching resources. Because targets
+omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
+also refreshes every **active** location. A route, pending reveal, one-shot
+lookup or mutation awaiting confirmation can share the same placement. The
+last owner releases it. A later visit asks again, so it can discover a move or
+deletion. A sequence gap or an advanced sequence on reconnect refreshes all
+loaded keys. A new generation starts over. At the same sequence the store
+retries stale and failed resources.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) write
 pin, archive or delete work and reconcile affected views with hub replies
 and invalidations. Navigation rows carry status and tallies. Opening a

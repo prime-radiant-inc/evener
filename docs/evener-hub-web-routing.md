@@ -69,6 +69,12 @@ nested-owner path. Nested refs and callers without that fact keep the
 location-first path, so a nested session still opens beside its owner instead
 of landing in main.
 
+The route holds its [placement](product/browser-data-flows.md#finding-a-session)
+until the requested ref changes or the route unmounts. A rail reveal releases
+its claim when it finishes or the target changes. A pending mutation can keep
+the same placement active until the affected views agree with the hub. Once
+the last claim ends, a late reply cannot restore the old placement.
+
 For a remote alias, one bounded location read asks the owning source for its
 top-level placement. The controller preserves the source qualifier and uses its
 own indexed root and revision; it never substitutes a local session with the

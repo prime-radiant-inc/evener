@@ -6,6 +6,7 @@ import type { NavigationReadParams, NavigationSessionLocation } from "@evener/ap
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -29,6 +30,7 @@ import {
   installLocationForRoute,
   installMobileViewport,
   installSwitchableViewport,
+  locationForRoute,
   navClient,
   navigationRead,
   threadStartResponse,
@@ -493,6 +495,16 @@ test("phone Back from an opened child returns to its owner", async () => {
   expect(screen.queryByText("No session open")).toBeNull();
 });
 
+function mixedChainClient() {
+  const client = navClient();
+  client.on("evener/navigation/read", (params) =>
+    params.resource === "location" && params.ref !== undefined
+      ? wireSnapshot(params, locationForRoute(params.ref, "local:owner"))
+      : navigationRead(params),
+  );
+  return client;
+}
+
 // Back must use retained immediate-parent context even when Open ran before
 // StackHost mounted. A fresh host falling through to Welcome instead of that
 // parent is the bug.
@@ -503,13 +515,7 @@ test.each(["local:owner", "local:child"])(
     const setMobile = installSwitchableViewport();
     window.history.pushState({}, "", `/s/${encodeURIComponent(routeRef)}`);
     installLocationForRoute(routeRef);
-    // Every conversation pane the funnel opens is deep-linkable, and the
-    // phone's URL sync publishes each one's route, so each descendant needs a
-    // location naming the owner as its top level.
-    installLocationForRoute("local:child");
-    installLocationForRoute("local:grandchild", "local:owner");
-    installLocationForRoute("local:great-grandchild", "local:owner");
-    const client = navClient();
+    const client = mixedChainClient();
     client.on("thread/read", ({ ref }) => {
       if (
         typeof ref !== "string" ||
@@ -705,16 +711,10 @@ test.each(["local:owner", "local:child"])(
     installMobileViewport();
     window.history.pushState({}, "", `/s/${routeRef}`);
     installLocationForRoute(routeRef);
-    // Every conversation pane the funnel opens is deep-linkable, and the
-    // phone's URL sync publishes each one's route, so each descendant needs a
-    // location naming the owner as its top level.
-    installLocationForRoute("local:child");
-    installLocationForRoute("local:grandchild", "local:owner");
-    installLocationForRoute("local:great-grandchild", "local:owner");
     const user = userEvent.setup();
     render(
       <>
-        <AppShell client={navClient()} />
+        <AppShell client={mixedChainClient()} />
         {routeRef === "local:owner" && (
           <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" label="Open child" />
         )}
@@ -807,16 +807,10 @@ test.each(["local:owner", "local:child"])(
     installMobileViewport();
     window.history.pushState({}, "", `/s/${routeRef}`);
     installLocationForRoute(routeRef);
-    // Every conversation pane the funnel opens is deep-linkable, and the
-    // phone's URL sync publishes each one's route, so each descendant needs a
-    // location naming the owner as its top level.
-    installLocationForRoute("local:child");
-    installLocationForRoute("local:grandchild", "local:owner");
-    installLocationForRoute("local:great-grandchild", "local:owner");
     const user = userEvent.setup();
     render(
       <>
-        <AppShell client={navClient()} />
+        <AppShell client={mixedChainClient()} />
         {routeRef === "local:owner" && (
           <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" label="Open child" />
         )}
