@@ -364,6 +364,11 @@ starts a 60 ms window for notifying the view. Later deltas share that deadline;
 any other thread store change notifies the view immediately. A render or a
 command during the window reads the latest state.
 
+Offscreen rows share one scrollport width when the browser estimates their
+heights during a transcript render. A resize can change line wrapping without
+another transcript render, so later measurements and estimates use the live
+width.
+
 ## Live overlay notice placement
 
 An overlay notice belongs where its anchor places it: after the recorded entry
