@@ -2,7 +2,7 @@
 
 Only an interactive, project-bound root session on the owning host can author files in its own `sessions/<session-id>/apps/` directory. Unattended sessions and delegates cannot author apps, even on resume. Displaying a file is explicit: `display_html` takes one app-relative `.html` filename. The session reads one regular, valid UTF-8 file without following symlinks and accepts at most 1 MiB. Source bytes, including line endings, are preserved. The editable file is never the source of a historical preview.
 
-On eligible interactive resumes, the model receives the current session’s apps directory even if its saved instructions predate previews. Unattended runs and delegates omit the authoring guide on every request, including when they reload earlier tool results. Other results from the same tool call batch, saved instructions and the transcript stay intact.
+When the hub resumes an interactive session, a relative or absolute path to the project’s default state directory preserves authoring. A custom state directory remains unbound. On eligible resumes, the model receives the current session’s apps directory even if its saved instructions predate previews. Unattended runs and delegates omit the authoring guide on every request, including when they reload earlier tool results. Other results from the same tool call batch, saved instructions and the transcript stay intact.
 
 A recorded display path must be a clean, relative, scheme-free `.html` filename; the recorded value is revalidated on every read, and the `FuzzDisplayPath` target pins that accepted shape.
 

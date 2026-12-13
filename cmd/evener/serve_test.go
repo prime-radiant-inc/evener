@@ -36,6 +36,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -2383,8 +2384,10 @@ func TestBuildInitialProfileRosterMembership(t *testing.T) {
 }
 
 func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	wd, runDir := t.TempDir(), t.TempDir()
+	t.Setenv(envvars.XDGStateHome.Name, testfs.CanonicalTempDir(t))
+	t.Setenv(envvars.EVENERHubSpawned.Name, "1")
+	wd := testfs.CanonicalTempDir(t)
+	t.Chdir(wd)
 	_, bucket, err := cmdutil.DefaultProjectStateDir(wd)
 	if err != nil {
 		t.Fatal(err)
@@ -2395,17 +2398,22 @@ func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
 		client.Register(serveLoggingAdapter{})
 		return client, func() error { return nil }, nil
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- runServeWithDeps([]string{"--model", "openai/test", "--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", bucket, "--run-dir", runDir}, deps)
-	}()
-	entry := waitForServeTestRendezvous(t, runDir)
-	if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
-		t.Fatal(err)
+	serve := func(t *testing.T, stateDir string, extra ...string) rendezvous.Entry {
+		t.Helper()
+		runDir := t.TempDir()
+		args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", stateDir, "--run-dir", runDir}
+		done := make(chan error, 1)
+		go func() { done <- runServeWithDeps(append(args, extra...), deps) }()
+		entry := waitForServeTestRendezvousWithin(t, runDir, 5*time.Second, done)
+		if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		return entry
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	entry := serve(t, bucket, "--model", "openai/test")
 	dir, err := schema.SessionDir(bucket, entry.SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -2413,5 +2421,44 @@ func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
 	info, err := os.Stat(filepath.Join(dir, "apps"))
 	if err != nil || !info.IsDir() {
 		t.Fatalf("missing session apps directory: %v", err)
+	}
+
+	relative, err := filepath.Rel(wd, bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := testfs.CanonicalTempDir(t)
+	customEntry := serve(t, custom, "--model", "openai/test")
+	restore := deps.restoreSession
+	for _, tc := range []struct {
+		name, stateDir, wantApps string
+		saved                    rendezvous.Entry
+	}{
+		{"absolute", bucket, filepath.Join(dir, "apps"), entry},
+		{"relative", relative, filepath.Join(dir, "apps"), entry},
+		{"custom", custom, "", customEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var restoredID, appsDir string
+			var hasProject, displayHTML bool
+			deps.restoreSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+				sess, err := restore(client, profile, env, meta, cfg)
+				if err == nil {
+					restoredID = sess.ID()
+					hasProject = cfg.Project.ID != ""
+					appsDir = env.(*execenv.LocalExecutionEnvironment).AppsDir()
+					displayHTML = slices.ContainsFunc(sess.ToolDefinitions(), func(d llm.ToolDefinition) bool { return d.Name == "display_html" })
+				}
+				return sess, err
+			}
+			resumed := serve(t, tc.stateDir, "--resume", tc.saved.SessionID)
+			if restoredID != tc.saved.SessionID || resumed.StateDir != tc.saved.StateDir {
+				t.Fatalf("restored %q in %q, want %q in %q", restoredID, resumed.StateDir, tc.saved.SessionID, tc.saved.StateDir)
+			}
+			wantProject := tc.wantApps != ""
+			if hasProject != wantProject || appsDir != tc.wantApps || displayHTML != wantProject {
+				t.Errorf("restored project=%t apps=%q display_html=%t; want %t, %q, %t", hasProject, appsDir, displayHTML, wantProject, tc.wantApps, wantProject)
+			}
+		})
 	}
 }
