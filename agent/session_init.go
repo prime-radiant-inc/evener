@@ -415,6 +415,12 @@ func (s *Session) installContextStrategy() error {
 	return nil
 }
 
+func releaseConstructorApps(env execenv.ExecutionEnvironment, complete *bool) {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && !*complete {
+		local.CloseAppsDir()
+	}
+}
+
 // NewSession creates a new Session from the given client, provider profile,
 // execution environment, and config. It validates the inputs, initializes the
 // environment, applies config defaults, performs the shared session-state setup
@@ -423,13 +429,6 @@ func (s *Session) installContextStrategy() error {
 // persistence is enabled, installs the configured context strategy, and emits
 // the initial SessionStart envelope. It returns an error if any input is nil or
 // if initialization fails.
-// releaseConstructorApps closes the apps binding this constructor installed when it fails before returning a Session.
-func releaseConstructorApps(env execenv.ExecutionEnvironment, complete *bool) {
-	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && !*complete {
-		local.CloseAppsDir()
-	}
-}
-
 func NewSession(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg SessionConfig) (*Session, error) {
 	idleTimeout, err := ParseProviderIdleTimeout(cfg.ProviderIdleTimeout)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 )
 
 func assertFailedInitReleasedApps(t *testing.T, env *execenv.LocalExecutionEnvironment, state, id string, err, want error) {
+	t.Helper()
 	defer env.CloseAppsDir()
 	if !errors.Is(err, want) {
 		t.Fatalf("constructor error = %v, want %v", err, want)
