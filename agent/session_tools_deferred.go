@@ -492,7 +492,11 @@ func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string
 // delegate owes its parent.
 var delegateStarterKitTools = []string{"memory_read", "memory_search", "notes_agent_set"}
 
-const delegateStarterKitLead = "Preloaded for your first turn: the deferred tools your input names, plus the memory and status tools every delegate ends up needing."
+// delegateStarterKitLead introduces the boot-time preloading notice. It
+// names no specific tool category: sessions differ in which kit tools exist
+// (a child may carry no memory tools), so the notice's items — not the lead —
+// carry the specifics.
+const delegateStarterKitLead = "Preloaded for your first turn: the deferred tools your input names, plus the delegate starter kit."
 
 // appendDelegateStarterKitDisclosure appends a machinery turn BEFORE the
 // caller appends the delegate's first input, so the schemas of the deferred

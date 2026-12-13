@@ -18,18 +18,16 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// newRedisclosureSession builds the standard deferred-tools harness session:
-// a cheap-model summarize responder, real registry, temp state.
-func newRedisclosureSession(t *testing.T) *Session {
+// newRedisclosureSession builds the standard deferred-tools harness session: a
+// stepped cheap-model responder, real registry, temp state. The adapter is
+// returned so a test can inspect the requests its steps served.
+func newRedisclosureSession(t *testing.T, steps ...func(llm.Request) llm.Response) (*Session, *fakeAdapter) {
 	t.Helper()
 	dir := t.TempDir()
 	initGitRepo(t, dir)
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai",
-		func(llm.Request) llm.Response {
-			return agenttest.FinalResponse("summary of earlier turns")
-		},
-	))
+	adapter := newFakeAdapter("openai", steps...)
+	c.Register(adapter)
 	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:      t.TempDir(),
 		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
@@ -37,7 +35,14 @@ func newRedisclosureSession(t *testing.T) *Session {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	return sess
+	return sess, adapter
+}
+
+// summarizeStep is the standard cheap-model fold responder.
+func summarizeStep() func(llm.Request) llm.Response {
+	return func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("summary of earlier turns")
+	}
 }
 
 // runToolRecorded drives one call through result assembly so complete schema
@@ -60,7 +65,7 @@ func runToolRecorded(t *testing.T, sess *Session, call llm.ToolCallData) tool.Ex
 // next call should not have to fail first.
 func TestCompactionProactivelyRedisclosesFoldedToolSchemas(t *testing.T) {
 	t.Parallel()
-	sess := newRedisclosureSession(t)
+	sess, _ := newRedisclosureSession(t, summarizeStep())
 	defer sess.Close()
 
 	seedNumberedSessionHistory(t, sess, 12)
@@ -100,7 +105,7 @@ func TestCompactionProactivelyRedisclosesFoldedToolSchemas(t *testing.T) {
 // disclosure.
 func TestCompactionWithoutDeferredToolUseSteersNoSchemaNotices(t *testing.T) {
 	t.Parallel()
-	sess := newRedisclosureSession(t)
+	sess, _ := newRedisclosureSession(t, summarizeStep())
 	defer sess.Close()
 
 	seedNumberedSessionHistory(t, sess, 12)
@@ -112,5 +117,37 @@ func TestCompactionWithoutDeferredToolUseSteersNoSchemaNotices(t *testing.T) {
 		if strings.Contains(msg.Text, deferredSchemaNoticeHeading) {
 			t.Fatalf("fold of a span with no deferred tool use still steered a schema disclosure: %+v", msg)
 		}
+	}
+}
+
+// TestFoldedSchemaRedisclosureDeliversInTheNextRequest pins the tail the
+// queue-level assertions trust: the fold's re-queued schema must actually
+// drain into the next model request, so the model sees the schema before its
+// next call instead of re-learning it from a failed round trip.
+func TestFoldedSchemaRedisclosureDeliversInTheNextRequest(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newRedisclosureSession(t, summarizeStep(),
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+	defer sess.Close()
+
+	seedNumberedSessionHistory(t, sess, 12)
+	used := llm.ToolCallData{ID: "mw-used-2", Name: "manage_worktree", Type: "function", Arguments: json.RawMessage(`{}`)}
+	runToolRecorded(t, sess, used)
+	seedNumberedSessionHistory(t, sess, 12)
+	if err := sess.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	before := len(adapter.Requests())
+	if _, err := sess.ProcessInput(tripwireCtx(t), "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) <= before {
+		t.Fatalf("the post-fold input drove %d new requests, want at least one", len(reqs)-before)
+	}
+	last := requestText(reqs[len(reqs)-1])
+	if !strings.Contains(last, "Compaction folded away") || !strings.Contains(last, `"name":"manage_worktree"`) {
+		t.Fatalf("post-fold request omits the re-disclosed manage_worktree schema:\n%s", last)
 	}
 }

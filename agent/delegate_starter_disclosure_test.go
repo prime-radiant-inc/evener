@@ -63,6 +63,14 @@ func TestDelegateStarterKitDisclosurePreloadsBriefNamedAndKitTools(t *testing.T)
 	if got := strings.Count(text, `"name":"memory_search"`); got != 1 {
 		t.Errorf("memory_search appears %d times, want 1", got)
 	}
+	// The lead frames the notice without naming tool categories the session
+	// may not provide; the items carry the specifics.
+	if !strings.Contains(text, "delegate starter kit") {
+		t.Errorf("notice lacks the starter-kit framing:\n%s", text)
+	}
+	if strings.Contains(text, "memory and status") {
+		t.Errorf("lead enumerates tool categories that may be absent:\n%s", text)
+	}
 }
 
 // The brief scan matches whole tool names only: a plural or otherwise
@@ -160,6 +168,83 @@ func TestSubagentStart_DelegateBriefPreloadsSchemasBeforeFirstChildCall(t *testi
 	}
 	if disclosure > assignment {
 		t.Errorf("starter disclosure at history %d follows the brief at %d, want it to precede the assignment", disclosure, assignment)
+	}
+}
+
+// The lead must describe the notice that actually rides with it: a session
+// that provides no memory tools lists only the status and brief-named tools,
+// and the notice must not claim memory tools were preloaded.
+func TestDelegateStarterKitLeadDescribesOnlyDisclosedTools(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withStateDir(t.TempDir())) // no MemoryStateRoot: no memory tools
+	sess.appendDelegateStarterKitDisclosure("Review old runs with read_transcript.")
+	turns := starterDisclosureTurns(sess)
+	if len(turns) != 1 {
+		t.Fatalf("appended %d disclosure turns, want 1", len(turns))
+	}
+	text := turns[0].Message.Text()
+	if !strings.Contains(text, `"name":"read_transcript"`) {
+		t.Fatalf("notice omits the brief-named tool:\n%s", text)
+	}
+	if strings.Contains(text, `"name":"memory_read"`) || strings.Contains(text, `"name":"memory_search"`) {
+		t.Errorf("notice discloses memory tools this session does not have:\n%s", text)
+	}
+	if strings.Contains(text, "memory and status") {
+		t.Errorf("lead claims memory tools are preloaded, but this session has none:\n%s", text)
+	}
+}
+
+// End to end through the delegate_send revival path: a sent message naming a
+// deferred tool the child never loaded gets its schema preloaded ahead of the
+// message, the message stays the trailing user text, and the boot disclosure
+// is not re-appended.
+func TestDelegateSendPreseedDisclosesNewlyNamedToolsBeforeTheMessage(t *testing.T) {
+	fixture := newSubagentStartFixture(t)
+	created := createDelegateThroughTheToolWithPrompt(t, fixture, "Report when done using notes_agent_set.")
+	fixture.waitForChildRunComplete(t, created.ChildSessionID)
+	before := len(fixture.adapter.Requests())
+
+	const followup = "Also inventory old runs with find_session_transcripts and report the count."
+	outcome := (delegateRuntime{owner: fixture.root}).send(context.Background(), created.DelegateID, followup, 60_000)
+	if outcome.result.Err != nil {
+		t.Fatalf("delegate_send: %v", outcome.result.Err)
+	}
+	if outcome.commit != nil {
+		abortUnpersistedStableDelegateOutcome(t, outcome)
+	}
+	fixture.waitForChildRunComplete(t, created.ChildSessionID)
+
+	reqs := fixture.adapter.Requests()
+	if len(reqs) <= before {
+		t.Fatalf("the send drove %d new requests, want at least one", len(reqs)-before)
+	}
+	run2 := reqs[before]
+	if got := len(requestNoticeSchemas(run2, "find_session_transcripts")); got != 1 {
+		t.Errorf("revival request carries %d find_session_transcripts schema notices, want 1", got)
+	}
+	if got := len(requestNoticeSchemas(run2, "notes_agent_set")); got != 1 {
+		t.Errorf("revival request carries %d notes_agent_set notices, want the boot copy only, no re-disclosure", got)
+	}
+	if got := intentRequestLastUserText(run2); got != followup {
+		t.Errorf("revival request's newest user message is %q, want the sent message", got)
+	}
+	sub := fixture.root.getSub(created.ChildSessionID)
+	if sub == nil || sub.sess == nil {
+		t.Fatal("delegate child is not retained after the send")
+	}
+	sub.sess.mu.Lock()
+	var disclosure, message int
+	for i, turn := range sub.sess.history {
+		switch {
+		case turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindNotification && strings.Contains(turn.Message.Text(), `"name":"find_session_transcripts"`):
+			disclosure = i
+		case turn.Kind == schema.TurnUserInput && turn.Message.Text() == followup:
+			message = i
+		}
+	}
+	sub.sess.mu.Unlock()
+	if disclosure > message {
+		t.Errorf("send-path disclosure at history %d follows the message at %d, want it to precede the message", disclosure, message)
 	}
 }
 
