@@ -72,6 +72,7 @@ import {
   putThreadModel,
   releaseCachedThreadPreview,
   resetThreadsStoreForTests,
+  settleEntryTranscriptForTests,
   threadsStore,
 } from "./threads";
 import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
@@ -624,6 +625,11 @@ describe("cached outline open", () => {
       { heldSnapshot: { incarnation: INCARNATION, length: 40 } },
     ]);
     expect((await port.getSessionByRef(HUB, REF)).session).toBeUndefined();
+
+    fake.on("thread/read", ({ requestGeneration }) => responseFixture({ response: { requestGeneration } }));
+    fake.emitNotification({ method: "evener/thread/resync", params: { ref: REF, threadId: THREAD_ID } });
+    await settleEntryTranscriptForTests(REF);
+    expect((await port.getSessionByRef(HUB, alias)).session?.meta.requestedRefs).toEqual(requestedRefs);
   });
 
   it("never adopts rows from a mismatched incarnation", async () => {
