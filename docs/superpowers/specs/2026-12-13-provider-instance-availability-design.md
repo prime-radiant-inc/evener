@@ -44,11 +44,15 @@ The Advanced section has no explanatory paragraph, selection count, reset action
 
 ## Architecture
 
-`providers.toml` remains the source of truth for hub defaults. Instance availability is an optional instance-level field, defaulting to enabled when absent, alongside existing per-model `disabled` settings. The registry still resolves explicit instance/model references for saved sessions; availability governs discovery and default selection rather than invalidating the configuration.
+`providers.toml` remains the source of truth for hub defaults. Instance availability is an optional instance-level `disabled` field, defaulting to enabled when absent, alongside existing per-model `disabled` settings. The registry still resolves explicit instance/model references for saved sessions; availability governs discovery and default selection rather than invalidating the configuration.
 
-The instance-list AppWire response exposes the hub default and enough canonical endpoint information to suppress a default URL without string guessing. A focused instance mutation uses the existing serialized write/dry-parse/reload/broadcast transaction and preserves hand-authored fields.
+The instance-list AppWire response exposes the hub default and a canonical `baseUrlIsDefault` fact. The registry computes that fact by resolving the curated provider's default endpoint with default variable lookup and comparing it with the instance's effective endpoint through the existing endpoint comparator; clients do not compare URL strings. The effective base URL remains available to the editor. A focused instance mutation uses the existing serialized write/dry-parse/reload/broadcast transaction and preserves hand-authored fields. The exact-match AppWire protocol version advances and generated clients are refreshed with the new contracts.
 
-The spawn draft owns session-only overrides. The model-list path accepts those overrides so its result, automatic instance-default adoption, and the model shown at Start all agree. Start submits the explicitly selected instance/model through the existing spawn contract; no session-only availability is written to `providers.toml` or injected into credentials.
+Launch-check lists every otherwise usable configured instance, including hub-off instances, and marks each model descriptor with `instanceDisabled`. The hub caches this complete launchable catalog by its existing working-directory/generation identity. Ordinary `model/list` responses filter hub-off descriptors after reading the cache; New Session requests the complete catalog with `includeDisabled`. Availability overrides therefore never become server or browser catalog-cache keys.
+
+The spawn draft owns a host-scoped set of enabled instance names, initialized from the current host's hub defaults and reinitialized when the host changes. Both the scoped catalog loader and the independent global catalog loader request the complete catalog. A single draft-side filter removes descriptors from unselected instances before model pickers, effort metadata, automatic fallback, stale-draft validation, or submission consume them. The global saved-default sweep may retain a hub-off model, but it must not clear a model enabled for the current draft.
+
+Start continues to submit the existing explicit model scalars; there is no per-thread availability overlay. Before `thread/start`, one availability check covers the top-level model, Advanced `model` and fallback fields, and `/model`: an explicit model from an unselected instance cannot be submitted. Automatic fallback chooses only from the filtered catalog. If the resolved default belongs to an unselected instance, it no longer satisfies the model requirement; the draft must select a remaining model. When no enabled model remains, Start and its keyboard path do not call `thread/start`, for local and remote hosts alike. These checks reconcile state at submission time rather than relying only on hidden picker rows.
 
 ## Preservation and recovery
 
@@ -59,7 +63,8 @@ The spawn draft owns session-only overrides. The model-list path accepts those o
 - Concurrent instance writes keep the existing endpoint-fingerprint and origin-client mutation behavior.
 - Invalid provider files keep the last good registry visible and all availability switches read-only until repair.
 - A stale or failed model refresh does not silently enable an instance or replace a user's explicit model choice.
-- If the selected instance is excluded in Advanced, the draft chooses only from the remaining enabled models; if none remain, Start has no model to submit and the existing launch validation applies.
+- If the selected instance is excluded in Advanced, the draft chooses only from the remaining enabled models; if none remain, both Start entry points refuse submission instead of falling through to an ambient default.
+- Switching hosts derives enabled instances from the new host's hub defaults; same-named instances on the previous host do not leak session choices into the new host.
 
 ## Non-goals
 
@@ -76,8 +81,9 @@ All tests are deterministic and assert state, structured requests, persistence, 
 
 1. **Registry:** omitted availability defaults to enabled; disabled instances round-trip sparsely; discovery/default selection excludes them while explicit saved instance/model resolution remains valid; credentials and unrelated hand-authored fields survive.
 2. **Hub AppWire:** toggle each of two sibling instances independently; verify the post-write list and `providers.toml`; reload and verify persistence; exercise implicit shadows, broken-file write refusal, notifications, and default endpoint metadata.
-3. **Launch catalog:** a hub-off instance is absent by default and present with a session enable override; a hub-on instance is absent with a session disable override; per-model disabled rows stay absent; no override mutates hub config.
+3. **Launch catalog:** the complete cached catalog contains usable hub-off descriptors with their marker; default responses omit them and `includeDisabled` retains them; per-model disabled rows stay absent; toggling availability invalidates the existing generation without adding override-dependent cache keys; explicit resolution remains valid.
 4. **Hub UI:** left-aligned switches call the real client mutation with the targeted instance; pending/write-refused states prevent duplicate writes; edit remains a separate action; default URLs are omitted while non-default URLs remain visible.
-5. **Advanced UI:** initial state follows hub defaults; overrides change subsequent model-list requests and the submitted model; automatic adoption never selects an excluded instance; unusable instances cannot be enabled and their settings link navigates to repair; model lists appear only for enabled instances.
-6. **Journey:** configure two instances, disable one at the hub, enable it for one launch, start against its model, verify the hub default remains off and a saved session resumes; then disable a hub-on instance for another launch and verify it cannot be auto-selected.
-7. **Visual review:** inspect both surfaces in light and dark themes at desktop and 390px, including wrapping metadata and long model lists, with no horizontal overflow.
+5. **Advanced UI:** initial state follows hub defaults and resets on host change; both scoped and global requests ask for the complete catalog; the draft filter controls picker rows, effort metadata, stale-model validation, automatic adoption, and the submitted model without changing hub config; unusable instances cannot be enabled and their settings link navigates to repair; model lists appear only for enabled instances.
+6. **Submission:** excluding the resolved default requires a remaining explicit choice; zero enabled models blocks button and keyboard submission; excluded top-level, Advanced, fallback, and `/model` values cannot reach `thread/start`; the same rules hold for remote hosts.
+7. **Journey:** configure two instances, disable one at the hub, enable it for one launch, start against its model, verify the hub default remains off and a saved session resumes; then disable a hub-on instance for another launch and verify it cannot be auto-selected.
+8. **Visual review:** inspect both surfaces in light and dark themes at desktop and 390px, including wrapping metadata and long model lists, with no horizontal overflow.
