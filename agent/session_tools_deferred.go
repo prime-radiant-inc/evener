@@ -508,15 +508,14 @@ func (s *Session) appendDelegateStarterKitDisclosure(input string) {
 	if note == "" {
 		return
 	}
-	msg := llm.User(note)
-	if k := schemaKeysForPart(keys); k != nil {
-		msg.Content[0].SchemaDisclosureKeys = k // keyed notices are text-only
-	}
-	for i := range msg.Content {
-		if msg.Content[i].Kind == llm.ContentText {
-			msg.Content[i].Machinery = true
-		}
-	}
+	// The message is identical to what a queued disclosure would deliver
+	// (steeringMessageToLLM owns the keyed-notification shape), but the turn
+	// is appended directly so it precedes the caller's input turn.
+	msg := s.steeringMessageToLLM(steeringMessage{
+		Text:                 note,
+		Kind:                 events.SteeringKindNotification,
+		SchemaDisclosureKeys: keys,
+	})
 	turn := schema.NewTurn(schema.TurnSteering, msg)
 	turn.SteeringKind = events.SteeringKindNotification
 	if err := s.appendTurnAfterTranscriptWrite(turn,
@@ -534,21 +533,26 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 	if s == nil || strings.TrimSpace(text) == "" {
 		return nil
 	}
-	tokens := make(map[string]bool)
+	s.mu.Lock()
+	if len(s.cachedDeferredFullDefs) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	deferred := make(map[string]bool, len(s.cachedDeferredFullDefs))
+	for name := range s.cachedDeferredFullDefs {
+		deferred[name] = true
+	}
+	s.mu.Unlock()
+	// The brief can be kilobytes and the catalog is a handful of names, so
+	// test each token against the small set instead of materializing the
+	// brief's vocabulary.
+	var mentioned []string
 	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
 		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
 	}) {
-		tokens[token] = true
-	}
-	if len(tokens) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var mentioned []string
-	for name := range s.cachedDeferredFullDefs {
-		if tokens[name] {
-			mentioned = append(mentioned, name)
+		if deferred[token] {
+			delete(deferred, token) // a name appears once however often it is named
+			mentioned = append(mentioned, token)
 		}
 	}
 	slices.Sort(mentioned)
@@ -561,6 +565,11 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 // disclosures, so the fold captures this set before it runs.
 func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
 	if s == nil || history == nil {
+		return nil
+	}
+	// No deferred tools in this session means no deferred tool calls in any
+	// history: skip the scan entirely (compaction stages it on every fold).
+	if len(s.cachedDeferredFullDefs) == 0 {
 		return nil
 	}
 	nameMap := s.toolNameMap()

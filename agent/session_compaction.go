@@ -1040,11 +1040,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 
 	s.mu.Lock()
 	liveBaseline := s.turnHistoryBaseline
-	var usedDeferredTools []string
 	// Capture before the fold runs: it can remove the turns carrying these
 	// tools' recorded schema disclosures, and the next call should not have
 	// to fail to relearn them.
-	usedDeferredTools = s.deferredToolsCalledInLocked(history)
+	usedDeferredTools := s.deferredToolsCalledInLocked(history)
 	s.mu.Unlock()
 
 	// Per-call compaction metadata, installed into the fold's context:
