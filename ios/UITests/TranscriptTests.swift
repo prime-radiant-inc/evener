@@ -1521,10 +1521,10 @@ final class TranscriptTests: EvenerUITestCase {
         let passage = findReplyPassage(query)
         let code = waitFor(element("markdown.codeLines", holding: query))
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
+        checkTimeAtPassage(passage)
         let sourceTop = code.frame.minY - 50
         let excerptTop = passage.frame.minY
         XCTAssertLessThan(code.frame.minY, excerptTop)
-        checkTimeAtPassage(passage)
         XCTAssertFalse(clocks.allElementsBoundByIndex.contains { (sourceTop..<(excerptTop - 12)).contains($0.frame.minY) })
         tap("find.done")
         waitUntilGone(element("find.field"))
@@ -1567,11 +1567,13 @@ final class TranscriptTests: EvenerUITestCase {
         let tail = following?.frame.minX
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
         pullLeft(from: passage.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))) { [self] in
-            XCTAssertLessThan(passage.frame.minX, start.minX - 40)
+            let held = passage.frame
+            XCTAssertLessThan(held.minX, start.minX - 40)
             if let tail, let following {
-                XCTAssertEqual(tail - following.frame.minX, start.minX - passage.frame.minX, accuracy: 1)
+                XCTAssertEqual(tail - following.frame.minX, start.minX - held.minX, accuracy: 1)
             }
-            let shown = clocks.allElementsBoundByIndex.filter { abs($0.frame.minY - start.minY) < 12 }
+            // Find can finish centering the passage during the pull.
+            let shown = clocks.allElementsBoundByIndex.filter { abs($0.frame.minY - held.minY) < 12 }
             XCTAssertEqual(shown.count, 1)
             if let clock = shown.first { XCTAssertGreaterThan(clockContrast(clock), 40) }
         }

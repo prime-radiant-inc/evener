@@ -145,12 +145,14 @@ struct LivenessWords {
         switch (reason, live) {
         case (.intent, nil), (.quiet, nil), (.stuck, nil), (.working, nil):
             if threadLoaded { return nil }
-        case (.intent, .intent), (.intent, .step), (.intent, .waitingOnAgents),
-             (.quiet, .waitingOnAgents), (.stuck, .waitingOnAgents), (.working, .waitingOnAgents),
-             (.intent, .stuck), (.quiet, .stuck),
-             (.jobIntent, .retrying), (.jobCommand, .retrying),
-             (.intent, .retrying), (.quiet, .retrying), (.stuck, .retrying): return nil
+        case (.intent, .intent), (.intent, .step), (.intent, .stuck), (.quiet, .stuck),
+             (.intent, .waitingOnAgents), (.quiet, .waitingOnAgents), (.stuck, .waitingOnAgents), (.working, .waitingOnAgents),
+             (.intent, .retrying), (.quiet, .retrying), (.jobIntent, .retrying), (.jobCommand, .retrying): return nil
         // The Board stops polling offscreen, but its silence can predate this connection.
+        case (.stuck(let saved), .retrying(var retry)):
+            retry.stuckFor = max(saved, retry.stuckFor ?? .zero)
+            self = Self(.retrying(retry))
+            return
         case (.quiet(let saved), .quiet(let elapsed)), (.stuck(let saved), .stuck(let elapsed)):
             if elapsed > saved { return nil }
         case (.runningSubagents, _): destination = .agents

@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import EvenerCore
 @testable import EvenerUI
@@ -11,7 +12,7 @@ import Testing
 
     private let tool = Liveness.step(.tool(nil, rowKey: "step:call-b"), startedAt: nil)
 
-    @Test func theGenerationIntentYieldsToTheCurrentCallOrRetry() {
+    @Test @MainActor func theGenerationIntentYieldsToTheCurrentCallOrRetry() throws {
         let board = row(.intent("call-a"))
         let retry = Liveness.retrying(.init(cause: .providerError, attempt: 2, attemptCap: nil, stuckFor: nil))
         #expect(LivenessWords(board: board, live: tool) == nil)
@@ -19,12 +20,32 @@ import Testing
         #expect(LivenessWords(board: board, live: .waitingOnAgents(2)) == nil)
         #expect(LivenessWords(board: board, live: retry) == nil)
         #expect(LivenessWords(board: row(.quiet(silence: .seconds(30))), live: retry) == nil)
-        #expect(LivenessWords(board: row(.stuck(silence: .seconds(650))), live: retry) == nil)
+        let stuck = row(.stuck(silence: .seconds(720)))
+        #expect((LivenessWords(board: stuck, live: retry) ?? LivenessWords(retry)).signal == .needsYou)
         for reason in [BoardReason.jobIntent("Counting"), .jobCommand("wc")] {
             #expect(LivenessWords(board: row(reason), live: retry) == nil)
             #expect(LivenessWords(board: row(reason), live: .working) != nil)
         }
         #expect(LivenessWords(board: board, live: .working) != nil)
+
+        var thread = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        thread.status.type = ThreadStatusValue.active
+        thread.modelRetry = ModelRetryState(
+            attempt: 3, maxAttempts: 8, delayMs: 2_000, groupElapsedMs: 0, attemptCap: 5, receivedAt: thread.lastFrameAt)
+        thread.modelRetry?.errorClass = "rate_limit"
+        let facts = try #require(LivenessFacts(thread: thread, timeline: [], activity: nil, rowRunningAgents: 0))
+        // Localized Text values can have different storage for the same rendered retry.
+        func rendered(_ text: Text) throws -> Data {
+            try #require(ImageRenderer(content: text).uiImage?.pngData())
+        }
+        for (elapsed, longest) in [(1.0, 720.0), (660, 720), (840, 840)] {
+            let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(elapsed))
+            let words = LivenessWords(board: stuck, live: live) ?? LivenessWords(live)
+            let uninterrupted = LivenessWords(facts.liveness(at: thread.lastFrameAt.addingTimeInterval(longest)))
+            #expect(words.signal == .needsYou)
+            #expect(try rendered(words.line) == rendered(uninterrupted.line))
+            #expect(try rendered(words.spoken) == rendered(uninterrupted.spoken))
+        }
     }
 
     @Test func quietKeepsTheRunningToolsEvidence() throws {
