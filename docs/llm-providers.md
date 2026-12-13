@@ -534,6 +534,12 @@ a fallback to another instance, a completed foreign turn keeps that plaintext
 while its reasoning item `id` and opaque `encrypted_content` blob stay with the
 instance that issued them.
 
+Responses Lite rejects nonempty reasoning `content` on input. The encoder
+omits that field and keeps the item's typed summary or encrypted payload.
+If neither remains, it skips the item. The local token estimate counts only
+the parts sent. The transcript keeps the original parts for targets that
+accept them.
+
 **The no-effort verdict.** A gateway can state per model that it accepts no
 effort parameter at all (`supportsReasoningEffort: false` in its
 `client_compat` block). That is narrower than "the model does not reason", and

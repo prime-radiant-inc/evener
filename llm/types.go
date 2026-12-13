@@ -346,6 +346,21 @@ func (t *ThinkingData) ReplayableResponsesPlaintext() bool {
 		(len(t.ResponsesContentParts) > 0 || len(t.ResponsesSummaryParts) > 0)
 }
 
+// ResponsesReplayContent returns the content to send and whether the reasoning
+// item itself replays. Lite accepts summaries and ciphertext but no content.
+func (t *ThinkingData) ResponsesReplayContent(lite bool) ([]ResponsesReasoningPart, bool) {
+	if t != nil && t.EncryptedContent != "" {
+		return nil, !t.ResponsesIncomplete && !IsOpenAICompatEncryptedReasoning(t.EncryptedContent)
+	}
+	if !t.ReplayableResponsesPlaintext() {
+		return nil, false
+	}
+	if lite {
+		return nil, len(t.ResponsesSummaryParts) > 0
+	}
+	return t.ResponsesContentParts, true
+}
+
 // ChatReplayText selects the text for the Chat Completions replay shape.
 func (t *ThinkingData) ChatReplayText(scalar bool) string {
 	if t == nil || t.GoogleInteraction {
