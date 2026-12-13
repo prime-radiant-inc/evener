@@ -1,10 +1,12 @@
-import type { ItemModel } from "@evener/appwire-client";
+import { hydrateThread, type ItemModel, type TurnModel } from "@evener/appwire-client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
 import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
 import { useIsMobile } from "../../../../shell/useIsMobile";
+import { activityDetailsThread } from "../../../../stores/sessionActivityTestUtils";
 import { SnapshotWorkspace } from "./SnapshotWorkspace";
 
 vi.mock("../../../../shell/useIsMobile", async (actual) => ({
@@ -23,6 +25,45 @@ const item: ItemModel = {
   raw: { version: 1, display_id: id },
 };
 afterEach(() => vi.unstubAllGlobals());
+
+const turn: TurnModel = { id: "t", status: "completed", items: [item] };
+// Clear re-points the serving session behind the stable ref; hydrateThread
+// stamps imageSessionId verbatim and ConversationBody hands it to the workspace.
+const hydratedServing = (sessionId: string) =>
+  hydrateThread(activityDetailsThread("remote:work", { id: sessionId, sessionId }), "remote:work", 1000).imageSessionId;
+const workspaceTree = (serving?: string) => (
+  <SnapshotWorkspace sessionRef="remote:work" serving={serving}>
+    <ToolCallItem item={item} turn={turn} live={false} sessionRef="remote:work" />
+  </SnapshotWorkspace>
+);
+const inertSource = (resolved: string) => new Response(`source:${resolved}`);
+const displayUrl = (resolved: string) => `/api/html-displays/${encodeURIComponent(resolved)}/${id}`;
+
+test.each([
+  { serving: hydratedServing("remote:s3"), resolved: "remote:s3" },
+  { serving: hydratedServing("s3"), resolved: "remote:s3" },
+  { serving: hydratedServing("remote:next"), resolved: "remote:next" },
+  { serving: undefined, resolved: "remote:work" },
+])("a mounted workspace routes through its resolved serving session ($serving)", async ({ serving, resolved }) => {
+  const fetch = vi.fn().mockResolvedValue(inertSource(resolved));
+  vi.stubGlobal("fetch", fetch);
+  render(workspaceTree(serving));
+  expect(await screen.findByText(`source:${resolved}`)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledWith(displayUrl(resolved), expect.objectContaining({ credentials: "same-origin" }));
+});
+
+test("a mounted display re-routes when the workspace resolves a newer serving session", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(workspaceTree(hydratedServing("remote:s3")));
+  await screen.findByText("source:remote:s3");
+  view.rerender(workspaceTree(hydratedServing("remote:next")));
+  await screen.findByText("source:remote:next");
+  expect(fetch).toHaveBeenCalledWith(
+    displayUrl("remote:next"),
+    expect.objectContaining({ credentials: "same-origin" }),
+  );
+});
 
 test("the qualified owning session supplies inert source", async () => {
   const source = "<b>fixture source</b>";

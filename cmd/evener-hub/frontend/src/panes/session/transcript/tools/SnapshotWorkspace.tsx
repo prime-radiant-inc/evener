@@ -12,10 +12,13 @@ interface SnapshotSeat {
   slot: HTMLElement;
   trigger: HTMLButtonElement;
 }
+
+type WorkspaceProps = { children: ReactNode; sessionRef?: string; serving?: string };
 const Workspace = createContext<{
   expandedKey?: string;
   register: (seat: SnapshotSeat) => () => void;
   expand: (key: string) => void;
+  resolved?: string;
 } | null>(null);
 export const useSnapshotWorkspace = () => useContext(Workspace);
 
@@ -78,7 +81,7 @@ function Surface({ seat, target, inDialog }: { seat: SnapshotSeat; target: HTMLE
   return createPortal(seat.source, container);
 }
 
-export function SnapshotWorkspace({ children }: { children: ReactNode }) {
+export function SnapshotWorkspace({ children, sessionRef, serving }: WorkspaceProps) {
   const [seats, setSeats] = useState<Map<string, SnapshotSeat>>(() => new Map());
   const [selected, select] = useState<SnapshotSeat>();
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
@@ -98,6 +101,9 @@ export function SnapshotWorkspace({ children }: { children: ReactNode }) {
   const restore = useRef<{ key: string; port?: HTMLElement; top?: number }>(undefined);
   const pendingFocus = useRef<string>(undefined);
   const mobile = useIsMobile();
+  // Clear replaces the session that owns the pins but keeps the workspace and host.
+  const host = sessionRef?.slice(0, sessionRef.indexOf(":") + 1) ?? "";
+  const resolved = serving ? host + serving.replace(/^[^:]*:/, "") : sessionRef;
   const register = useCallback((seat: SnapshotSeat) => {
     setSeats((old) => new Map(old).set(seat.key, seat));
     return () =>
@@ -147,7 +153,7 @@ export function SnapshotWorkspace({ children }: { children: ReactNode }) {
     </>
   );
   return (
-    <Workspace.Provider value={{ register, expand, expandedKey: selected?.key }}>
+    <Workspace.Provider value={{ register, expand, expandedKey: selected?.key, resolved }}>
       <div hidden ref={parking} />
       <div className={selected && !mobile ? styles.split : styles.transparent}>
         <div className={selected && !mobile ? styles.conversation : styles.transparent}>{children}</div>

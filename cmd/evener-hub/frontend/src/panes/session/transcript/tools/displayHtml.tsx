@@ -37,7 +37,8 @@ function SnapshotSource({ url }: { url: string }) {
   return source === undefined ? <p>Loading source…</p> : <pre>{source}</pre>;
 }
 
-export function DisplayBody({ item, sessionRef }: ToolRenderProps) {
+export function DisplayBody({ item, sessionRef: ref }: ToolRenderProps) {
+  const sessionRef = useSnapshotWorkspace()?.resolved ?? ref;
   const id = htmlDisplayID(item);
   if (!sessionRef || !id || sessionRef === "." || sessionRef === "..") return null;
   const url = `/api/html-displays/${encodeURIComponent(sessionRef)}/${id}`;

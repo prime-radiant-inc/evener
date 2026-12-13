@@ -917,7 +917,11 @@ function LiveConversationBody({
     </div>
   );
 
-  return <SnapshotWorkspace key={ref}>{render({ state: "live", content, footer, cadence })}</SnapshotWorkspace>;
+  return (
+    <SnapshotWorkspace key={ref} sessionRef={ref} serving={model.imageSessionId}>
+      {render({ state: "live", content, footer, cadence })}
+    </SnapshotWorkspace>
+  );
 }
 
 function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
