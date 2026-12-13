@@ -31,9 +31,10 @@ import {
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
+import { renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectReadyFakeClient } from "../testing/connectionTestUtils";
+import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
@@ -76,6 +77,7 @@ import {
   threadsStore,
 } from "./threads";
 import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
+import { useThreadClaim } from "./useThreadModel";
 
 let REF = "local:outline-session";
 let THREAD_ID = `thr_${REF}`;
@@ -598,6 +600,73 @@ describe("cached outline open", () => {
     ]);
     expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe("item_cached");
     expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[1]?.text).toBe(newer.text);
+  });
+
+  it.each([
+    ["ready", "disconnect", ["item_cached"]],
+    ["ready", "fallback", ["item_cached", "newer"]],
+    ["connecting", "disconnect", ["item_cached"]],
+    ["connecting", "fallback", ["item_cached", "newer"]],
+    ["connecting", "authoritative", ["newer"]],
+    ["connecting", "other-incarnation", ["newer"]],
+  ] as const)("retains a late cold preview until superseded: %s, %s", async (state, answer, expected) => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    const lookups = vi.spyOn(gated, "getSessionByRef");
+    const wire = deferred<void>();
+    const client = connectFakeClient(state, (fake) => {
+      fake.scriptHandshake(outlineFeatureInitialize() as never);
+      fake.on("thread/read", async ({ requestGeneration }) => {
+        await wire.promise;
+        const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
+        return responseFixture({
+          snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
+          turns: [turnFixture("turn_1", [newer])],
+          response: {
+            requestGeneration,
+            ...(answer !== "authoritative"
+              ? { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }
+              : { servedFrom: "live-daemon" }),
+          },
+        });
+      });
+    });
+    gated.holdNextOpen();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pane = renderHook(() => useThreadClaim(REF));
+    try {
+      if (state === "connecting") {
+        expect(gated.gateReached).toBe(true);
+        client.emitReady(outlineFeatureInitialize() as never);
+      }
+      await vi.advanceTimersByTimeAsync(50);
+      const reads = () => client.calls.filter((call) => call.method === "thread/read");
+      expect(reads()).toHaveLength(1);
+      expect(reads()[0]?.params).not.toHaveProperty("heldSnapshot");
+      expect(threadsStore.getState().threads.has(REF)).toBe(false);
+      gated.openReleased();
+      await vi.advanceTimersByTimeAsync(1);
+      const preview = threadsStore.getState().threads.get(REF);
+      if (answer === "disconnect") {
+        client.emitStateChange("reconnecting");
+        wire.reject(new Error("disconnected"));
+      } else wire.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lookups).toHaveBeenCalledTimes(1);
+      expect(reads()).toHaveLength(1);
+      const ids = threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+      expect(ids).toEqual(expected);
+      expect(preview?.status.type).toBe("");
+      expect(preview?.turns[0]?.items[0]?.id).toBe("item_cached");
+    } finally {
+      gated.openReleased();
+      pane.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("holds an aliased window but cannot write through deletion of its sibling", async () => {

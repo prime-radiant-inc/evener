@@ -4257,9 +4257,10 @@ async function readThreadHydration(
   let held = discardHeldHistory || unconfirmedPreview ? undefined : heldSnapshotFor(pending.baseModel);
   let poisonedOutline = false;
   let choosingBase = true;
+  let waitingForAnswer = true;
   let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
   let paintedPreview: ThreadModel | undefined;
-  let timedOutPreviewIncarnation: string | undefined;
+  let timedOutPreview: ThreadModel | undefined;
   let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
   // The pane holds paging and opening placement while a tracked cached open
   // runs: the rows it paints have no bodies yet, and geometry cannot tell that
@@ -4335,19 +4336,39 @@ async function readThreadHydration(
       }
       if (tracked && ownsRef()) openingToken = beginLocalOpening(ref);
       displayedPreview = threadsStore.getState().threads.get(ref);
+      const canPreviewLate = () =>
+        tracked &&
+        waitingForAnswer &&
+        !signal?.aborted &&
+        displayedPreview === undefined &&
+        pending.baseModel === undefined &&
+        !threadsStore.getState().threads.has(ref) &&
+        hydrationAttemptOwnsRef(ref, pending, tracked) &&
+        !outlineReadsDisabled(ref);
+      const stillValid = () =>
+        (choosingBase ? stillOwned() : canPreviewLate()) &&
+        !threadsStore.getState().deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref);
       cachedOpen = openCachedOutline(client, ref, {
         preview,
         readerOpened: foregroundHolds(ref) > 0,
-        stillValid: () =>
-          choosingBase &&
-          stillOwned() &&
-          !threadsStore.getState().deletedRefs.has(ref) &&
-          !outlineWritesSuppressed(ref),
+        stillValid,
       });
       const opened = await waitForOutlineBase(cachedOpen);
       if (opened === "timeout") {
         if (preview && unconfirmedPreview && !discardHeldHistory) {
-          timedOutPreviewIncarnation = pending.baseModel?.history?.incarnation;
+          timedOutPreview = pending.baseModel;
+        } else if (canPreviewLate()) {
+          // The wire base is fixed. A verified late hit can still fill a blank
+          // pane until the source answers, without authorizing a delta.
+          void cachedOpen
+            .catch(() => undefined)
+            .then((late) => {
+              if (!late?.model || !stillValid() || !hasDisplayableItems(late.model)) return;
+              timedOutPreview = late.model;
+              putThreadModel(ref, late.model);
+              hydrateOmittedAskUser(ref, late.model);
+            });
         }
       } else applyCachedOpen(opened);
       choosingBase = false;
@@ -4451,6 +4472,7 @@ async function readThreadHydration(
     }
     throw err;
   } finally {
+    waitingForAnswer = false;
     signal?.removeEventListener("abort", releaseLease);
     if (lease !== ownerLease) lease.release();
     settleOpening();
@@ -4484,25 +4506,25 @@ async function readThreadHydration(
   const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
   // A pending fence cannot authorize a held snapshot, but a compatible saved
   // fallback still adds to the intact rows already on screen.
+  const previewIncarnation = timedOutPreview?.history?.incarnation;
   const preserveFallback =
     historyFallback(response) &&
     (poisonedOutline ||
       refreshDiscardsBase ||
-      (timedOutPreviewIncarnation !== undefined && timedOutPreviewIncarnation === response.snapshot?.incarnation));
+      (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
+  const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
   const model =
-    (!discardHeldHistory || preserveFallback) &&
-    (!paintedPreview || response.deltaOnly) &&
-    pending.baseModel?.history !== undefined
+    (!discardHeldHistory || preserveFallback) && (!paintedPreview || response.deltaOnly) && base?.history !== undefined
       ? tracked && !preserveFallback
         ? applyCacheGapRule(
             ref,
-            pending.baseModel,
+            base,
             response,
             now,
             threadsStore.getState().cacheLifetimes.get(ref),
             threadsStore.getState().threads.get(ref),
           )
-        : applyReadResponse(pending.baseModel, response, now, frontier)
+        : applyReadResponse(base, response, now, frontier)
       : hydrateThread(response, ref, now, frontier);
   // The response cut retires buffered input from the legacy hydrator because
   // its snapshot is authoritative for that route. The entry repository also
