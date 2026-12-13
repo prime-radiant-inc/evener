@@ -373,7 +373,8 @@ extension TranscriptBlock {
 
     private func leading(_ lead: Lead) -> TranscriptBlock {
         TranscriptBlock(
-            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, lead: lead, memberOf: memberOf)
+            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, timestamp: timestamp,
+            lead: lead, memberOf: memberOf)
     }
 
     /// What a block belongs to, for deciding whether the next one continues

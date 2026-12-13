@@ -203,10 +203,18 @@ public final class TranscriptPresentation {
             let saved = transcript.readingBlock
             if let saved, blocks.contains(where: { $0.id == saved && $0.rowKey == key }) { return saved }
             if let block = blocks.first(where: { $0.rowKey == key }) { return block.id }
+            if let merged = mergedGroupHolding(key) { return merged }
         }
         if let turn = transcript.opening?.turnId, let block = blocks.first(where: { $0.turnId == turn }) {
             return block.id
         }
+        return nil
+    }
+
+    private func mergedGroupHolding(_ key: String) -> String? {
+        let divider = showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId
+        let groups = arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: divider)
+        for case .group(let id, let members, _) in groups where members.contains(where: { $0.key == key }) { return id }
         return nil
     }
 

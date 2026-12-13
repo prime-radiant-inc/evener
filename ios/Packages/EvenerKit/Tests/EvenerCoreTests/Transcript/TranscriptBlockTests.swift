@@ -644,6 +644,22 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.first { $0.rowKey == "undated" }?.timestamp == nil)
     }
 
+    @Test func aPlacedWarningKeepsTheClockOfTheRowItStandsOver() async throws {
+        let sent = Date(timeIntervalSince1970: 1_000_000)
+        let replied = Date(timeIntervalSince1970: 1_000_100)
+        var message = user("u")
+        message.completedAt = sent
+        var answer = reply("r", "First paragraph.\n\nSecond paragraph.")
+        answer.startedAt = replied
+        let warning = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "u")
+
+        let blocks = await arrange([makeTurn([message, answer])], verbosity: .chat, warnings: [warning])
+
+        #expect(shape(blocks) == ["user", "warning", "prose0", "prose1"])
+        #expect(blocks.first { $0.rowKey == "u" }?.timestamp == sent)
+        #expect(blocks.first { $0.rowKey == "r" }?.timestamp == replied)
+    }
+
     @Test func failedCallsStandOutsideGroupsAndNonzeroExitStaysInside() async throws {
         let calls = [tool("a"), tool("b", failed: true), tool("c")]
 

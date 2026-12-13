@@ -620,6 +620,67 @@ struct TranscriptPresentationTests {
         presentation.endFind()
     }
 
+    @Test func aPlaceInsideAGroupThatMergesAfterTheDividerMovesStaysItsHeader() async throws {
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hubID = wire.session.hub.id.uuidString.lowercased()
+        struct Seen: Encodable { var seenTurnId: String }
+        try storage.save(Seen(seenTurnId: "turn-2"), forKey: "reading.\(hubID).\(Kit.ref)")
+        let hub = HubScope(
+            hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+            settings: AppSettings(persistence: storage),
+            conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        hub.show(Kit.ref)
+        defer { hub.shutDown() }
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+
+        func call(_ ordinal: UInt) -> ThreadItem {
+            let turnId = ordinal < 6 ? "turn-1" : ordinal < 11 ? "turn-2" : "turn-3"
+            return Kit.item(turnId, ordinal) {
+                $0.type = "commandExecution"
+                $0.toolName = "read_file"
+                $0.callId = "call-\(ordinal)"
+            }
+        }
+        let calls = (0..<14).map(call)
+        let turns = [
+            Kit.turn("turn-1", 6, Array(calls[0..<6])),
+            Kit.turn("turn-2", 11, Array(calls[6..<11])),
+            Kit.turn("turn-3", 14, Array(calls[11..<14])),
+        ]
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try frame.params(as: ThreadReadParams.self)
+        wire.reply(frame, Kit.read(turns, requestGeneration: params.requestGeneration))
+        try await settled("the conversation is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.chat)
+        try await settled("the conversation groups actions") { presentation.arrangedVerbosity == .chat }
+
+        let groups = presentation.blocks.filter { block in
+            if case .actionGroup = block.content { true } else { false }
+        }
+        #expect(groups.count == 2)
+        let near = try #require(groups.first)
+        let far = try #require(groups.last)
+        presentation.leftEnd()
+        presentation.settled(on: far.id)
+        #expect(presentation.startBlockID == far.id)
+        #expect(scope.transcript.readingAnchor == far.rowKey)
+
+        // The person leaves and comes back to a conversation that stays open,
+        // as a background and foreground do. The turns they have now seen move
+        // the unread boundary past the far group, whose calls merge into the
+        // near one and take its header away.
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: false)
+        try await settled("the divider is gone and the calls are one group") {
+            presentation.isReady && presentation.blocks.count == 1
+        }
+        #expect(presentation.blocks.first?.id == near.id)
+        #expect(presentation.startBlockID == near.id)
+    }
+
     private func answerIndexedItem(_ item: ThreadItem, on wire: BoardHarness) async throws {
         let fetch = try #require(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name))
         #expect(try fetch.params(as: ThreadHistoryItemsFetchParams.self).positions == [try #require(item.position)])
