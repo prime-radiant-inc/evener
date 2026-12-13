@@ -73,7 +73,7 @@ struct MonospacedLines: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("evidence.wrappedLines")
         } else {
-            SidewaysScroll(ground: Theme.inset) { lines.fixedSize() }
+            SidewaysScroll(ground: Theme.inset) { lines.fixedSize().accessibilityIdentifier("markdown.codeLines") }
         }
     }
 

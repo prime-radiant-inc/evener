@@ -5,6 +5,11 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    /// Horizontal travel shared by the visible blocks, zero at rest.
+    @Entry var transcriptTimeReveal: CGFloat = 0
+}
+
 /// One block of the transcript and the space above it.
 ///
 /// The block is a value, and the view is Equatable on it: a block that did
@@ -31,6 +36,8 @@ struct TranscriptBlockView: View, Equatable {
     /// The kind glyph's box, scaled with the caption it is set in, so the
     /// images an opened step produced stand in the same column as its words.
     @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
+    @Environment(\.transcriptTimeReveal) private var timeReveal
+    @ScaledMetric(relativeTo: .caption) private var timeGutter: CGFloat = 88
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
@@ -44,10 +51,23 @@ struct TranscriptBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             content
         }
+        .disabled(timeReveal > 0)
         // An open group's members stand in from its header, so the eye
         // sees where the group ends.
         .padding(.leading, block.memberOf == nil ? 0 : Metrics.listMemberIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topTrailing) {
+            if block.memberOf == nil, let timestamp = block.timestamp {
+                // Keep the clock in bounds for VoiceOver even at rest.
+                Text(timestamp, style: .time)
+                    .textStyle(.caption)
+                    .foregroundStyle(timeReveal > 0 ? Theme.inkTertiary : Color.clear)
+                    .fixedSize()
+                    .offset(x: timeReveal > 0 ? timeGutter : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("transcript.timestamp")
+            }
+        }
         .background {
             if isFound {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -57,6 +77,7 @@ struct TranscriptBlockView: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+        .offset(x: -min(timeReveal, timeGutter))
         .padding(.top, gap * unit * (comfortableSpacing ? 1 : 0.65))
     }
 

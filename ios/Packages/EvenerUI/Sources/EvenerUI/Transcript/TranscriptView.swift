@@ -166,6 +166,9 @@ private struct TranscriptPage: View {
     @State private var isAtEnd = false
     /// The changing title inset can briefly put the list at a scroll boundary.
     @State private var headingMoving = false
+    @GestureState private var revealedTime: CGFloat = 0
+    /// A code block or a diff is being read sideways; the page stays still.
+    @State private var sidewaysScrolling = false
 
     init(
         scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?,
@@ -464,10 +467,17 @@ private struct TranscriptPage: View {
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0).onChanged { value in
-                    headingFollowsFinger(value)
-                }
+                DragGesture(minimumDistance: 0)
+                    .updating($revealedTime) { value, reveal, _ in
+                        let pull = -value.translation.width
+                        reveal = pull > max(12, abs(value.translation.height)) ? pull : 0
+                    }
+                    .onChanged { value in
+                        headingFollowsFinger(value)
+                    }
             )
+            .environment(\.transcriptTimeReveal, sidewaysScrolling ? 0 : revealedTime)
+            .onPreferenceChange(SidewaysScrolling.self) { sidewaysScrolling = $0 }
     }
 
     private var followed: some View {

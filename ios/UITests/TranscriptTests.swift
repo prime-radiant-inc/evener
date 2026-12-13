@@ -168,6 +168,34 @@ final class TranscriptTests: EvenerUITestCase {
         shot("leading-transcript", wholeScreen: true)
     }
 
+    func testPullingForTimesLeavesActionsFoldedAndTappable() throws {
+        launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
+        let sent = waitFor("transcript.row.user")
+        let transcript = waitFor("transcript")
+        let step = waitFor("transcript.step")
+        let folded = try XCTUnwrap(step.value as? String)
+        let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
+        // A sent message, two replies and one call. VoiceOver can reach
+        // their times without the pull.
+        waitUntil("the recorded times are readable without a pull") { clocks.count == 4 }
+        let clock = try XCTUnwrap(clocks.allElementsBoundByIndex.first { step.frame.contains($0.frame) })
+        let spoken = clock.label
+        XCTAssertFalse(spoken.isEmpty)
+        XCTAssertEqual(clock.elementType, .staticText)
+        XCTAssertGreaterThanOrEqual(clock.frame.minX, transcript.frame.minX)
+        XCTAssertLessThanOrEqual(clock.frame.maxX, transcript.frame.maxX + 1)
+        let before = sent.frame
+
+        let start = step.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -160, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertEqual(step.value as? String, folded)
+        XCTAssertEqual(clock.label, spoken)
+        XCTAssertEqual(sent.frame, before)
+        clock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        waitUntil("the call opened") { step.value as? String != folded }
+    }
+
     func testTheLongConversationReadsAsAPage() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
@@ -1279,6 +1307,19 @@ final class TranscriptTests: EvenerUITestCase {
         let expand = visibleTranscriptAction("markdown.block.expand", searchEarlier: true)
         shot("find-restored-code-controls", wholeScreen: true)
         XCTAssertTrue(expand.isHittable)
+        // Move the last lines clear of the floating navigation buttons.
+        let transcript = waitFor("transcript")
+        if expand.frame.minY < transcript.frame.midY { dragBack(transcript) }
+        let code = waitFor(first("markdown.codeLines"))
+        let before = code.frame
+        let button = expand.frame
+        let start = expand.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: -45))
+        XCTAssertTrue(before.contains(start.screenPoint))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -160, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertEqual(expand.frame.minX, button.minX, accuracy: 1)
+        if before.width > button.width { XCTAssertLessThan(code.frame.minX, before.minX) }
     }
 
     func testFindRevealsALateParagraphMatchAtTheLargestTextSize() {
