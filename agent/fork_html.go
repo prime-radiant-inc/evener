@@ -15,7 +15,10 @@ import (
 
 // The fork's transcript cut, not its parent's working files, selects the
 // retained displays; the newest compatible draft wins each relative path.
-func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.Entry) error {
+// seedDrafts false pins the displays without seeding editable copies: a
+// fork-context delegate inherits pins only, keeping drafts and authoring
+// exclusive to eligible roots.
+func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.Entry, seedDrafts bool) error {
 	var env *execenv.LocalExecutionEnvironment
 	defer func() {
 		if env != nil {
@@ -39,6 +42,9 @@ func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.En
 			b, err := htmlapps.Inherit(context.Background(), stateDir, parent, child, d)
 			if err != nil {
 				return err
+			}
+			if !seedDrafts {
+				continue
 			}
 			if env == nil {
 				bucket, err := schema.SessionDir(stateDir, child)

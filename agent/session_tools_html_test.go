@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -81,7 +82,7 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}); err != nil {
+	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
 		t.Fatal(err)
 	}
 	apps := filepath.Join(schema.SessionWorkDir(root, child), "apps")
@@ -104,6 +105,79 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 	}
 	if _, b, err := htmlapps.Read(t.Context(), root, child, d.DisplayID); err != nil || string(b) != "blue" {
 		t.Fatal(string(b), err)
+	}
+}
+
+// A fork_context delegate pins the displays its inherited transcript records
+// while gaining no authoring surface: the delegate's recorded reads and an
+// aside from the delegate replay the display, and the delegate's own pin
+// keeps it readable after the parent releases its pin. Drafts stay exclusive
+// to eligible roots, so the delegate holds the pin but never a draft file.
+func TestDelegateForkContextInheritsDisplayPins(t *testing.T) {
+	t.Parallel()
+	root, client, _ := newDelegateResourceBootstrapSession(t)
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(env.Cleanup)
+	if err := env.BindAppsDir(root.stateDir, "sessions/"+root.id+"/apps"); err != nil {
+		t.Fatal(err)
+	}
+	path := "a/b.html"
+	src := filepath.Join(env.AppsDir(), path)
+	if err := os.MkdirAll(filepath.Dir(src), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("blue"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	published, err := displayHTMLTool(root.stateDir, root.id).Exec(context.WithValue(t.Context(), ctxToolCallID, "call1"), env, map[string]any{"path": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := published.(tool.StateResult)
+	if result.IsError {
+		t.Fatal(result)
+	}
+	display := result.State.(htmlapps.Display)
+	root.appendTurn(schema.TurnAssistant, forkContextToolCall("call1", "display_html"))
+	root.appendTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call1", ToolState: json.RawMessage(result.Output)}}}})
+	client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("child-result-sentinel") }))
+	delegate := root.createDelegate(context.Background(), delegateArgs{Task: "child-unit-sentinel", ForkContext: true, DelegationAllowance: new(0)})
+	if delegate.Err != nil {
+		t.Fatal(delegate.Err)
+	}
+	sub := root.getSub(delegate.ChildSessionID)
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second): // TRIPWIRE: scripted completion; synchronization is the closed run channel.
+		t.Fatal("child did not complete")
+	}
+	if _, b, err := htmlapps.ReadRecorded(t.Context(), root.stateDir, delegate.ChildSessionID, display.DisplayID); err != nil || string(b) != "blue" {
+		t.Fatalf("delegate recorded read = %q, %v; want the pinned display's bytes", b, err)
+	}
+	aside, err := AsideSession(root.stateDir, delegate.ChildSessionID)
+	if err != nil {
+		t.Fatalf("aside from delegate: %v", err)
+	}
+	if _, b, err := htmlapps.ReadRecorded(t.Context(), root.stateDir, aside, display.DisplayID); err != nil || string(b) != "blue" {
+		t.Fatalf("aside recorded read = %q, %v; want the replayed display's bytes", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(schema.SessionWorkDir(root.stateDir, delegate.ChildSessionID), "apps", path)); !os.IsNotExist(err) {
+		t.Fatalf("delegate holds an editable draft: %v", err)
+	}
+	if sub.sess.reg.Get("display_html") != nil {
+		t.Fatal("delegate gained the display_html authoring tool")
+	}
+	if err := htmlapps.ReleaseSession(t.Context(), root.stateDir, root.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, b, err := htmlapps.ReadRecorded(t.Context(), root.stateDir, delegate.ChildSessionID, display.DisplayID); err != nil || string(b) != "blue" {
+		t.Fatalf("delegate recorded read after parent release = %q, %v", b, err)
+	}
+	if _, err := AsideSession(root.stateDir, delegate.ChildSessionID); err != nil {
+		t.Fatalf("aside from delegate after parent release: %v", err)
 	}
 }
 

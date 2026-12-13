@@ -746,6 +746,12 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
 			}
 		}
+		// The recorded displays must stay readable as this child's: pin them
+		// without seeding drafts, which only eligible authoring roots get.
+		if err := inheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
+			_ = tw.Close()
+			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
+		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
