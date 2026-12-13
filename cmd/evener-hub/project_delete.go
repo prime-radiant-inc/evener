@@ -933,6 +933,10 @@ func (s *WebServer) recordedScratchTempDir(sessionID string) []string {
 }
 
 func (s *WebServer) cleanupProjectDeletionTarget(stateDir, sessionID string) error {
+	stateDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return err
+	}
 	// Tombstone first, under the metadata writers' lock: an in-flight
 	// out-of-process autosave holding or waiting on that lock would otherwise
 	// recreate the meta after the sweep. The tombstone makes every later write

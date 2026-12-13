@@ -207,6 +207,10 @@ directory described above, `state_glob` =
 create a default launch stanza; launch defaults still come from the layered
 launch files described below.
 
+The hub matches a relative `state_glob` from its working directory. Preview reads,
+forks and deletion use the matched project directory, even when the working
+directory name contains glob characters such as brackets.
+
 Create `hub.toml` when you need to override those paths or the listen
 address. If it already exists, preserve a private copy and edit only the intended fields rather than running this file-creation recipe over it. The shell expands `hub_config` and `hub_state_root` in the heredoc
 before writing the file; TOML itself does not expand shell variables.

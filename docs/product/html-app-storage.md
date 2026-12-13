@@ -2,7 +2,7 @@
 
 Only an interactive, project-bound root session on the owning host can author files in its own `sessions/<session-id>/apps/` directory. Unattended sessions and delegates cannot author apps, even on resume. Displaying a file is explicit: `display_html` takes one app-relative `.html` filename. The session reads one regular, valid UTF-8 file without following symlinks and accepts at most 1 MiB. Source bytes, including line endings, are preserved. The editable file is never the source of a historical preview.
 
-On eligible interactive resumes, the model receives the current session’s apps directory even if its saved instructions predate previews. Unattended runs and delegates omit the generated authoring guide, including earlier activations. These projections leave the saved instructions and transcript intact.
+On eligible interactive resumes, the model receives the current session’s apps directory even if its saved instructions predate previews. Unattended runs and delegates omit the authoring guide on every request, including when they reload earlier tool results. Other results from the same tool call batch, saved instructions and the transcript stay intact.
 
 A recorded display path must be a clean, relative, scheme-free `.html` filename; the recorded value is revalidated on every read, and the `FuzzDisplayPath` target pins that accepted shape.
 
@@ -12,7 +12,7 @@ The owner stores a bare `html-apps.git` alongside the project's sessions directo
 
 ## Inheritance and deletion
 
-A fork pins the displays in its transcript and seeds editable files before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. A relative `--state-dir` selects the same store for `--resume-with` and for cleanup if launch fails. Normal resume does not reseed a directory.
+A fork pins the displays in its transcript and seeds editable files under their recorded names, including leading spaces, before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. A relative `--state-dir` selects the same store for `--resume-with` and for cleanup if launch fails. Normal resume does not reseed a directory.
 
 A delegate that inherits a display through `fork_context` gets its own read-only pin. It can show that version and pass it to an Aside even after the parent is deleted. Inheriting the display gives the delegate neither editable files nor authoring tools.
 
