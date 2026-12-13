@@ -30,8 +30,8 @@ private struct ConversationTitle: ViewModifier {
                     }
                     LivenessLine(scope: scope)
                         .padding(.horizontal, Metrics.pageMargin)
-                        .padding(.bottom, 6)
                 }
+                .background(Theme.paper)
             }
             .sheet(isPresented: $showingIdentity) {
                 NavigationStack {
@@ -99,7 +99,6 @@ private struct ConversationTitle: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Metrics.pageMargin)
             .padding(.vertical, 6)
-            .background(Theme.paper)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.heading")
         }

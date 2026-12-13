@@ -125,6 +125,25 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("board.title")
     }
 
+    /// The most recent session can fit on one screen. Leave a place in
+    /// the long conversation, then find that same session by its title.
+    private func leaveAndReopenHistory() -> String {
+        openLongConversation()
+        let title = waitFor("conversation.title").label
+        let transcript = element("transcript")
+        transcript.swipeDown()
+        transcript.swipeDown()
+        waitFor("transcript.jumpToLatest")
+        let reading = readingRow().label
+        shot("transcript-place-left")
+        backToTheBoard()
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText(title)
+        waitFor(first("palette.session.")).tap()
+        waitFor("transcript.jumpToLatest")
+        return reading
+    }
+
     // MARK: Reading
 
     func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
@@ -824,8 +843,7 @@ final class TranscriptTests: EvenerUITestCase {
         var draft = "Reading notes"
         type(draft, into: "dock.field")
         for author in ["assistant", "user"] {
-            let transcript = waitFor("transcript")
-            transcript.swipeDown()
+            dismissTranscriptKeyboard()
             scrollBack(to: "transcript.row." + author).press(forDuration: 1.2)
             tap("transcript.menu.select")
             let words = waitFor("quote.text")
@@ -946,15 +964,19 @@ final class TranscriptTests: EvenerUITestCase {
     func testARotationKeepsThePlace() {
         openLongConversation()
         let transcript = element("transcript")
-        transcript.swipeDown()
+        dragBack(transcript)
         waitFor("transcript.jumpToLatest")
         // Choose text near the reading edge: a row far down the portrait
         // screen can fall below the landscape dock without the reader moving.
         let area = readableArea()
         let readingEdge = area.minY + area.height / 8
         var passage = readingRow()
+        // Reversing brings the title back. Keep moving toward earlier text
+        // in steps no larger than the band in which the row must land.
         for _ in 0..<8 where passage.frame.minY > readingEdge {
-            dragBack(transcript)
+            let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = start.withOffset(CGVector(dx: 0, dy: area.height / 8))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
             passage = readingRow()
         }
         XCTAssertLessThanOrEqual(passage.frame.minY, readingEdge)
@@ -1048,15 +1070,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testSendingFromAReopenedPlaceGoesToTheEnd() {
-        let session = openARestingSession()
-        let transcript = element("transcript")
-        transcript.swipeDown()
-        transcript.swipeDown()
-        waitFor("transcript.jumpToLatest")
-        backToTheBoard()
-        tap(session)
-        // Back at the place the person left, away from the end.
-        waitFor("transcript.jumpToLatest")
+        let reading = leaveAndReopenHistory()
+        XCTAssertNotNil(row(reading: reading))
 
         let message = "Carry on from here"
         type(message, into: "dock.field")
@@ -1154,20 +1169,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testReopeningReturnsToThePlaceThePersonLeft() {
-        let session = openARestingSession()
-        let transcript = element("transcript")
-        transcript.swipeDown()
-        transcript.swipeDown()
-        waitFor("transcript.jumpToLatest")
-        let reading = readingRow().label
-        shot("transcript-place-left")
-
-        backToTheBoard()
-        tap(session)
-
-        // The same row is on screen again, and the person is still away
-        // from the end.
-        waitFor("transcript.jumpToLatest")
+        let reading = leaveAndReopenHistory()
         shot("transcript-place-returned")
         XCTAssertNotNil(row(reading: reading))
     }
@@ -1279,7 +1281,11 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(element("transcript.jumpToLatest").exists)
         let focusedMatch = waitFor("find.passage")
-        waitUntil("the highlighted result is visible") { focusedMatch.isHittable }
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        waitUntil("the highlighted result is visible above the keyboard") {
+            keyboard.frame.minY < self.app.frame.maxY && focusedMatch.isHittable
+                && focusedMatch.frame.maxY <= keyboard.frame.minY
+        }
         let count = waitFor("find.count")
         let first = count.label
         shot("transcript-find")
@@ -1375,7 +1381,7 @@ final class TranscriptTests: EvenerUITestCase {
         let controls = field.frame.union(waitFor("find.done").frame)
         waitUntil("the late match is visible above the keyboard") {
             let frame = passage.frame
-            return passage.isHittable && frame.minY >= self.element("conversation.heading").frame.maxY
+            return passage.isHittable && frame.minY >= controls.maxY
                 && frame.maxY <= keyboard.frame.minY && !frame.intersects(controls)
         }
         tap("find.done")
@@ -1408,15 +1414,6 @@ final class TranscriptTests: EvenerUITestCase {
             keyboard.keys[String(character)].tap()
         }
         waitUntil("Find has the typed query") { field.value as? String == query }
-    }
-
-    private func dismissTranscriptKeyboard() {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return }
-        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        waitUntilGone(keyboard)
     }
 
     // MARK: A failed turn

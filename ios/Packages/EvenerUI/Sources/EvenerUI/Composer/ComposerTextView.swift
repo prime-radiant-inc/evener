@@ -56,6 +56,8 @@ struct ComposerTextView: UIViewRepresentable {
         view.send = send
         view.steer = steer
         view.commandReturn = commandReturn
+        let shouldFocus = focused.wrappedValue && view.isEditable
+        let gainingFocus = shouldFocus && !view.isFirstResponder && view.window != nil
         if view.markedTextRange == nil {
             let text = text()
             let replaced = !coordinator.publishingEdit && coordinator.lastModelText != text && view.text != text
@@ -64,14 +66,20 @@ struct ComposerTextView: UIViewRepresentable {
                 coordinator.lastModelText = text
             }
             view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
-            if replaced, let selection, case .selection(let range) = selection.indices,
+            // Quoting can move the caret one update after the text arrives.
+            if replaced || (gainingFocus && view.text == text), let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
                 if view.selectedRange != desired { view.selectedRange = desired }
             }
         }
-        let shouldFocus = focused.wrappedValue && view.isEditable
-        if shouldFocus, !view.isFirstResponder, view.window != nil { view.becomeFirstResponder() }
+        // Moving focus during a view update reenters SwiftUI's responder graph.
+        if gainingFocus {
+            Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+                guard let view, view.window != nil, view.isEditable, coordinator?.field.focused.wrappedValue == true else { return }
+                view.becomeFirstResponder()
+            }
+        }
         if !shouldFocus, view.isFirstResponder { view.resignFirstResponder() }
     }
 

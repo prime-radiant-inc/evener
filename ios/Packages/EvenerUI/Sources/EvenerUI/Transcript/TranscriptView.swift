@@ -399,6 +399,7 @@ private struct TranscriptPage: View {
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
+                    else if new.viewportHeight < old.viewportHeight, let opening, presentation.find?.selected?.anchor == opening { show(opening) }
                     return
                 }
                 if opening != nil {

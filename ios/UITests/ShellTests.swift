@@ -33,7 +33,7 @@ final class ShellTests: EvenerUITestCase {
 
     func testReturningFromTheNextSessionRestoresTheDraft() {
         launch("-demo", "-session", "long")
-        let draft = "Check the retry budget before shipping"
+        let draft = "Check the retry budget\nbefore shipping"
         let conversation = waitFor("conversation.title").label
         enterDraft(draft)
         tap("conversation.needsYou")
@@ -51,6 +51,17 @@ final class ShellTests: EvenerUITestCase {
             .firstMatch
         waitFor(back).tap()
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    private func checkNextSessionPosition() {
+        let composer = waitFor("dock.composer").frame
+        let next = waitFor("conversation.needsYou")
+        XCTAssertTrue(next.isHittable)
+        if next.frame.minX >= composer.maxX {
+            XCTAssertEqual(waitFor("dock.send").frame.midY, next.frame.midY, accuracy: 1)
+        } else {
+            XCTAssertLessThanOrEqual(next.frame.maxY, composer.minY)
+        }
     }
 
     func testHoldingNeedsYouListsEverySessionThatNeedsThePerson() {
@@ -124,9 +135,19 @@ final class ShellTests: EvenerUITestCase {
     func testTheNeedsYouButtonStaysInReachWithTheKeyboardUp() {
         launch("-demo", "-session", "long")
         let field = waitFor("dock.field")
+        let oneLine = field.frame.height
+        checkNextSessionPosition()
         field.tap()
-        waitFor(app.keyboards.firstMatch)
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY)
+        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, keyboard.frame.minY)
         XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        field.typeText("First line\nSecond line")
+        XCTAssertGreaterThan(field.frame.height, oneLine)
+        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, keyboard.frame.minY)
+        dismissTranscriptKeyboard()
+        checkNextSessionPosition()
+        shot("conversation-next-to-send", wholeScreen: true)
     }
 
     func testTheWaitingSessionsStatusStaysAtTheTopAndOpensItsAgents() {
@@ -162,14 +183,10 @@ final class ShellTests: EvenerUITestCase {
     private func enterDraft(_ draft: String) {
         let field = waitFor("dock.field")
         field.tap()
-        let keyboard = waitFor(app.keyboards.firstMatch)
+        waitFor(app.keyboards.firstMatch)
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
-        // The keyboard down, so the dock below reads at rest.
-        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        waitUntilGone(keyboard)
+        dismissTranscriptKeyboard()
     }
 
     func testOpeningASessionAndSendingALine() {
