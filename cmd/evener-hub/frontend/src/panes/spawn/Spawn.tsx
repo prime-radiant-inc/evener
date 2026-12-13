@@ -262,14 +262,68 @@ function splitDirectoryPath(path: string): [string, string] | null {
   return [path.slice(0, slash + 1), path.slice(slash + 1)];
 }
 
-// The harness's offered values, with its current value kept selectable even
+// The one model slot in the composer's control row. Native models and an ACP
+// harness's advertised options both render here, so the shared widget and the
+// slot's placement cannot drift apart.
+function ComposerModelSlot({
+  state,
+  label,
+  value,
+  loadCatalog,
+  refreshKey,
+  onPick,
+  onOpenConnection,
+}: {
+  state: string;
+  label: string;
+  value: string;
+  loadCatalog: (refresh?: boolean) => Promise<ModelCatalog>;
+  refreshKey?: unknown;
+  onPick: (entry: ModelCatalogEntry) => void;
+  onOpenConnection?: () => void;
+}) {
+  return (
+    <span className={CLASS.modelTrigger} data-testid="spawn-model-slot" data-state={state}>
+      <ModelSwitchTrigger
+        fill
+        shrink
+        label={label}
+        value={value}
+        loadCatalog={loadCatalog}
+        refreshKey={refreshKey}
+        onPick={onPick}
+        onOpenConnection={onOpenConnection}
+        data-testid="spawn-model-trigger"
+        valueTestId="spawn-model-value"
+      />
+    </span>
+  );
+}
+
+// The harness's offered values, with the selected value kept selectable even
 // when the list omits it, so the row never shows a blank face.
-function acpSelectValues(option: HarnessConfigOption) {
+function acpSelectValues(option: HarnessConfigOption, selected = option.currentValue) {
   const values = (option.values ?? []).map((value) => ({ value: value.value, label: value.label }));
-  if (option.currentValue && !values.some((value) => value.value === option.currentValue)) {
-    values.unshift({ value: option.currentValue, label: option.currentValue });
+  if (selected && !values.some((value) => value.value === selected)) {
+    values.unshift({ value: selected, label: selected });
   }
   return values;
+}
+
+// ACP options are opaque value/label pairs rather than provider model ids. The
+// shared ModelSwitchTrigger speaks the rich catalog shape, so present the
+// harness's own list as a one-provider catalog: the provider names the harness
+// the way it appears in Advanced, and the model keeps the raw option value the
+// launch must send back. onPick reads entry.model, so a value is never parsed
+// out of the qualified provider/model string.
+function acpModelCatalog(option: HarnessConfigOption, provider: string, chosen: string): ModelCatalog {
+  return modelListToCatalog({
+    data: acpSelectValues(option, chosen).map((value) => ({
+      provider,
+      model: value.value,
+      displayName: value.label,
+    })),
+  });
 }
 
 function pluginCountSummary(enabledCount: number, totalCount: number): string {
@@ -480,6 +534,35 @@ function SpawnForm({
   );
   const acpModelOption = acpConfigOptions.find((option) => option.category === "model");
   const acpEffortOption = acpConfigOptions.find((option) => option.category === "thought_level");
+  const acpModelChoice = acpModelOption
+    ? (harnessOptionChoices[acpModelOption.id] ?? acpModelOption.currentValue ?? "")
+    : "";
+  const acpEffortChoice = acpEffortOption
+    ? (harnessOptionChoices[acpEffortOption.id] ?? acpEffortOption.currentValue ?? "")
+    : "";
+  const acpModelProvider = selectedHarness?.label || selectedHarness?.id || "ACP harness";
+  const acpModelValue = acpModelChoice === "" ? "" : `${acpModelProvider}/${acpModelChoice}`;
+  const acpModelExplicit = acpModelOption ? harnessOptionChoices[acpModelOption.id] !== undefined : false;
+  // A picker snapshot plus its stable loader, both derived from the harness's
+  // advertised values. Null while the selected harness has no model option,
+  // which is exactly when the trigger below is not rendered.
+  const acpModelPicker = useMemo(() => {
+    if (!acpModelOption) return null;
+    const catalog = acpModelCatalog(acpModelOption, acpModelProvider, acpModelChoice);
+    const label =
+      catalog.models.find((entry) => entry.model === acpModelChoice)?.displayName || acpModelChoice || "(default)";
+    return { label, load: async () => catalog };
+  }, [acpModelOption, acpModelProvider, acpModelChoice]);
+  const acpModelLabel = acpModelPicker?.label ?? "(default)";
+  const acpEffortLevels = useMemo(
+    () =>
+      acpEffortOption
+        ? acpSelectValues(acpEffortOption)
+            .map((value) => value.value)
+            .filter((value) => value !== "")
+        : [],
+    [acpEffortOption],
+  );
   const harnessConfigChoices =
     selectedHarness && selectedHarness.kind === "acp"
       ? [acpModelOption, acpEffortOption]
@@ -3135,24 +3218,19 @@ function SpawnForm({
                       no default (kata xgk8), otherwise the chosen model, the
                       resolved default model's own "<model> (default)", or
                       plain "(default)" until the resolve lands. */}
-                    <span className={CLASS.modelTrigger} data-testid="spawn-model-slot" data-state={modelTriggerState}>
-                      <ModelSwitchTrigger
-                        fill
-                        shrink
-                        label={
-                          modelRequired
-                            ? MODEL_CHOOSE_LABEL
-                            : model || (resolvedDefaultModel !== "" ? `${resolvedDefaultModel} (default)` : "(default)")
-                        }
-                        value={model}
-                        loadCatalog={loadCatalog}
-                        refreshKey={modelListRevision}
-                        onPick={handleModelPickEntry}
-                        onOpenConnection={providerSetupIsLocal ? openProviderSetup : undefined}
-                        data-testid="spawn-model-trigger"
-                        valueTestId="spawn-model-value"
-                      />
-                    </span>
+                    <ComposerModelSlot
+                      state={modelTriggerState}
+                      label={
+                        modelRequired
+                          ? MODEL_CHOOSE_LABEL
+                          : model || (resolvedDefaultModel !== "" ? `${resolvedDefaultModel} (default)` : "(default)")
+                      }
+                      value={model}
+                      loadCatalog={loadCatalog}
+                      refreshKey={modelListRevision}
+                      onPick={handleModelPickEntry}
+                      onOpenConnection={providerSetupIsLocal ? openProviderSetup : undefined}
+                    />
                     {/* The selected model's ladder, the fallback when the catalog
                       can't say, and a disabled control when the model cannot
                       reason at all (effortDisabled) rather than no control -
@@ -3174,22 +3252,26 @@ function SpawnForm({
                 ) : (
                   (acpModelOption || acpEffortOption) && (
                     <div className={CLASS.leading}>
-                      {acpModelOption && (
-                        <Select
-                          ariaLabel="Model"
-                          data-testid="spawn-acp-model"
-                          value={harnessOptionChoices[acpModelOption.id] ?? acpModelOption.currentValue ?? ""}
-                          onChange={(event) => setHarnessOptionChoice(acpModelOption.id, event.target.value)}
-                          options={acpSelectValues(acpModelOption)}
+                      {/* Same widget and slot as the regular branch; only the catalog
+                          source and the pick's meaning differ. */}
+                      {acpModelOption && acpModelPicker && (
+                        <ComposerModelSlot
+                          state={acpModelExplicit ? "chosen" : "default"}
+                          label={acpModelLabel}
+                          value={acpModelValue}
+                          loadCatalog={acpModelPicker.load}
+                          onPick={(entry) => setHarnessOptionChoice(acpModelOption.id, entry.model)}
                         />
                       )}
                       {acpEffortOption && (
-                        <Select
-                          ariaLabel="Effort"
-                          data-testid="spawn-acp-effort"
-                          value={harnessOptionChoices[acpEffortOption.id] ?? acpEffortOption.currentValue ?? ""}
-                          onChange={(event) => setHarnessOptionChoice(acpEffortOption.id, event.target.value)}
-                          options={acpSelectValues(acpEffortOption)}
+                        <ReasoningEffortControl
+                          levels={acpEffortLevels}
+                          current={acpEffortChoice}
+                          defaultLevel={acpEffortOption.currentValue || undefined}
+                          onChange={(value) => setHarnessOptionChoice(acpEffortOption.id, value)}
+                          testId="spawn-effort"
+                          id="spawn-reasoning-effort"
+                          ariaLabel="Prompt reasoning effort"
                         />
                       )}
                     </div>

@@ -58,7 +58,7 @@ To start a conversation from the web or phone, open a new session, select the wo
 evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 ```
 
-When the selected harness advertises select-type config options, the web's New Session offers a Model row for the option in the `model` category and an Effort row for the one in the `thought_level` category. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no rows. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
+When the selected harness advertises select-type config options, the web's New Session offers the option in the `model` category through the same model picker Evener sessions use, in the same slot at the end of the composer's control row, with the option in the `thought_level` category beside it in the same quiet effort control. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no controls. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
 
 ### Launch recipes and observed results
 

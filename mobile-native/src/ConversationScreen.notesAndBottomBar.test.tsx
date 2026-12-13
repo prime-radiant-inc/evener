@@ -180,7 +180,7 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 				.filter((request) => request.method === "forceStop" || request.method === "resumeThread")
 				.map((request) => request.method),
 		).toEqual(["forceStop", "resumeThread"]);
-		expect(pressable(tree, "Restart session")?.props.accessibilityState).toMatchObject({ busy: false });
+		expect(pressable(tree, "Restart session")?.props.accessibilityState).toMatchObject({ disabled: false });
 	});
 
 	it("says so in the notice when the session stopped but couldn't start again", async () => {

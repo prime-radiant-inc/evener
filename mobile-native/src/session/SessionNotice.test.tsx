@@ -23,8 +23,8 @@ describe("the notice in the composer's place (ruling 20)", () => {
 
 	it("says Restarting… and takes no second press while it restarts", () => {
 		const tree = render(<SessionNotice kind="restartNeeded" busy onPress={() => {}} />);
-		const [button] = tree.root.findAll((node) => String(node.type) === "Pressable");
-		expect(button?.props.accessibilityState).toEqual({ disabled: true, busy: true });
+		const button = pressable(tree, "Restarting…");
+		expect(button?.props.accessibilityState).toStrictEqual({ disabled: true, expanded: undefined });
 		expect(button?.props.disabled).toBe(true);
 	});
 

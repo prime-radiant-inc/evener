@@ -80,6 +80,19 @@ test.each([false, true])(
   },
 );
 
+test("the inventory wait uses the shared loader", async () => {
+  const fake = start(false);
+  let finish!: (reply: never) => void;
+  const pending = new Promise<never>((resolve) => {
+    finish = resolve;
+  });
+  fake.on("evener/host/request", () => pending);
+  mount();
+  expect(await screen.findByTestId("loader-grid")).toBeTruthy();
+  await act(async () => finish({ host: "beta", account, entries: [] } as never));
+  await waitFor(() => expect(screen.queryByTestId("loader-grid")).toBeNull());
+});
+
 test("shows independent connection, turn refusal, manual override and operation states", async () => {
   const loginCommand = "'/srv/pi runtime/pi-acp' --terminal-login";
   const unsupportedReason = "Host runtime fixture detail";
