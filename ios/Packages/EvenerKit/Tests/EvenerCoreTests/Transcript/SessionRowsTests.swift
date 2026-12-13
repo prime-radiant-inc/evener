@@ -186,10 +186,11 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(shape(rows) == ["time:turn_2", "run:a,b", "time:turn_3", "run:c"])
     }
 
-    @Test func aNewDayBetweenActionOnlyTurnsKeepsItsClock() {
+    @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])
+    func aNewDayBetweenActionOnlyTurnsKeepsItsClock(previousEnd: Date, minute: Int) {
         let turns = [
-            timedTurn("turn_1", at(23, 58), at(23, 59)),
-            timedTurn("turn_2", at(0, 1, day: 27), at(0, 2, day: 27)),
+            timedTurn("turn_1", at(23, 58), previousEnd),
+            timedTurn("turn_2", at(0, minute, day: 27), at(0, minute + 1, day: 27)),
         ]
         let rows = session(
             [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],

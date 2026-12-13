@@ -203,6 +203,11 @@ final class TranscriptTests: EvenerUITestCase {
     /// pixels in its otherwise empty gutter in either appearance.
     private func clockContrast(_ clock: XCUIElement) -> Int {
         guard let image = clock.screenshot().image.cgImage else { XCTFail(); return 0 }
+        let pixels = grayscale(image)
+        return Int(pixels.max() ?? 0) - Int(pixels.min() ?? 0)
+    }
+
+    private func grayscale(_ image: CGImage) -> [UInt8] {
         var pixels = [UInt8](repeating: 0, count: image.width * image.height)
         pixels.withUnsafeMutableBytes { buffer in
             let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
@@ -210,7 +215,7 @@ final class TranscriptTests: EvenerUITestCase {
                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
             context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }
-        return Int(pixels.max() ?? 0) - Int(pixels.min() ?? 0)
+        return pixels
     }
 
     func testPullingForTimesLeavesActionsFoldedAndTappable() throws {
@@ -922,6 +927,49 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     // MARK: Scrolling
+
+    func testAppearanceSizesFoldedThoughtsAndIntentsTogether() throws {
+        // The tap targets stay the same height. Sample the opening capital
+        // on each line, skipping the tool glyph and later descenders.
+        func inkHeight(_ line: XCUIElement, inset: CGFloat) throws -> CGFloat {
+            guard line.frame.width >= inset + 40 else { XCTFail(); return 0 }
+            // In landscape the screenshot's backing pixels are still in portrait.
+            let capture = line.screenshot().image
+            let upright = UIGraphicsImageRenderer(size: capture.size).image { _ in capture.draw(at: .zero) }
+            let image = try XCTUnwrap(upright.cgImage)
+            let scale = CGFloat(image.width) / line.frame.width
+            let pixels = grayscale(image)
+            let columns = Int(inset * scale)..<Int((inset + 40) * scale)
+            let ink = (0..<image.height).filter { y in
+                columns.contains { x in abs(Int(pixels[y * image.width + x]) - Int(pixels[0])) > 40 }
+            }
+            XCTAssertFalse(ink.isEmpty)
+            return CGFloat(ink.count) / scale
+        }
+
+        func heights(smallest: Bool) throws -> (thought: CGFloat, intent: CGFloat) {
+            launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+            if smallest {
+                tap("settings.appearance")
+                let decrease = waitFor("appearance.textSize").buttons.element(boundBy: 0)
+                for _ in 0..<3 { decrease.tap() }
+                tap("BackButton")
+            }
+            setTranscriptVerbosity("intent")
+            let thought = visibleTranscriptAction("transcript.row.thought", searchEarlier: true)
+            let opening = try inkHeight(thought.buttons.firstMatch, inset: 0)
+            let edit = waitFor(first("transcript.call.edit_file.")).identifier
+            let call = visibleTranscriptAction(edit, searchEarlier: true)
+            shot(smallest ? "thought-and-intent-smallest" : "thought-and-intent-system")
+            return (opening, try inkHeight(call.buttons["transcript.step"].firstMatch, inset: 22))
+        }
+
+        let normal = try heights(smallest: false)
+        let small = try heights(smallest: true)
+        XCTAssertLessThan(small.intent, normal.intent)
+        XCTAssertLessThan(small.thought, normal.thought)
+        XCTAssertEqual(small.thought / normal.thought, small.intent / normal.intent, accuracy: 0.09)
+    }
 
     func testAppearanceSizesTheConversationFromSettings() {
         let session = openARestingSession()

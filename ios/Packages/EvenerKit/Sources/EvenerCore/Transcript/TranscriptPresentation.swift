@@ -203,7 +203,7 @@ public final class TranscriptPresentation {
             let saved = transcript.readingBlock
             if let saved, blocks.contains(where: { $0.id == saved && $0.rowKey == key }) { return saved }
             if let block = blocks.first(where: { $0.rowKey == key }) { return block.id }
-            if let merged = mergedGroupHolding(key) { return merged }
+            if let folded = blockHolding(key) { return folded }
         }
         if let turn = transcript.opening?.turnId, let block = blocks.first(where: { $0.turnId == turn }) {
             return block.id
@@ -213,9 +213,12 @@ public final class TranscriptPresentation {
 
     private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
 
-    private func mergedGroupHolding(_ key: String) -> String? {
-        let groups = arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: dividerTurnId)
-        for case .group(let id, let members, _) in groups where members.contains(where: { $0.key == key }) { return id }
+    private func blockHolding(_ key: String) -> String? {
+        func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
+        for item in arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: dividerTurnId) {
+            if case .group(let id, let members, _) = item, members.contains(where: matches) { return id }
+            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
+        }
         return nil
     }
 

@@ -551,7 +551,7 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.position == boundary.position })
     }
 
-    private func unreadActionGroups() async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
+    private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hubID = wire.session.hub.id.uuidString.lowercased()
@@ -575,11 +575,17 @@ struct TranscriptPresentationTests {
                 if ordinal == 11 { $0.output = "far side needle" }
             }
         }
-        let turns = [
+        var turns = [
             Kit.turn("turn-1", 6, Array(calls[0..<6])),
             Kit.turn("turn-2", 11, Array(calls[6..<11])),
             Kit.turn("turn-3", 14, Array(calls[11..<14])),
         ]
+        if withGap {
+            turns[0].startedAt = 3_600_000
+            turns[1].startedAt = 4_200_000
+            turns[2] = Kit.turn("turn-3", 12, [calls[11]])
+            turns[2].startedAt = 4_800_000
+        }
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
         wire.reply(frame, Kit.read(turns, requestGeneration: params.requestGeneration))
@@ -665,6 +671,30 @@ struct TranscriptPresentationTests {
         }
         #expect(presentation.blocks.first?.id == near.id)
         #expect(presentation.startBlockID == near.id)
+    }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func aSavedClockOpensAtTheActionThatReplacesIt(verbosity: TranscriptVerbosity) async throws {
+        let (hub, scope, near, _) = try await unreadActionGroups(withGap: true)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows the gap") { presentation.arrangedVerbosity == .tools }
+        let turn = verbosity == .chat ? "turn-2" : "turn-3"
+        let clock = try #require(presentation.blocks.first { block in
+            if case .row(let row, _) = block.content, case .time = row.content { return row.turnId == turn }
+            return false
+        })
+        hub.transcriptDisplay.setLocal(verbosity)
+        try await settled("the actions replace the gap") { presentation.arrangedVerbosity == verbosity }
+        #expect(!presentation.blocks.contains { $0.id == clock.id })
+        scope.transcript.setReadingPlace(row: clock.rowKey, block: clock.id)
+        if verbosity == .chat {
+            #expect(presentation.startBlockID == near.id)
+        } else {
+            let step = try #require(presentation.blocks.first { $0.turnId == turn && $0.rowKey != nil })
+            #expect(presentation.startBlockID == step.id)
+        }
     }
 
     private func answerIndexedItem(_ item: ThreadItem, on wire: BoardHarness) async throws {

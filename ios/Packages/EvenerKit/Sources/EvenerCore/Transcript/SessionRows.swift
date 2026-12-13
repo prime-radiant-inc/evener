@@ -175,13 +175,15 @@ private func runKey(_ lead: TranscriptRow) -> String {
     return lead.transcriptKey ?? "run:\(lead.id)"
 }
 
+func timeMarkerKey(_ turnId: String) -> String { "time:\(turnId)" }
+
 private func timeMarker(
     byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar, withinActions: Bool
 ) -> TranscriptRow? {
     guard let start = byId[turnId]?.startedAt else { return nil }
     let previous = previousId.flatMap { byId[$0] }
     let previousEnd = previous?.completedAt ?? previous?.startedAt
-    if let end = previousEnd, calendar.isDate(start, inSameDayAs: end),
+    if let end = previousEnd, calendar.isDate(start, inSameDayAs: previous?.startedAt ?? end),
         withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
-    return TranscriptRow(id: "time:\(turnId)", content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
+    return TranscriptRow(id: timeMarkerKey(turnId), content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
 }

@@ -441,13 +441,9 @@ func actionGroupID(_ key: String) -> String {
 }
 
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// each unbroken stretch of thoughts and ordinary calls that holds a call is
-/// one group, across turn changes and quiet gaps. Anything else ends a
-/// stretch: a reply, a message, a notice, a failed or non-ordinary call, a
-/// call that is a row of its own, the unread boundary. A stretch of thoughts
-/// alone leaves them rows of their own, and a lone call where groups start
-/// open is a line of its own, since an open header would say nothing the
-/// line does not.
+/// consecutive thoughts and ordinary calls stay together across turns and
+/// quiet gaps, but stop at the unread boundary. Thoughts alone stay separate.
+/// A lone call needs no header where groups start open.
 func arrangedRows(
     _ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String? = nil
 ) -> [ArrangedRow] {
