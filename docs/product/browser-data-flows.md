@@ -127,8 +127,9 @@ for the background queue.
    validation, including time spent waiting before a pane joins. A hit supplies
    both the rows to display and their `heldSnapshot`. The source can confirm
    those rows, send changes or replace the window. A miss, error or timeout
-   starts a latest-page request without a snapshot. A late lookup cannot
-   change that request or overwrite its answer.
+   starts a latest-page request without a snapshot. A late hit can fill a
+   still-empty pane while the request is pending. It cannot change the
+   request, authorize a send or overwrite the answer.
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked

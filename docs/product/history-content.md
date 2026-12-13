@@ -507,8 +507,10 @@ Repair starts from the last committed version that history still covers.
 Otherwise the online read gives the cached outline up to 50 ms, including a
 second fence check for every alias. It uses the committed rows and their
 snapshot together. On a miss, error or timeout the browser asks the hub for
-the latest page without a snapshot. A late result can supply the original
-write fence but cannot replace newer history or cross a Clear or deletion.
+the latest page without a snapshot. A validated hit before the reply can
+still fill an empty pane. Those rows stay visible if the connection drops.
+A late result can supply the original write fence but cannot replace newer
+history or cross a Clear or deletion.
 
 An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
 delta writes only the rows the hub names. Items can arrive before their turn
