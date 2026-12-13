@@ -2,7 +2,7 @@ import type { NavigationReadParams, NavigationReadResponse, NavigationSessionLoc
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
+import { capability, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect } from "react";
@@ -1454,7 +1454,7 @@ test("held Next stays cancelled after an A to X to A traversal before reads sett
   expect(paneFor(sourceRef)).toBe(sourcePane);
 
   // Back to the source before the intervening location read settles. The
-  // cached source location places it exactly; no new pane is created.
+  // fresh source location places it exactly; no new pane is created.
   await act(async () => {
     navigate(`/s/${encodeURIComponent(sourceRef)}`);
   });
@@ -1487,11 +1487,7 @@ test("held Next stays cancelled after an A to X to A traversal before reads sett
     held.releaseLocation(ordinaryRef);
     await Promise.resolve();
   });
-  await waitFor(() =>
-    expect(navigationStore.getState().resources.get(keyID({ kind: "location", ref: ordinaryRef }))?.loading).toBe(
-      false,
-    ),
-  );
+  expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: ordinaryRef }))).toBe(false);
   expect(window.location.pathname).toBe(`/s/${encodeURIComponent(sourceRef)}`);
   expect(window.history.length).toBe(historyBeforeTraversal + 2);
   expect(paneFor(targetRef)).toBeUndefined();
@@ -1577,11 +1573,7 @@ test("held Next stays cancelled when browser history traverses to a same-path en
     held.releaseLocation(ordinaryRef);
     await Promise.resolve();
   });
-  await waitFor(() =>
-    expect(navigationStore.getState().resources.get(keyID({ kind: "location", ref: ordinaryRef }))?.loading).toBe(
-      false,
-    ),
-  );
+  expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: ordinaryRef }))).toBe(false);
   expect(window.location.pathname).toBe(sourcePath);
   expect(window.history.length).toBe(historyBeforeTraversal);
   expect(paneFor(targetRef)).toBeUndefined();
@@ -1623,9 +1615,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
   }
 
   expect(accepted).toEqual([ordinaryPath, sourcePath, ordinaryPath, sourcePath]);
-  // The one deferred location read is reused across both passes, so the wire
-  // was asked exactly once.
-  expect(held.locationReads).toEqual([ordinaryRef]);
+  expect(held.locationReads).toEqual([ordinaryRef, ordinaryRef]);
   expect(window.history.length).toBe(historyBeforeTraversal + 4);
 
   await act(async () => {
@@ -1645,11 +1635,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
     held.releaseLocation(ordinaryRef);
     await Promise.resolve();
   });
-  await waitFor(() =>
-    expect(navigationStore.getState().resources.get(keyID({ kind: "location", ref: ordinaryRef }))?.loading).toBe(
-      false,
-    ),
-  );
+  expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: ordinaryRef }))).toBe(false);
   expect(window.location.pathname).toBe(sourcePath);
   expect(window.history.length).toBe(historyBeforeTraversal + 4);
   expect(paneFor(targetRef)).toBeUndefined();
@@ -2379,9 +2365,8 @@ test.each(["main", "secondary"] as const)(
     const originRef = originSlot === "main" ? "local:main-session" : "local:secondary-session";
     const childRef = originSlot === "main" ? "local:main-child" : "local:secondary-child";
     const client = cascadeClient((ref) => cascadeContext(ref, ref === childRef ? [originRef] : []));
-    installLocationForRoute("local:main-session");
-    installLocationForRoute("local:secondary-session");
-    installLocationForRoute("local:needs-you-target");
+    client.on("evener/navigation/read", navigationRead);
+    onTestFinished(initNavigation(client, capability()));
     window.history.pushState({}, "", "/s/local%3Amain-session");
     await act(async () => {
       render(<AppShell client={client} />);

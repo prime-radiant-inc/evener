@@ -326,7 +326,7 @@ test("a deep-link lookup starts exactly once when navigation mode becomes v2", a
 
   await waitFor(() => expect(locationCalls()).toHaveLength(1));
   expect(lookupLocation).toHaveBeenCalledTimes(1);
-  expect(lookupLocation).toHaveBeenCalledWith(ref);
+  expect(lookupLocation).toHaveBeenCalledWith(ref, "retained");
   expect(locationCalls()).toEqual([
     {
       method: "evener/navigation/read",
