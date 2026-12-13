@@ -25,7 +25,7 @@
 
 ---
 
-### 1. Arrange actions and recorded times
+### Task 1: Arrange actions and recorded times
 
 **Files:** Core `Transcript/{TranscriptRows,SessionRows,TranscriptBlocks,TranscriptPresentation}.swift`; `Packages/EvenerKit/Tests/EvenerCoreTests/Transcript/{TranscriptBlockTests,SessionRowsTests}.swift`.
 
@@ -36,7 +36,7 @@
 - [ ] Preserve per-turn runs, merge adjacent ordinary calls at presentation, skip intervening gap clocks, keep calendar context and real boundaries. Carry item dates once per message and use the first call for the header.
 - [ ] Rerun the filter including `TranscriptPresentationTests|TranscriptRowsTests`; require green, review and commit.
 
-### 2. Reveal times and normalize reading size
+### Task 2: Reveal times and normalize reading size
 
 **Files:** UI `Transcript/{TranscriptView,TranscriptBlockView,MachineryWords,MachineryLines,NoticeViews}.swift`; `UITests/{TranscriptTests,SettingsTests}.swift`.
 
@@ -46,7 +46,7 @@
 - [ ] Expose trailing localized times on leftward horizontal motion only. Keep block IDs, layout height and spoken times stable. Avoid taking gestures from links, selection, code and navigation. Use the same scaled italic face for thought openings and tool intents.
 - [ ] Run `ios/scripts/ui-test.sh --only TranscriptTests --only SettingsTests/testCodeCanGrowIndependentlyAndReturnToThePhoneSize`. Repeat the held pull, cancellation, vertical scroll and code pan on the simulator. Compare both sizes and commit when green.
 
-### 3. One status and aligned controls
+### Task 3: One status and aligned controls
 
 **Files:** UI `Transcript/{ConversationChrome,ConversationTitle}.swift`, `Composer/{LivenessLine,ConversationDock}.swift`, `Shell/ConversationView.swift`; `UITests/{DockTests,ShellTests,TranscriptTests}.swift`.
 
@@ -57,7 +57,7 @@
 - [ ] Place live work in the heading only. Preserve the scrolling title, attention states, details, Stop and queued messages. Align rail and composer through layout without device-specific inset guesses.
 - [ ] Rerun targeted tests and check Pro and both Duo displays, including rotation and keyboard clearance. Update `../docs/product/session-activity.md` and `README.md` with the behavior and identifiers. Review and commit.
 
-### 4. Verify and distribute
+### Task 4: Verify and distribute
 
 - [ ] Refresh `TestFlight.txt`. Run `ios/scripts/test-kit.sh`, `ios/scripts/build-app.sh` and `cd ios && bundle _2.7.2_ exec ruby scripts/test-ios-distribution.rb`; require success. Review the diff, run simplification, independent review and `make lint`, then commit the notes.
 - [ ] Follow [PR shepherding](../../developing-evener/pr-shepherding.md) through review and merge. Recheck tags and TestFlight builds. Use [the iOS distribution workflow](../../design/mobile/ios-build-distribution.md) on verified main with the next unused patch and automatic build number. Verify the exact revision, version, build and internal availability from the receipt.
