@@ -1040,7 +1040,7 @@ func TestReadClosedJobFailureMarkersCapsHits(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job_fail.log")
 	var content strings.Builder
-	for i := 0; i < terminalShellFailureHits+2; i++ {
+	for i := range terminalShellFailureHits + 2 {
 		content.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
 		content.WriteString("    detail_a_" + strconv.Itoa(i) + "\n")
 		content.WriteString("    detail_b_" + strconv.Itoa(i) + "\n")
@@ -1071,7 +1071,7 @@ func TestReadClosedJobFailureMarkersBoundsBytes(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job_fail.log")
 	var content strings.Builder
-	for i := 0; i < terminalShellFailureHits; i++ {
+	for i := range terminalShellFailureHits {
 		content.WriteString("--- FAIL: TestN" + strconv.Itoa(i) + "\n")
 		content.WriteString("    " + strings.Repeat("d", 500) + "\n")
 		content.WriteString("    " + strings.Repeat("e", 500) + "\n")
@@ -1086,7 +1086,7 @@ func TestReadClosedJobFailureMarkersBoundsBytes(t *testing.T) {
 	if n := len(got); n > terminalShellFailureBytes {
 		t.Fatalf("marker block = %d bytes, must stay within %d:\n%s", n, terminalShellFailureBytes, got)
 	}
-	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(got, "\n"), "\n") {
 		if l := len([]rune(line)); l > terminalShellFailureLineChars {
 			t.Fatalf("line of %d chars exceeds per-line cap %d:\n%q", l, terminalShellFailureLineChars, line)
 		}

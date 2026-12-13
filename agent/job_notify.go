@@ -251,7 +251,7 @@ func readClosedJobFailureMarkers(path string) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var b strings.Builder
 	hits, context := 0, 0
 	sc := bufio.NewScanner(f)
