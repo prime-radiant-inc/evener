@@ -63,14 +63,14 @@ struct LivenessLine: View {
 }
 
 /// The glass pill: the mark and the line, floating over the transcript.
-struct LivenessPill: View {
+private struct LivenessPill: View {
     let words: LivenessWords
     let scope: SessionScope
 
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let line = LivenessLabel(words: words)
         Group {
             if let destination = words.destination {
                 Button {
@@ -95,6 +95,12 @@ struct LivenessPill: View {
         .padding(.bottom, 6)
         .accessibilityIdentifier("conversation.status")
     }
+}
+
+struct LivenessLabel: View {
+    let words: LivenessWords
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var lineLimit: Int? {
         // A stuck warning ends with the duration, even during a retry.
@@ -102,7 +108,7 @@ struct LivenessPill: View {
         return typeSize.isAccessibilitySize ? 2 : 1
     }
 
-    private var line: some View {
+    var body: some View {
         HStack(alignment: .center, spacing: 8) {
             if let signal = words.signal { StatusMark(signal) }
             words.line
