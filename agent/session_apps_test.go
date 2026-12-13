@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -103,6 +104,8 @@ func TestSessionAppsEligibility(t *testing.T) {
 		{"one shot", func(_ *testing.T, c *SessionConfig) { c.TurnEndsProcess = true }, false},
 		{"delegate spawn", func(_ *testing.T, c *SessionConfig) {
 			c.spawn.parentSessionID = "parent-session"
+			c.spawn.inheritedContext = []transcript.Entry{{Turn: schema.NewTurn(schema.TurnEnvironment,
+				llm.UserMachinery("<environment_context>\ntools: read_file, display_html\nadded skills: building-html-apps\n</environment_context>"))}}
 		}, false},
 		{"code mode root", func(t *testing.T, c *SessionConfig) {
 			c.ToolMode = ToolModeCodeModeOnly
@@ -436,4 +439,85 @@ func TestSessionAppsRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
+}
+
+// TestSessionAppsForkChildPromptUsesOwnAppsPath proves that an eligible
+// same-role fork child's effective prompt names the child's own apps
+// directory, never the parent's absolute path carried by the inherited
+// saved launch prompt.
+func TestSessionAppsForkChildPromptUsesOwnAppsPath(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
+	var reqs []llm.Request
+	capture := func(r llm.Request) llm.Response {
+		reqs = append(reqs, r)
+		return agenttest.FinalResponse("done")
+	}
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(capture, capture))
+	if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+		t.Fatal(err)
+	}
+	parentApps := s.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
+	requireAppsSurface(t, s, reqs[0], true) // sanity: the parent prompt names its own path
+	s.Close()
+
+	childID, err := ForkSession(state, s.id, 2, "forked task", "label")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childMeta, err := schema.LoadSessionMeta(state, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, execenv.NewLocalExecutionEnvironment(workspace), childMeta, RestoreSessionConfig{StateDir: state, Project: cfg.Project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.ProcessInput(tripwireCtx(t), "continue", nil); err != nil {
+		t.Fatal(err)
+	}
+	requireAppsSurface(t, r, reqs[1], true) // the child is fully eligible on its own
+	childApps := r.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
+	if childApps == "" || childApps == parentApps {
+		t.Fatalf("child apps dir = %q, want the child's own, not the parent's %q", childApps, parentApps)
+	}
+	if text := requestAllText(reqs[1]); !strings.Contains(text, childApps) || !strings.Contains(text, "building-html-apps") {
+		t.Errorf("fork child request text lacks the child apps dir %q or building-html-apps", childApps)
+	}
+	if strings.Contains(requestAllText(reqs[1]), parentApps) {
+		t.Errorf("fork child request names the parent apps path %q; want only the child's %q", parentApps, childApps)
+	}
+}
+
+func TestSessionAppsUnattendedResumeDropsRetainedDisclosure(t *testing.T) {
+	t.Parallel()
+	workspace, state := t.TempDir(), t.TempDir()
+	cfg := SessionConfig{StateDir: state, Project: identifier.Project{ID: "project", CanonicalPath: workspace}}
+	var reqs []llm.Request
+	capture := func(r llm.Request) llm.Response {
+		reqs = append(reqs, r)
+		return agenttest.FinalResponse("done")
+	}
+	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(capture, capture))
+	s.envTracker.RequireFullInventory()
+	if _, err := s.ProcessInput(tripwireCtx(t), "preview", nil); err != nil {
+		t.Fatal(err)
+	}
+	requireAppsSurface(t, s, reqs[0], true)
+	s.Close()
+	meta, err := schema.LoadSessionMeta(state, s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{StateDir: state, Project: cfg.Project, NonInteractiveLaunch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.ProcessInput(tripwireCtx(t), "again", nil); err != nil {
+		t.Fatal(err)
+	}
+	requireAppsSurface(t, r, reqs[1], false)
 }

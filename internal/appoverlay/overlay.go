@@ -738,9 +738,6 @@ func (o *Overlay) endTool(data events.ToolCallEndData) []Change {
 	if item.ToolName == "display_html" {
 		s.output = nil
 		item.Raw = nil
-		if data.Error == "" {
-			item.Raw = apptranscript.HTMLDisplayMetadata(data.ToolState)
-		}
 		return o.upsert(s)
 	}
 	item.Raw = data.ToolState

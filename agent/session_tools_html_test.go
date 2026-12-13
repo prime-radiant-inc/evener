@@ -105,3 +105,65 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 		t.Fatal(string(b), err)
 	}
 }
+
+// TestForkInheritsFileDirectoryCollision proves that pins recorded in both
+// publish orders of a.html and a.html/b.html — each publish individually
+// valid against the real storage — still fork: replaying the retained
+// displays must not fail when the source replaced a file with a directory or
+// the other way around.
+func TestForkInheritsFileDirectoryCollision(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct{ first, second string }{
+		{"a.html", "a.html/b.html"},
+		{"a.html/b.html", "a.html"},
+	} {
+		root := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		defer env.Cleanup()
+		if err := env.BindAppsDir(root, "sessions/parent/apps"); err != nil {
+			t.Fatal(err)
+		}
+		rt := displayHTMLTool(root, "parent")
+		publish := func(path string) (llm.ContentPart, htmlapps.Display) {
+			src := filepath.Join(env.AppsDir(), path)
+			if err := os.MkdirAll(filepath.Dir(src), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(src, []byte(path), 0600); err != nil {
+				t.Fatal(err)
+			}
+			v, err := rt.Exec(context.WithValue(t.Context(), ctxToolCallID, "call_"+path), env, map[string]any{"path": path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := v.(tool.StateResult)
+			if res.IsError {
+				t.Fatalf("publish %s: %s", path, res.Output)
+			}
+			if err := os.RemoveAll(filepath.Join(env.AppsDir(), "a.html")); err != nil {
+				t.Fatal(err)
+			}
+			var d htmlapps.Display
+			if err := json.Unmarshal([]byte(res.Output), &d); err != nil {
+				t.Fatal(err)
+			}
+			return llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call_" + path, ToolState: json.RawMessage(res.Output)}}, d
+		}
+		first, d1 := publish(order.first)
+		second, d2 := publish(order.second)
+		entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{first, second}})}
+		if err := inheritHTMLDisplays(root, "parent", "child", []transcript.Entry{entry}); err != nil {
+			t.Errorf("inherit with pins %s then %s: %v", order.first, order.second, err)
+		}
+		for _, d := range []htmlapps.Display{d1, d2} {
+			if _, b, err := htmlapps.Read(t.Context(), root, "child", d.DisplayID); err != nil || string(b) != d.Path {
+				t.Errorf("child pin %s: read %q, err %v", d.DisplayID, b, err)
+			}
+		}
+		apps := filepath.Join(schema.SessionWorkDir(root, "child"), "apps")
+		seeded, err := os.ReadFile(filepath.Join(apps, order.second))
+		if err != nil || string(seeded) != order.second {
+			t.Errorf("child editable %s = %q, err %v; want the latest draft's bytes", order.second, seeded, err)
+		}
+	}
+}

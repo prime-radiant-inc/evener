@@ -3,16 +3,23 @@ package agent
 import (
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 const (
 	appsPromptSegment = "HTML apps directory ($EVENER_APPS_DIR): "
 	appsCatalogLine   = "- building-html-apps: "
 )
+
+// appsInventoryRow matches a whole generated tools/skills inventory row
+// naming one of the HTML authoring surface names, which exist only while bound.
+var appsInventoryRow = regexp.MustCompile(
+	`(?m)^(?:(?:added|removed) )?(?:tools|skills): (?:[^,\n]+, )*(?:display_html|debug_html|building-html-apps)(?:, [^\n]*)?(?:\n|$)`)
 
 func bindSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig, id string, subagent, unattendedLaunch bool) (execenv.ExecutionEnvironment, error) {
 	le, ok := env.(*execenv.LocalExecutionEnvironment)
@@ -47,15 +54,16 @@ func sessionAppsEligible(cfg SessionConfig, subagent, unattendedLaunch bool) boo
 		interactiveRootSession(cfg, subagent) && !unattendedLaunch && !cfg.TurnEndsProcess
 }
 
-// promptWithoutAppsDisclosure drops the generated apps rows from a saved
-// prompt; other saved instructions pass unchanged.
+// promptWithoutAppsDisclosure rewrites the generated apps rows of a saved prompt
+// against the restored environment; other saved instructions pass unchanged.
 func promptWithoutAppsDisclosure(prompt, sandboxLine string) string {
+	bound := strings.Contains(sandboxLine, appsPromptSegment)
 	lines := strings.Split(prompt, "\n")
 	kept := lines[:0]
 	for _, line := range lines {
 		appsSandboxRow := strings.HasPrefix(line, "Sandbox: ") && strings.Contains(line, appsPromptSegment)
 		switch {
-		case strings.HasPrefix(line, appsCatalogLine), appsSandboxRow && sandboxLine == "":
+		case strings.HasPrefix(line, appsCatalogLine) && !bound, appsSandboxRow && sandboxLine == "":
 			continue
 		case appsSandboxRow:
 			line = "Sandbox: " + sandboxLine
@@ -63,4 +71,25 @@ func promptWithoutAppsDisclosure(prompt, sandboxLine string) string {
 		kept = append(kept, line)
 	}
 	return strings.Join(kept, "\n")
+}
+
+// projectRetainedAppsHistory drops generated inventory rows from retained
+// environment turns of an unbound session, reporting whether anything changed.
+func projectRetainedAppsHistory(env execenv.ExecutionEnvironment, history []schema.Turn) bool {
+	if le, ok := env.(*execenv.LocalExecutionEnvironment); ok && le.AppsDir() != "" {
+		return false
+	}
+	changed := false
+	for i, turn := range history {
+		if turn.Kind != schema.TurnEnvironment {
+			continue
+		}
+		text := appsInventoryRow.ReplaceAllString(turn.Message.Text(), "")
+		if text == turn.Message.Text() {
+			continue
+		}
+		changed = true
+		history[i].Message = llm.UserMachinery(text)
+	}
+	return changed
 }

@@ -743,6 +743,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
 		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
+		projectRetainedAppsHistory(s.env, s.history) // an inherited prefix must not disclose the parent's surface
 		s.history = append(s.history, inheritedBoundary)
 		s.restoreMemoryProjection(s.history)
 	}
@@ -1408,14 +1409,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
-	// Scrub the saved prompt's apps disclosure when the restored environment
-	// has no directory; RequireFullInventory re-emits the full inventory below.
-	scrubbedAppsDisclosure := false
-	if le, isLocal := env.(*execenv.LocalExecutionEnvironment); (!isLocal || le.AppsDir() == "") && restoredPrompt != "" {
-		if scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env)); scrubbed != restoredPrompt {
-			restoredPrompt, scrubbedAppsDisclosure = scrubbed, true
-		}
-	}
+	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env))
+	scrubbedAppsDisclosure := scrubbed != restoredPrompt
+	restoredPrompt = scrubbed
 	if !ignoreLaunchBaseline {
 		s.launchEnvBaseline = meta.LaunchEnvBaseline // seed before replaying retained deltas
 		if restoredPrompt != "" {
@@ -1434,6 +1430,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if restoredPrompt != "" && s.needsFullInventoryBaseline() {
 		s.envTracker.RequireFullInventory()
 	}
+	// Replay the projected text so the tracker never ingests stale surface rows.
+	scrubbedAppsDisclosure = projectRetainedAppsHistory(env, resumeHistory) || scrubbedAppsDisclosure
 	for _, turn := range resumeHistory {
 		if turn.Kind == schema.TurnEnvironment && s.envTracker.ReplayBlock(turn.Message.Text()) {
 			state := s.envTracker.State()
