@@ -373,7 +373,7 @@ test.each([false, true])(
     renders = 0;
     const oneChunk = await arm(key, 1);
     const tenChunks = await arm(key, 10);
-    const streamedReads = historyReads;
+    expect(historyReads).toBe(0);
     expect(renders).toBe(0);
     expect(displayedTurn("turn_0")).toBe(old);
     expect(displayedTurn("turn_1")?.items.find((item) => item.overlayKey === key)?.text).toBe("x".repeat(11));
@@ -394,7 +394,6 @@ test.each([false, true])(
       expect(result.current.messages).toEqual([]);
       await flushPendingTurnsProjectionForTests();
     }
-    expect(streamedReads).toBe(0);
   },
 );
 

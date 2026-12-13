@@ -299,13 +299,12 @@ describe("token-flood: multi-delta streaming fast path through a mounted Session
     }
     expect(visible()).toBe(chunks.join(""));
 
-    const presentations = new Set([visible()]);
+    const beforeBurst = visible();
     for (const delta of chunks) {
       await append(delta);
       advance(4);
-      presentations.add(visible());
+      expect(visible()).toBe(beforeBurst);
     }
-    expect(presentations.size).toBe(1);
     // The deadline belongs to the first chunk, even if no more frames arrive.
     advance(65 - 4 * chunks.length);
     expect(visible()).toBe(expected);
