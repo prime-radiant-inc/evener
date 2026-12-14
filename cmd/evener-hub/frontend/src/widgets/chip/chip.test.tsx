@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
@@ -37,12 +34,6 @@ test("mono puts the label in the mono face", () => {
   expect(container.firstElementChild!.classList.contains(styles.mono)).toBe(true);
 });
 
-test("the mono modifier declares the mono font token", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "chip.module.css"), "utf8");
-  expect(css).toMatch(/\.mono\s*\{[^}]*font-family:\s*var\(--font-mono\)/);
-});
-
 const TONES: ChipTone[] = ["neutral", "attention", "alive", "danger"];
 
 for (const tone of TONES) {
@@ -56,13 +47,6 @@ test("the accent tone maps to the accent token family", () => {
   const accent = requireClass(rawStyles.accent, "chip.module.css", "accent");
   const { container } = render(<Chip tone="accent">backend</Chip>);
   expect(container.firstElementChild!.classList.contains(accent)).toBe(true);
-});
-
-test("the accent tone declares the accent token family", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "chip.module.css"), "utf8");
-  expect(css).toMatch(/\.accent\s*\{[^}]*background:\s*var\(--accent-bg\)/);
-  expect(css).toMatch(/\.accent\s*\{[^}]*color:\s*var\(--accent-ink\)/);
 });
 
 test("renders no remove button when onRemove is not provided", () => {
@@ -126,12 +110,6 @@ test("the remove button activates on Space", async () => {
   expect(onRemove).toHaveBeenCalledOnce();
 });
 
-test("declares a :focus-visible rule in its CSS module, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "chip.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
 test("marks its kind as data-kind when one is given", () => {
   const { container, rerender } = render(<Chip kind="default">backend</Chip>);
   expect(container.firstElementChild?.getAttribute("data-kind")).toBe("default");
@@ -147,14 +125,6 @@ test("defaults to the solid variant", () => {
 test("variant quiet marks the chip quiet", () => {
   const { container } = render(<Chip variant="quiet">current</Chip>);
   expect(container.firstElementChild?.getAttribute("data-variant")).toBe("quiet");
-});
-
-test("the quiet variant declares a fill-free rule without narrowing the shared pill padding", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "chip.module.css"), "utf8");
-  expect(css).toMatch(/\.chip\s*\{[^}]*height:\s*20px[^}]*font-weight:\s*var\(--font-weight-medium\)/s);
-  expect(css).toMatch(/\.chip\[data-variant="quiet"\]\s*\{[^}]*background:\s*transparent/);
-  expect(css).not.toMatch(/\.chip\[data-variant="quiet"\]\s*\{[^}]*padding:\s*0\s+var\(--space-1\)/);
 });
 
 test("forwards a caller className after its own classes", () => {

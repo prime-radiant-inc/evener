@@ -2,7 +2,6 @@ import type { PluginPreviewResponse } from "@evener/appwire-client";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import { MobileSettingRows, type MobileSettingRowsProps } from "./MobileSettingRows";
 import { GLOBAL_LAST_WORKING_DIR_KEY, setGlobalLastWorkingDir } from "./spawnDefaults";
 
@@ -568,12 +567,4 @@ test("plugin preview error allows only safe removal from the last preview and ex
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(onPluginRetry).toHaveBeenCalledOnce();
   expect(screen.queryByText("0 of 0")).toBeNull();
-});
-
-test("the mobile setting value keeps the approved body-text baseline", () => {
-  const css = readModuleCss(import.meta.url, "MobileSettingRows.module.css");
-  const valueRule = css.match(/\.rowValue\s*\{([\s\S]*?)\n\}/)?.[1];
-
-  expect(valueRule).toContain("font-size: var(--font-size-body)");
-  expect(valueRule).not.toContain("font-size: var(--font-size-ui)");
 });

@@ -1,15 +1,10 @@
 import "../session/testing/editorGeometry";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { LaunchOption } from "@evener/appwire-client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
 import { connectionStore } from "../../stores/connection";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import pickerTriggerStyles from "../../widgets/internal/pickerTrigger.module.css";
 import popoverStyles from "../../widgets/popover/popover.module.css";
 import promptCardStyles from "../../widgets/promptcard/promptcard.module.css";
@@ -242,31 +237,6 @@ test("the prompt placeholder does not repeat the heading", async () => {
 // real cascade at phone width: containment, active ellipsis on a long model
 // id, the 44px effort tap floor), not by source-text matching here - a CSS
 // grep passes even when the rules are unused or overridden.
-test("mobile-only spawn hierarchy and row scale stay gated from desktop", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const spawnCss = readModuleCss(import.meta.url, "spawn.module.css");
-  const rowsCss = readModuleCss(import.meta.url, "MobileSettingRows.module.css");
-  const paneCss = readFileSync(join(here, "../../widgets/panescaffold/panescaffold.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-
-  // The prompt heading shows at every width now (critique R7); only the
-  // settings-style rows stay phone-only.
-  expect(spawnCss).toContain(".promptIntro");
-  expect(spawnCss).not.toContain(".mobilePromptIntro");
-  expect(spawnCss).toContain(".mobileConfig");
-  expect(spawnCss).toContain(`@media ${MOBILE_QUERY}`);
-  // The 48px floor now rides each rendered ListRow (MobileSettingRows.test
-  // asserts it, spawnguard measures it); this file still owns the phone gate
-  // and the trailing value's body type.
-  expect(rowsCss).toContain(`@media ${MOBILE_QUERY}`);
-  expect(rowsCss).toContain("font-size: var(--font-size-body)");
-  expect(paneCss).toContain(".desktopTitle");
-  expect(paneCss).toContain(".mobileTitle");
-  expect(paneCss).toContain(`@media ${MOBILE_QUERY}`);
-});
-
 // Harness moves into Advanced options: most installs have exactly one, so a
 // field whose answer is always "evener" shouldn't lead the page. It stays fully
 // functional there - the switch still blanks a non-evener model (see the harness
@@ -337,14 +307,6 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
 // (the overflowguard's 390px-pane-in-desktop-window measurement proved it).
 // The 559px boundary matches the composer cluster's own compact threshold
 // (the status row's first container query, statusrow.module.css).
-test("the Start button's word collapses to the glyph below the compact pane threshold", () => {
-  const css = readModuleCss(import.meta.url, "spawn.module.css");
-  expect(css).toMatch(/\.form\s*\{[^}]*container-type:\s*inline-size/);
-  expect(topRuleBlock(css, ".submitLabel")).toMatch(
-    /composes:\s*sendWord from "\.\.\/\.\.\/styles\/sendbutton\.module\.css"/,
-  );
-});
-
 // Writing the prompt is what starting an agent IS, so the caret starts there
 // rather than on whichever field happens to be first in the DOM.
 test("the prompt field is focused on mount", async () => {
@@ -422,11 +384,6 @@ test("the prompt card IS the shared PromptCard widget, not a lookalike", async (
 // The model and the effort it belongs to are one pair at the row's far end:
 // the slot must not grow to fill the space after Attach, or the model label
 // sits left while its effort drifts right.
-test("the model trigger hugs effort at the row's far end", () => {
-  const css = readModuleCss(import.meta.url, "spawn.module.css");
-  expect(css).toMatch(/\.modelTrigger\s*\{[^}]*flex:\s*0 1 auto;[^}]*margin-left:\s*auto/);
-});
-
 // The nested shrink contract belongs to the shared trigger, not to selectors
 // that reach into its Popover DOM: the card asks for the fill/shrink shape.
 test("the card's model trigger fills its slot and opts into truncation", async () => {

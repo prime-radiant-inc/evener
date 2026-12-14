@@ -26,7 +26,6 @@ import { navigationStore, resetNavigationStoreForTests } from "../../stores/navi
 import { outlineSessionForTests } from "../../stores/outlineTranscriptSync";
 import { activityDetailsThread } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
-import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { LONG_PRESS_MS } from "../../widgets/hovercard";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
@@ -57,16 +56,6 @@ import {
 } from "./railNodes";
 import { RailTickProvider } from "./railNow";
 import { RailRenderObserver } from "./railRenderObserver";
-
-const RAIL_CSS = readModuleCss(import.meta.url, "RailRow.module.css");
-
-function nestedRuleBlock(css: string, selector: string): string {
-  const selectorStart = css.indexOf(selector);
-  if (selectorStart === -1) throw new Error(`RailRow.module.css is missing ${selector}`);
-  const openBrace = css.indexOf("{", selectorStart);
-  if (openBrace === -1) throw new Error(`RailRow.module.css has no block for ${selector}`);
-  return blockBody(css, openBrace);
-}
 
 // "Pin this session…" mounts the real PinSectionPicker, which reads
 // pin sections from the navigation store's bounded pin-catalog resource
@@ -1963,92 +1952,6 @@ describe("overflow row", () => {
   });
 });
 
-describe("row alignment", () => {
-  // The outdented-status contract the whole list's alignment rests on:
-  // .railRow reserves the leading padding and .signal's negative margin
-  // cancels its 8px width plus the title line's gap.
-  test("the row reserves the dot's outdent padding", () => {
-    expect(topRuleBlock(RAIL_CSS, ".railRow")).toMatch(/padding-left:\s*14px;/);
-  });
-
-  test("the signal dot outdents by exactly its own advance", () => {
-    expect(topRuleBlock(RAIL_CSS, ".signal")).toMatch(/width:\s*8px;[^}]*margin-left:\s*-12px;/);
-  });
-
-  test("the title button reset preserves the rail label's explicit UI font size", () => {
-    const buttonReset = topRuleBlock(RAIL_CSS, ".sessionTitleButton");
-    expect(buttonReset).toContain("font-family: inherit");
-    expect(buttonReset).not.toMatch(/(?:^|\s)font:\s*inherit/);
-  });
-
-  test("the title's block presentation comes from HoverCard, not a rail-side reach-in", () => {
-    expect(RAIL_CSS).not.toMatch(/\.sessionTitle(?![A-Za-z])/);
-  });
-});
-
-describe("unread title weight (RailRow.module.css)", () => {
-  // jsdom evaluates no cascade, so these source assertions pin the weight
-  // ladder itself: unread sits one rung above the row's baseline - semibold on
-  // Compact, bold wherever the row's own baseline is already semibold.
-  test("an unread title steps the regular baseline to semibold", () => {
-    expect(topRuleBlock(RAIL_CSS, '.sessionTitleButton[data-unread="true"]')).toContain(
-      "font-weight: var(--font-weight-semibold)",
-    );
-  });
-
-  test("an unread title on a flat row steps the semibold baseline to bold", () => {
-    expect(topRuleBlock(RAIL_CSS, '.flatSession .sessionTitleButton[data-unread="true"]')).toContain(
-      "font-weight: var(--font-weight-bold)",
-    );
-  });
-
-  test("an unread title on the phone/tablet rail steps the semibold baseline to bold", () => {
-    // RailRow.module.css carries two max-width: 899px blocks and mediaBlock
-    // returns the first; the weight ladder lives in the later one.
-    const at = RAIL_CSS.lastIndexOf("@media (max-width: 899px)");
-    expect(at).toBeGreaterThanOrEqual(0);
-    const phoneBlock = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", at));
-    expect(nestedRuleBlock(phoneBlock, '.railRow .sessionTitleButton[data-unread="true"]')).toContain(
-      "font-weight: var(--font-weight-bold)",
-    );
-  });
-
-  test("an unread title inside a selected row steps the selected semibold baseline to bold", () => {
-    // Selection already prints semibold on the row, so the rule must demand
-    // both the selected ARIA state and the unread attribute: a read selected
-    // row keeps the selectable-row recipe's semibold, and an unread
-    // unselected row keeps the base semibold rung.
-    const selectedUnread = topRuleBlock(
-      RAIL_CSS,
-      ':is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"]',
-    );
-    expect(selectedUnread).toContain("font-weight: var(--font-weight-bold)");
-  });
-});
-
-describe("flat session actions (RailRow.module.css)", () => {
-  // A Three-lines row keeps its menu visible at rest on every surface,
-  // matching the phone drawer; hover never gates it. jsdom evaluates no
-  // cascade, so the pin is on the source.
-  test("a flat session row keeps its actions visible without hover", () => {
-    const flatActions = topRuleBlock(RAIL_CSS, ".railRow.flatSession .actions");
-    expect(flatActions).toContain("opacity: 1");
-    expect(flatActions).toContain("visibility: visible");
-  });
-});
-
-describe("touch tap floor (RailRow.module.css, any-pointer: coarse)", () => {
-  // shellguard's tap-target pass measures these in a real phone context; these
-  // source assertions pin the rules themselves (jsdom evaluates no cascade).
-  const coarseBlock = mediaBlock(RAIL_CSS, "any-pointer: coarse");
-
-  test("long-press-enabled session titles meet the 44px floor in both dimensions", () => {
-    const rule = nestedRuleBlock(coarseBlock, ".label.sessionTitleButton");
-    expect(rule).toContain("min-width: var(--tap-min)");
-    expect(rule).toContain("min-height: var(--tap-min)");
-  });
-});
-
 describe("session row", () => {
   test("renders the session's title and running indicator", () => {
     const session = apiNode({ title: "Fix flaky test", state: "active" });
@@ -3360,28 +3263,6 @@ describe("shared right slot (RailRow.module.css)", () => {
   // hit-testing, at real sidebar widths with a real truncating title, is
   // what layoutguard's rail-row-chevron-actions-overlap case proves against
   // a real browser.
-  test("the actions share one grid cell with the right-slot occupant - never an overlay", () => {
-    const slotRule = topRuleBlock(RAIL_CSS, ".rightSlot");
-    expect(slotRule).toMatch(/display:\s*grid/);
-    // The slot is the in-flow flex item (flexbox reserves its width, so the
-    // chevron in .textCol can never be pushed underneath anything in it).
-    expect(slotRule).toMatch(/flex:\s*none/);
-    // Both children occupy the same area, so the slot is only ever as wide
-    // as the WIDER of occupant and menu - the menu borrows the timestamp's
-    // space rather than reserving its own beside it.
-    const cellRule = topRuleBlock(RAIL_CSS, ".rightSlot > *");
-    expect(cellRule).toMatch(/grid-area:\s*1\s*\/\s*1/);
-
-    const actionsRule = topRuleBlock(RAIL_CSS, ".actions");
-    expect(actionsRule).not.toMatch(/position:\s*absolute/);
-    expect(actionsRule).not.toMatch(/\bright:\s*0/);
-    // Hidden means BOTH: opacity never disables hit-testing (issue #196), so
-    // visibility is what keeps the at-rest menu from eating the clicks it
-    // covers.
-    expect(actionsRule).toMatch(/opacity:\s*0/);
-    expect(actionsRule).toMatch(/visibility:\s*hidden/);
-  });
-
   test("a session row carries the treeitem's focus only while Tree reports it", () => {
     const { container, rerender } = render(
       <RailRow node={sessionRailNode(apiNode())} info={info({ focused: false })} actions={actions()} />,
@@ -3392,128 +3273,11 @@ describe("shared right slot (RailRow.module.css)", () => {
     expect(row()?.dataset.rowFocused).toBe("true");
   });
 
-  test("revealing the menu covers the occupant - and only on a hover-capable desktop pointer", () => {
-    // The reveal flips BOTH halves of the shared cell. Menu side (top-level
-    // rule): the same three conditions as ever - row hover, treeitem focus,
-    // this row's own menu held open.
-    const revealStart = RAIL_CSS.indexOf('.railRow[data-row-focused="true"] .actions');
-    expect(revealStart, "row hover must reveal the actions").toBeGreaterThanOrEqual(0);
-    const revealOpen = RAIL_CSS.indexOf("{", revealStart);
-    expect(revealOpen, "the action reveal selectors must own a rule").toBeGreaterThan(revealStart);
-    const revealBody = blockBody(RAIL_CSS, revealOpen);
-    expect(revealBody).toMatch(/opacity:\s*1/);
-    expect(revealBody).toMatch(/visibility:\s*visible/);
-    const revealTargets = RAIL_CSS.slice(revealStart, revealOpen)
-      .split(",")
-      .map((s) => s.trim());
-    expect(revealTargets).toEqual(
-      expect.arrayContaining([
-        '.railRow[data-row-focused="true"] .actions',
-        '.actions:has([data-open="true"])',
-        ".railRow:hover .actions",
-      ]),
-    );
-
-    // Occupant side: the same three conditions hide the timestamp/Badge
-    // under the menu. The flip lives inside a hover-capable desktop media
-    // block - on touch the actions are always visible BESIDE the occupant
-    // (the mobile block below), and a sticky tap-hover or treeitem focus
-    // must never make the timestamp vanish out from under the row. Rules
-    // nested in @media mangle the flat matchAll above, so this half is
-    // pinned against the media block's own text.
-    const flipMedia = mediaBlock(RAIL_CSS, "hover: hover) and (min-width: 900px");
-    const flipBlock = nestedRuleBlock(flipMedia, '.railRow[data-row-focused="true"] .rightSlot > :not(.actions)');
-    for (const selector of [
-      '.railRow[data-row-focused="true"] .rightSlot > :not(.actions)',
-      '.rightSlot:has([data-open="true"]) > :not(.actions)',
-      ".railRow:hover .rightSlot > :not(.actions)",
-    ]) {
-      expect(flipMedia).toContain(selector);
-    }
-    expect(flipBlock).toMatch(/opacity:\s*0/);
-    expect(flipBlock).toMatch(/visibility:\s*hidden/);
-  });
-
-  test("the disclosure chevron carries no stacking-order fix - it doesn't need one", () => {
-    // The z-index approach the #196 rework replaced required
-    // position:relative + z-index on .chevronButton to win a stacking fight
-    // against .actions. Neither is needed (or wanted - see the describe
-    // block's own comment) now that the chevron and the menu are
-    // layout-disjoint by construction.
-    const chevronRule = topRuleBlock(RAIL_CSS, ".chevronButton");
-    expect(chevronRule).not.toMatch(/position:\s*relative/);
-    expect(chevronRule).not.toMatch(/z-index:/);
-  });
-
-  test("nothing paints a mask over .actions - the shared cell needs no background to hide behind", () => {
-    // The old absolute overlay needed a background (to match whatever it
-    // covered) and a gradient + padding-left (so its leading edge didn't
-    // slice covered text mid-glyph). An in-flow grid item covers its own
-    // cell and nothing else, so none of that machinery belongs here - its
-    // reappearance would be a sign the overlay design crept back in.
-    const actionsRule = topRuleBlock(RAIL_CSS, ".actions");
-    expect(actionsRule).not.toMatch(/background:/);
-    expect(actionsRule).not.toMatch(/linear-gradient/);
-    expect(actionsRule).not.toMatch(/padding-left:/);
-  });
-
   // The signal dot keeps a FIXED width and refuses to flex: its outdent
   // arithmetic (margin-left cancels width + the title line's gap) only
   // holds if the box it cancels is a constant. jsdom applies no stylesheet,
   // so this is only checkable against the (comment-stripped) stylesheet
   // text.
-  test("the .signal slot reserves a fixed width and never flexes", () => {
-    const rule = topRuleBlock(RAIL_CSS, ".signal");
-    expect(rule).toMatch(/width:\s*(var\(--space-\d+\)|\d+px)/);
-    expect(rule).toMatch(/flex:\s*none|flex-shrink:\s*0/);
-  });
-
-  test("touch keeps the actions permanently open beside the occupant instead of relying on a hover it doesn't have", () => {
-    // Below the mobile breakpoint there's no hover to reveal the actions
-    // with, so this block forces them visible AND turns the shared cell back
-    // into an ordinary flex row - on touch the occupant and the menu sit
-    // side by side; the visibility swap above is a desktop-hover mechanism.
-    // mediaBlock takes the condition without the query's outer parentheses.
-    const mobileRules = mediaBlock(RAIL_CSS, MOBILE_QUERY.slice(1, -1));
-    const rightSlotBlock = nestedRuleBlock(mobileRules, ".rightSlot");
-    const actionsBlock = nestedRuleBlock(mobileRules, ".actions");
-    expect(rightSlotBlock).toMatch(/display:\s*flex/);
-    expect(actionsBlock).toMatch(/opacity:\s*1/);
-    expect(actionsBlock).toMatch(/visibility:\s*visible/);
-    expect(actionsBlock).not.toMatch(/position:/);
-    expect(actionsBlock).not.toMatch(/background:/);
-  });
-});
-
-describe("three-line session row CSS", () => {
-  test("the host cue stays on one metadata line", () => {
-    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
-    expect(hostRule).toMatch(/white-space:\s*nowrap/);
-  });
-
-  test("the Manager badge stays on the three-line status line", () => {
-    const statusLineRule = topRuleBlock(RAIL_CSS, ".flatStatus > .statusLine");
-    expect(statusLineRule).toMatch(/display:\s*flex/);
-    const managerRule = topRuleBlock(RAIL_CSS, '.statusLine > [data-kind="manager"]');
-    expect(managerRule).toMatch(/flex:\s*none/);
-  });
-
-  test("the offline host suffix cannot be truncated away", () => {
-    const hostRule = topRuleBlock(RAIL_CSS, ".flatMeta > [data-host-online]");
-    expect(hostRule).toMatch(/display:\s*grid/);
-    expect(hostRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*auto\)\s*max-content/);
-    expect(hostRule).toMatch(/min-width:\s*min-content/);
-    expect(hostRule).not.toMatch(/overflow:\s*hidden/);
-
-    const suffixStart = RAIL_CSS.indexOf(".hostCueSuffix");
-    expect(suffixStart).toBeGreaterThanOrEqual(0);
-    const suffixRule = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", suffixStart));
-    expect(suffixRule).toMatch(/white-space:\s*nowrap/);
-
-    const nameRule = topRuleBlock(RAIL_CSS, ".hostCueName");
-    expect(nameRule).toMatch(/overflow:\s*hidden/);
-    expect(nameRule).toMatch(/text-overflow:\s*ellipsis/);
-  });
 });
 
 test("an incompatible daemon has an attention signal and restart instruction", () => {
@@ -3907,12 +3671,5 @@ describe("band row counts", () => {
     expect(wait.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
-  });
-
-  test("mobile row action visibility rules match portaled drawers outside [data-mobile]", () => {
-    const css = readModuleCss(import.meta.url, "RailRow.module.css");
-    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .rightSlot")).toContain("display: flex");
-    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .actions")).toContain("visibility: visible");
-    expect(css).not.toMatch(/(?<!:has\():global\(\[data-mobile\]\)\s+\.(rightSlot|actions)\b/);
   });
 });

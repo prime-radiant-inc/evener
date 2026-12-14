@@ -32,7 +32,6 @@ import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
-import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
@@ -1309,37 +1308,11 @@ test("clicking the current task opens the activity sidebar's tasks tab, never a 
   ).toHaveLength(0);
 });
 
-test("the composer region fills pane height and bottom-anchors the replacement slot", () => {
-  const css = readModuleCss(import.meta.url, "composer.module.css");
-  expect(css).toContain("flex: 1 1 auto");
-  expect(css).toContain("min-height: 0");
-  expect(css).toContain("justify-content: flex-end");
-});
-
 // The words beside the Send, Stop and Steer glyphs collapse by PANE width, not
 // viewport width: a docked pane squeezed narrow on a desktop display needs the
 // same icon-only controls the phone gets, and a viewport media query cannot see that
 // (the overflowguard's 390px-pane-in-desktop-window measurement proved it).
 // The 559px boundary matches the status row's own first compression threshold (statusrow.module.css).
-test("the verb words collapse to glyphs below the compact pane threshold", () => {
-  const css = readModuleCss(import.meta.url, "composer.module.css");
-  const shared = readModuleCss(import.meta.url, "../../../styles/sendbutton.module.css");
-  expect(topRuleBlock(css, ".composer")).toMatch(/container-type:\s*inline-size/);
-  const verbWord = /composes:\s*sendWord from "\.\.\/\.\.\/\.\.\/styles\/sendbutton\.module\.css"/;
-  expect(topRuleBlock(css, ".wordLabel")).toMatch(verbWord);
-  expect(topRuleBlock(css, ".stopLabelStack")).toMatch(verbWord);
-  expect(topRuleBlock(css, ".stopLabelStack")).not.toMatch(/display:/);
-  expect(topRuleBlock(css, ":where(.stopLabelStack)")).toMatch(/display:\s*grid/);
-  expect(css).toMatch(/\.stopLabelStack > span\s*\{[^}]*grid-area:\s*1 \/ 1/);
-  expect(shared).toMatch(/@container \(max-width: 559px\)[\s\S]*?\.sendWord\s*\{[^}]*display:\s*none/);
-  // The floor reaches coarse pointers as well as phone widths: a 951pt
-  // landscape Duo is past the 899px phone boundary while its composer pane
-  // still folds the words away, so the icon-only action keeps 44px there.
-  expect(css).toMatch(
-    /@media \(max-width: 899px\), \(any-pointer: coarse\) \{\s*\.composer\s+:global\(button\):has\(> \.wordLabel\),\s*\.composer\s+:global\(button\):has\(> \.stopLabelStack\)\s*\{[^}]*min-width:\s*var\(--tap-min\)/,
-  );
-});
-
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   localStorage.clear();

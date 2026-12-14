@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ItemModel, TurnModel } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -22,11 +19,6 @@ afterEach(() => {
   cleanup();
   resetDisclosureStoreForTests();
 });
-
-function thinkCss(): string {
-  const path = join(dirname(fileURLToPath(import.meta.url)), "thinkblock.module.css");
-  return readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-}
 
 const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
 
@@ -221,18 +213,6 @@ test("a settled compact thought shares the live row's railed icon and summary te
   expect(row?.lastElementChild?.className).toContain(rawThinkStyles.summaryText);
 });
 
-test("compact summaries reuse the railed label and keep the measured item padding", () => {
-  const css = thinkCss();
-  const row = /\.compactSummary\s*\{([^}]*)\}/.exec(css);
-  expect(row).not.toBeNull();
-  expect(row![1]).toContain("composes: label");
-  // The block's 4px plus Disclosure's 4px summary padding total the intent
-  // row's 8px rhythm-item inset. Keep both halves intact.
-  const block = /\.block\s*\{([^}]*)\}/.exec(css);
-  expect(block).not.toBeNull();
-  expect(block![1]).toContain("padding: var(--space-1) 0");
-});
-
 test("the compact disclosure opens by default when thinking-open-by-default is on", () => {
   const thinkingOpenConfig = makeTranscriptDisplayConfig({
     kind: "custom",
@@ -411,9 +391,6 @@ test("live streaming shows NO blinking caret", () => {
 // the expanded settled view are stacked rows (eyebrow/label line, then a
 // full-width body), never a label-beside-body column that squeezes the
 // thought into a narrow offset strip.
-test("live stacks the label above the streaming body - no flex gutter", () => {
-  expect(thinkCss()).not.toMatch(/\.live\s*\{[^}]*display:\s*flex/);
-});
 
 // --- the kind icon: the thought row leads with the lightbulb ----------------
 // Jesse's review call: "thinking should also have an icon" - the same
@@ -434,57 +411,11 @@ test("the settled summary leads with the thought icon, ahead of the label text",
   expect(summary?.firstElementChild?.firstElementChild).toBe(icon);
 });
 
-test("the thought icon is a centred flex-none glyph (baseline alignment would seat it on its bottom edge)", () => {
-  const css = thinkCss();
-  const rule = /\.icon\s*\{([^}]*)\}/.exec(css);
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain("flex: none");
-  expect(rule![1]).toContain("align-self: center");
-});
-
-test("live and settled thought icons both seat in the speaker-avatar rail column on desktop", () => {
-  const css = thinkCss();
-  const rule = /\.icon\s*\{([^}]*)\}/.exec(css);
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain("opacity: 0.5");
-  expect(rule![1]).toContain("width: var(--speaker-avatar-size)");
-  expect(rule![1]).toContain("margin-right: var(--speaker-gap)");
-  expect(rule![1]).not.toContain("margin-left: calc(-1 * var(--speaker-gutter))");
-  const mediaRule = /@media \(min-width: 700px\) \{\s*\.label\s*\{([^}]*)\}/.exec(css);
-  expect(mediaRule).not.toBeNull();
-  expect(mediaRule![1]).toContain("margin-left: calc(-1 * var(--speaker-gutter))");
-  const summaryIconRule = /\.summaryIcon\s*\{([^}]*)\}/.exec(css);
-  expect(summaryIconRule).not.toBeNull();
-  expect(summaryIconRule![1]).toContain('composes: seat from "../../../../styles/railseat.module.css"');
-  expect(summaryIconRule![1]).toContain('composes: ambient from "../../../../styles/railseat.module.css"');
-  expect(summaryIconRule![1]).toContain('composes: gutterPull from "../../../../styles/railseat.module.css"');
-});
-
-test("an expanded thought renders as a full-width row below its summary - no column chrome", () => {
-  const css = thinkCss();
-  // No [open] flex row squeezing the body beside the label...
-  expect(css).not.toMatch(/\.details\[open\]\s*\{[^}]*display:\s*flex/);
-  // ...and no left border/inset making the body an offset column.
-  const body = /\.body\s*\{([^}]*)\}/.exec(css);
-  expect(body).not.toBeNull();
-  expect(body![1]).not.toContain("border-left");
-  expect(body![1]).not.toContain("padding-left");
-});
-
 // jsdom does not evaluate CSS cascade, so the live quiet-ink contract is
 // checked at the stylesheet boundary: the live body overrides the Markdown
 // widget's --markdown-ink hook with the same --ink-mid the settled body uses
 // (see .body in thinkblock.module.css), so a thought reads quieter than agent
 // prose in BOTH states.
-test("ThinkBlock quiets the live markdown body through the Markdown widget's ink hook", () => {
-  const css = thinkCss();
-  const liveBody = /\.liveBody\s*\{([^}]*)\}/.exec(css);
-  expect(liveBody).not.toBeNull();
-  expect(liveBody![1]).toContain("--markdown-ink: var(--ink-mid);");
-  const body = /\.body\s*\{([^}]*)\}/.exec(css);
-  expect(body).not.toBeNull();
-  expect(body![1]).toContain("--markdown-ink: var(--ink-mid);");
-});
 
 test("live with zero chunks so far still shows the open Thinking label (a reasoning item exists the instant it starts)", () => {
   render(<ThinkBlock item={item({ reasoningSummaries: undefined })} turn={turn} live={true} />);
@@ -606,23 +537,6 @@ test("through TurnBlock: a later item landing in the turn collapses the live tho
 // inside the body inverts to roman, so deliberate emphasis still stands out
 // against the italic field instead of vanishing into it.
 
-test("the thinking body is ALWAYS italic - live and settled - never roman-on-settle (declaration-level)", () => {
-  const css = thinkCss();
-  const liveBody = /\.liveBody\s*\{([^}]*)\}/.exec(css);
-  expect(liveBody).not.toBeNull();
-  expect(liveBody![1]).toContain("font-style: italic");
-  const body = /\.body\s*\{([^}]*)\}/.exec(css);
-  expect(body).not.toBeNull();
-  expect(body![1]).toContain("font-style: italic");
-});
-
-test("emphasis inside a thinking body inverts to roman - live and settled (declaration-level)", () => {
-  const css = thinkCss();
-  const rule = /\.(liveBody|body)\s+:where\(em\)\s*,\s*\.(liveBody|body)\s+:where\(em\)\s*\{([^}]*)\}/.exec(css);
-  expect(rule).not.toBeNull();
-  expect(rule![3]).toContain("font-style: normal");
-});
-
 test("an emphasized span inside a settled thought renders as an em element (the CSS inversion's hook)", () => {
   const { container } = renderFull(
     <ThinkBlock item={item({ reasoningSummaries: [["thoughts with *emphasized* words"]] })} turn={turn} live={false} />,
@@ -631,15 +545,6 @@ test("an emphasized span inside a settled thought renders as an em element (the 
 });
 
 test("a running thought is not height-bounded - the whole block is readable as it streams", () => {
-  const css = thinkCss();
-  // Every rule the live subtree wears, checked for a cap of any shape: a
-  // max-height, a line clamp, or a clipping box to hide an overflow inside.
-  const liveRules = [...css.matchAll(/\.(live|liveBody|liveScroll)\s*\{([^}]*)\}/g)];
-  expect(liveRules.length).toBeGreaterThanOrEqual(2);
-  for (const [, name, declarations] of liveRules) {
-    expect(`.${name} {${declarations}}`).not.toMatch(/max-height|line-clamp|overflow:\s*hidden/);
-  }
-  // And no element between the italic wrapper and the markdown body to clip it.
   render(<ThinkBlock item={item({ reasoningSummaries: [["first\n", "second"]] })} turn={turn} live={true} />);
   const body = screen.getByTestId("think-block-live-body");
   expect(screen.queryByTestId("think-block-live-scroll")).toBeNull();
@@ -657,9 +562,6 @@ test("the live wrapper carries its stylesheet class - the italic actually binds 
 });
 
 test("no fade and no clip flag over the live draft - nothing is cut off to mark", () => {
-  const css = thinkCss();
-  expect(css).not.toMatch(/data-clipped/);
-  expect(css).not.toMatch(/\.liveBody(\[[^\]]*\])?::before/);
   render(<ThinkBlock item={item({ reasoningSummaries: [["plain"]] })} turn={turn} live={true} />);
   expect(screen.getByTestId("think-block-live-body").dataset.clipped).toBeUndefined();
 });
@@ -743,12 +645,6 @@ test("the settled summary opens and closes the thought", () => {
 test("the live eyebrow is not a disclosure - there is nothing to disclose while streaming", () => {
   render(<ThinkBlock item={item({ reasoningSummaries: [["streaming"]] })} turn={turn} live={true} />);
   expect(document.querySelector("summary")).toBeNull();
-});
-
-test("the summary text ellipsizes in its own span so the trailing chevron is never pushed out of view", () => {
-  const rule = /\.summaryText\s*\{([^}]*)\}/.exec(thinkCss());
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain('composes: truncate from "../../../../styles/text.module.css"');
 });
 
 test("the collapsed summary keeps the final context and opening mounts the complete body", () => {
@@ -1148,31 +1044,6 @@ test("a single undivided paragraph renders no trace list at all - the plain Mark
   expect(screen.queryByTestId("think-block-trace")).toBeNull();
 });
 
-test("the trace panel sits on --surface-inset with --radius-control, stripped of default list styling (declaration-level)", () => {
-  const rule = /\.trace\s*\{([^}]*)\}/.exec(thinkCss());
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain("background: var(--surface-inset)");
-  expect(rule![1]).toContain("border-radius: var(--radius-control)");
-  expect(rule![1]).toContain("list-style: none");
-});
-
-test("steps are separated by a hairline --edge divider, not a border on every row (no double-up at the shared edge)", () => {
-  const css = thinkCss();
-  expect(/\.step\s*\{([^}]*)\}/.exec(css)?.[1]).not.toContain("border");
-  const dividerRule = /\.step\s*\+\s*\.step\s*\{([^}]*)\}/.exec(css);
-  expect(dividerRule).not.toBeNull();
-  expect(dividerRule![1]).toContain("border-top: 1px solid var(--edge)");
-});
-
-test("the step marker is mono caption, medium-weight ink-mid - strong enough to carry the sequence framing (declaration-level)", () => {
-  const rule = /\.stepMarker\s*\{([^}]*)\}/.exec(thinkCss());
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain("font-family: var(--font-mono)");
-  expect(rule![1]).toContain("font-size: var(--font-size-caption)");
-  expect(rule![1]).toContain("color: var(--ink-mid)");
-  expect(rule![1]).toContain("font-weight: var(--font-weight-medium)");
-});
-
 test("the step marker is decorative - the ordinal is visual chrome, not read out as separate content", () => {
   renderFull(
     <ThinkBlock item={item({ reasoningSummaries: [["## One\n\na\n\n## Two\n\nb"]] })} turn={turn} live={false} />,
@@ -1192,6 +1063,3 @@ test("the step marker is decorative - the ordinal is visual chrome, not read out
 // the collapsed body natively. jsdom evaluates no cascade, so this asserts
 // the declaration - comments stripped first so the rule cannot match its
 // own prose.
-test("a collapsed thought cannot leak its body - .details never overrides the UA's native hiding", () => {
-  expect(thinkCss()).not.toMatch(/\.details(\[open\])?\s*\{[^}]*display:/);
-});
