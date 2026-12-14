@@ -58,6 +58,10 @@ conditional replies. A known root opens while [location lookup](../evener-hub-we
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
 
+The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
+groups loaded project pages once per projection. Each catalog keeps the first
+entry for a project. A project can reuse its rows while its inputs stay the same.
+
 `evener/navigation/invalidated` refreshes matching resources. Because targets
 omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
 also refreshes every **active** location. A route, visible session pane,
@@ -152,6 +156,9 @@ for the background queue.
    [snapshot of the occupied slots](../evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
+   indexes items by identity once per affected turn. It keeps display order
+   separate from identity and discards the lookup when the merge ends.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
