@@ -429,15 +429,6 @@ func appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, 
 	if open == nil {
 		return false, errors.New("cold delegate attention writer opener is nil")
 	}
-	preflight, err := readDelegateAttentionFold(path, expectedSessionID)
-	if err != nil {
-		return false, err
-	}
-	if previous, exists := preflight.content[attentionID]; exists {
-		if !reflect.DeepEqual(previous, message) {
-			return false, fmt.Errorf("attention %q has conflicting content", attentionID)
-		}
-	}
 	writer, entries, err := open(path, expectedSessionID)
 	if err != nil {
 		return false, err
@@ -447,10 +438,13 @@ func appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, 
 	if err != nil {
 		return false, err
 	}
-	if previous, exists := fold.content[attentionID]; exists {
-		if !reflect.DeepEqual(previous, message) {
-			return false, fmt.Errorf("attention %q has conflicting content", attentionID)
-		}
+	if _, exists := fold.content[attentionID]; exists {
+		// The notice already in the transcript wins over the regenerated
+		// body: an upgraded release can reword the notice replay rebuilds
+		// under this same stable attention ID, and restore must fill the gap
+		// a lost delivery event left rather than refuse to boot. Genuine
+		// same-transcript corruption — two turns under one ID — still fails
+		// in foldDelegateAttention above.
 		if err := writer.EstablishDurability(); err != nil {
 			return false, err
 		}
