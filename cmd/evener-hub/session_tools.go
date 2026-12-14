@@ -1238,8 +1238,12 @@ func readSourceRetryable(cfg hubcore.WebConfig, sources *appsource.Registry, par
 	return retryableLiveReadFailure(err)
 }
 
+func markHistoryTarget(ctx context.Context, ref, threadID string) {
+	appserver.MarkSlowReadTarget(ctx, normalizedAdmissionRef(appwire.ThreadReadParams{Ref: ref, ThreadID: threadID}))
+}
+
 func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	appserver.MarkSlowReadTarget(ctx, normalizedAdmissionRef(params))
+	markHistoryTarget(ctx, params.Ref, params.ThreadID)
 	if params.FetchCursor != "" {
 		if response, ok, err := o.retainedFetchRead(ctx, params); ok {
 			return response, err

@@ -68,9 +68,8 @@ func TestHubSlowReadWaits(t *testing.T) {
 				server, stall := slowReadTestServer()
 				cfg := hubcore.WebConfig{}
 				sources := appsource.NewRegistry()
-				refs := []string{"local:" + id}
+				var refs []string
 				if tc.wait == "subscription" {
-					refs = nil
 					for _, source := range []string{"private-a", "private-b"} {
 						ref := source + ":" + id
 						refs = append(refs, ref)
@@ -78,6 +77,7 @@ func TestHubSlowReadWaits(t *testing.T) {
 						sources.Add(&scriptedRelaySource{id: source, relayLifecycleSource: relayLifecycleSource{thread: thread}, subscribeCalls: make(chan struct{}, 1)})
 					}
 				} else {
+					refs = []string{"local:" + id}
 					sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable(threadNotFoundMessagePrefix + id)})
 					release := make(chan struct{})
 					defer close(release)
@@ -100,22 +100,53 @@ func TestHubSlowReadWaits(t *testing.T) {
 				}
 				synctest.Wait()
 				go read("local:private-queued")
-				select {
-				case line := <-stall:
-					fields := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" ();", r) })
-					for _, want := range append(tc.want, "owners=0", "evener/thread/history/read=16") {
-						if !slices.Contains(fields, want) {
-							t.Errorf("missing %s in %s", want, line)
-						}
-					}
-					if strings.Contains(line, "private-") {
-						t.Errorf("logged a private request address: %s", line)
-					}
-				case <-time.After(31 * time.Second):
-					t.Fatal("no stall warning")
-				}
+				checkSlowReadStall(t, stall, append(tc.want, "owners=0", "evener/thread/history/read=16")...)
 			})
 		})
+	}
+}
+
+func TestHubSlowReadPageAndItemTargets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, stall := slowReadTestServer()
+		release := make(chan struct{})
+		defer close(release)
+		sources := appsource.NewRegistry()
+		sources.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+			<-release
+			return nil
+		}, nil))
+		registerThreadHandlers(server, hubcore.WebConfig{}, sources, nil, nil)
+		client := slowReadTestClient(t, server)
+		defer client.Close()
+		page := appwire.ThreadTurnsListParams{Ref: "local:private-page", Before: &appwire.ThreadItemPosition{Entry: 2}}
+		for range 8 {
+			go client.ThreadHistoryTurnsList(t.Context(), page)
+			go client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{
+				ThreadID: "private-item", Incarnation: "inc", Positions: []appwire.ThreadItemPosition{{Entry: 1}},
+			})
+		}
+		synctest.Wait()
+		go client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: "local:private-queued"})
+		checkSlowReadStall(t, stall, "targets=2", "evener/thread/history/turns/list=8", "evener/thread/history/items/fetch=8")
+	})
+}
+
+func checkSlowReadStall(t *testing.T, stall <-chan string, want ...string) {
+	t.Helper()
+	select {
+	case line := <-stall:
+		fields := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" ();", r) })
+		for _, field := range want {
+			if !slices.Contains(fields, field) {
+				t.Errorf("missing %s in %s", field, line)
+			}
+		}
+		if strings.Contains(line, "private-") {
+			t.Errorf("logged a private request address: %s", line)
+		}
+	case <-time.After(31 * time.Second):
+		t.Fatal("no stall warning")
 	}
 }
 

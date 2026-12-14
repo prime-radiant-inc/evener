@@ -715,6 +715,7 @@ func (o *sessionOperations) fetchHistoryItems(ctx context.Context, params appwir
 	if err := appwire.ValidateThreadHistoryItemsFetchParams(params); err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}
+	markHistoryTarget(ctx, params.Ref, params.ThreadID)
 	if err := deletionFenceError(o.cfg, params.Ref, params.ThreadID, ""); err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}

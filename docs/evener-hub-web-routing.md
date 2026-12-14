@@ -159,10 +159,11 @@ the oldest slot from admission. Each `<phase>_max_ms` measures the longest
 uninterrupted stay in that phase among reads still there. The counts exclude
 the request waiting for a slot. The snapshot omits completed phases.
 
-`targets` counts distinct session addresses recorded by the [hub thread
-reader](../cmd/evener-hub/session_tools.go), including the source. `owners`
-counts distinct resolved relay roots. Unknown addresses and roots do not
-count. No request IDs, session refs or message content enter the summary.
+`targets` counts distinct session addresses, including the source, across
+[thread reads](../cmd/evener-hub/session_tools.go), [turn lists](../cmd/evener-hub/app_rpc.go)
+and [item fetches](../cmd/evener-hub/app_threadread.go). `owners` counts
+distinct resolved relay roots. Unknown addresses and roots do not count.
+No request IDs, session refs or message content enter the summary.
 
 - `handler` covers work without a finer marker. `hub` covers remaining hub work.
 - `resolve` finds the source, `roster` refreshes local ownership, and `source`

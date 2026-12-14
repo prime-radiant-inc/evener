@@ -387,6 +387,7 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 		if params.ThreadID == "second" {
 			owner.ThreadID = "other-root"
 		}
+		MarkSlowReadTarget(ctx, "private-"+params.ThreadID)
 		MarkSlowRead(ctx, "relay", owner)
 		if params.ThreadID != "ready" {
 			<-ctx.Done()
@@ -401,11 +402,14 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 		return strings.Contains(s, "relay=2") && strings.Contains(s, "reply=1")
 	})
 	s := conn.inflightSlowReads()
-	if !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
+	if !strings.Contains(s, "targets=3") || !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
 		t.Fatalf("unexpected slow read summary: %s", s)
 	}
 	cancel()
 	testwait.Until(t, "cancelled reads to release", func() bool { return len(conn.slowReadSlots) == 0 })
+	if s := conn.inflightSlowReads(); !strings.Contains(s, "targets=0 ") || !strings.Contains(s, "owners=0 ") {
+		t.Errorf("cancelled reads still counted: %s", s)
+	}
 }
 
 // TestServeWebSocketSlowReadCapComposedSaturationRecoversOnRelease pins test
