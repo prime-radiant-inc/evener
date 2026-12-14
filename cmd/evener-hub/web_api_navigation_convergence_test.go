@@ -19,10 +19,12 @@ func TestArchiveNavigationSessionPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, ref                          string
 		hookFirst, pendingBroad, wantBroad bool
+		noDelta                            bool
 	}{
 		{name: "local receipt", ref: "local:root"},
 		{name: "remote broadcast first", ref: "host-a:root", hookFirst: true},
 		{name: "independent broad change", ref: "local:root", pendingBroad: true, wantBroad: true},
+		{name: "unknown without a change", ref: "local:unknown", noDelta: true},
 		{name: "unknown broadcast first", ref: "local:unknown", hookFirst: true, wantBroad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +70,12 @@ func TestArchiveNavigationSessionPublication(t *testing.T) {
 			}
 			web.navigation.refreshPending(t.Context())
 			events := web.navigation.DrainPublications()
+			if tc.noDelta {
+				if len(response.Navigation.Targets) != 0 || len(events) != 0 {
+					t.Fatalf("absent session receipt=%+v events=%+v", response.Navigation, events)
+				}
+				return
+			}
 			if len(events) != 1 || !hasNavigationTarget(events[0].Targets, appwire.NavigationTargetProject, before.ProjectKey) {
 				t.Fatalf("publications=%+v, want one update for %s", events, before.ProjectKey)
 			}
@@ -181,11 +189,6 @@ func TestAppWireArchiveNavigationNoOpAndUnknownProjectSemantics(t *testing.T) {
 	}
 	if repeated.Navigation.GenerationID != initialGeneration || len(repeated.Navigation.Targets) != 0 || len(web.navigation.DrainPublications()) != 0 {
 		t.Fatalf("repeat favorite response/events: response=%+v events=%+v", repeated.Navigation, web.navigation.DrainPublications())
-	}
-
-	unknown, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{Kind: appwire.ArchiveTargetSession, ID: "absent", Archived: true})
-	if events := web.navigation.DrainPublications(); err != nil || !unknown.OK || len(unknown.Navigation.Targets) != 0 || len(events) != 0 {
-		t.Fatalf("absent session response=%+v events=%+v err=%v", unknown, events, err)
 	}
 
 	// Unknown sessions use the handler's unscoped hint. The
