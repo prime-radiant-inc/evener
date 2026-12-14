@@ -3,10 +3,12 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -44,6 +46,81 @@ func readFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(b)
+}
+
+// TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer is a PR #8899 review
+// regression: a linked worktree's common dir contains a submodule initialized in
+// the main checkout, but that checkout's submodule .git pointer is outside the
+// lane's grants. It must not be protected (and therefore mounted) at all.
+func TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	lane = clean(lane)
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, bwrapFacts(home), lane)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	external := filepath.Join(main, "sub", ".git")
+	if slices.Contains(rp.Git.ProtectedPaths, external) {
+		t.Errorf("linked worktree protects a pointer outside its grants: %q", external)
+	}
+	args := buildBwrapArgv(rp, "", lane)
+	if hasSeq(args, "--ro-bind", external, external) {
+		t.Errorf("restricted bwrap args mount a pointer outside the session's grants: %v", args)
+	}
+}
+
+// TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
+// git rm removes the submodule checkout but leaves its module git dir and
+// core.worktree. Protecting the missing .git path would make bwrap materialize an
+// empty file there. Initialized submodule pointers stay protected.
+func TestWritableBwrapOmitsRemovedSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "keep")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "gone")
+	gittest.Run(t, super, "rm", "-q", "-f", "gone")
+	super = clean(super)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), super)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	keep := filepath.Join(super, "keep", ".git")
+	gone := filepath.Join(super, "gone", ".git")
+	mustContain(t, rp.Git.ProtectedPaths, keep, "ProtectedPaths (initialized submodule pointer)")
+	if slices.Contains(rp.Git.ProtectedPaths, gone) {
+		t.Errorf("removed submodule pointer must not be protected: %q", gone)
+	}
+	args := buildBwrapArgv(rp, "", super)
+	if !hasSeq(args, "--ro-bind", keep, keep) {
+		t.Errorf("initialized submodule pointer must stay protected: %v", args)
+	}
+	if hasSeq(args, "--ro-bind", "/dev/null", gone) {
+		t.Errorf("removed submodule pointer must not be pinned: %v", args)
+	}
+	if pathExists(gone) {
+		t.Errorf("removed submodule path must stay absent: %q", gone)
+	}
 }
 
 // A main checkout has no commondir, and it sits under the worktree write root —

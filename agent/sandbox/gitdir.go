@@ -296,7 +296,14 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 		}
 	}
 	// Submodule config/hook surfaces of nested modules (protect .git/modules/*/config).
+	// A submodule's in-worktree .git pointer is protected only when it lives in the
+	// active worktree: a linked lane's common dir also names submodules initialized
+	// in the main checkout, and protecting those external pointers would mount a
+	// host file the lane's policy never granted.
 	for _, mp := range moduleConfigProtections(commonDir) {
+		if filepath.Base(mp) == ".git" && !isUnderAnyRoot(mp, []string{l.WorktreeRoot}) {
+			continue
+		}
 		l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
 	}
 
@@ -372,8 +379,13 @@ func moduleConfigProtections(commonDir string) []string {
 		}
 		if d.Name() == "config" {
 			gitDir := filepath.Dir(path)
-			out = append(out, gitDirProtectedSurfaces(gitDir)...)
-			out = append(out, submoduleWorktreeGitPointer(gitDir)...)
+			// A config file alone is not a git dir: a deinitialized submodule can
+			// retain a loose refs/heads/config, and treating its directory as a git
+			// dir would protect (and on Linux materialize) unrelated ref paths.
+			if info, err := os.Stat(filepath.Join(gitDir, "HEAD")); err == nil && !info.IsDir() {
+				out = append(out, gitDirProtectedSurfaces(gitDir)...)
+				out = append(out, submoduleWorktreeGitPointer(gitDir)...)
+			}
 		}
 		return nil
 	})
@@ -454,7 +466,18 @@ func submoduleWorktreeGitPointer(gitDir string) []string {
 		worktree = filepath.Join(gitDir, worktree)
 	}
 	pointer := filepath.Join(identifier.ResolveClean(worktree), ".git")
-	if info, err := os.Lstat(pointer); err == nil && info.IsDir() {
+	content, err := identifier.ReadGitPointerFile(pointer)
+	if err != nil {
+		return nil
+	}
+	target, ok := identifier.ParseGitdirPointer(string(content))
+	if !ok {
+		return nil
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(pointer), target)
+	}
+	if identifier.ResolveClean(target) != identifier.ResolveClean(gitDir) {
 		return nil
 	}
 	return []string{pointer}

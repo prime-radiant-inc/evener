@@ -333,6 +333,37 @@ func TestClassifyMainCheckoutProtectsContentNamedSubmodule(t *testing.T) {
 	}
 }
 
+// TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef is a PR #8899 review
+// regression: a deinitialized submodule keeps its module git dir, including a
+// loose branch named "config". The walk must require a HEAD marker before treating
+// a config file as a git dir, or refs/heads/config would be mistaken for one.
+func TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	gittest.Run(t, super, "submodule", "deinit", "-q", "-f", "sub")
+	moduleDir := filepath.Join(super, ".git", "modules", "sub")
+	gittest.Run(t, super, "--git-dir="+moduleDir, "branch", "config", "HEAD")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	loose := filepath.Join(super, ".git", "modules", "sub", "refs", "heads", "commondir")
+	if slices.Contains(got.ProtectedPaths, loose) {
+		t.Errorf("loose refs/heads/config was treated as a module git dir: %q", loose)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, ".git", "modules", "sub", "config"), "ProtectedPaths (real submodule config)")
+}
+
 // TestClassifyMainCheckoutProtectsSubmoduleGitPointer is the X-9a0e8b5ee9
 // regression: each submodule's in-worktree .git pointer file redirects git to
 // its real git dir, so it must be write-protected exactly like the classified
