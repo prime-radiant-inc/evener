@@ -214,7 +214,7 @@ test("a remote launch cannot fall through to its excluded default", async () => 
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
-test("a remote draft adopts an explicitly enabled hub-off default", async () => {
+test("a remote draft launches an explicitly enabled hub-off default", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
@@ -227,7 +227,7 @@ test("a remote draft adopts an explicitly enabled hub-off default", async () => 
   await chooseHost("buildbox");
   await user.click(screen.getByText("Advanced"));
   await user.click(await screen.findByRole("switch", { name: "openai" }));
-  await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -299,6 +299,36 @@ test("a valid slash model overrides an excluded Advanced primary model", async (
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     modelProvider: "anthropic",
     model: "claude-sonnet-4-5",
+  });
+});
+
+test("a slash display name uses its qualified model for the fast-cheap fallback", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("model/list", () => ({
+    data: [
+      { provider: "openai", model: "gpt-5", displayName: "GPT-5", instanceDisabled: true },
+      { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Claude Sonnet" },
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "openai/gpt-5", fastCheapModel: "openai/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await fillPrompt(user, "/model Claude Sonnet");
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    modelProvider: "anthropic",
+    model: "claude-sonnet-4-5",
+    launchOverrides: { fastCheapModel: "anthropic/claude-sonnet-4-5" },
   });
 });
 
@@ -537,7 +567,7 @@ test("a host change clears the old host's availability overrides", async () => {
   expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull();
 });
 
-test("opting into a hub-off default submits that model explicitly", async () => {
+test("opting into a hub-off default submits it without saving a sticky default", async () => {
   const user = setupUser();
   const fake = singleHubOffClient();
   renderSpawn(fake);
@@ -545,13 +575,17 @@ test("opting into a hub-off default submits that model explicitly", async () => 
   await setWorkingDir(user, "/tmp/project");
   await user.click(screen.getByText("Advanced"));
   await user.click(await screen.findByRole("switch", { name: "openai" }));
-  await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     model: "openai/gpt-5",
   });
+  expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
+  expect(JSON.parse(localStorage.getItem("evener-hub.spawn-defaults./tmp/project") ?? "{}")).not.toHaveProperty(
+    "model",
+  );
 });
 
 test("an opted-in hub-off default absent from the filtered catalog is not adopted", async () => {

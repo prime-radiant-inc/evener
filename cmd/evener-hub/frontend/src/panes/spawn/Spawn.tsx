@@ -2100,9 +2100,8 @@ function SpawnForm({
         ? "resolved-default"
         : "default";
 
-  // Catalog changes may adopt a default or fallback without re-resolving the
-  // launch config. Only an exact catalog row authorizes an opted-in hub-off
-  // default; another model from the same provider does not.
+  // Catalog changes may install the uncredentialed-default fallback without
+  // re-resolving the launch config.
   useEffect(() => {
     if (resolvedDefaults === null || scopedModelCatalog === null) return;
     const models = scopedModelCatalog.models;
@@ -2110,14 +2109,7 @@ function SpawnForm({
     const slash = defaultModel.indexOf("/");
     const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
     if (defaultModel === "" || modelRef.current !== "" || models.length === 0) return;
-    const defaultOffered = models.some((entry) => `${entry.provider}/${entry.model}` === defaultModel);
-    if (defaultOptedIn && defaultOffered && advancedModel === "") {
-      setDefaultModelFallback(null);
-      setModel(defaultModel);
-      return;
-    }
-    // Remote launches never adopt a controller-side first-model fallback. The
-    // one explicit exception above uses the selected host's own filtered row.
+    // Remote launches never adopt a controller-side first-model fallback.
     if (remoteLaunch) return;
     const defaultCredentialed = models.some((entry) => entry.provider === defaultProvider);
     const fallback = models[0];
@@ -2137,7 +2129,6 @@ function SpawnForm({
     scopedModelCatalog,
     resolvedDefaultModel,
     advancedModel,
-    defaultOptedIn,
     remoteLaunch,
     usesEvenerModels,
     providerConnectionScopeMatches,
@@ -2662,14 +2653,22 @@ function SpawnForm({
         ),
       };
     }
-    const resolved = resolveScalars({ model: latestFields.model, reasoningEffort }, overrides);
+    const optedInDefault =
+      sessionDefaultOptedIn(resolvedDefaultModel, providerSetup.instances, latestSessionInstances, submittedSource) &&
+      scopedModelCatalog?.models.some((entry) => `${entry.provider}/${entry.model}` === resolvedDefaultModel) === true
+        ? resolvedDefaultModel
+        : "";
+    const resolved = resolveScalars({ model: latestFields.model || optedInDefault, reasoningEffort }, overrides);
     const scalars: { modelProvider?: string; model?: string; reasoningEffort?: string } = {
       modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: slashScalars?.reasoningEffort ?? resolved.reasoningEffort,
     };
     const submittedDecision = sessionModelDecision({
-      slashModel: builtinMatch?.command.id === "model" ? builtinMatch.argsText : null,
+      slashModel:
+        builtinMatch?.command.id === "model" && slashScalars?.modelProvider && slashScalars.model
+          ? `${slashScalars.modelProvider}/${slashScalars.model}`
+          : null,
       overrides: latestAdvancedOverrides,
       model: latestFields.model,
       defaultModel: resolvedDefaultModel,
