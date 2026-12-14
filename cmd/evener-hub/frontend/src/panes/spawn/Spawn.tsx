@@ -158,6 +158,7 @@ import {
   catalogEffortLevels,
   resolveSpawnBuiltinLaunch,
   type SpawnLaunchScalars,
+  slashEffortValidationModel,
   spawnBuiltinBlockMessage,
 } from "./spawnLaunch";
 import { PRE_SESSION_BUILTIN_IDS, runSpawnBuiltinAfterStart, spawnBuiltinCommands } from "./spawnSlashMenu";
@@ -2156,22 +2157,8 @@ function SpawnForm({
             providerInstancesSettled,
           ),
         };
-  const slashPreview = slashModelMatch
-    ? resolveSpawnBuiltinLaunch({
-        match: slashModelMatch,
-        remoteLaunch,
-        scopedModelCatalog: availableSlashCatalog,
-        modelCatalogScopeMismatch,
-        effortModel: advancedModel || model || resolvedDefaultModel,
-        reasoningEffort,
-      })
-    : null;
-  const slashPreviewModel =
-    slashPreview?.kind === "scalars" && slashPreview.scalars.modelProvider && slashPreview.scalars.model
-      ? `${slashPreview.scalars.modelProvider}/${slashPreview.scalars.model}`
-      : null;
   const decisionInput = {
-    slashModel: slashPreviewModel,
+    slashModel: null,
     overrides: advancedOverrides,
     model,
     defaultModel: resolvedDefaultModel,
@@ -2183,7 +2170,27 @@ function SpawnForm({
     settled: providerInstancesSettled,
     allowAutomaticFallback,
   };
-  const modelDecision = resolveSessionLaunchModel(decisionInput);
+  const availabilityDecision = resolveSessionLaunchModel(decisionInput);
+  const slashPreview = slashModelMatch
+    ? resolveSpawnBuiltinLaunch({
+        match: slashModelMatch,
+        remoteLaunch,
+        scopedModelCatalog: availableSlashCatalog,
+        modelCatalogScopeMismatch,
+        effortModel: slashEffortValidationModel({
+          requested: slashModelMatch.command.id === "reasoning-effort" ? slashModelMatch.argsText.trim() : "",
+          originalModel: advancedModel || model || resolvedDefaultModel,
+          selectedModel: availabilityDecision.primary,
+          catalog: scopedModelCatalog,
+        }),
+        reasoningEffort,
+      })
+    : null;
+  const slashPreviewModel =
+    slashPreview?.kind === "scalars" && slashPreview.scalars.modelProvider && slashPreview.scalars.model
+      ? `${slashPreview.scalars.modelProvider}/${slashPreview.scalars.model}`
+      : null;
+  const modelDecision = resolveSessionLaunchModel({ ...decisionInput, slashModel: slashPreviewModel });
   const noSessionModels =
     resolvedDefaults !== null &&
     modelDecision.availableModels?.length === 0 &&
@@ -2678,7 +2685,6 @@ function SpawnForm({
     const beforeSlash = resolveSessionLaunchModel(latestDecisionInput);
     const availableCatalog =
       latestCatalog === null ? null : { ...latestCatalog, models: beforeSlash.availableModels ?? [] };
-    const advancedModel = typeof latestAdvancedOverrides.model === "string" ? latestAdvancedOverrides.model.trim() : "";
     let slashScalars: SpawnLaunchScalars | null = null;
     if (builtinMatch) {
       const launch = resolveSpawnBuiltinLaunch({
@@ -2686,7 +2692,12 @@ function SpawnForm({
         remoteLaunch,
         scopedModelCatalog: availableCatalog,
         modelCatalogScopeMismatch: latestLaunch.scopeMismatch,
-        effortModel: advancedModel || latestFields.model || latestLaunch.defaultModel,
+        effortModel: slashEffortValidationModel({
+          requested: builtinMatch.command.id === "reasoning-effort" ? builtinMatch.argsText.trim() : "",
+          originalModel: latestFields.model || latestLaunch.defaultModel,
+          selectedModel: beforeSlash.primary,
+          catalog: latestCatalog,
+        }),
         reasoningEffort: latestFields.reasoningEffort,
       });
       if (launch.kind === "block") {

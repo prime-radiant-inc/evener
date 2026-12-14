@@ -76,6 +76,23 @@ export function spawnBuiltinBlockMessage(refusal: SpawnBuiltinBlock): string {
     : `/${refusal.commandId}: unknown value "${refusal.value}"`;
 }
 
+export function slashEffortValidationModel(input: {
+  requested: string;
+  originalModel: string;
+  selectedModel: string;
+  catalog: ModelCatalog | null;
+}): string {
+  if (input.requested === "") return input.selectedModel;
+  for (const modelRef of [input.originalModel, input.selectedModel]) {
+    const { provider, model } = splitModelId(modelRef);
+    const entry = input.catalog?.models.find(
+      (candidate) => candidate.provider.toLowerCase() === provider.toLowerCase() && candidate.model === model,
+    );
+    if ((catalogEffortLevels(entry) ?? FALLBACK_EFFORT_LEVELS).includes(input.requested)) return modelRef;
+  }
+  return input.selectedModel;
+}
+
 export function resolveSpawnBuiltinLaunch({
   match,
   remoteLaunch,

@@ -430,6 +430,41 @@ test("a slash model preserves the draft effort for the restored model", async ()
   expect(effortSelect().value).toBe("high");
 });
 
+test("slash effort validates against the availability-selected fallback", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("model/list", () => ({
+    data: [
+      { provider: "openai", model: "gpt-5", instanceDisabled: true },
+      {
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        supportsReasoning: true,
+        reasoningEffortLevels: ["xhigh"],
+      },
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "openai/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await fillPrompt(user, "/reasoning-effort xhigh");
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    model: "anthropic/claude-sonnet-4-5",
+    reasoningEffort: "xhigh",
+  });
+});
+
 test("a valid slash model overrides an excluded Advanced primary model", async () => {
   const user = setupUser();
   const fake = availabilityClient();
