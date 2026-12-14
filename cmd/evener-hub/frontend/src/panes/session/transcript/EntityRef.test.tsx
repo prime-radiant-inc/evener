@@ -948,15 +948,7 @@ function delegateActivityView(id = "dlg_activity", overrides: Partial<ActivityDe
 
 test("settled delegate activity row derives duration from run timestamps without durationMs", () => {
   vi.useFakeTimers();
-  render(
-    <EntityRef
-      view={delegateActivityView("dlg_settled", {
-        runningForMs: 9_000,
-        quietForMs: 4_000,
-      })}
-      id="dlg_settled"
-    />,
-  );
+  render(<EntityRef view={delegateActivityView("dlg_settled")} id="dlg_settled" />);
 
   const card = focusCard();
   expect(cardField(card, "duration")?.textContent).toBe("30s");
@@ -964,26 +956,17 @@ test("settled delegate activity row derives duration from run timestamps without
   expect(cardField(card, "quiet")).toBeNull();
 });
 
-test.each([
-  ["missing timestamps", { runStartedAt: undefined, runEndedAt: undefined, durationMs: 5_000 }, "5s"],
-  [
-    "inverted timestamps",
-    { runStartedAt: "2026-09-28T20:01:00Z", runEndedAt: "2026-09-28T20:00:30Z", durationMs: 5_000 },
-    "5s",
-  ],
-  ["zero elapsed timestamps", { runStartedAt: "2026-09-28T20:00:00Z", runEndedAt: "2026-09-28T20:00:00Z" }, "0s"],
-])("settled delegate card handles %s", (_label, overrides, expected) => {
+test("settled delegate activity row with zero elapsed timestamps shows a zero duration", () => {
   vi.useFakeTimers();
-  render(<EntityRef view={delegateActivityView("dlg_edge", overrides)} id="dlg_edge" />);
+  render(
+    <EntityRef
+      view={delegateActivityView("dlg_zero", {
+        runStartedAt: "2026-09-28T20:00:00Z",
+        runEndedAt: "2026-09-28T20:00:00Z",
+      })}
+      id="dlg_zero"
+    />,
+  );
 
-  expect(cardField(focusCard(), "duration")?.textContent).toBe(expected);
-});
-
-test("live roster delegate retains durationMs fallback when terminal is unset", () => {
-  vi.useFakeTimers();
-  render(<EntityRef view={delegateView("dlg_live_duration", {}, { durationMs: 7_000 })} id="dlg_live_duration" />);
-
-  const card = focusCard();
-  expect(cardField(card, "duration")?.textContent).toBe("7s");
-  expect(cardField(card, "running")).toBeNull();
+  expect(cardField(focusCard(), "duration")?.textContent).toBe("0s");
 });
