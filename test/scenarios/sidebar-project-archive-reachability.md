@@ -28,10 +28,11 @@ Call `evener/navigation/read` with each of these parameter objects:
 {"representationVersion":3,"resource":"catalog","catalog":"test_runs"}
 ```
 
-The manifest gives counts in `data.catalogs`. Each catalog returns summaries
-in `data.projects`. Record each project's `key` and `working_dir` from the
-summaries. Both projects belong in `projects` only. The compatibility catalog
-`test_runs` has count zero, an empty `projects` array and `remaining: 0`.
+In the manifest snapshot, check counts in `data.metadata.catalogs`. In each
+catalog snapshot, read `key` and `working_dir` from `data.entities[].value`
+for each `project` entity. Both projects belong in `projects` only. The
+compatibility catalog `test_runs` has count zero, no entities, no children
+in its `projects` container and `data.metadata.remaining` equal to zero.
 Repeat these reads after each mutation.
 
 ## Exercise the rail

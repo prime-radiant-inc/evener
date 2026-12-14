@@ -57,7 +57,7 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
    the shutdown landed, then repeat step 2's exact AppWire request.
 4. **(e) Tree no longer lists it.** Use `evener/navigation/read` with
    `{"representationVersion":3,"resource":"catalog","catalog":"projects"}`.
-   Repeat with `archived_projects`. Check `data.projects` on both pages.
+   Repeat with `archived_projects`. Check `data.entities[].value.key` on both pages.
 5. **(d) Open pane, then delete its project.** In `$W2`, spawn and let finish a
    session; navigate the browser to `/auth/$TOKEN?next=/s/local:$SID2`
    and confirm the session pane is up. Then delete that project — either from
