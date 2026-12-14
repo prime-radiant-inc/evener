@@ -1085,8 +1085,9 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 		i.mu.Unlock()
 		return
 	}
-	// A racing search can satisfy a waiter but may lack an update's full prompt.
-	if prompts == nil && i.ftsCurrentLocked() {
+	// A waiter can supply a full prompt or recover one that a racing search
+	// resolved only to its prefix. Reuse only an exact match.
+	if prompts == nil && i.ftsCurrentLocked() && len(i.promptIDs) == 0 {
 		i.mu.Unlock()
 		return
 	}

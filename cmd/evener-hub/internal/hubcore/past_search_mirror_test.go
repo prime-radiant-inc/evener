@@ -299,7 +299,7 @@ func TestFTSDeferredRefreshTracksThePromptActuallyMirrored(t *testing.T) {
 }
 
 func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
-	for _, waiter := range []string{"search", "update"} {
+	for _, waiter := range []string{"search", "prefix", "update"} {
 		t.Run(waiter, func(t *testing.T) {
 			header := strings.Repeat("header ", 40)
 			idx, id := searchContractIndex(t, hubtest.SessionID(t), header+"старый")
@@ -318,11 +318,25 @@ func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
 			var first, second []PastEntry
 			pastBeforePublishFTS = func() {
 				pastBeforePublishFTS = before
+				if waiter == "prefix" {
+					path := schema.SessionMetaPath(entry.StateDir, id)
+					if err := os.Rename(path, path+".away"); err != nil {
+						t.Fatal(err)
+					}
+					first = idx.Search("header", 1, 0)
+					if err := os.Rename(path+".away", path); err != nil {
+						t.Fatal(err)
+					}
+					if got := ftsStoredPrompt(t, idx.dbPath, id); got != entry.row.PromptPrefix {
+						t.Fatalf("intermediate prompt = %q, want only the prefix", got)
+					}
+					return
+				}
 				first = idx.Search("первый", 1, 0)
 			}
-			if waiter == "search" {
+			if waiter != "update" {
 				second = idx.Search("первый", 1, 0)
-				if writes := idx.lastSeq - seq; writes != 1 {
+				if writes := idx.lastSeq - seq; waiter == "search" && writes != 1 {
 					t.Errorf("two searches of one generation committed %d publications, want 1", writes)
 				}
 			} else {
@@ -331,7 +345,7 @@ func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
 				second = idx.Search("второй", 1, 0)
 			}
 			if !containsEntryID(first, id) || !containsEntryID(second, id) {
-				t.Fatalf("prompt tail hits = %d, %d; want 1, 1", len(first), len(second))
+				t.Fatalf("search hits = %d, %d; want 1, 1", len(first), len(second))
 			}
 		})
 	}
