@@ -616,6 +616,55 @@ test("an opted-in hub-off default absent from the filtered catalog is not adopte
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
 });
 
+test("a fallback caused by draft availability does not save a sticky default", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
+  expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
+  expect(JSON.parse(localStorage.getItem("evener-hub.spawn-defaults./tmp/project") ?? "{}")).not.toHaveProperty(
+    "model",
+  );
+});
+
+test("a draft-enabled inherited fast-cheap model is explicit for that launch", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { fastCheapModel: "openai/gpt-5" },
+  });
+});
+
 test("a draft-excluded inherited fast-cheap model falls back to the primary", async () => {
   const user = setupUser();
   const fake = availabilityClient();

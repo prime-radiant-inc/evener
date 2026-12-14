@@ -2774,12 +2774,16 @@ function SpawnForm({
       !scalars.model &&
       resolvedDefaultModel === "" &&
       (latestSessionInstances !== null || latestSessionInstances !== sessionInstances);
-    if (
-      !latestAdvancedOverrides.fastCheapModel &&
-      resolvedDefaults?.fastCheapModel &&
-      !sessionProviderAllowed(resolvedDefaults.fastCheapModel, latestSessionInstances)
-    ) {
-      if (submittedDecision.primary) overrides = { ...overrides, fastCheapModel: submittedDecision.primary };
+    if (!latestAdvancedOverrides.fastCheapModel && resolvedDefaults?.fastCheapModel) {
+      const inherited = resolvedDefaults.fastCheapModel;
+      if (
+        sessionDefaultOptedIn(inherited, providerSetup.instances, latestSessionInstances, submittedSource) &&
+        sessionProviderAllowed(inherited, latestSessionInstances)
+      ) {
+        overrides = { ...overrides, fastCheapModel: inherited };
+      } else if (!sessionProviderAllowed(inherited, latestSessionInstances) && submittedDecision.primary) {
+        overrides = { ...overrides, fastCheapModel: submittedDecision.primary };
+      }
     }
     if (usesEvenerModels && (submittedDecision.excluded || defaultSubmit)) {
       finishBusy();
@@ -2871,7 +2875,8 @@ function SpawnForm({
     saveDefaults({
       cwd,
       harness,
-      model,
+      // Automatic catalog fallbacks stay launch-local; explicit picks clear the marker.
+      model: latestFields.defaultModelFallback === latestFields.model ? "" : model,
       accessMode,
       reasoningEffort,
       harnessUsesEvenerModels: usesEvenerModels,
