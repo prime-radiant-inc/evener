@@ -288,20 +288,28 @@ func ReleaseSession(ctx context.Context, root, session string) error {
 	} else if err != nil {
 		return err
 	}
-	refs, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/evener/displays/"+session+"/")
+	return deleteDisplayRefs(ctx, repo, "refs/evener/displays/"+session+"/", nil)
+}
+
+// deleteDisplayRefs drops refs under prefix that keep selects, all of them
+// when keep is nil, and only while each still points at the listed object, so
+// a concurrent publication survives a stale list.
+func deleteDisplayRefs(ctx context.Context, repo, prefix string, keep func(string) bool) error {
+	out, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
 	if err != nil {
 		return ErrStorage
 	}
 	var commands bytes.Buffer
-	for r := range strings.SplitSeq(strings.TrimSpace(string(refs)), "\n") {
-		if r != "" {
-			fmt.Fprintf(&commands, "delete %s\n", r)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		ref, oid, ok := strings.Cut(line, " ")
+		if ok && (keep == nil || keep(ref)) {
+			fmt.Fprintf(&commands, "delete %s %s\n", ref, oid)
 		}
 	}
 	if commands.Len() == 0 {
 		return nil
 	}
-	if _, err = git(ctx, repo, commands.Bytes(), "update-ref", "--stdin"); err != nil {
+	if _, err := git(ctx, repo, commands.Bytes(), "update-ref", "--stdin"); err != nil {
 		return ErrStorage
 	}
 	return nil
@@ -330,41 +338,33 @@ func Collect(ctx context.Context, glob string) error {
 
 // releaseConfirmedDeleted drops the display refs of sessions whose deletion
 // committed but whose pin cleanup could not finish, as when the shared store
-// was unreadable at deletion time. Only positive evidence releases a pin: the
-// session's tombstone exists and its metadata is definitely gone. A tombstone
-// beside surviving metadata is a resumable session, and metadata absence
-// without a tombstone is not a deletion, so neither releases anything.
+// was unreadable at deletion time. Only positive local evidence releases a
+// pin: a regular tombstone exists and the metadata is definitely gone. A
+// tombstone beside surviving metadata is a resumable session, and metadata
+// absence without a tombstone is not a deletion, so neither releases anything.
 func releaseConfirmedDeleted(ctx context.Context, repo string) error {
 	sessionsDir := schema.SessionsDir(filepath.Dir(repo))
-	refs, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname)", "refs/evener/displays/")
-	if err != nil {
-		return ErrStorage
-	}
-	var commands bytes.Buffer
-	for ref := range strings.SplitSeq(strings.TrimSpace(string(refs)), "\n") {
-		session, ok := strings.CutPrefix(ref, "refs/evener/displays/")
-		if !ok {
-			continue
-		}
-		session, _, ok = strings.Cut(session, "/")
-		if !ok || schema.ValidateSessionID(session) != nil || !confirmedDeleted(sessionsDir, session) {
-			continue
-		}
-		fmt.Fprintf(&commands, "delete %s\n", ref)
-	}
-	if commands.Len() == 0 {
+	// Deletion evidence must come from this bucket. A sessions directory that
+	// resolves somewhere else describes other sessions, so it proves nothing.
+	if fi, err := os.Lstat(sessionsDir); err != nil || !fi.IsDir() {
 		return nil
 	}
-	if _, err := git(ctx, repo, commands.Bytes(), "update-ref", "--stdin"); err != nil {
-		return ErrStorage
-	}
-	return nil
+	return deleteDisplayRefs(ctx, repo, "refs/evener/displays/", func(ref string) bool {
+		session, ok := strings.CutPrefix(ref, "refs/evener/displays/")
+		if !ok {
+			return false
+		}
+		session, _, ok = strings.Cut(session, "/")
+		return ok && schema.ValidateSessionID(session) == nil && confirmedDeleted(sessionsDir, session)
+	})
 }
 
 func confirmedDeleted(sessionsDir, session string) bool {
-	if _, err := os.Stat(filepath.Join(sessionsDir, session+schema.SessionMetaTombstoneSuffix)); err != nil {
+	tombstone, err := os.Lstat(filepath.Join(sessionsDir, session+schema.SessionMetaTombstoneSuffix))
+	if err != nil || !tombstone.Mode().IsRegular() {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(sessionsDir, session+schema.SessionMetaSuffix))
+	// Lstat: a dangling metadata link still exists, so it is not absence.
+	_, err = os.Lstat(filepath.Join(sessionsDir, session+schema.SessionMetaSuffix))
 	return errors.Is(err, fs.ErrNotExist)
 }

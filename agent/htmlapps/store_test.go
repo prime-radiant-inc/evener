@@ -404,3 +404,88 @@ func TestCollectReleasesOnlyConfirmedDeletedSessions(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectRejectsDeletionEvidenceOutsideTheLocalBucket pins the startup
+// retry to evidence that belongs to the bucket being repaired. A sessions
+// directory that links elsewhere, a tombstone that is itself a link, and
+// metadata that survives only as a dangling link are all not proof that the
+// local session was deleted, so its pin stays.
+func TestCollectRejectsDeletionEvidenceOutsideTheLocalBucket(t *testing.T) {
+	ctx, base := t.Context(), t.TempDir()
+	projects := filepath.Join(base, "projects")
+	foreignSessions := schema.SessionsDir(filepath.Join(projects, "other-0000000000"))
+	if err := os.MkdirAll(foreignSessions, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignTombstone := filepath.Join(foreignSessions, "linked"+schema.SessionMetaTombstoneSuffix)
+	if err := os.WriteFile(foreignTombstone, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := func(name string) string {
+		t.Helper()
+		dir := filepath.Join(projects, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	sessionsDir := func(name string) string {
+		t.Helper()
+		dir := schema.SessionsDir(root(name))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	linkedRoot := root("linked-0000000000")
+	linked := publishForCollect(ctx, t, linkedRoot, "linked", "linked-source")
+	if err := os.Symlink(foreignSessions, schema.SessionsDir(linkedRoot)); err != nil {
+		t.Fatal(err)
+	}
+
+	danglingRoot := root("dangling-0000000000")
+	danglingSessions := sessionsDir("dangling-0000000000")
+	dangling := publishForCollect(ctx, t, danglingRoot, "dangling", "dangling-source")
+	if err := os.WriteFile(filepath.Join(danglingSessions, "dangling"+schema.SessionMetaTombstoneSuffix), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone.meta.json"), filepath.Join(danglingSessions, "dangling"+schema.SessionMetaSuffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	symlinkedRoot := root("symlinked-0000000000")
+	symlinkedSessions := sessionsDir("symlinked-0000000000")
+	symlinked := publishForCollect(ctx, t, symlinkedRoot, "symlinked", "symlinked-source")
+	if err := os.Symlink(foreignTombstone, filepath.Join(symlinkedSessions, "symlinked"+schema.SessionMetaTombstoneSuffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	controlRoot := root("control-0000000000")
+	controlSessions := sessionsDir("control-0000000000")
+	control := publishForCollect(ctx, t, controlRoot, "control", "control-source")
+	if err := os.WriteFile(filepath.Join(controlSessions, "control"+schema.SessionMetaTombstoneSuffix), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Collect(ctx, filepath.Join(projects, "*")); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	for _, retained := range []struct {
+		name    string
+		root    string
+		session string
+		display Display
+	}{
+		{"linked sessions directory", linkedRoot, "linked", linked},
+		{"dangling metadata link", danglingRoot, "dangling", dangling},
+		{"symlinked tombstone", symlinkedRoot, "symlinked", symlinked},
+	} {
+		if _, _, err := Read(ctx, retained.root, retained.session, retained.display.DisplayID); err != nil {
+			t.Fatalf("%s released the local pin: %v", retained.name, err)
+		}
+	}
+	if _, _, err := Read(ctx, controlRoot, "control", control.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatalf("confirmed deletion kept its pin: %v", err)
+	}
+}
