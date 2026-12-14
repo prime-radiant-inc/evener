@@ -122,7 +122,7 @@ func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 	// session rejects the plain read_transcript call, so its bullet words the
 	// run_code route instead. Every other byte must match the base prompt,
 	// and the swap must never grow the prompt.
-	directReader := "retains the output for `read_transcript(output_match=..., context_lines=N)`"
+	directReader := "retains the output for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=..., context_lines=N)`"
 	nestedReader := "retains the output for run_code's `tools.read_transcript`"
 	for label, sess := range map[string]*Session{"hybrid": hybridSess, "code_mode_only": cmSess, "direct": directSess} {
 		gotPrompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
