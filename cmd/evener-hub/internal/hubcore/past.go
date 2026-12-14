@@ -1085,6 +1085,11 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 		i.mu.Unlock()
 		return
 	}
+	// A racing search can satisfy a waiter but may lack an update's full prompt.
+	if prompts == nil && i.ftsCurrentLocked() {
+		i.mu.Unlock()
+		return
+	}
 	healthy := i.fts
 	i.fts = false
 	i.mu.Unlock()
@@ -1210,30 +1215,6 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		if owner != i.ftsOwner || seq != i.lastSeq {
 			return errFTSBaselineStale
-		}
-		// A repair may have substituted a prefix for unreadable metadata.
-		// The decoded prompt remains authoritative even for unchanged entries.
-		for rank, e := range next {
-			fresh, decoded := prompts[e.row.ID]
-			if !decoded {
-				continue
-			}
-			prevEntry, known := prevIdx[e.row.ID]
-			if !known || !i.ftsRowEqual(prev[prevEntry], e) {
-				continue // already re-inserted for its row projection
-			}
-			var stored string
-			err := tx.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, e.row.ID).Scan(&stored) //nolint:noctx
-			if errors.Is(err, sql.ErrNoRows) {
-				return errFTSBaselineStale
-			}
-			if err != nil {
-				return err
-			}
-			if stored != searchFold(fresh) {
-				removals = append(removals, e.row.ID)
-				inserts = append(inserts, insert{entry: e, rank: rank})
-			}
 		}
 		i.promptIDs = make(map[string][sha256.Size]byte)
 		if len(removals) == 0 && len(inserts) == 0 {

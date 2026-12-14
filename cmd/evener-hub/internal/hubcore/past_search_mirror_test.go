@@ -298,6 +298,45 @@ func TestFTSDeferredRefreshTracksThePromptActuallyMirrored(t *testing.T) {
 	}
 }
 
+func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
+	for _, waiter := range []string{"search", "update"} {
+		t.Run(waiter, func(t *testing.T) {
+			header := strings.Repeat("header ", 40)
+			idx, id := searchContractIndex(t, hubtest.SessionID(t), header+"старый")
+			entry, ok := idx.FindIndexed(id)
+			if !ok {
+				t.Fatal("missing initial session")
+			}
+			writeMeta(t, entry.StateDir, schema.SessionMeta{ID: id, OriginalPrompt: header + "первый"})
+			idx.RefreshStatus(id)
+
+			// Let a competing search finish publishing after the waiter has
+			// captured the same generation but before it takes the writer lock.
+			seq := idx.lastSeq
+			before := pastBeforePublishFTS
+			defer func() { pastBeforePublishFTS = before }()
+			var first, second []PastEntry
+			pastBeforePublishFTS = func() {
+				pastBeforePublishFTS = before
+				first = idx.Search("первый", 1, 0)
+			}
+			if waiter == "search" {
+				second = idx.Search("первый", 1, 0)
+				if writes := idx.lastSeq - seq; writes != 1 {
+					t.Errorf("two searches of one generation committed %d publications, want 1", writes)
+				}
+			} else {
+				// The update supplies a full prompt the search could not read from disk.
+				idx.UpdateMeta(id, schema.SessionMeta{ID: id, Revision: 3, OriginalPrompt: header + "второй"})
+				second = idx.Search("второй", 1, 0)
+			}
+			if !containsEntryID(first, id) || !containsEntryID(second, id) {
+				t.Fatalf("prompt tail hits = %d, %d; want 1, 1", len(first), len(second))
+			}
+		})
+	}
+}
+
 func TestFTSRefreshOneReusesCommittedDeltaDuringOverlap(t *testing.T) {
 	for _, order := range []string{"serial", "overlap", "failed", "skipped"} {
 		t.Run(order, func(t *testing.T) {
