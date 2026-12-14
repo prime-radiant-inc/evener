@@ -175,7 +175,7 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.canInstructTool("read_transcript"))
+		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.transcriptReader())
 		attachFailedShellEvidence(&excerpt, jm.outputPathForJob(rec, n.JobID), n, rec, parts.retainedStart)
 		return excerpt
 	}
@@ -194,7 +194,7 @@ func formatTruncatedHeadExcerpt(excerpt string, truncated bool) notificationExce
 	return notificationExcerpt{text: rendered, complete: !truncated}
 }
 
-func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef string, canReadTranscript bool) notificationExcerpt {
+func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef string, reader transcriptReaderMode) notificationExcerpt {
 	if parts.head == "" && parts.tail == "" {
 		return notificationExcerpt{}
 	}
@@ -213,7 +213,7 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	}
 	omitStart := parts.retainedStart + int64(len(parts.head))
 	omitEnd := max(parts.totalBytes-int64(len(parts.tail)), omitStart)
-	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.retainedStart, omitStart, transcriptRef, canReadTranscript)
+	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.retainedStart, omitStart, transcriptRef, reader)
 	headText := strings.ToValidUTF8(parts.head, "\uFFFD")
 	tailText := strings.ToValidUTF8(parts.tail, "\uFFFD")
 	var b strings.Builder
@@ -227,14 +227,20 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	return notificationExcerpt{text: limitWatchText(b.String(), terminalExcerptMaxChars), complete: false}
 }
 
-func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, canReadTranscript bool) string {
+func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, reader transcriptReaderMode) string {
 	var retention string
 	if retainedStart > 0 {
 		retention = fmt.Sprintf(" (%d bytes dropped past retention cap)", retainedStart)
 	}
-	if canReadTranscript && transcriptRef != "" {
+	if reader == transcriptReaderDirect && transcriptRef != "" {
 		return fmt.Sprintf(
 			"[... %d bytes elided%s; inspect with read_transcript(transcript_ref=%q, offset_bytes=%d) or output_match=... ...]",
+			elidedBytes, retention, transcriptRef, offsetBytes,
+		)
+	}
+	if reader == transcriptReaderNested && transcriptRef != "" {
+		return fmt.Sprintf(
+			"[... %d bytes elided%s; inspect with run_code's tools.read_transcript({transcript_ref: %q, offset_bytes: %d}) or an output_match search ...]",
 			elidedBytes, retention, transcriptRef, offsetBytes,
 		)
 	}
@@ -441,11 +447,13 @@ func notificationAttr(key, value string) string {
 // appended only to the terminal job_finished branch; it is ignored for watch
 // frames and no-job watch events.
 //
-// canReadTranscript is the receiving session's answer to "do I serve
-// read_transcript": false drops the output pointer rather than pointing at a
-// tool the receiver cannot call.
-func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, canReadTranscript bool) string {
-	block := formatJobNotificationBody(n, excerpt, canReadTranscript)
+// reader is the receiving session's answer to "how can I read a retained
+// transcript": absent drops the output pointer rather than pointing at a
+// tool the receiver cannot call, and nested routes the pointer through
+// run_code's tools.read_transcript because the code_mode_only surface
+// rejects a plain call.
+func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
+	block := formatJobNotificationBody(n, excerpt, reader)
 	if n.ownMessageHops > 0 {
 		block += "\n" + ownMessageNotice(n.ownMessageHops)
 	}
@@ -456,7 +464,7 @@ func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, 
 }
 
 // formatJobNotificationBody renders the <job-notification> block itself.
-func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, canReadTranscript bool) string {
+func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
 	if n.WatchSend != nil {
 		attrs := []string{
 			notificationAttr("job_id", n.JobID),
@@ -544,7 +552,8 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 			n.ExhaustionLimit,
 		)
 	} else {
-		if canReadTranscript {
+		switch reader {
+		case transcriptReaderDirect:
 			instruction = "Output is available through read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
@@ -559,6 +568,17 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 					// backslashes reach the model as the regex they are.
 					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, ", ref) +
 						`output_match="` + failureMarkerRe.String() + `", context_lines=5) instead of paging the whole log.`
+				}
+			}
+		case transcriptReaderNested:
+			// The code_mode_only surface rejects a plain read_transcript call;
+			// its reader is served inside run_code as tools.read_transcript.
+			instruction = "Output is available through run_code's tools.read_transcript if needed."
+			if ref := notificationTranscriptRef(n); ref != "" {
+				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
+				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
+					instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, ", ref) +
+						`output_match: "` + failureMarkerRe.String() + `", context_lines: 5}) instead of paging the whole log.`
 				}
 			}
 		}

@@ -70,7 +70,7 @@ func (r *reminderRig) reminders() []jobNotification {
 
 // listed reports whether the reminder's rendered block names jobID.
 func listed(n jobNotification, jobID string) bool {
-	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, false), jobID)
+	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent), jobID)
 }
 
 func TestIdleSessionIsWokenWithLongRunningJobReminder(t *testing.T) {

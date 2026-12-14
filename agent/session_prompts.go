@@ -249,12 +249,12 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 
 	// The section-facing tool-availability set: canonical names reachable
 	// directly on the wire OR (in code_mode_only) via tools.* inside run_code.
+	advertised := make(map[string]bool, len(actualDefs))
+	for _, def := range actualDefs {
+		advertised[canonicalToolName(def.Name, nameMap)] = true
+	}
 	callable := s.reg.RegisteredNames()
 	if len(actualDefs) > 0 {
-		advertised := make(map[string]bool, len(actualDefs))
-		for _, def := range actualDefs {
-			advertised[canonicalToolName(def.Name, nameMap)] = true
-		}
 		for name := range callable {
 			if advertised[name] {
 				continue
@@ -263,6 +263,19 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 				continue
 			}
 			delete(callable, name)
+		}
+	}
+	// Direct-call recipes need the subset the direct interface admits:
+	// CallableTools keeps run_code-bridge tools for their nested routes, so
+	// sections gate direct recipes on this and route those tools through
+	// run_code instead.
+	directCallable := callable
+	if codeModeOnly {
+		directCallable = make(map[string]bool, len(callable))
+		for name := range callable {
+			if advertised[name] {
+				directCallable[name] = true
+			}
 		}
 	}
 	if codeModeOnly {
@@ -280,6 +293,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	data.ManagerStatus = s.hubEnabled && s.reg.Get("job_status") != nil
 	data.WorktreeDisposeOnly = s.worktreeDisposeOnlySurface()
 	data.CallableTools = callable
+	data.DirectCallableTools = directCallable
 
 	// ask_user's registration IS the interactive-root gate itself (spec §7
 	// point 1); reading it back from the registry avoids a second predicate

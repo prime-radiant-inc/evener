@@ -124,16 +124,22 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 
 func stableShellAttentionContent(storePath string, descriptor delegatestore.Descriptor, record *jobstore.JobRecord) string {
 	notification := jobNotificationFromRecord(record)
-	canReadTranscript := hasString(descriptor.ToolNameCeiling, "read_transcript")
-	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, canReadTranscript)
-	return formatJobNotificationBlock(notification, excerpt, canReadTranscript)
+	// The descriptor does not persist the child's tool mode, so this path
+	// cannot tell a nested reader from a direct one; it words the pointer as
+	// the direct call the ceiling names.
+	reader := transcriptReaderAbsent
+	if hasString(descriptor.ToolNameCeiling, "read_transcript") {
+		reader = transcriptReaderDirect
+	}
+	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, reader)
+	return formatJobNotificationBlock(notification, excerpt, reader)
 }
 
 func stableShellNotificationExcerpt(storePath string, record *jobstore.JobRecord) notificationExcerpt {
-	return stableShellNotificationExcerptWithReadTranscript(storePath, record, false)
+	return stableShellNotificationExcerptWithReadTranscript(storePath, record, transcriptReaderAbsent)
 }
 
-func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, canReadTranscript bool) notificationExcerpt {
+func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader transcriptReaderMode) notificationExcerpt {
 	if record == nil || !record.Status.IsTerminal() {
 		return notificationExcerpt{}
 	}
@@ -147,7 +153,7 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 			return notificationExcerpt{}
 		}
 		n := jobNotificationFromRecord(record)
-		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), canReadTranscript)
+		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 		attachFailedShellEvidence(&excerpt, path, n, record, parts.retainedStart)
 		return excerpt
 	}

@@ -112,6 +112,13 @@ type promptData struct {
 	// prompt-side twin of Session.canInstructTool.
 	CallableTools map[string]bool
 
+	// DirectCallableTools is the subset of CallableTools the direct tool
+	// interface admits as plain tool calls. On the code_mode_only surface
+	// CallableTools deliberately keeps tools nested under run_code's tools.*
+	// bridge, so a recipe worded as a direct call gates on this and routes
+	// through run_code for the rest.
+	DirectCallableTools map[string]bool
+
 	// HasAskUser gates the ask-user prompt section (spec §4.5): true exactly
 	// when ask_user is registered, i.e. an interactive root session (spec §7).
 	HasAskUser bool
@@ -284,6 +291,15 @@ func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {
 // deleted tools is a page the model can only fail.
 func (d promptData) HasTool(name string) bool {
 	return d.CallableTools[name]
+}
+
+// HasDirectTool reports whether the session's direct tool interface admits
+// the named tool as a plain tool call. Prompt sections word direct-call
+// recipes only under this and route through run_code in the HasTool-only
+// branch: on the code_mode_only surface CallableTools keeps run_code-bridge
+// tools whose plain calls the interface rejects.
+func (d promptData) HasDirectTool(name string) bool {
+	return d.DirectCallableTools[name]
 }
 
 // resolveRolePrompt returns the role body and its PROMPT_LOADED source: the

@@ -85,11 +85,11 @@ func TestJobNotificationDeliveryRequiresNotificationOrigin(t *testing.T) {
 	parentSteering.SteeringSource = events.SteeringSourceParent
 	otherCompletion := formatJobNotificationBlock(jobNotification{
 		JobID: "job_other", JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
-	}, notificationExcerpt{text: frame, complete: true}, true)
+	}, notificationExcerpt{text: frame, complete: true}, transcriptReaderDirect)
 	watchSend := watchSendTokenNotification("", jobstore.WatchSendState{
 		Key: jobstore.WatchSendKey{ResolvedWatchedIdentity: jobID},
 	})
-	watchFrame := formatJobNotificationBlock(watchSend, notificationExcerpt{}, true)
+	watchFrame := formatJobNotificationBlock(watchSend, notificationExcerpt{}, transcriptReaderDirect)
 	for _, tc := range []struct {
 		name string
 		turn schema.Turn
@@ -133,7 +133,7 @@ func TestJobNotificationReplayIgnoresWatchMarkersInOutput(t *testing.T) {
 	sess := newSession(t, withClient(client))
 	frame := formatJobNotificationBlock(jobNotification{
 		JobID: jobID, JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
-	}, notificationExcerpt{text: `event="watch" status="watch"`, complete: true}, true)
+	}, notificationExcerpt{text: `event="watch" status="watch"`, complete: true}, transcriptReaderDirect)
 	turn := kindedSteeringTurn(frame, events.SteeringKindNotification, "")
 	sess.recordTurn(turn, turn)
 	enqueueCompletedJobNotification(t, sess, jobID)

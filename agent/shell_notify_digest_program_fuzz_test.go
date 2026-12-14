@@ -94,7 +94,7 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 		if mode&8 != 0 {
 			n.Status = ""
 		}
-		block := formatJobNotificationBlock(n, excerpt, true)
+		block := formatJobNotificationBlock(n, excerpt, transcriptReaderDirect)
 		if !utf8.ValidString(block) || !strings.HasPrefix(block, "<job-notification ") || !strings.HasSuffix(block, "</job-notification>") {
 			t.Fatalf("malformed notification block: %q", block)
 		}

@@ -187,7 +187,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		complete: true,
 	}
 	frame := func(n jobNotification, excerpt notificationExcerpt) string {
-		return formatJobNotificationBlock(n, excerpt, true)
+		return formatJobNotificationBlock(n, excerpt, transcriptReaderDirect)
 	}
 	const entityText = `& < &lt; &amp; &amp;lt; " > ' &quot; &gt; &#39;`
 	entityMessage, err := json.Marshal(entityText)

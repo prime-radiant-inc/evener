@@ -43,3 +43,26 @@ func TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent(t *testing.T) {
 		t.Fatalf("shell bullet must not name a tool the session cannot call:\n%s", prompt)
 	}
 }
+
+// A code-mode-only session serves read_transcript only nested inside
+// run_code's tools.* bridge; the direct interface rejects a plain call, so
+// the bullet must route the reader through run_code instead of teaching a
+// direct call the session will refuse.
+func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	prompt, _, _ := sess.renderSystemPrompt(sess.env)
+	if !strings.Contains(prompt, "run tests/linters bare rather than piping to `head`/`tail`") {
+		t.Fatalf("shell bullet must keep the run-bare discipline:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "read_transcript(output_match=..., context_lines=N)") {
+		t.Fatalf("the bullet must not teach a direct call a code-mode-only session rejects:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "tools.read_transcript") {
+		t.Errorf("the bullet must route the nested reader through run_code:\n%s", prompt)
+	}
+}
