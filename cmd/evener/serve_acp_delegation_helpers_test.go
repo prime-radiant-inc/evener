@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -28,22 +29,36 @@ import (
 // returned close tears those down in the same order a test that spelled the
 // steps out deferred them, so the caller uses it as `defer closeRoot()`. A
 // mutation id may name the held turn; the default matches startHeldTurn.
+// Each setup step registers its own idempotent teardown before the next step
+// runs, so a fatal anywhere in the sequence unwinds exactly the steps that
+// already succeeded, in the reverse order the tests used to defer them.
 func bootDelegationRoot(t *testing.T, f *acpMCPFixture, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
 	t.Helper()
 	mutationID := "mcp-hold"
 	if len(mutationIDs) > 0 {
 		mutationID = mutationIDs[0]
 	}
+	var ownerOnce, turnOnce, helperOnce sync.Once
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	stopOwner := func() { ownerOnce.Do(closeOwner) }
+	t.Cleanup(stopOwner)
+
 	held := f.startHeldTurnAs(client, entry, mutationID)
+	stopTurn := func() { turnOnce.Do(func() { f.cancelHeldTurnAs(client, entry, held.Turn, mutationID) }) }
+	t.Cleanup(stopTurn)
+
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
+	stopHelper := func() { helperOnce.Do(session.close) }
+	t.Cleanup(stopHelper)
+
 	initializeMCPHelper(t, session)
-	return client, entry, session, func() {
-		session.close()
-		f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
-		closeOwner()
+	closeRoot := func() {
+		defer stopOwner()
+		defer stopTurn()
+		stopHelper()
 	}
+	return client, entry, session, closeRoot
 }
 
 const (
