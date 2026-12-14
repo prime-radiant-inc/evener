@@ -1016,6 +1016,78 @@ func TestTerminalNotificationCompletedShellJobHasNoFailureLines(t *testing.T) {
 	}
 }
 
+// A job stopped by job_stop or a run timeout records exit -1 exactly like a
+// crash signal does, so the exit code alone cannot tell them apart: a stopped
+// job is an administrative stop, not a failure, and its log must never be
+// presented as failure evidence — the same line formatJobNotificationBody and
+// the iOS card draw between stopped and killed.
+func TestTerminalNotificationStoppedShellJobHasNoFailureLines(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestInterrupted\n" +
+		"    stopped_test.go:9: want 3, got 4\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	stopped := -1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_stopped", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusStopped, "job_stop", &stopped)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	if strings.Contains(text, "first failure lines:") {
+		t.Fatalf("stopped job must not carry a failure-lines section:\n%s", text)
+	}
+	if strings.Contains(text, "TestInterrupted") {
+		t.Fatalf("stopped job's mid-log markers must stay elided with the middle:\n%s", text)
+	}
+	wantAvailability := `Output is available through read_transcript(transcript_ref="job:job_stopped") if needed.`
+	if !strings.Contains(text, wantAvailability) {
+		t.Fatalf("stopped job keeps the generic availability instruction:\n%s", text)
+	}
+}
+
+// A command killed by a crash signal is a failure like a nonzero exit is —
+// its mid-log markers are the evidence of why it died — but the search cue
+// stays reserved for a command that ran to a failed exit: whatever a signal
+// interrupted is not guaranteed to be failures to search for.
+func TestTerminalNotificationKilledShellJobCarriesFailureLinesButNotSearchCue(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"panic: runtime error: invalid memory address\n" +
+		"    killed_test.go:11: mid-log error line\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	killed := -1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_killed", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandKilled, "killed_by_signal: SIGSEGV", &killed)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	if !strings.Contains(text, "excerpt:\nfirst failure lines:\npanic: runtime error: invalid memory address") {
+		t.Errorf("killed job must carry its mid-log failure evidence:\n%s", text)
+	}
+	if !strings.Contains(text, "killed_test.go:11: mid-log error line") {
+		t.Errorf("killed job's evidence must include the marker's context lines:\n%s", text)
+	}
+	wantAvailability := `Output is available through read_transcript(transcript_ref="job:job_killed") if needed.`
+	if !strings.Contains(text, wantAvailability) {
+		t.Errorf("killed job keeps the neutral availability line, missing %q:\n%s", wantAvailability, text)
+	}
+	if strings.Contains(text, "search failures") {
+		t.Errorf("killed job must not claim a failure search of signal-interrupted output:\n%s", text)
+	}
+}
+
 // A failed job whose whole output fits inline needs no separate
 // failure-lines section: the excerpt already shows the findings.
 func TestTerminalNotificationFailedShellJobInlineOutputHasNoFailureLines(t *testing.T) {
@@ -1217,6 +1289,105 @@ func TestTerminalNotificationFailedShellJobTruncatesLongLines(t *testing.T) {
 	}
 	if !strings.Contains(text, strings.Repeat("d", 200)) {
 		t.Fatalf("failure block must keep the truncated detail line:\n%s", text)
+	}
+}
+
+// Adjacent markers sit inside each other's context window, so without
+// line-offset dedup the block emits the same line once as an earlier match's
+// After line and again as its own match — repeating lines and wasting the
+// block's byte budget on duplicates.
+func TestTerminalNotificationFailedShellJobDedupesAdjacentMarkers(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestAlpha\n" +
+		"--- FAIL: TestBeta\n" +
+		"detail line after beta\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_adjacent", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("failed job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	if got := strings.Count(block, "--- FAIL: TestBeta"); got != 1 {
+		t.Errorf("a line inside an earlier match's context must be emitted once, got %d:\n%s", got, block)
+	}
+	if got := strings.Count(block, "detail line after beta"); got != 1 {
+		t.Errorf("context lines shared between adjacent matches must be emitted once, got %d:\n%s", got, block)
+	}
+}
+
+// One huge line beside a small marker must not erase the marker: the
+// searcher's serialized-match cap counts raw context bytes, so without
+// clipping the visible window to the per-line cap before the search, a
+// 20,000-char neighbor line makes it drop the marker match entirely — the
+// marker is the evidence; the huge line never was.
+func TestTerminalNotificationFailedShellJobKeepsMarkerBesideHugeLines(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestWidget\n" +
+		"    widget_test.go:42: want 3, got 4\n" +
+		strings.Repeat("m", 20000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_huge", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	for _, want := range []string{
+		"excerpt:\nfirst failure lines:\n--- FAIL: TestWidget",
+		"widget_test.go:42: want 3, got 4",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("a small marker beside a huge line must survive the serialized cap, missing %q:\n%s", want, text)
+		}
+	}
+}
+
+// A marker deep in a long line must still name the failure: a head-only
+// per-line clip would keep just the prefix, so a too-long line windows
+// around its first marker match instead of cutting the marker off.
+func TestTerminalNotificationFailedShellJobWindowsDeepMarkers(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		strings.Repeat("p", 320) + "--- FAIL: TestDeep\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_deep", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	if !strings.Contains(text, "--- FAIL: TestDeep") {
+		t.Fatalf("a marker past the per-line cap must still be visible in the block:\n%s", text)
 	}
 }
 

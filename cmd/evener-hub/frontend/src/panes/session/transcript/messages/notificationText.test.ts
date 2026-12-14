@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { excerptPreview } from "./notificationText";
+import { excerptPreview, excerptText } from "./notificationText";
 
 // A failed gate's diagnostics ride at the head of its shell excerpt, ahead of
 // the second excerpt label the producer closes the block with
@@ -57,4 +57,21 @@ test("an unterminated failure block falls back to the tail bound", () => {
   const preview = excerptPreview(excerpt, true);
   expect(preview).toContain("_TAIL_MARKER");
   expect(preview).not.toContain("first failure lines:");
+});
+
+// A failed command's diagnostics can carry ANSI. The failure head must be
+// bounded on its VISIBLE text: a raw slice can cut inside an SGR sequence and
+// bleed the diagnostic's styling into the log tail, and an incomplete control
+// sequence can swallow the tail entirely when the preview is parsed back. The
+// head previews as plain text; the log tail keeps its ANSI rendering.
+test("a colored failure head bounds on visible text and never cuts an escape", () => {
+  const failure = "F".repeat(197) + "\u001B[31;1m" + "F".repeat(100) + "\u001B[0m";
+  const excerpt =
+    "first failure lines:\n" + failure + "\nexcerpt:\nLOG_LINE_MARKER\n" + "t".repeat(100) + "_TAIL_MARKER";
+  const preview = excerptPreview(excerpt, true);
+  expect(preview).toContain("first failure lines:");
+  expect(preview).toContain("F".repeat(200));
+  expect(preview).not.toContain("\u001B");
+  const text = excerptText(excerpt, true);
+  expect(text).toContain("LOG_LINE_MARKER");
 });

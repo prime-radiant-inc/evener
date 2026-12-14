@@ -245,7 +245,14 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 // replay route through this, so a pending notification keeps its evidence
 // across a restart.
 func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) {
-	if rec.ExitCode == nil || *rec.ExitCode == 0 || excerpt.complete {
+	// Only a genuinely failed command carries failure evidence. The exit code
+	// alone cannot tell failures from stops: job_stop and run timeouts record
+	// exit -1 exactly like a crash signal does, and an administratively
+	// stopped job's log is not failure evidence. Status draws the line the
+	// notification body and the iOS card already draw: a nonzero exit and a
+	// crash-signal kill are failures; a stop is not.
+	failed := rec.Status == jobstore.StatusCommandExitedNonzero || rec.Status == jobstore.StatusCommandKilled
+	if !failed || excerpt.complete {
 		return
 	}
 	excerpt.failureLines = failedJobFailureLines(path, n, rec, visibleStart)
@@ -255,11 +262,16 @@ func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobN
 // job's retained output, searched from the reader's visible start so the
 // notice never shows bytes the model cannot retrieve. The visible window is
 // read and validated once — the per-window reader re-validates the whole file
-// for every 16 KiB page a search touches — and its bytes feed the same
-// ReaderAt-backed source read_transcript searches through, with the partial
-// first line skipped exactly as every reader skips it. Each match keeps its
-// terminalShellFailureContext lines of what printed under it; lines and the
-// whole block are capped. A marker-free log or unreadable output returns "".
+// for every 16 KiB page a search touches. Its bytes are clipped to the block's
+// per-line cap before feeding the ReaderAt-backed searcher: the searcher's
+// serialized-match cap counts raw context bytes, so an unclipped huge line
+// beside a small marker would drop the marker match entirely, and the block
+// clips every emitted line to that same cap anyway. The partial first line
+// is skipped exactly as every reader skips it. Each match keeps its
+// terminalShellFailureContext lines of what printed under it; a line already
+// emitted under an earlier match's context is not repeated, so the block
+// never spends its byte budget on duplicates. Lines and the whole block are
+// capped. A marker-free log or unreadable output returns "".
 func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) string {
 	target := localJobRetainedTarget{
 		JobID:      n.JobID,
@@ -273,8 +285,9 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 	if err := validateLocalJobRetainedTotal(target, snapshot.TotalBytes); err != nil {
 		return ""
 	}
+	clipped := clipFailureEvidenceLines(string(snapshot.Content))
 	envelope, err := searchRetainedOutput(
-		artifactSearchSource{reader: bytes.NewReader(snapshot.Content), total: int64(len(snapshot.Content))},
+		artifactSearchSource{reader: bytes.NewReader([]byte(clipped)), total: int64(len(clipped))},
 		retainedSearchOptions{
 			Regexp:             failureMarkerRe,
 			SkipPartialPrefix:  snapshot.RetainedStartPartial,
@@ -287,8 +300,16 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 		return ""
 	}
 	var b strings.Builder
+	emitted := make(map[int]bool, len(envelope.Matches))
 	for _, match := range envelope.Matches {
-		for _, line := range append([]string{match.Line}, match.After...) {
+		for i, line := range append([]string{match.Line}, match.After...) {
+			// Adjacent matches sit inside each other's context window; a line
+			// already emitted under an earlier match is skipped by its offset.
+			off := match.LineOffset + i
+			if emitted[off] {
+				continue
+			}
+			emitted[off] = true
 			line = limitWatchText(line, terminalShellFailureLineChars)
 			if b.Len()+len(line)+1 > terminalShellFailureBytes {
 				return b.String()
@@ -298,6 +319,48 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 		}
 	}
 	return b.String()
+}
+
+// clipFailureEvidenceLines bounds every line of the visible window to the
+// failure block's per-line cap, preserving line count and order so the
+// searcher's line offsets stay valid. Empty lines and terminators survive
+// untouched; only too-long lines change, bounded by failureEvidenceLine.
+func clipFailureEvidenceLines(content string) string {
+	if content == "" {
+		return content
+	}
+	var b strings.Builder
+	for _, line := range strings.SplitAfter(content, "\n") {
+		if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
+			b.WriteString(failureEvidenceLine(trimmed, terminalShellFailureLineChars))
+			b.WriteByte('\n')
+		} else if line != "" {
+			b.WriteString(failureEvidenceLine(line, terminalShellFailureLineChars))
+		}
+	}
+	return b.String()
+}
+
+// failureEvidenceLine bounds one failure-block line to limit characters,
+// keeping the diagnostic visible: a plain head-truncate would show only the
+// prefix when the marker sits deep in a long line, so a line whose marker
+// starts past the limit windows around the marker instead.
+func failureEvidenceLine(line string, limit int) string {
+	if len(line) <= limit {
+		return line
+	}
+	loc := failureMarkerRe.FindStringIndex(line)
+	if len(loc) < 2 || loc[0] < limit {
+		return limitWatchText(line, limit)
+	}
+	start := max(loc[0]-80, 0)
+	// leave room for the leading ellipsis byte-wise so the emit loop's cap
+	// never re-truncates the window
+	end := start + limit - 3
+	if end >= len(line) {
+		return "…" + line[start:]
+	}
+	return "…" + line[start:end]
 }
 
 func notificationTranscriptRef(n jobNotification) string {

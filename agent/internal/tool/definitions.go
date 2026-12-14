@@ -238,7 +238,7 @@ func DefMemoryEdit() llm.ToolDefinition {
 // DefShell is the fully capable seed form, equivalent to
 // DefShellWithDetach(true). Sessions narrow it for their live environment.
 func DefShell() llm.ToolDefinition {
-	return DefShellWithDetach(true)
+	return DefShellWithDetach(true, true)
 }
 
 // ShellModeProperty returns the shell schema's mode property for an
@@ -263,15 +263,23 @@ func ShellModeProperty(detachAvailable bool) map[string]any {
 }
 
 // DefShellWithDetach returns the shell definition for an environment whose
-// execenv.DetachSupportReporter reports detachAvailable.
-func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
+// execenv.DetachSupportReporter reports detachAvailable, worded for whether
+// the session serves read_transcript.
+func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinition {
 	modeHint := "`background`"
 	if detachAvailable {
 		modeHint = "`background`/`detached`"
 	}
+	// The retained-output recipe names a tool, and the steering-tool-gate
+	// ruling forbids prescribing one the session cannot call: a session
+	// without read_transcript gets the retention fact without the recipe.
+	retention := "retaining the output on disk"
+	if canReadTranscript {
+		retention = "retaining the output on disk for `read_transcript(output_match=...)`"
+	}
 	return llm.ToolDefinition{
 		Name:        "shell",
-		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (retaining the output on disk for `read_transcript(output_match=...)`) and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
+		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (" + retention + ") and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

@@ -110,10 +110,17 @@ export function excerptPreview(decoded: string, ansi: boolean): string {
     // them for, so the preview keeps a bounded head of them beside the tail.
     const sections = failureBlockSections(body);
     if (sections) {
-      const head =
-        sections.failure.length <= FAILURE_PREVIEW
-          ? sections.failure
-          : `${sections.failure.slice(0, FAILURE_PREVIEW)}…`;
+      // The failure block can carry ANSI (a failed command's colored output),
+      // so the 200-character bound applies to the visible text the shared
+      // parser extracts: a raw slice can cut inside an SGR sequence and bleed
+      // the diagnostic's styling into the log tail, and an incomplete control
+      // sequence can swallow the tail entirely when the preview is parsed
+      // back. The head previews as plain text; the tail keeps its ANSI
+      // rendering (issue #3086 hands the excerpt over already decoded).
+      const failureText = parseAnsiLines(sections.failure)
+        .map((line) => line.map((run) => run.text).join(""))
+        .join("\n");
+      const head = failureText.length <= FAILURE_PREVIEW ? failureText : `${failureText.slice(0, FAILURE_PREVIEW)}…`;
       return `${FAILURE_LINES_LABEL}\n${head}\n…\n${boundedShellTailPreview(sections.log)}`;
     }
     return boundedShellTailPreview(body);

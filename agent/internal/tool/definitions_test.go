@@ -182,7 +182,7 @@ func TestDefShellHasExecutionMode(t *testing.T) {
 		t.Fatal("legacy background property is still exposed")
 	}
 
-	noDetachDef := DefShellWithDetach(false)
+	noDetachDef := DefShellWithDetach(false, true)
 	noDetachProps := noDetachDef.Parameters["properties"].(map[string]any)
 	noDetachMode, ok := noDetachProps["mode"].(map[string]any)
 	if !ok {
@@ -1749,10 +1749,9 @@ func TestWithCommunicateAwaitAnswerExposesFourthNextValue(t *testing.T) {
 // with the bounded retrieval that replaces the pipe, in both detach variants.
 func TestDefShellWithDetach_DescriptionTeachesRunBare(t *testing.T) {
 	for _, detach := range []bool{false, true} {
-		def := DefShellWithDetach(detach)
+		def := DefShellWithDetach(detach, true)
 		for _, want := range []string{
-			"retaining the output on disk",
-			"read_transcript(output_match=...)",
+			"retaining the output on disk for `read_transcript(output_match=...)`",
 			"run commands bare",
 			"piping through `head`/`tail`",
 		} {
@@ -1760,5 +1759,23 @@ func TestDefShellWithDetach_DescriptionTeachesRunBare(t *testing.T) {
 				t.Errorf("detach=%v shell description missing %q:\n%s", detach, want, def.Description)
 			}
 		}
+	}
+}
+
+// A session that does not serve read_transcript must not be prescribed it
+// (the steering-tool-gate ruling): the description keeps the retention fact
+// and the run-bare discipline, and names no tool the session cannot call.
+func TestDefShellWithDetach_DescriptionOmitsReadTranscriptWhenAbsent(t *testing.T) {
+	def := DefShellWithDetach(true, false)
+	for _, want := range []string{
+		"retaining the output on disk",
+		"run commands bare",
+	} {
+		if !strings.Contains(def.Description, want) {
+			t.Errorf("shell description missing %q:\n%s", want, def.Description)
+		}
+	}
+	if strings.Contains(def.Description, "read_transcript") {
+		t.Errorf("shell description must not name a tool the session cannot call:\n%s", def.Description)
 	}
 }
