@@ -46,23 +46,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Signing runs only for pushes and manual dispatches from main, matching
-  # the sibling TestFlight lane's dispatch restriction.
+  # GitHub compares expression strings case-insensitively, so the exact
+  # refs/heads/main check for manual dispatches runs in the shell. Signing
+  # needs this job, so a rejected dispatch cannot reach the credentials.
   validate-dispatch:
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
-      - name: Reject non-main dispatch
+      - name: Require the exact main ref for manual dispatch
         shell: bash
         run: |
           set -euo pipefail
-          echo "Binaries workflow dispatches are allowed only from main (got $GITHUB_REF)" >&2
-          exit 1
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Binaries workflow dispatches are allowed only from refs/heads/main (got $GITHUB_REF)" >&2
+            exit 1
+          fi
 
   sign-macos:
     name: Sign and notarize macOS artifacts
-    needs: build
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: [build, validate-dispatch]
     runs-on: xcode-27
     env:
       # These are repository-level Apple credentials. The certificate is a

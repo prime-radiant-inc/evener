@@ -2,6 +2,8 @@ package evener_test
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -113,11 +115,7 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	}
 }
 
-const (
-	binariesDispatchGuard = "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'"
-	binariesSignGuard     = "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')"
-	tagRefGuard           = "github.ref_type == 'tag'"
-)
+const tagRefGuard = "github.ref_type == 'tag'"
 
 func TestBinariesWorkflowReleaseVerifiesTagOnMain(t *testing.T) {
 	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
@@ -158,6 +156,39 @@ func TestBinariesWorkflowSignMacOSVerifiesTagOnMain(t *testing.T) {
 	}
 }
 
+func TestBinariesWorkflowTagAncestryCheckBehavior(t *testing.T) {
+	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
+	fixture := newTagAncestryFixture(t)
+
+	for _, jobName := range []string{"sign-macos", "release"} {
+		script := workflowStepRunContaining(t, workflow, jobName, "git merge-base --is-ancestor")
+		for _, tc := range []struct {
+			name    string
+			tag     string
+			sha     string
+			wantErr bool
+		}{
+			{name: "tag on main", tag: "v1.0.0", sha: fixture.mainSHA},
+			{name: "older tag on main", tag: "v0.9.0", sha: fixture.olderSHA},
+			{name: "tag off main", tag: "v9.9.9", sha: fixture.offMainSHA, wantErr: true},
+		} {
+			t.Run(jobName+"/"+tc.name, func(t *testing.T) {
+				checkout := fixture.cloneAtTag(t, tc.tag)
+				err := runWorkflowScript(t, checkout, script, map[string]string{
+					"GITHUB_SHA":      tc.sha,
+					"GITHUB_REF_NAME": tc.tag,
+				})
+				if tc.wantErr && err == nil {
+					t.Fatalf("ancestry check accepted %s at %s", tc.tag, tc.sha)
+				}
+				if !tc.wantErr && err != nil {
+					t.Fatalf("ancestry check rejected %s at %s: %v", tc.tag, tc.sha, err)
+				}
+			})
+		}
+	}
+}
+
 func TestBinariesWorkflowDispatchIsRestrictedToMain(t *testing.T) {
 	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
 
@@ -165,15 +196,49 @@ func TestBinariesWorkflowDispatchIsRestrictedToMain(t *testing.T) {
 	if !ok {
 		t.Fatal("binaries workflow is missing the validate-dispatch job")
 	}
-	if validate.If != binariesDispatchGuard {
-		t.Errorf("validate-dispatch condition = %q, want %q", validate.If, binariesDispatchGuard)
+	if validate.If != "" {
+		t.Errorf("validate-dispatch condition = %q, want it to run for every trigger so signing can require it", validate.If)
 	}
 	sign, ok := workflow.Jobs["sign-macos"]
 	if !ok {
 		t.Fatal("binaries workflow is missing the sign-macos job")
 	}
-	if sign.If != binariesSignGuard {
-		t.Errorf("sign-macos condition = %q, want %q", sign.If, binariesSignGuard)
+	if sign.If != "" {
+		t.Errorf("sign-macos condition = %q, want the dispatch ref policy enforced by validate-dispatch", sign.If)
+	}
+	if !workflowNeeds(sign.Needs, "validate-dispatch") {
+		t.Errorf("sign-macos needs = %#v, want validate-dispatch", sign.Needs)
+	}
+}
+
+func TestBinariesWorkflowDispatchValidationIsCaseSensitive(t *testing.T) {
+	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
+	script := workflowJobRunScript(t, workflow, "validate-dispatch")
+
+	for _, tc := range []struct {
+		name    string
+		event   string
+		ref     string
+		wantErr bool
+	}{
+		{name: "exact main dispatch", event: "workflow_dispatch", ref: "refs/heads/main"},
+		{name: "case-varied main dispatch", event: "workflow_dispatch", ref: "refs/heads/Main", wantErr: true},
+		{name: "tag dispatch", event: "workflow_dispatch", ref: "refs/tags/v1.2.3", wantErr: true},
+		{name: "tag push", event: "push", ref: "refs/tags/v1.2.3"},
+		{name: "main push", event: "push", ref: "refs/heads/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runWorkflowScript(t, t.TempDir(), script, map[string]string{
+				"GITHUB_EVENT_NAME": tc.event,
+				"GITHUB_REF":        tc.ref,
+			})
+			if tc.wantErr && err == nil {
+				t.Fatalf("dispatch validation accepted %s %s", tc.event, tc.ref)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("dispatch validation rejected %s %s: %v", tc.event, tc.ref, err)
+			}
+		})
 	}
 }
 
@@ -293,4 +358,142 @@ func workflowStepWithRunHasIf(steps []githubActionStep, run, want string) bool {
 		}
 	}
 	return false
+}
+
+type tagAncestryFixture struct {
+	origin     string
+	mainSHA    string
+	olderSHA   string
+	offMainSHA string
+}
+
+func newTagAncestryFixture(t *testing.T) tagAncestryFixture {
+	t.Helper()
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	seed := filepath.Join(root, "seed")
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatalf("create fixture seed: %v", err)
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + root,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_TERMINAL_PROMPT=0",
+			"LC_ALL=C",
+		}
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+		}
+		return string(output)
+	}
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(seed, name), []byte(contents), 0o644); err != nil {
+			t.Fatalf("write fixture file: %v", err)
+		}
+	}
+
+	git(root, "init", "--bare", "--quiet", "--initial-branch=main", origin)
+	git(seed, "init", "--quiet", "--initial-branch=main")
+	git(seed, "config", "user.name", "Fixture")
+	git(seed, "config", "user.email", "fixture@example.invalid")
+	write("file.txt", "one\n")
+	git(seed, "add", "file.txt")
+	git(seed, "commit", "--quiet", "-m", "first")
+	olderSHA := strings.TrimSpace(git(seed, "rev-parse", "HEAD"))
+	write("file.txt", "two\n")
+	git(seed, "commit", "--quiet", "-am", "second")
+	mainSHA := strings.TrimSpace(git(seed, "rev-parse", "HEAD"))
+	git(seed, "checkout", "--quiet", "-b", "feature", olderSHA)
+	write("feature.txt", "off main\n")
+	git(seed, "add", "feature.txt")
+	git(seed, "commit", "--quiet", "-m", "off-main")
+	offMainSHA := strings.TrimSpace(git(seed, "rev-parse", "HEAD"))
+	git(seed, "checkout", "--quiet", "main")
+	git(seed, "tag", "v0.9.0", olderSHA)
+	git(seed, "tag", "v1.0.0", mainSHA)
+	git(seed, "tag", "v9.9.9", offMainSHA)
+	git(seed, "remote", "add", "origin", origin)
+	git(seed, "push", "--quiet", "--tags", "origin", "main")
+
+	return tagAncestryFixture{
+		origin:     origin,
+		mainSHA:    mainSHA,
+		olderSHA:   olderSHA,
+		offMainSHA: offMainSHA,
+	}
+}
+
+func (f tagAncestryFixture) cloneAtTag(t *testing.T, tag string) string {
+	t.Helper()
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	cmd := exec.Command("git", "clone", "--quiet", "--depth", "1", "--branch", tag, "file://"+f.origin, checkout)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("clone %s: %v\n%s", tag, err, output)
+	}
+	return checkout
+}
+
+func workflowJobRunScript(t *testing.T, workflow githubActionsWorkflow, jobName string) string {
+	t.Helper()
+	job, ok := workflow.Jobs[jobName]
+	if !ok {
+		t.Fatalf("workflow is missing the %s job", jobName)
+	}
+	for _, step := range job.Steps {
+		if strings.TrimSpace(step.Run) != "" {
+			return step.Run
+		}
+	}
+	t.Fatalf("job %q has no run step", jobName)
+	return ""
+}
+
+func workflowStepRunContaining(t *testing.T, workflow githubActionsWorkflow, jobName, marker string) string {
+	t.Helper()
+	job, ok := workflow.Jobs[jobName]
+	if !ok {
+		t.Fatalf("workflow is missing the %s job", jobName)
+	}
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, marker) {
+			return step.Run
+		}
+	}
+	t.Fatalf("job %q has no run step containing %q", jobName, marker)
+	return ""
+}
+
+func runWorkflowScript(t *testing.T, dir, script string, env map[string]string) error {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	}
+	for name, value := range env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Logf("workflow script output:\n%s", output)
+	}
+	return err
 }
