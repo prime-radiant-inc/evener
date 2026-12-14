@@ -29,8 +29,8 @@ func cachedSelfCgroupV2Path() (string, bool) {
 // measureSubtreeRSS measures resident memory in bytes for pid and all of its
 // descendants on Linux. When the worker lives inside a dedicated non-root
 // cgroup v2 distinct from the host process's cgroup, it reads cgroup v2
-// memory.current directly; otherwise it performs a BFS across
-// /proc/<p>/task/*/children and sums /proc/<p>/statm resident pages.
+// memory.current directly; otherwise it walks the process tree in /proc
+// and sums /proc/<p>/statm resident pages.
 func measureSubtreeRSS(pid int) (int64, error) {
 	if pid <= 0 {
 		return 0, fmt.Errorf("invalid pid %d", pid)
@@ -78,6 +78,12 @@ func readCgroupV2Path(path string) (string, bool) {
 }
 
 func measureProcSubtreeRSS(rootPID int) (int64, error) {
+	childrenOf := readProcChildren
+	if _, err := os.Stat("/proc/thread-self/children"); os.IsNotExist(err) {
+		// Kernels without CONFIG_PROC_CHILDREN need one parent index per sample.
+		children := readProcChildIndex()
+		childrenOf = func(pid int) []int { return children[pid] }
+	}
 	pageSize := int64(os.Getpagesize())
 	visited := map[int]struct{}{rootPID: {}}
 	queue := []int{rootPID}
@@ -96,8 +102,7 @@ func measureProcSubtreeRSS(rootPID int) (int64, error) {
 		}
 		total += rss
 
-		children := readProcChildren(p)
-		for _, c := range children {
+		for _, c := range childrenOf(p) {
 			if c <= 0 {
 				continue
 			}
@@ -128,6 +133,33 @@ func readProcStatmRSS(pid int, pageSize int64) (int64, error) {
 		return 0, nil
 	}
 	return pages * pageSize, nil
+}
+
+func readProcChildIndex() map[int][]int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	children := make(map[int][]int)
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
+		if err != nil {
+			continue
+		}
+		_, rest, ok := strings.Cut(string(data), "\nPPid:")
+		if !ok {
+			continue
+		}
+		value, _, _ := strings.Cut(rest, "\n")
+		if parent, err := strconv.Atoi(strings.TrimSpace(value)); err == nil {
+			children[parent] = append(children[parent], pid)
+		}
+	}
+	return children
 }
 
 func readProcChildren(pid int) []int {

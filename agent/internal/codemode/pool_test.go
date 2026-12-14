@@ -690,14 +690,14 @@ func TestWorkerPool_RSSWatchdogWithProbeSeam(t *testing.T) {
 }
 
 // TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild verifies on Linux
-// that the real /proc/<pid>/task/*/children subtree RSS probe detects memory
+// that the real procfs subtree RSS probe detects memory
 // allocated by a grandchild process while the outer wrapper PID stays small,
 // kills the entire process group (both wrapper and grandchild), surfaces
 // ErrWorkerRSSExceeded, and respawns cleanly on the next Acquire.
 func TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
-		t.Skip("Linux /proc/<pid>/task/*/children subtree RSS test")
+		t.Skip("Linux procfs subtree RSS test")
 	}
 
 	exePath, err := os.Executable()
