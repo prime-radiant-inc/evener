@@ -39,7 +39,7 @@ func newImageBoundaryFixture(t *testing.T) imageBoundaryFixture {
 		t.Fatal(err)
 	}
 
-	image := []byte("semantic-transcript-image")
+	image := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 's', 'e', 'm', 'a', 'n', 't', 'i', 'c'}
 	transcriptPath := filepath.Join(sessionsDir, imageBoundarySessionID+".transcript.jsonl")
 	w, err := transcript.NewWriter(transcriptPath, transcript.Header{
 		SessionID: imageBoundarySessionID, ProfileID: "openai", Model: "gpt-5",

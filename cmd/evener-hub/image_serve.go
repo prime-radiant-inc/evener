@@ -68,10 +68,17 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
+	// The stored media type is client-declared, so it is never replayed. Serve
+	// only the raster image type the bytes themselves carry, and only as an
+	// attachment the browser will not sniff into a document.
+	mediaType, servable := supportedOutputImageMedia(data, "")
+	if !servable {
+		http.NotFound(w, r)
+		return
 	}
 	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Sha-addressed content: safe to cache aggressively.
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Header().Set("ETag", `"`+sha+`"`)
