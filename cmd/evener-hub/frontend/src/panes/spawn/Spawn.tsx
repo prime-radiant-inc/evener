@@ -2181,13 +2181,6 @@ function SpawnForm({
           });
           setResolveStatus("ready");
           const defaultModel = (result.effective.model ?? "").trim();
-          // A remote target resolves its own default model from its own host's
-          // credentials and catalog, so this controller's launchable set is not
-          // evidence about it: injecting models[0] here would ride thread/start
-          // and stop the selected host from resolving its own default (round
-          // seven). The controller-local preview itself still lands above - the
-          // disclosure below the form already says those readings are ours.
-          if (defaultModel === "" || modelRef.current !== "" || !models || models.length === 0 || remoteLaunch) return;
           const slash = defaultModel.indexOf("/");
           const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
           const optedIntoDefault = providerSetup.instances.some(
@@ -2197,6 +2190,16 @@ function SpawnForm({
               sessionInstances?.source === submittedSource &&
               sessionInstances.enabled[instance.name] === true,
           );
+          // Remote first-model fallback stays disabled. An explicit opt-in to the
+          // selected host's hub-off default is different and uses that host's model.
+          if (
+            defaultModel === "" ||
+            modelRef.current !== "" ||
+            !models ||
+            models.length === 0 ||
+            (remoteLaunch && !optedIntoDefault)
+          )
+            return;
           // An explicit hub-off opt-in adopts that default visibly in the draft,
           // so thread/start carries an intentional model instead of ambient config.
           if (defaultModel !== "" && modelRef.current === "" && advancedModel === "" && optedIntoDefault) {

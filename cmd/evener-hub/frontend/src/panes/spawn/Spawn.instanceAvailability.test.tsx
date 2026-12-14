@@ -159,12 +159,8 @@ test("an excluded resolved default cannot start through the button or keyboard",
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
-test("a remote launch cannot fall through to its excluded default", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((client) => {
+function remoteHubOffClient() {
+  return readyClient((client) => {
     client.on("evener/host/request", (params) => {
       const method = (params as HostRequestParams).method;
       if (method === "evener/instance/list") {
@@ -179,6 +175,14 @@ test("a remote launch cannot fall through to its excluded default", async () => 
       return routedDiscoveryDefault(method);
     });
   });
+}
+
+test("a remote launch cannot fall through to its excluded default", async () => {
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = remoteHubOffClient();
   window.history.pushState({}, "", "/new?dir=/tmp/remote-availability");
   renderSpawn(fake);
   await settled();
@@ -186,6 +190,29 @@ test("a remote launch cannot fall through to its excluded default", async () => 
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
   await fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a remote draft adopts an explicitly enabled hub-off default", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = remoteHubOffClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/remote-availability");
+  renderSpawn(fake);
+  await settled();
+  await chooseHost("buildbox");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    source: "buildbox",
+    model: "openai/gpt-5",
+  });
 });
 
 test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { modelFallbacks: ["openai/gpt-5"] }])(
