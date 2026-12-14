@@ -26,6 +26,10 @@
 # <name> should be your worktree or branch name. git guarantees it is unique,
 # which is the whole point — a name derived from a shared wave prefix is how
 # two agents ended up overwriting each other's scratch files (kata k2rx).
+#
+# The state directory $TMPDIR/agent-chrome-<name> must be a real directory
+# owned by you with mode 0700. This script creates it that way and refuses to
+# use one that is not, so a shared TMPDIR cannot feed it a port or pid.
 set -uo pipefail
 
 CHROME_CANDIDATES=(
@@ -43,6 +47,13 @@ find_chrome() {
 	done
 	echo "agent-chrome: no Chrome/Chromium found (looked at: ${CHROME_CANDIDATES[*]})" >&2
 	return 1
+}
+
+valid_port() {
+	case "$1" in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
 name=""
@@ -72,6 +83,28 @@ root="${TMPDIR:-/tmp}/agent-chrome-$name"
 profile="$root/profile"
 portfile="$root/port"
 
+# $root lives in a shared temp directory, so it must be a real directory owned
+# by this caller and closed to everyone else before it is trusted.
+if [ -L "$root" ] || { [ -e "$root" ] && [ ! -d "$root" ]; }; then
+	echo "agent-chrome: refusing $root: not a real directory" >&2
+	exit 1
+fi
+if [ ! -e "$root" ]; then
+	mkdir -p -m 0700 "$root" || {
+		echo "agent-chrome: cannot create $root" >&2
+		exit 1
+	}
+fi
+if [ ! -O "$root" ]; then
+	echo "agent-chrome: refusing $root: owned by another user" >&2
+	exit 1
+fi
+root_mode=$(stat -c '%a' "$root" 2>/dev/null || stat -f '%Lp' "$root" 2>/dev/null)
+if [ "$root_mode" != 700 ]; then
+	echo "agent-chrome: refusing $root: mode is ${root_mode:-unknown}, want 700" >&2
+	exit 1
+fi
+
 if [ "$kill_mode" = 1 ]; then
 	if [ -f "$root/pid" ] && kill -0 "$(cat "$root/pid")" 2>/dev/null; then
 		kill "$(cat "$root/pid")" && echo "agent-chrome: stopped $name" >&2
@@ -84,6 +117,10 @@ fi
 # Already up and healthy? Reuse it rather than starting a second one.
 if [ -f "$portfile" ] && [ -f "$root/pid" ] && kill -0 "$(cat "$root/pid")" 2>/dev/null; then
 	port=$(cat "$portfile")
+	if ! valid_port "$port"; then
+		echo "agent-chrome: refusing invalid port in $portfile" >&2
+		exit 1
+	fi
 	if curl -s --max-time 2 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
 		[ "$port_only" = 1 ] && { printf '%s\n' "$port"; exit 0; }
 		printf 'export AGENT_CHROME_PORT=%s\n' "$port"
@@ -112,7 +149,13 @@ port=""
 for _ in $(seq 1 60); do
 	if [ -s "$profile/DevToolsActivePort" ]; then
 		port=$(head -1 "$profile/DevToolsActivePort")
-		[ -n "$port" ] && break
+		if [ -n "$port" ]; then
+			if ! valid_port "$port"; then
+				echo "agent-chrome: chrome reported an invalid debugging port" >&2
+				exit 1
+			fi
+			break
+		fi
 	fi
 	sleep 0.25
 done
