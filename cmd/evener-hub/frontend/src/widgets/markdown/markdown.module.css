@@ -363,9 +363,7 @@
   }
 }
 
-/* Markdown bubbles are the shared report treatment. The compact variant is
- * used by activity detail, where the surrounding strip already supplies the
- * larger reading surface's breathing room. */
+/* Markdown bubbles are the shared report treatment. */
 .markdownBubble {
   margin-top: var(--space-2);
   padding: var(--space-3) var(--space-4);
@@ -376,13 +374,6 @@
   color: var(--ink-hi);
   --markdown-font: var(--font-sans);
   overflow-wrap: anywhere;
-}
-
-.markdownBubbleCompact {
-  margin-top: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  --markdown-ink: var(--ink-mid);
-  font-size: var(--font-size-caption);
 }
 
 /* The live windowed render keeps the settled head and the streaming tail in

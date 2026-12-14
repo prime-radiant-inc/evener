@@ -246,12 +246,6 @@ test("strong emphasis composes through --markdown-strong-weight, defaulting to s
   expect(css).toContain("font-weight: var(--markdown-strong-weight, var(--font-weight-semibold))");
 });
 
-test("compact bubbles override the Markdown body ink with the quiet token", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  const rule = css.match(/\.markdownBubbleCompact\s*\{[^}]*\}/)?.[0] ?? "";
-  expect(rule).toContain("--markdown-ink: var(--ink-mid)");
-});
-
 // --- agent prose is the transcript's hero (kata 7pa0) -----------------------
 // jsdom computes no cascade, so - like the ink assertion above - these read
 // the stylesheet's own source rather than a rendered element's computed
