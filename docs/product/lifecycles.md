@@ -168,6 +168,17 @@ ACP harness and its parent cannot interleave a read-modify-write.
 States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 `SetTerminal` only moves an `active` goal.
 
+### Goal admission
+
+A turn that ends with an active goal continues on one of two admissions. An
+inline resumption of the objective the model was already delivered continues
+the work silently: the next turn opens with the ordinary turn-start signal and
+no second goal record, and the server re-samples the goal, queue, ask and
+frontier facets so the live view stays current. Every other admission — a
+fresh objective, or one whose full reminder has not been delivered — re-states
+the goal as a real continuation record, because that turn exists to prevent a
+stop, not to continue one.
+
 ### Host operation
 
 States: `pending`, `running`, `complete`, `failed`, `interrupted`,
