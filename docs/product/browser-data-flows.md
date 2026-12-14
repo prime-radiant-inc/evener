@@ -68,16 +68,28 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
-[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) write
-pin, archive or delete work and reconcile affected views with hub replies
-and invalidations. Navigation rows carry status and tallies. Opening a
-project does not request its sessions' activity collections.
+[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
+pins, archives and deletions with hub replies and invalidations. A successful
+session archive reply confirms the write. Its targets can be empty because
+the broadcast arrived first. The browser waits for the session's location
+before updating the cached archive flag: a project archive can still
+override a session restore. If the hub defers the refresh or a read fails,
+the rail releases its temporary hide and leaves the cache alone. The next
+invalidation or reconnect refreshes the sidebar without repeating the write.
+
+Navigation rows carry status and tallies. Opening a project does not request
+its sessions' activity collections.
 
 **Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
 filters local commands and can scan the current display, including resident
 bodies. Its debounced workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
 for live, past and indexed transcript matches. A query token rejects late
-results. Selecting a hit routes to its session. In-session [Find](history-content.md#two-phase-find)
+results. Selecting a hit routes to its session. Roster updates and reads of
+saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
+without waiting for the search database. A search catches up on deferred
+changes and uses the resident index if the database is still out of date.
+
+In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
 reads omitted bodies in order; stepping older can also page history. Changing
 the query or closing Find cancels the sweep and releases its match pin.

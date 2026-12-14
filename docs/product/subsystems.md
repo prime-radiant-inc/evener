@@ -482,6 +482,13 @@ reads, counts only sessions created strictly after the decision, is scoped to
 the owning source, and ignores subagents. Session-level archive decisions
 are untouched.
 
+S06 publishes [session archive changes](attention-navigation.md) from the
+navigation index. The [web client](browser-data-flows.md#finding-a-session)
+treats the saved decision and the sidebar refresh as separate outcomes.
+S06 updates session metadata for roster changes and saved history reads
+without waiting for full-text search. Search can reuse a committed index
+to apply later changes but serves it only at the current metadata revision.
+
 S06's local session-deletion owner also removes the session's voice journal
 records, including journals unopened by this process. Session and project
 deletion share cleanup and retry behavior; refusal preserves those records.
