@@ -428,7 +428,7 @@ func TestDelegate_StopRunningChildThenResume(t *testing.T) {
 	<-blocked
 
 	value, stopErr := jobStopTool(context.Background(), sess, map[string]any{
-		"target":      created.DelegateID,
+		"job_id":      created.DelegateID,
 		"max_wait_ms": 60_000,
 	}, jobToolResultDefaultMaxChar)
 	invocation := stableJobStopInvocation{value: value, err: stopErr}

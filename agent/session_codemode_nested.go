@@ -756,7 +756,7 @@ func resolveNestedToolIntent(canonical string, args map[string]any) string {
 	if d := strings.TrimSpace(toolStartDescription(args)); d != "" {
 		return d
 	}
-	for _, key := range []string{"file_path", "path", "pattern", "command", "to", "target", "operation", "url", "query", "prompt"} {
+	for _, key := range []string{"file_path", "path", "pattern", "command", "to", "job_id", "operation", "url", "query", "prompt"} {
 		if v, ok := args[key].(string); ok {
 			if trimmed := strings.TrimSpace(v); trimmed != "" {
 				return appwire.Excerpt(canonical+" "+trimmed, appwire.MaxIntentRunes)

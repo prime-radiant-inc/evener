@@ -141,7 +141,7 @@ func TestOneShotDrainAnnouncementStopResolves(t *testing.T) {
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(llm.ToolCallData{
 				ID: "stop-it", Name: "job_stop", Type: "function",
-				Arguments: json.RawMessage(`{"target":"` + jobID + `"}`),
+				Arguments: json.RawMessage(`{"job_id":"` + jobID + `"}`),
 			})
 		},
 		func(llm.Request) llm.Response {

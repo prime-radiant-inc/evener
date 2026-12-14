@@ -24,7 +24,7 @@ func managerStopSchema(base map[string]any) map[string]any {
 		branches = append(branches, map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string", "const": mode.name}, "arguments": managerParametersSchema(reflect.TypeOf(mode.params))}, "required": []string{"mode", "arguments"}})
 	}
 	props["hub"] = map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"mode": map[string]any{"type": "string", "enum": names}, "arguments": map[string]any{"type": "object"}}, "required": []string{"mode", "arguments"}, "oneOf": branches}
-	base["anyOf"] = []any{map[string]any{"type": "object", "required": []string{"target"}, "not": map[string]any{"type": "object", "required": []string{"hub"}}}, map[string]any{"type": "object", "required": []string{"hub"}, "not": map[string]any{"type": "object", "required": []string{"target"}}}}
+	base["anyOf"] = []any{map[string]any{"type": "object", "required": []string{"job_id"}, "not": map[string]any{"type": "object", "required": []string{"hub"}}}, map[string]any{"type": "object", "required": []string{"hub"}, "not": map[string]any{"type": "object", "required": []string{"job_id"}}}}
 	delete(base, "required")
 	return base
 }
@@ -42,7 +42,7 @@ func (s *Session) composeHubStopTool() {
 	registered := *base
 	params := tool.CloneSchemaMap(registered.Definition.Parameters)
 	registered.Definition.Parameters = managerStopSchema(params)
-	// Requiring every property would require both target and hub, an invalid call.
+	// Requiring every property would require both job_id and hub, an invalid call.
 	registered.Definition = withStrictOff(registered.Definition)
 	registered.Definition.Description += " With Manager enabled, hub={mode,arguments} selects interrupt, delegate (dlg_ ID, one run only, children survive), owned_delegate (dlg_ ID, recursive owned subtree), job (job_ ID, only that shell job plus immediate children when includeChildren is true), shutdown, or force-stop on a source-qualified session."
 	registered.Schema = nil
