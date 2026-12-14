@@ -86,7 +86,7 @@ func (s edgeStmt) ExecContext(context.Context, []driver.NamedValue) (driver.Resu
 	if s.stage == "stmt-exec" {
 		return nil, errExternalEdge
 	}
-	return edgeInsertResult{stage: s.stage}, nil
+	return edgeInsertResult(s), nil
 }
 func (edgeStmt) Query([]driver.Value) (driver.Rows, error) { return &edgeRows{}, nil }
 
