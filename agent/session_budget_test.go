@@ -515,3 +515,35 @@ func TestGoalRoundCapHonorsSmallerLimit(t *testing.T) {
 		t.Fatalf("turn-limit notices = %d, want 1", got)
 	}
 }
+
+// TestGoalRoundCapWithoutActiveGoalStillReportsLimit pins that the silent
+// round-cap cut belongs to a real goal scheduling cut: a supervision-style
+// continuation with no active goal keeps the ordinary round-limit diagnostics
+// — one notice, one event, a resumable exhaustion.
+func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
+	t.Parallel()
+	configured := goal.GoalTurnMaxRounds
+	calls := 0
+	responder := func(llm.Request) llm.Response {
+		calls++
+		return nonterminalBudgetResponse(fmt.Sprintf("no-goal-%d", calls), fmt.Sprintf("round %d", calls))
+	}
+	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
+	collect := drainEvents(sess)
+
+	out, _, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+	if out == "" {
+		t.Fatal("exhaustion output = empty, want the final partial")
+	}
+	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, configured, true)
+	if got := len(adapter.Requests()); got != configured {
+		t.Fatalf("model requests = %d, want %d", got, configured)
+	}
+	sess.Close()
+	if got := countTurnLimitEvents(collect()); got != 1 {
+		t.Fatalf("turn-limit events = %d, want 1", got)
+	}
+	if got := countTurnLimitNotices(t, sessionTranscriptPath(sess)); got != 1 {
+		t.Fatalf("turn-limit notices = %d, want 1", got)
+	}
+}

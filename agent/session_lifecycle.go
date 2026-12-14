@@ -2329,7 +2329,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 	}
 
-	if goalControlsCap {
+	// The silent cut requires a live goal that the next admission resumes;
+	// a supervision continuation with no goal is an ordinary round limit.
+	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
+	if goalControlsCap && goalLive {
 		// The goal engine's own round cap is a scheduling cut, not a worker
 		// stop or an exhaustion: no limit diagnostics, the next inline
 		// continuation resumes.
