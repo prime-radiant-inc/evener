@@ -62,7 +62,9 @@ have separate cursor reads and reset on connection replacement or recovery.
 omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
 also refreshes every **active** location. A route, visible session pane,
 pending reveal, one-shot lookup or mutation awaiting confirmation can share
-the same placement. The last owner releases it. A later visit checks for moves
+the same placement. The [conversation pane](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+keeps it while a pending question replaces the composer menu. The last
+owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.

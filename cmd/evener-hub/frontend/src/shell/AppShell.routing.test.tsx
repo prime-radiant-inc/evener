@@ -11,7 +11,10 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { openDocBeside } from "../panes/doc/openDoc";
-import { readResponse } from "../panes/session/sessionTestUtils";
+import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
+import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
+import { pendingAskTurns } from "../panes/session/composer/composerTestUtils";
+import { versionedReadResponse } from "../panes/session/sessionTestUtils";
 import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
@@ -920,7 +923,7 @@ test.each(["unrelated", "owner"])(
     let ownerReads = 0;
     client.on("thread/read", ({ ref }) => {
       if (!ref) throw new Error("thread/read requires ref");
-      return readResponse(ref);
+      return versionedReadResponse(ref, ref === "local:owner" ? pendingAskTurns() : {});
     });
     client.on("evener/navigation/read", (params: NavigationReadParams) => {
       if (params.resource === "section" && params.section === "live") {
@@ -998,11 +1001,15 @@ test.each(["unrelated", "owner"])(
       if (!parentPanel || !childPanel) throw new Error("Expected both session panels");
       expect(parentPanel.api.isVisible).toBe(true);
       expect(childPanel.api.isVisible).toBe(true);
-      expect(
+      const hasOwnerMenu = () =>
         screen
           .getAllByRole("button")
-          .some((button) => button.querySelector('[data-session-actions-ref="local:owner"]')),
-      ).toBe(true);
+          .some((button) => button.querySelector('[data-session-actions-ref="local:owner"]'));
+      expect(hasOwnerMenu()).toBe(true);
+      expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
+      await act(async () => client.emitNotification(askPendingStatusChanged("local:owner")));
+      expect(askDockStore.getState().byRef.get("local:owner")?.batches).toHaveLength(1);
+      expect(hasOwnerMenu()).toBe(true);
       expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
       await act(async () => {
         childPanel.api.moveTo({ group: parentPanel.group, position: "center" });

@@ -23,11 +23,13 @@ import { useStore } from "zustand";
 import { chromeStore, ReaderHeaderPinContext } from "../../shell/chromeStore";
 import { focusedSessionRef } from "../../shell/focusedSession";
 import { useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
+import { usePaneVisible } from "../../shell/paneVisibility";
 import { navigate, paneToURL, refParam } from "../../shell/routing";
 import { cadenceStateFor } from "../../shell/sessionStatus";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
+import { navigationStore } from "../../stores/navigation/store";
 import {
   currentTranscriptCachePort,
   outlineCacheKey,
@@ -206,6 +208,13 @@ export function ConversationBody({
   render: (parts: ConversationParts) => React.ReactNode;
 }) {
   useThreadClaim(ref, seat.readView ?? undefined);
+
+  // A child can own the route while its parent stays visible. Keep the
+  // parent's placement even when a question replaces the composer menu.
+  const visible = usePaneVisible();
+  useEffect(() => {
+    if (visible) return navigationStore.getState().retainLocation(ref);
+  }, [visible, ref]);
 
   // Opening a conversation marks its session seen on the hub, so the
   // session's unseen dot clears on the phone too.
