@@ -16,14 +16,16 @@
 - Explicit model and effort choices retain their existing persistence and known-ladder behavior.
 - Automatic defaults/fallbacks never write `draft.model` or sticky model defaults.
 - An opted-in hub-off default waits for a confirmed available catalog row or an explicit pick.
-- Provider matching is case-insensitive and model-ID matching exact; launch uses the catalog's canonical `provider/model`.
+- Direct catalog provider matching is case-insensitive and model-ID matching exact; launch uses the catalog's canonical `provider/model`. Existing slash ID/display-label matching remains unchanged and returns the canonical matched row.
 - Remote launches never inherit a controller-side automatic fallback.
 - Frontend production changes must remain within Jesse's approved 850-line cumulative ceiling; removal is expected to reduce the total.
 
 ## Review Focus
 
 - Debounced or unknown catalogs must not submit an ambient hub-off default (Task 1 integration tests).
-- Late preflight availability changes must use the same complete snapshot without another model-list request (Task 1 integration tests).
+- Late preflight availability changes must use the same complete snapshot without another model-list request; credential/loader changes retain stale-catalog fail-closed behavior (Task 1 integration tests).
+- Default resolution pending/error states never derive a fallback; errors retain the existing fail-open launch path (Task 1 integration tests).
+- Unsupported Advanced and slash effort are suppressed after effort precedence, including removal from submission-only launch overrides (Task 1 integration tests).
 - Explicit excluded models never fall through to an automatic choice (Task 1 pure tests).
 - Restoring a default immediately restores its model and chosen effort without draft mutation (Task 1 integration tests).
 - Slash display names and remote raw forwarding retain their existing validation contracts (Task 1 existing suites).
@@ -51,6 +53,7 @@ function resolveSessionLaunchModel(input: {
   overrides: LaunchConfigLayer;
   model: string;
   defaultModel: string;
+  defaultStatus: "pending" | "ready" | "error";
   catalog: ModelCatalog | null;
   instances: InstanceEntry[];
   selection: SessionInstanceSelection | null;
@@ -71,11 +74,11 @@ function resolveSessionLaunchModel(input: {
 
 - [ ] **Step 1: Add pure failing decision tests**
 
-Cover precedence slash > Advanced > picker > default; canonical `OpenAI/gpt-5` to `openai/gpt-5`; exact model-ID casing; explicit exclusion without fallback; first eligible fallback; immediate default restoration; pending opted-in defaults; missing confirmed defaults; remote/no-fallback policy; and two latest-availability decisions from one complete snapshot.
+Cover precedence slash > Advanced > picker > default; canonical `OpenAI/gpt-5` to `openai/gpt-5`; exact direct-reference model-ID casing; explicit exclusion without fallback; first eligible fallback only after successful nonempty default resolution; immediate default restoration; pending opted-in defaults; missing confirmed defaults; pending/error resolution without fallback; remote/no-fallback policy; and two latest-availability decisions from one complete snapshot.
 
 - [ ] **Step 2: Add failing Spawn integration reproductions**
 
-Add a deferred catalog Start attempt proving an opted-in default neither submits early nor falls through ambient configuration, and a mixed-case resolved default that launches as the canonical catalog ref. Convert existing fallback/effort tests to assert `draft.model` stays empty while display, submission, sticky defaults, manual restoration, and post-Start restoration behave correctly. Add a deferred-preflight enablement test with no second model-list response. Add mixed-case instance model inventory coverage.
+Add a deferred catalog Start attempt proving an opted-in default neither submits early nor falls through ambient configuration, and a mixed-case resolved default that launches as the canonical catalog ref. Convert existing fallback/effort tests to assert `draft.model` stays empty while display, submission, sticky defaults, manual restoration, and post-Start restoration behave correctly. Add Advanced and slash `high` effort cases proving suppression from both the top-level scalar and launch overrides without mutating either choice. Add deferred/rejected `launch/resolve` cases with a nonempty catalog. Add deferred-preflight enablement with no second model-list response and a credential-generation change proving stale slash catalogs fail closed. Add mixed-case instance model inventory coverage. Keep existing slash ID casing behavior unchanged.
 
 - [ ] **Step 3: Run the new tests and verify the failures**
 
@@ -89,13 +92,13 @@ Expected: the new pure tests fail on missing canonical/pending behavior; the int
 
 - [ ] **Step 4: Retain a complete scoped catalog**
 
-Keep `loadCatalog` as the picker-facing filtered adapter. Add a pane loader that converts the same raw `model/list` response without draft filtering, and use its identity for the pane's scope stamp. Availability changes then recompute locally without refetching. Pass a filtered catalog to slash validation and the existing picker; pass the complete snapshot's models to `SessionInstanceList` and compare provider names case-insensitively there.
+Keep `loadCatalog` as the picker-facing filtered adapter. Add a pane loader that converts the same raw `model/list` response without draft filtering, and use its identity for the pane's scope stamp. Availability changes then recompute locally without refetching. `mergeCatalogSnapshot` may enrich only entries in the incoming response; its incoming-membership contract already prevents old-scope rows from surviving. Pass a filtered catalog to slash validation and the existing picker; pass the complete snapshot's models to `SessionInstanceList` and compare provider names case-insensitively there.
 
 - [ ] **Step 5: Implement and use the single decision**
 
 Implement `resolveSessionLaunchModel` in `instanceAvailability.ts`. Replace `sessionModelDecision`, `defaultOptedIn`, `resolvedDefaultExcluded`, `defaultModelUnavailable`, the fallback-writing effect, and separate opted-in submission logic with the decision. Use its primary/entry/automatic/availableModels for the model label/state, Start and keyboard guards, effort ladder, temporary effort, and thread/start scalars. Preserve explicit Advanced/slash precedence and secondary-ref checks.
 
-Publish `{scope, source, catalog, defaultModel, instances, settled, allowAutomaticFallback}` through a render-assigned ref. After preflight, reject a changed host/scope, read latest draft fields, resolve slash arguments against the latest available catalog, and recompute the same decision before dispatch. Derive final effort from the latest draft choice and that decision's entry. Save only the latest explicit draft model.
+Publish `{scope, source, catalog, defaultModel, defaultStatus, scopeMismatch, instances, settled, allowAutomaticFallback}` through a render-assigned ref. After preflight, reject a changed host/scope or proven stale catalog, read latest draft fields, resolve slash arguments against the latest available catalog, and recompute the same decision before dispatch. Resolve slash > Advanced > picker effort first, then apply the final decision's entry; when suppression changes that effective value, delete `reasoningEffort` from a submission-only overrides clone without mutating draft or Advanced state. Save only the latest explicit draft model.
 
 - [ ] **Step 6: Delete fallback provenance and verify deletion**
 
