@@ -470,7 +470,10 @@ wait primitive. See [job control](../job-control.md).
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Endpoint observation is non-owning,
 Linux owners retain flock plus an OFD marker, and hub/inspector upgrades must be
-coordinated. S07's settled journal and completed custody remain durable authority
+coordinated. S06 keeps session search in a rebuildable sibling of `past_index_db`.
+Startup reclaims the legacy mirror in the durable index once, preserving hub
+identity and user decisions. A later launch retries unfinished cleanup.
+S07's settled journal and completed custody remain durable authority
 during selective offline root relocation. The [state runbook](../evener-hub-state.md)
 owns that bounded procedure, independent-path preservation and proof limits.
 
