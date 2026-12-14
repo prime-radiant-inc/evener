@@ -22,7 +22,7 @@ import {
   stateWord,
 } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
+import { capability, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -38,7 +38,7 @@ import {
 } from "../../stores/archivedList";
 import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
@@ -2191,6 +2191,7 @@ describe("resource-backed Rail", () => {
 
     expect(lookupLocation).not.toHaveBeenCalled();
     expect(consumed).toHaveBeenCalledTimes(1);
+    expect(navigationStore.getState().resources.has(keyID(gone.key))).toBe(false);
   });
 
   test("uses location lookup to reveal an unloaded project rather than scanning a tree", async () => {
@@ -2203,8 +2204,36 @@ describe("resource-backed Rail", () => {
     const consumed = vi.fn();
     render(<Rail revealTarget="deep-ref" onRevealConsumed={consumed} />);
     await act(async () => undefined);
-    expect(lookupLocation).toHaveBeenCalledWith("deep-ref");
+    expect(lookupLocation).toHaveBeenCalledWith("deep-ref", "retained");
     expect(consumed).not.toHaveBeenCalled();
+  });
+  test("a pending reveal survives StrictMode's retirement of its first lookup", async () => {
+    const target = "local:strict-reveal";
+    const client = new FakeClient();
+    const requested = deferred<void>();
+    const reply = deferred<void>();
+    client.on("evener/navigation/read", async (params) => {
+      if (params.resource === "location") {
+        requested.resolve();
+        await reply.promise;
+        return { status: "gone", generationId: "g1", revision: 1, etag: '"gone"' };
+      }
+      return wireSnapshot(params, emptyManifest(), '"empty"', 1, "g1");
+    });
+    const consumed = vi.fn();
+    const dispose = initNavigation(client, capability("g1"));
+    try {
+      renderUI(<Rail revealTarget={target} onRevealConsumed={consumed} />, {
+        reactStrictMode: true,
+        wrapper: ({ children }) => <ClientProvider client={client}>{children}</ClientProvider>,
+      });
+      await act(async () => requested.promise);
+      await act(async () => reply.resolve());
+      await waitFor(() => expect(consumed).toHaveBeenCalledTimes(1));
+      expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: target }))).toBe(false);
+    } finally {
+      act(dispose);
+    }
   });
   test("retries a failed deferred location lookup for the same reveal target", async () => {
     const firstLookup = deferred<unknown>();
@@ -2225,7 +2254,7 @@ describe("resource-backed Rail", () => {
     await act(async () => undefined);
 
     expect(lookupLocation).toHaveBeenCalledTimes(2);
-    expect(lookupLocation).toHaveBeenLastCalledWith("retry-ref");
+    expect(lookupLocation).toHaveBeenLastCalledWith("retry-ref", "retained");
   });
   test("an old target's rejected resource request cannot clear the newer target's same-key guard", async () => {
     const oldRequest = deferred<unknown>();

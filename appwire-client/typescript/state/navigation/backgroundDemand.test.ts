@@ -425,6 +425,41 @@ test("a matching project resource holds foreground target convergence until its 
   client.close();
 });
 
+test("only active placements refresh on invalidation, gap and advanced reconnect", async () => {
+  const active = "local:s23";
+  const refreshedRefs: string[] = [];
+  const { client, store } = makeStore((params) => {
+    if (params.resource !== "location") return manifestResponse(params);
+    const ref = params.ref!;
+    refreshedRefs.push(ref);
+    return wireSnapshot(params, { session: row(ref) });
+  });
+  const release = store.getState().retainLocation(active);
+  for (let i = 0; i < 24; i++) {
+    const ref = `local:s${i}`;
+    expect((await store.getState().lookupLocation(ref)).data?.session?.ref).toBe(ref);
+  }
+  const targets = [{ kind: "section", section: "live" } as const];
+  for (const sequence of [1, 3, 5]) {
+    refreshedRefs.length = 0;
+    if (sequence === 5) {
+      client.emitStateChange("reconnecting");
+      client.emitReady({ ...initialize(generation), navigation: { ...capability(), sequence } });
+    } else {
+      client.emitNotification(navigationInvalidatedNotification({ generationId: generation, sequence, targets }));
+    }
+    await store.getState().awaitNavigationTargets(targets);
+    expect(refreshedRefs).toEqual([active]);
+  }
+  release();
+  refreshedRefs.length = 0;
+  client.emitNotification(navigationInvalidatedNotification({ generationId: generation, sequence: 6, targets }));
+  await store.getState().awaitNavigationTargets(targets);
+  expect(refreshedRefs).toEqual([]);
+  store.reset();
+  client.close();
+});
+
 test("a mutation waits for its forced foreground location refresh", async () => {
   let finishLocation!: () => void;
   const pending = new Promise<void>((resolve) => {
@@ -441,6 +476,8 @@ test("a mutation waits for its forced foreground location refresh", async () => 
     }
     throw new Error(`unexpected navigation read ${JSON.stringify(params)}`);
   });
+  const leaveRoute = store.getState().retainLocation("live-001");
+  const finishReveal = store.getState().retainLocation("local:live-001");
   await store.getState().lookupLocation("live-001");
   holdLocation = true;
   let settled = false;
@@ -453,13 +490,17 @@ test("a mutation waits for its forced foreground location refresh", async () => 
     .then(() => {
       settled = true;
     });
+  leaveRoute();
+  finishReveal();
   await Promise.resolve();
   expect(locationReads).toBe(2);
+  expect(store.getState().resources.get(keyID({ kind: "location", ref: "local:live-001" }))?.loading).toBe(true);
   expect(settled).toBe(false);
 
   finishLocation();
   await convergence;
   expect(settled).toBe(true);
+  expect(store.getState().visibleResourceKeys.has(keyID({ kind: "location", ref: "local:live-001" }))).toBe(false);
   store.reset();
   client.close();
 });
@@ -636,6 +677,7 @@ test("foreground location and project reads are registered alongside Live page d
   const background = store.acquireBackgroundLivePages();
   await store.getState().loadSection("live", 0, 2);
   await background.load(2, 2);
+  const releaseLocation = store.getState().retainLocation("live-001");
   await store.getState().lookupLocation("live-001");
   await store.getState().loadProject("project-key");
   expect(store.getState().visibleResourceKeys).toEqual(
@@ -646,6 +688,7 @@ test("foreground location and project reads are registered alongside Live page d
       keyID({ kind: "project", projectKey: "project-key" }),
     ]),
   );
+  releaseLocation();
   background.release();
   store.reset();
   client.close();

@@ -326,9 +326,9 @@ export function installLocation(location: NavigationSessionLocation): void {
   });
 }
 
-export function installLocationForRoute(ref: string, ownerRef?: string): void {
+export function locationForRoute(ref: string, ownerRef?: string): NavigationSessionLocation {
   const owner = ownerRef ?? (ref === "local:child" ? "local:owner" : ref === "local:sub1" ? "local:s1" : ref);
-  installLocation({
+  return {
     generation_id: "generation_test",
     revision: 1,
     ref,
@@ -346,7 +346,11 @@ export function installLocationForRoute(ref: string, ownerRef?: string): void {
       live: false,
       children: [],
     },
-  });
+  };
+}
+
+export function installLocationForRoute(ref: string, ownerRef?: string): void {
+  installLocation(locationForRoute(ref, ownerRef));
 }
 
 export function installNeedsYouRows(refs = ["local:ny1", "local:ny2"]): void {

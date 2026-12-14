@@ -1338,6 +1338,7 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 }
 
 func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
+	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, err
@@ -1655,12 +1656,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		resp.OlderCursor = ""
 		compatibilityCandidates = &loaded.Result
 	}
-	liveItemCandidatesEmpty := false
-	if params.IncludeTurns && !resp.DeltaOnly {
-		if candidates, candidateErr := itemCandidateResultFromReadResponse(resp); candidateErr == nil {
-			liveItemCandidatesEmpty = len(candidates.Candidates.Candidates) == 0
-		}
-	}
 
 	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
 	// of the session that answered, not the session that minted the ref.
@@ -1677,7 +1672,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// making every click on a long session pay for a projection it
 	// discarded in the same request.
 	var pastPage *appwire.ThreadReadResponse
-	if !params.LiveOnly && params.IncludeTurns && liveItemCandidatesEmpty && !resp.DeltaOnly {
+	if !params.LiveOnly && params.IncludeTurns && !resp.DeltaOnly && liveTurnsEmpty(resp.Thread.Turns) {
 		fallbackParams := savedFallbackReadParams(savedParams)
 		past, ok, pastErr := pastThreadItemReadResponseOwned(ctx, cfg, fallbackParams, func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
@@ -1871,4 +1866,14 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 	}
 	return resp, nil
+}
+
+func liveTurnsEmpty(turns []appwire.Turn) bool {
+	for _, turn := range turns {
+		// Leave a missing turn ID for normal paging to validate.
+		if turn.ID == "" || len(turn.Items) > 0 {
+			return false
+		}
+	}
+	return true
 }

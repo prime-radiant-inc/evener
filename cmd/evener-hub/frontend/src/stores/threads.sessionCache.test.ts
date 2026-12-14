@@ -31,7 +31,7 @@ import {
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { deleteIndexedDatabase, neverSettlingFactory } from "./testing/stalledIndexedDB";
+import { deleteIndexedDatabase, neverSettlingFactory, nextRealTask } from "./testing/stalledIndexedDB";
 import {
   clearCachedSessions,
   countCachedSessions,
@@ -70,9 +70,9 @@ function sessionMeta(ref: string, cacheKey: string): CachedSessionMeta {
     cacheKey,
     hubScope: HUB,
     hostId: HUB,
-    sessionId: `sess_${ref}`,
+    sessionId: ref,
     requestedRefs: [ref],
-    resolvedIdentity: { hubScope: HUB, hostId: HUB, sessionId: `sess_${ref}`, incarnation: INCARNATION },
+    resolvedIdentity: { hubScope: HUB, hostId: HUB, sessionId: ref, incarnation: INCARNATION },
     incarnation: INCARNATION,
     bootGeneration: "1",
     epoch: 1,
@@ -107,8 +107,8 @@ function turn(_ref: string): CachedTurnScalars {
   return { turnId: "turn_seed", version: 1, metadata: { status: "completed" } };
 }
 
-async function seedSession(port: IndexedDBTranscriptCachePort, ref: string): Promise<OutlineCacheWrite> {
-  const cacheKey = outlineCacheKey(HUB, ref, INCARNATION);
+async function seedSession(port: IndexedDBTranscriptCachePort, ref: string, keyRef = ref): Promise<OutlineCacheWrite> {
+  const cacheKey = outlineCacheKey(HUB, keyRef, INCARNATION);
   const write: OutlineCacheWrite = {
     hubScope: HUB,
     cacheKey,
@@ -374,6 +374,27 @@ describe("cross-tab cache fences", () => {
 });
 
 describe("cached shell load seam", () => {
+  it("validates a foreground preview before its hourly recency write", async () => {
+    const name = `session-cache-recency-${crypto.randomUUID()}`;
+    let now = 1;
+    const port = new IndexedDBTranscriptCachePort({ databaseName: name, now: () => now });
+    setTranscriptCachePortForTests(port);
+    const ref = "local:hourly";
+    try {
+      await seedSession(port, ref);
+      now += 60 * 60 * 1000;
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      const preview = await openCachedOutline(undefined, ref, { readerOpened: true });
+      expect(preview?.model?.turns[0]?.items[0]?.id).toBe(`item_${ref}`);
+      expect(puts).not.toHaveBeenCalled();
+      await nextRealTask();
+      expect((await port.getSessionByRef(HUB, ref)).session?.meta.accessedAt).toBe(now);
+      expect(puts).toHaveBeenCalledTimes(1);
+    } finally {
+      await deleteIndexedDatabase(name);
+    }
+  });
+
   it("a miss arms the ordinary cold hydration with no heldSnapshot", async () => {
     const name = `session-cache-miss-${crypto.randomUUID()}`;
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ databaseName: name }));
@@ -407,7 +428,9 @@ describe("cached shell load seam", () => {
       const opening = threadsStore.getState().ensureThread("local:stalled");
       await vi.advanceTimersByTimeAsync(15_000);
       await opening;
-      expect(stalledClient.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
+      const stalledReads = stalledClient.calls.filter((call) => call.method === "thread/read");
+      expect(stalledReads).toHaveLength(1);
+      expect(stalledReads[0]?.params).not.toHaveProperty("heldSnapshot");
       expect(threadsStore.getState().threads.get("local:stalled")?.name).toBe("Wire");
     } finally {
       wedged.close();
@@ -422,16 +445,22 @@ describe("cached shell load seam", () => {
     const ref = "local:recovered";
     const seeded = await seedSession(recovered, ref);
     const parked = deferred<ThreadReadResponse>();
+    const entered = deferred<number | undefined>();
     const recoveredClient = connectOutlineClient((client) => {
-      client.on("thread/read", () => parked.promise);
+      client.on("thread/read", (params) => {
+        entered.resolve(params.requestGeneration);
+        return parked.promise;
+      });
     });
     try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const opening = threadsStore.getState().ensureThread(ref);
-      await vi.waitFor(() => expect(threadsStore.getState().threads.get(ref)).toBeDefined());
+      const generation = await entered.promise;
+      expect(threadsStore.getState().threads.get(ref)).toBeDefined();
       // The cached shell paints before the parked read answers, which is the
       // recovery the stalled lookup could not perform.
       expect(threadsStore.getState().threads.get(ref)?.name).toBe(seeded.meta.cachedHeader?.name);
-      parked.resolve(readResponse(ref, 1));
+      parked.resolve({ ...readResponse(ref, generation), replacedHeldHistory: true });
       await opening;
       await settleEntryTranscriptForTests(ref);
       expect(outlineSessionForTests(ref)?.cacheKey).toBe(seeded.cacheKey);
@@ -439,20 +468,20 @@ describe("cached shell load seam", () => {
       // answer then publishes the source's own window.
       const reads = recoveredClient.calls.filter((call) => call.method === "thread/read");
       expect(reads).toHaveLength(1);
-      // The read is authoritative and does not claim the disk snapshot as held.
-      expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
+      expect(reads[0]?.params).toMatchObject({ heldSnapshot: { incarnation: INCARNATION, length: 40 } });
+      expect(threadsStore.getState().threads.get(ref)?.turns[0]?.items[0]?.id).toBe(`wire_${ref}`);
     } finally {
       await deleteIndexedDatabase(recoverName);
       await deleteIndexedDatabase(stalledName);
     }
   });
 
-  it("a complete cached outline still reads live session fields from the source", async () => {
+  it.each([true, false])("a complete cached outline still reads live fields (matching key: %s)", async (matches) => {
     const name = `session-cache-live-fields-${crypto.randomUUID()}`;
     const port = new IndexedDBTranscriptCachePort({ databaseName: name });
     setTranscriptCachePortForTests(port);
     const ref = "local:live-fields";
-    await seedSession(port, ref);
+    await seedSession(port, ref, matches ? ref : "local:other");
     const skills = [
       {
         name: "cascade-source",
@@ -470,10 +499,12 @@ describe("cached shell load seam", () => {
       });
     });
     try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await threadsStore.getState().ensureThread(ref);
-      const call = fake.calls.find((c) => c.method === "thread/read");
-      expect(call).toBeDefined();
-      expect((call?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
+      const calls = fake.calls.filter((c) => c.method === "thread/read");
+      expect(calls).toHaveLength(1);
+      if (matches) expect(calls[0]?.params).toMatchObject({ heldSnapshot: { incarnation: INCARNATION, length: 40 } });
+      else expect(calls[0]?.params).not.toHaveProperty("heldSnapshot");
       expect(threadsStore.getState().threads.get(ref)?.skills).toEqual(skills);
     } finally {
       await deleteIndexedDatabase(name);

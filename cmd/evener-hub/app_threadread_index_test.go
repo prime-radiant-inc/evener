@@ -853,6 +853,39 @@ func TestDaemonlessReadRoutesAPastedImage(t *testing.T) {
 	}
 }
 
+func TestLiveReadEmptyCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		turns []appwire.Turn
+		empty bool
+	}{
+		{name: "no turns", empty: true},
+		{name: "empty shells", turns: []appwire.Turn{{ID: "turn_1"}, {ID: " "}}, empty: true},
+		{name: "missing turn ID", turns: []appwire.Turn{{ID: "turn_1"}, {}}},
+		{name: "positioned item", turns: []appwire.Turn{{ID: "turn_1"}, {
+			ID: "turn_2",
+			Items: []appwire.ThreadItem{{
+				ID: "item_1", Type: "agentMessage", TranscriptKey: "key_1",
+				Position: &appwire.ThreadItemPosition{Entry: 1},
+			}},
+		}}},
+		{name: "unpositioned item", turns: []appwire.Turn{{ID: "turn_1", Items: []appwire.ThreadItem{{ID: "item_1"}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var empty bool
+			allocs := testing.AllocsPerRun(100, func() {
+				empty = liveTurnsEmpty(tc.turns)
+			})
+			if empty != tc.empty {
+				t.Errorf("live turns empty = %t, want %t", empty, tc.empty)
+			}
+			if allocs != 0 {
+				t.Errorf("live empty check allocs/run = %g, want 0", allocs)
+			}
+		})
+	}
+}
+
 // TestLiveReadWithNoItemsFallsBackUnderTheDaemonIdentity pins the live-empty
 // fallback: a daemon serving the thread answers a read with no items, and
 // the hub fills the window from the transcript. The daemon still streams the

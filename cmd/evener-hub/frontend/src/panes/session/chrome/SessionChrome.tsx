@@ -137,8 +137,6 @@ export function SessionChrome({
   const subagents = useSubagentCounts(sessionRef);
   const activitySummary = activitySnapshot?.summary;
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
-  // Route-demanded locations carry the authoritative owner/tier/pin metadata;
-  // no project is expanded merely to decide menu eligibility.
   const navigation = useNavigationStore();
   const locationResource = selectLocation(sessionRef)(navigation);
   const location = isNavigationUnavailable(locationResource?.error)

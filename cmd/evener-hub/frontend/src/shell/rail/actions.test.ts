@@ -361,8 +361,8 @@ describe("delete response fences", () => {
   test.each(["session", "project"])(
     "%s deletion blocks an in-flight hydrate while navigation is pending",
     async (kind) => {
-      // Keep the real cache lookup's deadline still while its IndexedDB completion
-      // is held. The transport and browser event gates determine the ordering.
+      // Let the hub read start after the cache grace period, then hold both
+      // completions until the deletion response has fenced the ref.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const adapter = new IndexedDBTranscriptCachePort({
         indexedDB: new IDBFactory(),
@@ -370,11 +370,9 @@ describe("delete response fences", () => {
         databaseName: `actions-${crypto.randomUUID()}`,
       });
       setTranscriptCachePortForTests(adapter);
-      // The cached-open lookup reads both fences, the ref row, the metadata
-      // and the session rows in one readwrite transaction.
       const lookup = holdNextTransaction(
         ["cacheState", "refGenerations", "sessionRefs", "sessionMeta", "outlineItems", "turns"],
-        "readwrite",
+        "readonly",
       );
       const postMessage = vi.fn();
       setCacheChannelFactoryForTests(
@@ -410,7 +408,9 @@ describe("delete response fences", () => {
         return result;
       })();
       try {
-        await Promise.all([lookup.reached, readStarted.promise]);
+        await lookup.reached;
+        await vi.advanceTimersByTimeAsync(50);
+        await readStarted.promise;
         expect(threadsStore.getState().deletedRefs.size).toBe(0);
         expect(postMessage).not.toHaveBeenCalled();
 

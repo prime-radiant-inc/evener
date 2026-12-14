@@ -296,6 +296,12 @@ reads see the new frontier, while existing subscribers retain their last full
 row until a full read or a later `ThreadStarted` row. That subscriber lag is a
 known cost, not evidence that the execution was unrecorded.
 
+For a full Live read that allows saved fallback, the [hub](../../cmd/evener-hub/session_tools.go)
+checks the returned turns for items without building a second page. No turns
+or only empty, identified turn shells qualify as empty. A missing turn ID or
+an unpositioned item stays on the normal validation path. An unchanged delta
+does not trigger saved fallback.
+
 On the versioned methods, live windows and normal saved browsing replace the
 items in their returned range. Saved fallback windows accumulate without
 erasing held history, including failed-live fallback whose daemonless identity
@@ -479,6 +485,12 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
+Opening a conversation immediately protects it from local eviction. The lookup
+is read-only. On a hit from an earlier hour, the browser queues the preview's
+fence check before the separate last-access write. That write checks
+the ref, incarnation and original fences, then updates only the latest metadata.
+It has the same deadline as other cache writes.
+
 The browser targets **512 MiB per origin**. Growth schedules a check at least
 30 seconds later. Further writes share that pending check; normal checks run
 at most once an hour. Each check reads small per-session estimates and drops
@@ -490,17 +502,27 @@ If an outline write hits quota, its repair waits for that cleanup pass. The
 live transcript remains usable while storage recovers.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
-An online session open starts the hub read without waiting for disk. A cached
-page that arrives first can paint after a second fence check. A late page
-cannot displace newer history or cross a Clear or deletion. Only a window
-the client already holds can be a baseline for the hub request. An empty
-`deltaOnly` response confirms the held snapshot in place; a non-empty delta
-writes only the rows the hub names. A bounded window that confirms the same
-snapshot keeps older pages on disk. If those pages have painted, they and
-their scrollback cursor stay on screen. A saved-index fallback can add to that
-view. An authoritative replacement or a different snapshot starts a fresh
-outline on a cold open. A terminal history error over a readable preview leaves
-the conversation on screen and ends its automatic retry.
+On reconnect, an intact in-memory history supplies the snapshot immediately.
+Repair starts from the last committed version that history still covers.
+Otherwise the online read gives the cached outline up to 50 ms, including a
+second fence check for every alias. It uses the committed rows and their
+snapshot together. On a miss, error or timeout the browser asks the hub for
+the latest page without a snapshot. A validated hit before the reply can
+still fill an empty pane. Those rows stay visible if the connection drops.
+A late result can supply the original write fence but cannot replace newer
+history or cross a Clear or deletion.
+
+An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
+delta writes only the rows the hub names. Items can arrive before their turn
+metadata. They reopen in position order without implying that the turn has
+finished.
+
+Confirmation of the same snapshot preserves older pages on disk, plus any
+visible scrollback and its cursor. A compatible saved-index fallback adds to
+that view even if the online fence check timed out. An authoritative replacement
+or a different incarnation starts a fresh outline on a cold open. A terminal
+history error over a readable preview leaves the conversation on screen and
+ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
