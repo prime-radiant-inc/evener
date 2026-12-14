@@ -352,6 +352,7 @@ final class BoardTests: EvenerUITestCase {
         // session-order picker's. Menu picker rows carry no app identifiers.
         let menu = waitFor(app.collectionViews.firstMatch)
         shot("board-project-menu")
+        XCTAssertEqual(menu.cells.buttons.count, 4, "one host has two catalogs and two session orders")
         let catalog = (0..<2).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
         XCTAssertEqual(catalog.map(\.isSelected), [true, false],
                        "the menu's first two rows are not the catalog picker's, with Projects chosen")
