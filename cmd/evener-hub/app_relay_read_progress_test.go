@@ -74,7 +74,7 @@ func TestHubSlowReadWaits(t *testing.T) {
 						ref := source + ":" + id
 						refs = append(refs, ref)
 						thread := appwire.Thread{ID: id, Source: source, Evener: appwire.EvenerThread{Ref: ref}}
-						sources.Add(&scriptedRelaySource{id: source, relayLifecycleSource: relayLifecycleSource{thread: thread}, subscribeCalls: make(chan struct{}, 1)})
+						sources.Add(&scriptedRelaySource{id: source, thread: thread, subscribeCalls: make(chan struct{}, 1)})
 					}
 				} else {
 					refs = []string{"local:" + id}
