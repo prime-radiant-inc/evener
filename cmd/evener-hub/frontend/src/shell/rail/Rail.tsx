@@ -985,7 +985,29 @@ function NavigationRail({
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
-          () => void syncOutlineCacheArchived(session.ref, archiving),
+          async () => {
+            if (!archiving && selectSessionArchived(session.ref, navigationStore.getState()) === undefined) {
+              // A one-shot location read gives up its last owner as soon as it
+              // resolves, which drops the location before the cache writer can
+              // read the settled decision. Hold a retained lease across the
+              // read, and leave the cached flag alone when the answer never
+              // arrives.
+              const release = navigationStore.getState().retainLocation(session.ref);
+              let settled: boolean | undefined;
+              try {
+                await navigationStore.getState().lookupLocation(session.ref, "retained");
+                settled = selectSessionArchived(session.ref, navigationStore.getState());
+              } catch {
+                // Unconfirmed unarchive leaves cached archive state intact.
+              } finally {
+                release();
+              }
+              if (settled === undefined) return;
+              void syncOutlineCacheArchivedValue(session.ref, settled);
+              return;
+            }
+            void syncOutlineCacheArchived(session.ref, archiving);
+          },
         );
       },
       onDeleteSession: async (session) => {
