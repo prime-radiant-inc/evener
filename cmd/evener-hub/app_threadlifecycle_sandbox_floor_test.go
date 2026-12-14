@@ -28,7 +28,7 @@ func TestHostSandboxFloor(t *testing.T) {
 		{"incomparable modes", "read-only", "restricted", false},
 		{"launch tightens", "workspace-write", "restricted", true},
 		{"invalid host mode keeps spawn diagnostics", "restrcted", "off", true},
-		{"invalid launch mode keeps spawn diagnostics", "restricted", "restrcted", true},
+		{"invalid launch mode", "restricted", "restrcted", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved := launchconfig.Resolved{Layers: map[launchconfig.LayerName]launchconfig.Layer{
@@ -47,36 +47,46 @@ func TestHostSandboxFloor(t *testing.T) {
 }
 
 func TestThreadStartRefusesLaunchSandboxWeakerThanHost(t *testing.T) {
-	resolve := hubResolveLaunch
-	hubResolveLaunch = func(string, string, launchconfig.Layer) (launchconfig.Resolved, error) {
-		return launchconfig.Resolved{
-			Effective: launchconfig.Layer{Model: "openai/gpt-5", Sandbox: "off"},
-			Layers: map[launchconfig.LayerName]launchconfig.Layer{
-				launchconfig.LayerGlobal: {Sandbox: "restricted"},
-				launchconfig.LayerLaunch: {Sandbox: "off"},
-			},
-		}, nil
-	}
-	t.Cleanup(func() { hubResolveLaunch = resolve })
+	for _, tc := range []struct {
+		name   string
+		launch string
+	}{
+		{"weaker mode", "off"},
+		{"unparseable mode", "restrcted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolve := hubResolveLaunch
+			hubResolveLaunch = func(string, string, launchconfig.Layer) (launchconfig.Resolved, error) {
+				return launchconfig.Resolved{
+					Effective: launchconfig.Layer{Model: "openai/gpt-5", Sandbox: tc.launch},
+					Layers: map[launchconfig.LayerName]launchconfig.Layer{
+						launchconfig.LayerGlobal: {Sandbox: "restricted"},
+						launchconfig.LayerLaunch: {Sandbox: tc.launch},
+					},
+				}, nil
+			}
+			t.Cleanup(func() { hubResolveLaunch = resolve })
 
-	spawned := false
-	cfg := hubcore.WebConfig{
-		LaunchConfigRoot: t.TempDir(),
-		Spawner: &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
-			spawned = true
-			return rendezvous.Entry{}, appwire.Unavailable("stop after spawn")
-		}},
-	}
-	_, err := hubThreadStart(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadStartParams{
-		Model:           "openai/gpt-5",
-		CWD:             t.TempDir(),
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if spawned {
-		t.Fatal("a launch override weaker than the host sandbox reached the spawner")
-	}
-	wire, _ := wireErrorData(t, err)
-	if wire.Code != appwire.CodeInvalidParams {
-		t.Fatalf("refusal code=%d, want %d: %v", wire.Code, appwire.CodeInvalidParams, err)
+			spawned := false
+			cfg := hubcore.WebConfig{
+				LaunchConfigRoot: t.TempDir(),
+				Spawner: &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+					spawned = true
+					return rendezvous.Entry{}, appwire.Unavailable("stop after spawn")
+				}},
+			}
+			_, err := hubThreadStart(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadStartParams{
+				Model:           "openai/gpt-5",
+				CWD:             t.TempDir(),
+				LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: tc.launch},
+			})
+			if spawned {
+				t.Fatal("a refused launch override reached the spawner")
+			}
+			wire, _ := wireErrorData(t, err)
+			if wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("refusal code=%d, want %d: %v", wire.Code, appwire.CodeInvalidParams, err)
+			}
+		})
 	}
 }

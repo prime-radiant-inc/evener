@@ -631,12 +631,14 @@ func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
 	if launchName == "" || launchconfig.SandboxIsOff(hostName) {
 		return nil
 	}
-	host, hostOK := parseSandboxFloorMode(hostName)
-	launch, launchOK := parseSandboxFloorMode(launchName)
-	if !hostOK || !launchOK {
-		// A bad mode is already diagnosed by launch config and fails at
-		// spawn; the floor leaves that contract alone.
+	host, hostOK := parseHostSandboxFloorMode(hostName)
+	if !hostOK {
+		// The host's own launch-config diagnostic reports a bad global mode.
 		return nil
+	}
+	launch, err := agentsandbox.ParseMode(launchName)
+	if err != nil {
+		return appwire.InvalidParams("launchOverrides.sandbox is not a known sandbox mode")
 	}
 	if launch.AtLeastAsConfining(host) {
 		return nil
@@ -644,10 +646,10 @@ func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
 	return appwire.InvalidParams("launchOverrides.sandbox may not weaken the host sandbox")
 }
 
-// parseSandboxFloorMode parses one floor operand. The boolean is false for a
-// mode the floor cannot compare; the caller deliberately skips the floor in
-// that case rather than changing the launch's existing diagnostics.
-func parseSandboxFloorMode(name string) (agentsandbox.Mode, bool) {
+// parseHostSandboxFloorMode parses the host operand. The boolean is false
+// for a mode the floor cannot compare; host misconfiguration has its own
+// launch-config diagnostic, so the caller deliberately skips the floor.
+func parseHostSandboxFloorMode(name string) (agentsandbox.Mode, bool) {
 	mode, err := agentsandbox.ParseMode(name)
 	if err != nil {
 		return agentsandbox.ModeOff, false
