@@ -84,6 +84,33 @@ func TestSessionImageRouteProxiesRemoteSessionImageThroughHostClient(t *testing.
 	}
 }
 
+// A host-qualified transcript image is proxied only after the host's media
+// type is validated against its bytes; the response carries the same
+// attachment and nosniff headers as the local route.
+func TestSessionImageRouteProxiedTranscriptImageIsAttachment(t *testing.T) {
+	png := sessionImageTestPNG
+	sha := imageSha(png)
+	srv, _ := newRemoteSessionImageServer(t, hubcore.WebConfig{}, appwire.SessionImageResponse{
+		MediaType: "image/png",
+		Size:      int64(len(png)),
+		SHA:       sha,
+		Data:      png,
+	})
+	defer srv.Close()
+
+	resp := getSessionImageRoute(t, srv, "/s/h1:t1/images/"+sha)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remote sha route = status %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Disposition"); got != "attachment" {
+		t.Fatalf("Content-Disposition = %q, want attachment", got)
+	}
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
 // The file-backed /doc/image form travels the same way: the session-relative
 // path is forwarded verbatim, and the response's own sha becomes the ETag.
 func TestSessionImageRouteProxiesRemoteDocImageThroughHostClient(t *testing.T) {

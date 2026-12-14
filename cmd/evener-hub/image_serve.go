@@ -77,12 +77,18 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	w.Header().Set("Content-Type", mediaType)
-	w.Header().Set("Content-Disposition", "attachment")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	setTranscriptImageHeaders(w)
 	// Sha-addressed content: safe to cache aggressively.
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Header().Set("ETag", `"`+sha+`"`)
 	w.Write(data) //nolint:errcheck
+}
+
+// setTranscriptImageHeaders marks a transcript image response as a download
+// the browser will not sniff into a document.
+func setTranscriptImageHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 // findImageInTranscript scans the transcript for any USER_INPUT turn
