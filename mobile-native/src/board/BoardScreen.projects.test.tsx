@@ -1175,6 +1175,46 @@ it("keeps a legacy project's next page reachable after a reconnect", async () =>
 	act(() => tree.unmount());
 });
 
+it("pages the archived unresolved folder separately from the active one", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const key = "no-project";
+	const rows = Array.from({ length: 21 }, (_, index) =>
+		session(`local:archived-${index}`, { project: key, live: false, updated_at: minutesAgo(20 + index) }),
+	);
+	const fake = hub({
+		...fleet,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 1, 0) }),
+		catalogs: {
+			projects: [evenerProject({ key, name: "active-directory" })],
+			archived_projects: [
+				evenerProject({ key, name: "archived-directory", is_archived: true, session_count: rows.length }),
+			],
+		},
+		projectPages: {
+			"no-project:current": [session("local:active", { project: key, live: false })],
+			"archived_projects:no-project:current": rows,
+		},
+	});
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	foldProjectSection(tree, "archived");
+	await settleMicrotasks();
+	pressProjectRow(tree, "archived", key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).not.toContain("local:active");
+	expect(shownSessions(tree)).toContain(rows[0].ref);
+	expect(sessionPageReads(fake)).toContain("archived_projects recent@0");
+	pressMoreRow(tree, "archived", (item) => item.kind === "more" && item.projectKey === key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain(rows[20].ref);
+	pressProjectRow(tree, "projects", key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:active");
+	expect(shownSessions(tree)).toContain(rows[20].ref);
+	act(() => tree.unmount());
+});
+
 it("expands only the section whose project row was opened", async () => {
 	const id = hubId();
 	adoptedAnHourAgo(id);

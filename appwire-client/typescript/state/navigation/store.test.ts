@@ -2550,9 +2550,9 @@ test("boot hydrates default-expanded projects in catalog order, not resource-map
   expect(projectCalls).toEqual(["projects", "archived_projects", "test_runs"]);
 });
 
-test("boot hydrates both default-expanded unresolved folders on an older hub", async () => {
+test("boot hydrates default-expanded unresolved folders in each catalog", async () => {
   const m = emptyManifest({
-    catalogs: { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 1 } },
+    catalogs: { projects: { count: 1 }, archived_projects: { count: 1 }, test_runs: { count: 1 } },
   });
   const key = "no-project";
   await init((params) => {
@@ -2568,6 +2568,7 @@ test("boot hydrates both default-expanded unresolved folders on an older hub", a
   const roots = [...store.getState().resources.values()].filter((r) => r.key.kind === "project" && r.data);
   expect(roots.map((r) => r.key)).toEqual([
     { kind: "project", projectKey: key },
+    { kind: "project", projectKey: key, catalog: "archived_projects" },
     { kind: "project", projectKey: key, catalog: "test_runs" },
   ]);
 });
