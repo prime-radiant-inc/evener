@@ -3,7 +3,7 @@ import type { HostRequestParams, InstanceEntry, LaunchOption, ThreadStartRespons
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   chooseHost,
   completionDraft,
@@ -25,6 +25,10 @@ import {
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
+
+async function waitForStartReady(): Promise<void> {
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+}
 
 function availabilityClient() {
   return readyClient((fake) => {
@@ -71,6 +75,8 @@ test("the Advanced switch changes only the current draft", async () => {
     enabled: { openai: true },
   });
   expect(fake.calls.filter((call) => call.method === "evener/instance/setDisabled")).toEqual([]);
+  await user.click(modelTrigger());
+  expect(await screen.findByText("openai/gpt-5")).toBeTruthy();
 });
 
 test("a draft can include a hub-off instance in the real model picker", async () => {
@@ -238,6 +244,7 @@ test("a valid slash model overrides an excluded Advanced primary model", async (
   await setWorkingDir(user, "/tmp/project");
   act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides: { model: "openai/gpt-5" } }));
   await fillPrompt(user, "/model anthropic/claude-sonnet-4-5");
+  await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
@@ -320,6 +327,7 @@ test("an accepted launch clears only the availability selection it consumed", as
   await setWorkingDir(user, "/tmp/project");
   const selection = { source: "local", enabled: { openai: true } };
   act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: selection, model: "openai/gpt-5" }));
+  await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   await waitFor(() => expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull());
@@ -335,6 +343,7 @@ test("a launch preserves a newer availability change made while start is pending
   await setWorkingDir(user, "/tmp/project");
   const original = { source: "local", enabled: { openai: true } };
   act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: original, model: "openai/gpt-5" }));
+  await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   const newer = { source: "local", enabled: { openai: false } };
@@ -372,6 +381,7 @@ test("a valid Advanced primary overrides an excluded top-level model", async () 
       advancedOverrides: { model: "anthropic/claude-sonnet-4-5" },
     }),
   );
+  await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
 });
@@ -393,6 +403,56 @@ test("an excluded inherited fallback is filtered while the valid primary launche
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     launchOverrides: { modelFallbacks: [] },
   });
+});
+
+test("broken provider files preserve draft filtering and make switches read-only", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  const toggle = await screen.findByRole("switch", { name: "anthropic" });
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fake.on("evener/instance/list", () => ({
+    instances: [{ ...hubInstance("openai"), disabled: true }, hubInstance("anthropic")],
+    availableProviders: [],
+    writesRefused: true,
+  }));
+  act(() => fake.emitNotification({ method: "evener/auth/updated", params: { originClientId: "another-page" } }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  const restored = await screen.findByRole("switch", { name: "anthropic" });
+  expect(restored.getAttribute("aria-checked")).toBe("false");
+  await waitFor(() => expect((restored as HTMLButtonElement).disabled).toBe(true));
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a host change clears the old host's availability overrides", async () => {
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = availabilityClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(setupUser(), "/tmp/project");
+  act(() =>
+    completionDraft("/tmp/project").fields.setState({
+      sessionInstances: { source: "local", enabled: { openai: true } },
+    }),
+  );
+  await chooseHost("buildbox");
+  await chooseHost("Local");
+  expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull();
 });
 
 test("a global refresh preserves a model enabled only for this draft", async () => {

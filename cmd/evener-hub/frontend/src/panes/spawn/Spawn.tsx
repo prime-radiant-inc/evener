@@ -495,7 +495,14 @@ function SpawnForm({
       : [];
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);
   const [sessionInstances, setSessionInstances] = useDraftField(draft, "sessionInstances");
-  const providerInstancesSettled = providerSetup.status === "ready" || providerSetup.status === "missing";
+  const providerInstancesSettled =
+    providerSetup.status === "ready" ||
+    providerSetup.status === "missing" ||
+    (providerSetup.status === "error" && providerSetup.instances.length > 0);
+  // A host change discards the old host's choices rather than reviving them on return.
+  useEffect(() => {
+    if (sessionInstances !== null && sessionInstances.source !== submittedSource) setSessionInstances(null);
+  }, [submittedSource, sessionInstances, setSessionInstances]);
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close
   // exactly the dialog it retired: a cleanup that runs after a replacement
@@ -2701,7 +2708,8 @@ function SpawnForm({
       !scalars.modelProvider &&
       !scalars.model &&
       ((resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel, latestSessionInstances)) ||
-        (resolvedDefaultModel === "" && latestSessionInstances !== sessionInstances));
+        (resolvedDefaultModel === "" &&
+          (latestSessionInstances !== null || latestSessionInstances !== sessionInstances)));
     if (usesEvenerModels && (excludedSubmit || defaultSubmit)) {
       finishBusy();
       return;
@@ -3720,6 +3728,7 @@ function SpawnForm({
                   instances={providerSetup.instances}
                   availableProviders={providerSetup.availableProviders}
                   catalogModels={scopedModelCatalog?.models ?? []}
+                  writesRefused={providerSetup.writesRefused}
                   selection={sessionInstances}
                   source={submittedSource}
                   onChange={(name, enabled) =>

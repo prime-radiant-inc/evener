@@ -21,10 +21,12 @@ export function SessionInstanceList({
   source,
   onChange,
   catalogModels = [],
+  writesRefused = false,
 }: {
   instances: InstanceEntry[];
   availableProviders: ProviderDescriptor[];
   catalogModels?: Pick<ModelCatalogEntry, "provider" | "model">[];
+  writesRefused?: boolean;
   selection: SessionInstanceSelection | null;
   source: string;
   onChange: (name: string, enabled: boolean) => void;
@@ -52,7 +54,7 @@ export function SessionInstanceList({
                   <Switch
                     label={instance.name}
                     checked={enabled}
-                    disabled={!usable}
+                    disabled={!usable || writesRefused}
                     onChange={(next) => onChange(instance.name, next)}
                     description={
                       usable ? (

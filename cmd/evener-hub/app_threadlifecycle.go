@@ -620,6 +620,20 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 	return out, nil
 }
 
+// hubModelInstanceDisabled reports only a known hub-off provider. Invalid or
+// unqualified refs remain for the launch config's existing validation paths.
+func hubModelInstanceDisabled(cfg hubcore.WebConfig, raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	ref, err := hubParseModelRef(raw)
+	if err != nil || ref.Provider == "" {
+		return false
+	}
+	disabled, ok := cfg.Registry.Get().InstanceDisabled(ref.Provider)
+	return ok && disabled
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -720,6 +734,22 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if !explicitModel && cfg.Registry != nil {
 		if disabled, ok := cfg.Registry.Get().InstanceDisabled(modelRef.Provider); ok && disabled {
 			return localSpawnPlan{}, appwire.InvalidParams("the ambient default instance is disabled; choose a model explicitly")
+		}
+	}
+	// Inherited secondary models follow the same availability boundary. Explicit
+	// per-launch secondary choices are intentional opt-ins and stay untouched.
+	if cfg.Registry != nil {
+		if overrides.FastCheapModel == "" && hubModelInstanceDisabled(cfg, spawnResolved.Effective.FastCheapModel) {
+			spawnResolved.Effective.FastCheapModel = ""
+		}
+		if overrides.ModelFallbacks == nil && spawnResolved.Effective.ModelFallbacks != nil {
+			filtered := make([]string, 0, len(*spawnResolved.Effective.ModelFallbacks))
+			for _, fallback := range *spawnResolved.Effective.ModelFallbacks {
+				if !hubModelInstanceDisabled(cfg, fallback) {
+					filtered = append(filtered, fallback)
+				}
+			}
+			spawnResolved.Effective.ModelFallbacks = &filtered
 		}
 	}
 	modelErr := validateEvenerLaunchModel(ctx, cfg, modelRef, workingDir)

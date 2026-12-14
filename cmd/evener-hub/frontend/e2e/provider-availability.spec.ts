@@ -28,8 +28,11 @@ test("hub availability persists while a draft opts into a hub-off instance", asy
 
   await page.getByTestId("spawn-model-trigger").click();
   const modelInput = page.getByRole("combobox", { name: "Model" });
-  await modelInput.fill(secondaryModel);
-  await modelInput.press("Enter");
+  await modelInput.fill("fake-secondary");
+  const secondaryOption = page.getByRole("listbox", { name: "Model" }).getByRole("option");
+  await expect(secondaryOption).toHaveCount(1);
+  await secondaryOption.click();
+  await expect(page.getByTestId("spawn-model-value")).toHaveText(secondaryModel);
   const prompt = page.getByRole("textbox", { name: "Prompt", exact: true });
   await prompt.fill(sentinel);
   await page.getByRole("button", { name: "Start", exact: true }).click();
