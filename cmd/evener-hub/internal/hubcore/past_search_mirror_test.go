@@ -298,6 +298,59 @@ func TestFTSDeferredRefreshTracksThePromptActuallyMirrored(t *testing.T) {
 	}
 }
 
+func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
+	for _, waiter := range []string{"search", "prefix", "update"} {
+		t.Run(waiter, func(t *testing.T) {
+			header := strings.Repeat("header ", 40)
+			idx, id := searchContractIndex(t, hubtest.SessionID(t), header+"старый")
+			entry, ok := idx.FindIndexed(id)
+			if !ok {
+				t.Fatal("missing initial session")
+			}
+			writeMeta(t, entry.StateDir, schema.SessionMeta{ID: id, OriginalPrompt: header + "первый"})
+			idx.RefreshStatus(id)
+
+			// Let a competing search finish publishing after the waiter has
+			// captured the same generation but before it takes the writer lock.
+			seq := idx.lastSeq
+			before := pastBeforePublishFTS
+			defer func() { pastBeforePublishFTS = before }()
+			var first, second []PastEntry
+			pastBeforePublishFTS = func() {
+				pastBeforePublishFTS = before
+				if waiter == "prefix" {
+					path := schema.SessionMetaPath(entry.StateDir, id)
+					if err := os.Rename(path, path+".away"); err != nil {
+						t.Fatal(err)
+					}
+					first = idx.Search("header", 1, 0)
+					if err := os.Rename(path+".away", path); err != nil {
+						t.Fatal(err)
+					}
+					if got := ftsStoredPrompt(t, idx.dbPath, id); got != entry.row.PromptPrefix {
+						t.Fatalf("intermediate prompt = %q, want only the prefix", got)
+					}
+					return
+				}
+				first = idx.Search("первый", 1, 0)
+			}
+			if waiter != "update" {
+				second = idx.Search("первый", 1, 0)
+				if writes := idx.lastSeq - seq; waiter == "search" && writes != 1 {
+					t.Errorf("two searches of one generation committed %d publications, want 1", writes)
+				}
+			} else {
+				// The update supplies a full prompt the search could not read from disk.
+				idx.UpdateMeta(id, schema.SessionMeta{ID: id, Revision: 3, OriginalPrompt: header + "второй"})
+				second = idx.Search("второй", 1, 0)
+			}
+			if !containsEntryID(first, id) || !containsEntryID(second, id) {
+				t.Fatalf("search hits = %d, %d; want 1, 1", len(first), len(second))
+			}
+		})
+	}
+}
+
 func TestFTSRefreshOneReusesCommittedDeltaDuringOverlap(t *testing.T) {
 	for _, order := range []string{"serial", "overlap", "failed", "skipped"} {
 		t.Run(order, func(t *testing.T) {

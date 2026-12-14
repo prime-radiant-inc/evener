@@ -40,7 +40,7 @@ var (
 	}
 )
 
-func refreshPastOnStatus(past *hubcore.PastIndex) func(string) {
+func refreshPastOnStatus(past *hubcore.PastIndex) func(...string) {
 	return past.RefreshStatus
 }
 
