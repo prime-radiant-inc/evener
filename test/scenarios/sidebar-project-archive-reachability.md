@@ -14,10 +14,15 @@ exercise the same hub.
 - Create two scratch directories, `$A` and `$B`, outside any Git repository
   so they resolve to separate projects. Keep both directories on disk. The
   archive and delete requests check each project's canonical path.
-- Use the runbook's `thread/start` recipe in each directory. Record the session
-  IDs as `$SID_A` and `$SID_B`. After each turn finishes, send `thread/shutdown`
-  with `{"ref":"local:<SID>"}` for that session. Confirm each daemon has
-  stopped. An idle daemon still blocks project deletion.
+- Initialize AppWire with `protocolVersion` from [the hub's protocol
+  definition](../../appwire/types_protocol.go) (`evener-appwire-v7`).
+- Use the runbook's `thread/start` recipe with `cwd` set to `$A` and then `$B`.
+  Omit `launchOverrides.env.EVENER_STATE_DIR` from both requests. The disposable
+  hub already isolates its state. Its default project directories keep both
+  sessions in the index after shutdown.
+- Record the session IDs as `$SID_A` and `$SID_B`. After each turn finishes,
+  send `thread/shutdown` with `{"ref":"local:<SID>"}` for that session. Confirm
+  each daemon has stopped. An idle daemon still blocks project deletion.
 
 ## Read the projects
 
