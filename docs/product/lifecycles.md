@@ -170,14 +170,17 @@ States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 
 ### Goal admission
 
-A turn that ends with an active goal continues on one of two admissions. An
-inline resumption of the objective the model was already delivered continues
-the work silently: the next turn opens with the ordinary turn-start signal and
-no second goal record, and the server re-samples the goal, queue, ask and
-frontier facets so the live view stays current. Every other admission — a
-fresh objective, or one whose full reminder has not been delivered — re-states
-the goal as a real continuation record, because that turn exists to prevent a
-stop, not to continue one.
+An eligible goal admission sends the full `goal.Render` reminder as a real
+continuation record: a would-be stop with an eligible goal, a fresh drive,
+or an objective whose delivered generation has changed. The one suppression
+is narrow. At a scheduling cut in the same drain, a 30-round cap, an
+observer yield or a pending notification, the worker labels the boundary as
+more work, and an objective whose reminder is already delivered resumes
+without a new copy: the next turn opens with the ordinary turn-start signal
+and no second goal record, while the server re-samples the goal, queue, ask
+and frontier facets so the live view stays current. The suppression expires
+with its drain, and a due admission can also stand down without running, for
+a cleared or blocked goal, parked dependents, or higher-priority input.
 
 ### Host operation
 

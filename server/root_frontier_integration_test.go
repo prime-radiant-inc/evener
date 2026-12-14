@@ -513,9 +513,38 @@ func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
 		"frontier-resume-progress", "write_file",
 		map[string]any{"file_path": "resume-progress.txt", "content": "ROOT_FRONTIER_RESUME_PROGRESS"},
 	))))
-	var steered llm.Request
+	// The injection event is routed before the request that follows it even
+	// starts, so a request retained in a shared variable would race the test
+	// goroutine's read. The callback publishes immutable evidence through a
+	// channel instead: the send happens before the gate closes, so a receive
+	// after gate entry can never miss or race it.
+	type steerEvidence struct {
+		deliveries         int
+		carriedResumeRound bool
+	}
+	postSteer := newRootFrontierGate(t)
+	evidence := make(chan steerEvidence, 1)
 	steps = append(steps, func(req llm.Request) (llm.Response, error) {
-		steered = req
+		ev := steerEvidence{}
+		for _, message := range req.Messages {
+			for _, part := range message.Content {
+				if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "frontier-resume-progress" {
+					ev.carriedResumeRound = true
+				}
+			}
+		}
+		for _, text := range userTexts(req) {
+			if strings.Contains(text, "ROOT_FRONTIER_RESUME_STEER") {
+				ev.deliveries++
+			}
+		}
+		evidence <- ev
+		close(postSteer.entered)
+		select {
+		case <-postSteer.release:
+		case <-h.ctx.Done():
+			return llm.Response{}, h.ctx.Err()
+		}
 		return parityResponse(parityCall("frontier-resume-complete", "update_goal", map[string]any{"status": "complete"})), nil
 	})
 	steps = append(steps, step(parityCommunicate("frontier-resume-report", "RESUME_RESULT", true)))
@@ -563,27 +592,29 @@ func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(workDir, "resume-progress.txt")); err != nil || string(content) != "ROOT_FRONTIER_RESUME_PROGRESS" {
 		t.Fatalf("real resume tool result = %q, error = %v", content, err)
 	}
-	// The accepted steer reaches the model exactly once, inside the held
-	// resume's own execution: the request that follows the injection carries
-	// both the steering message and the resume round's tool result.
-	deliveries := 0
-	carriedResumeRound := false
-	for _, message := range steered.Messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "frontier-resume-progress" {
-				carriedResumeRound = true
-			}
-		}
-	}
-	for _, text := range userTexts(steered) {
-		if strings.Contains(text, "ROOT_FRONTIER_RESUME_STEER") {
-			deliveries++
-		}
-	}
-	if deliveries != 1 || !carriedResumeRound {
+	// Gate entry comes before the evidence read. The accepted steer reaches
+	// the model exactly once, inside the held resume's own execution: the
+	// request that follows the injection carries both the steering message
+	// and the resume round's tool result.
+	postSteer.await(h.ctx, t)
+	ev := <-evidence
+	if ev.deliveries != 1 || !ev.carriedResumeRound {
 		t.Fatalf("post-injection request steering deliveries = %d, resume round carried = %t; want the steer delivered once inside the held execution %q",
-			deliveries, carriedResumeRound, resumeID)
+			ev.deliveries, ev.carriedResumeRound, resumeID)
 	}
+	// The steer must not have started an execution of its own: while the
+	// post-injection request is held, the running execution is still the
+	// silent resume, and no later start has displaced it.
+	if running := sess.LatestExecutionTurnID(); running != resumeID {
+		t.Fatalf("running execution while the post-injection request is held = %q, want the silent resume %q", running, resumeID)
+	}
+	h.mu.Lock()
+	lastStarted := h.started[len(h.started)-1]
+	h.mu.Unlock()
+	if lastStarted != resumeID {
+		t.Fatalf("latest started execution while the post-injection request is held = %q, want the silent resume %q", lastStarted, resumeID)
+	}
+	postSteer.open()
 	run.await(h.ctx, t)
 	h.await(t, events.EventGoalEnded, nil)
 	h.await(t, events.EventSessionEnd, nil)
