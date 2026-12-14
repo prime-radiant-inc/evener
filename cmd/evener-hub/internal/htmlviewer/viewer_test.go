@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 )
 
@@ -21,16 +22,63 @@ func TestInertSnapshot(t *testing.T) {
 	}
 }
 
+func TestViewerAllowlistHeader(t *testing.T) {
+	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
+	w := httptest.NewRecorder()
+	Serve(w, httptest.NewRequest(http.MethodGet, "/display?viewer=1", nil), []byte(counter))
+	if got := w.Header().Get("Connection-Allowlist"); got != "();report-to=evener-audit" {
+		t.Fatalf("viewer connection allowlist = %q", got)
+	}
+}
+
+const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:100px;border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><iframe title="Viewer" src="%s"></iframe></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>`
+
 func TestBrowserPolicies(t *testing.T) {
 	if os.Getenv("EVENER_HTML_VIEWER_BROWSER_TESTS") != "1" {
 		t.Skip("opt-in Playwright engine checks")
 	}
+	var receiverHits atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /source", func(w http.ResponseWriter, r *http.Request) { Write(w, []byte(counter)) })
+	mux.HandleFunc("GET /receiver", func(w http.ResponseWriter, r *http.Request) {
+		receiverHits.Add(1)
+		fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("GET /receiver-hits", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, receiverHits.Load())
+	})
 	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
-	mux.HandleFunc("GET /viewer", func(w http.ResponseWriter, r *http.Request) { Serve(w, r, []byte(counter)) })
+	// The author document probes the hub receiver that the chat page reaches
+	// through its benign control, so a working receiver and a denied child are
+	// the same observation.
+	probe := func(host string) []byte {
+		return []byte(counter + fmt.Sprintf(`<script>fetch("http://%s/receiver").catch(() => {})</script>`, host))
+	}
+	mux.HandleFunc("GET /viewer", func(w http.ResponseWriter, r *http.Request) { Serve(w, r, probe(r.Host)) })
+	// These handlers keep the trusted viewer document but withhold the
+	// production allowlist: absent, or present only as a report.
+	withPolicy := func(reportOnly bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			rec := httptest.NewRecorder()
+			Serve(rec, r, probe(r.Host))
+			for name, values := range rec.Header() {
+				w.Header()[name] = values
+			}
+			w.Header().Del("Connection-Allowlist")
+			if reportOnly {
+				w.Header().Set("Connection-Allowlist-Report-Only", "()")
+			}
+			_, _ = w.Write(rec.Body.Bytes())
+		}
+	}
+	mux.HandleFunc("GET /viewer-absent", withPolicy(false))
+	mux.HandleFunc("GET /viewer-report-only", withPolicy(true))
 	mux.HandleFunc("GET /chat", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<!doctype html><style>iframe{display:block;width:100%;height:100px;border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><iframe title="Viewer" src="/viewer?viewer=1"></iframe></main>`)
+		src := r.URL.Query().Get("viewer")
+		if src == "" {
+			src = "/viewer?viewer=1"
+		}
+		fmt.Fprintf(w, chatPage, src)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()

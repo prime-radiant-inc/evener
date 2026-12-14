@@ -1,14 +1,91 @@
 (() => {
   if (self === parent) return;
   const source = new TextDecoder().decode(Uint8Array.from(atob(document.body.dataset.source), (c) => c.charCodeAt(0)));
-  const child = document.createElement("iframe");
-  child.title = "HTML snapshot";
-  child.sandbox = "allow-scripts";
-  child.referrerPolicy = "no-referrer";
   const prefix =
     '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
     document.body.dataset.policy +
     '"><meta name="referrer" content="no-referrer">';
-  child.srcdoc = prefix + source;
-  document.body.append(child);
+  // The author frame and the transient sentinel share one construction path,
+  // so the sentinel exercises exactly the depth, sandbox and inherited policy
+  // the author document would receive.
+  const mount = (html) => {
+    const child = document.createElement("iframe");
+    child.title = "HTML snapshot";
+    child.sandbox = "allow-scripts";
+    child.referrerPolicy = "no-referrer";
+    child.srcdoc = prefix + html;
+    document.body.append(child);
+    return child;
+  };
+  const showInert = (reason) => {
+    document.body.dataset.inert = reason;
+    const note = document.createElement("p");
+    note.textContent = reason;
+    const pre = document.createElement("pre");
+    pre.textContent = source;
+    document.body.replaceChildren(note, pre);
+  };
+  // Runs only as the opaque sentinel's inline script. CSP never emits a
+  // connection-allowlist report, so an "enforce" verdict on the no-ICE-server
+  // WebRTC probe is positive evidence that the inherited allowlist refused a
+  // connection the author CSP cannot carry.
+  const inspectBoundary = () =>
+    new Promise((resolve) => {
+      if (typeof RTCPeerConnection === "undefined" || typeof ReportingObserver === "undefined") return resolve(false);
+      let settled = false;
+      let pc;
+      let timer;
+      const finish = (report) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        observer.disconnect();
+        if (pc) pc.close();
+        resolve(!!(report && report.body && report.body.disposition === "enforce" && report.body.connection === "webrtc"));
+      };
+      const observer = new ReportingObserver(
+        (reports) => {
+          const report = reports.find((r) => r.type === "connection-allowlist");
+          if (report) finish(report.toJSON());
+        },
+        { types: ["connection-allowlist"] },
+      );
+      observer.observe();
+      timer = setTimeout(() => finish(null), 1000);
+      try {
+        pc = new RTCPeerConnection({ iceServers: [] });
+        pc.createDataChannel("connection-allowlist-check");
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer))
+          .catch(() => finish(null));
+      } catch {
+        finish(null);
+      }
+    });
+  // Snapshot markup enters a freshly mounted frame only after the trusted child
+  // reports the inherited connection denial from its own opaque context, and
+  // only from that frame. Silence keeps the timeout; a negative answer settles.
+  const sentinelProvesBoundary = () =>
+    new Promise((resolve) => {
+      let sentinel;
+      let timer;
+      const finish = (proven) => {
+        removeEventListener("message", onMessage);
+        clearTimeout(timer);
+        if (sentinel) sentinel.remove();
+        resolve(proven);
+      };
+      const onMessage = (event) => {
+        if (!sentinel || event.source !== sentinel.contentWindow || event.origin !== "null") return;
+        if (typeof event.data === "boolean") finish(event.data);
+      };
+      addEventListener("message", onMessage);
+      timer = setTimeout(() => finish(false), 2000);
+      sentinel = mount("<script>(" + inspectBoundary + ")().then((p) => parent.postMessage(p, '*'))<" + "/script>");
+    });
+  sentinelProvesBoundary().then((proven) => {
+    if (!proven)
+      return showInert("This browser could not verify the document's connection restrictions, so the snapshot is shown as source.");
+    mount(source);
+  });
 })();
