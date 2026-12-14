@@ -9,7 +9,7 @@ import {
 	type ProjectCatalog,
 	type ProjectSessionTier,
 } from "../projectBrowser";
-import { type ProjectSection, type ProjectsView, projectsView } from "./projectTree";
+import { type ProjectSection, type ProjectsView, projectSection, projectsView } from "./projectTree";
 
 export const PROJECT_SECTIONS: readonly ProjectSection[] = ["projects", "archived"];
 const CATALOGS: Record<ProjectSection, ProjectCatalog> = {
@@ -74,11 +74,13 @@ export function useProjectSections(hubId: string) {
 	};
 	const legacy = useSectionView(hubId, controllers?.legacy ?? null);
 	// The older catalog's next page shows under the section its rows do.
-	const legacyCarrier = legacy.projects.some((project) => !project.is_archived) ? "projects" : "archived";
+	const legacyCarrier = legacy.projects.some((project) => projectSection(project) === "projects")
+		? "projects"
+		: "archived";
 	const merged = useMemo(
 		() => ({
-			projects: withLegacy(views.projects, legacy, false, legacyCarrier === "projects"),
-			archived: withLegacy(views.archived, legacy, true, legacyCarrier === "archived"),
+			projects: withLegacy(views.projects, legacy, "projects", legacyCarrier === "projects"),
+			archived: withLegacy(views.archived, legacy, "archived", legacyCarrier === "archived"),
 		}),
 		[views.projects, views.archived, legacy, legacyCarrier],
 	);
@@ -90,7 +92,7 @@ export function useProjectSections(hubId: string) {
 			open: () => void controller?.initialLoad(),
 			loadMoreProjects: () => {
 				if (views[name].remaining > 0) void controller?.loadMoreProjects();
-				else if (merged[name].remaining > views[name].remaining) void controllers?.legacy?.loadMoreProjects();
+				else if (legacyCarrier === name && legacy.remaining > 0) void controllers?.legacy.loadMoreProjects();
 			},
 		};
 	};
@@ -109,10 +111,10 @@ export function useProjectSections(hubId: string) {
 function withLegacy(
 	view: ProjectsView,
 	legacy: ProjectsView,
-	archived: boolean,
+	section: ProjectSection,
 	carriesRemaining: boolean,
 ): ProjectsView {
-	const rows = legacy.projects.filter((project) => !!project.is_archived === archived);
+	const rows = legacy.projects.filter((project) => projectSection(project) === section);
 	if (rows.length === 0 && !(carriesRemaining && legacy.remaining > 0)) return view;
 	const keys = new Set(rows.map((project) => project.key));
 	const pages = new Map(view.pages);

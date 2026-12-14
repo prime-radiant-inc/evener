@@ -11,7 +11,7 @@ import {
 import { navigationStore } from "../../stores/navigation/store";
 import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
-import { pinSectionDisclosureID, type RailGroupingMode, revealExpansionIds } from "./railNodes";
+import { pinSectionDisclosureID, type RailGroupingMode, type RailProject, revealExpansionIds } from "./railNodes";
 import type { RailResources } from "./railPending";
 import { allRailProjects, projectRootKey, resourceData, resourceState } from "./railResources";
 
@@ -21,7 +21,7 @@ interface RevealRequestGuard {
 }
 
 /** The catalog a location names as its project's source, when it names one. */
-function sourceCatalog(location: { catalog?: string }): "projects" | "archived_projects" | "test_runs" | undefined {
+function sourceCatalog(location: { catalog?: string }): RailProject["catalog"] {
   const catalog = location.catalog;
   return catalog === "projects" || catalog === "archived_projects" || catalog === "test_runs" ? catalog : undefined;
 }
@@ -129,13 +129,11 @@ export function useRailReveal({
         resources.archivedProjects.some((project) => project.key === location.project_key);
       const catalog =
         source ?? allRailProjects(resources).find((project) => project.key === location.project_key)?.catalog;
-      return archived
-        ? {
-            sectionKey: ARCHIVED_SECTION_KEY,
-            defaultOpen: false,
-            catalog: catalog ?? ("archived_projects" as const),
-          }
-        : { sectionKey: PROJECTS_SECTION_KEY, defaultOpen: true, catalog: catalog ?? ("projects" as const) };
+      return {
+        sectionKey: archived ? ARCHIVED_SECTION_KEY : PROJECTS_SECTION_KEY,
+        defaultOpen: !archived,
+        catalog: catalog ?? (archived ? "archived_projects" : "projects"),
+      } as const;
     },
     [resources],
   );

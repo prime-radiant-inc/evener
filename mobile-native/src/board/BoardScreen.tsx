@@ -105,6 +105,7 @@ import {
 	type ProjectsView,
 	type ProjectTreeItem,
 	projectRevealTarget,
+	projectSection,
 	projectTreeItems,
 	SECTION_FOLDS,
 } from "./projectTree";
@@ -903,7 +904,7 @@ function Board({
 		if (legacyController) {
 			const legacyExpanded = new Set(
 				projectSections.legacy.view.projects
-					.filter((project) => expanded[project.is_archived ? "archived" : "projects"].has(project.key))
+					.filter((project) => expanded[projectSection(project)].has(project.key))
 					.map((project) => project.key),
 			);
 			showExpanded(legacyController, legacyExpanded);
@@ -916,11 +917,10 @@ function Board({
 			projectSections[section].loadMoreProjects();
 			return;
 		}
-		const legacyProject = projectSections.legacy.view.projects.find((project) => project.key === item.projectKey);
-		const source =
-			legacyProject && !!legacyProject.is_archived === (section === "archived")
-				? legacyController
-				: projectSections[section].controller;
+		const fromLegacy = projectSections.legacy.view.projects.some(
+			(project) => project.key === item.projectKey && projectSection(project) === section,
+		);
+		const source = fromLegacy ? legacyController : projectSections[section].controller;
 		void source?.loadMoreSessions(item.projectKey, item.tier);
 	};
 	const readVisibleMore = () => {

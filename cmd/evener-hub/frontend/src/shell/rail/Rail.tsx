@@ -1115,10 +1115,16 @@ function NavigationRail({
     );
   }
   const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
+  const projectsWithOverflow = withCatalogOverflow(
+    projectsTier.nodes,
+    resources.catalogOverflow?.projects,
+    "catalog:projects",
+    "projects",
+  );
+  // A legacy test_runs page extends here; each newly loaded project still
+  // lands in the fold its own archive status names.
   const projectsSectionNodes = withCatalogOverflow(
-    withCatalogOverflow(projectsTier.nodes, resources.catalogOverflow?.projects, "catalog:projects", "projects"),
-    // A legacy test_runs page extends here; each newly loaded project still
-    // lands in the fold its own archive status names.
+    projectsWithOverflow,
     resources.catalogOverflow?.test_runs,
     "catalog:test_runs",
     "test_runs",

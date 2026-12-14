@@ -22,6 +22,10 @@ import type { OrganizeBy } from "./boardMemory";
 export type Grouping = "flat" | OrganizeBy;
 export type ProjectSection = "projects" | "archived";
 
+export function projectSection(project: NavigationProjectSummary): ProjectSection {
+	return project.is_archived ? "archived" : "projects";
+}
+
 /** One tier's page as the project data holds it. */
 export interface TierPage {
 	rows: readonly NavigationSessionSummary[];
