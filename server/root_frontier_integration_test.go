@@ -499,7 +499,7 @@ func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
 	steps := []func(llm.Request) (llm.Response, error){
 		step(parityCommunicate("frontier-resume-seed", "SEED_RESULT", true)),
 	}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		steps = append(steps, step(parityResponse(parityCall(
 			fmt.Sprintf("frontier-resume-round-%d", i), "write_file",
 			map[string]any{"file_path": "progress.txt", "content": fmt.Sprintf("ROUND_%d", i)},
@@ -524,7 +524,7 @@ func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
 	}
 	postSteer := newRootFrontierGate(t)
 	evidence := make(chan steerEvidence, 1)
-	steps = append(steps, func(req llm.Request) (llm.Response, error) {
+	checkSteering := func(req llm.Request) (llm.Response, error) {
 		ev := steerEvidence{}
 		for _, message := range req.Messages {
 			for _, part := range message.Content {
@@ -546,8 +546,8 @@ func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
 			return llm.Response{}, h.ctx.Err()
 		}
 		return parityResponse(parityCall("frontier-resume-complete", "update_goal", map[string]any{"status": "complete"})), nil
-	})
-	steps = append(steps, step(parityCommunicate("frontier-resume-report", "RESUME_RESULT", true)))
+	}
+	steps = append(steps, checkSteering, step(parityCommunicate("frontier-resume-report", "RESUME_RESULT", true)))
 	script.script(steps...)
 
 	run := h.start(t, "ROOT_FRONTIER_RESUME_BEGIN", agent.EntryUserInput)

@@ -1493,8 +1493,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// by its own durable reservation; a goal continuation and a notification
 	// wake have nothing to name them.
 	//
-	// A continuation is named here because acceptContinuationInput cannot
-	// refuse. A notification wake took its name above, before it consumed any
+	// A notification wake took its name above, before it consumed any
 	// wake state, so that a wake it cannot name stands down while standing
 	// down is still free.
 	if kind == EntryContinuation {
@@ -1517,7 +1516,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		// A filtered wake and an ineligible inline drive stand down the same
 		// way: no turn admitted, no fold.
-		if !(proceed && s.acceptContinuationInput(ctx, renderedInput, runningTurnID)) {
+		if !proceed || !s.acceptContinuationInput(ctx, renderedInput, runningTurnID) {
 			s.mu.Lock()
 			s.contStoodDown = true
 			s.mu.Unlock()
