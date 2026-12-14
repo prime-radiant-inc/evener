@@ -916,6 +916,9 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 		t.Fatalf("StartTurn(2): %v", err)
 	}
 	<-turn2Entered
+	// Drain the daemon's history writer so saved reads won't race its index lock.
+	// Server.Close leaves the route registered and turn 2 blocked in the provider.
+	daemon.daemon.Close()
 
 	transientErr := appwire.SessionUnavailable("local daemon unavailable: connection reset")
 	faultSrc.setReadErr(transientErr)
