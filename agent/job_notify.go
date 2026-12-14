@@ -49,12 +49,16 @@ const (
 // failureMarkerRe matches the line shapes gate and test runners print when a
 // run fails: go test's "--- FAIL:" blocks and ".go:42:" assertion lines,
 // compiler and lint findings, pytest/cargo error lines, and the shell-level
-// diagnostics a failed command leaves in the log. It is recall-biased: a
-// stray line like "0 errors" costs one of the block's capped hits, while a
-// missed true failure costs the diagnosis the block exists to deliver. The
-// failed-job instruction interpolates this same pattern, so the evidence
-// block and the search it points the model at recognize the same diagnostics.
-var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|FAILED|\.go:[0-9]+:|error|panic:|fatal|command not found|permission denied|no such file or directory)`)
+// diagnostics a failed command leaves in the log. The broad alternatives
+// ("error", "FAILED", "fatal") match whole words only, so a passing test
+// whose name carries one of them (TestApplyError, TestFailedRetry) is
+// routine progress and cannot spend the block's hit budget. It is
+// recall-biased: a stray line like "0 errors" costs one of the block's
+// capped hits, while a missed true failure costs the diagnosis the block
+// exists to deliver. The failed-job instruction interpolates this same
+// pattern, so the evidence block and the search it points the model at
+// recognize the same diagnostics.
+var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -344,14 +348,18 @@ func clipFailureEvidenceLines(content string) string {
 // failureEvidenceLine bounds one failure-block line to limit characters,
 // keeping the diagnostic visible: a plain head-truncate would show only the
 // prefix when the marker sits deep in a long line, so a line whose marker
-// starts past the limit windows around the marker instead.
+// starts past the limit windows around the marker instead. Every original
+// line stays exactly one line — a standalone truncation marker would take
+// a context slot from the details printed under the assertion.
 func failureEvidenceLine(line string, limit int) string {
 	if len(line) <= limit {
 		return line
 	}
 	loc := failureMarkerRe.FindStringIndex(line)
 	if len(loc) < 2 || loc[0] < limit {
-		return limitWatchText(line, limit)
+		// 3 bytes of room for the ellipsis, byte-wise like the window below,
+		// so the emit loop's cap never re-truncates the line
+		return line[:limit-3] + "…"
 	}
 	start := max(loc[0]-80, 0)
 	// leave room for the leading ellipsis byte-wise so the emit loop's cap

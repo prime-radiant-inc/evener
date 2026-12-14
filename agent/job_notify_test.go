@@ -967,7 +967,7 @@ func TestTerminalNotificationFailedShellJobInstructsOutputMatch(t *testing.T) {
 	}
 
 	text := deliveredNotificationText(t, adapter)
-	markerPattern := `(?i)(--- FAIL|^FAIL|FAILED|\.go:[0-9]+:|error|panic:|fatal|command not found|permission denied|no such file or directory)`
+	markerPattern := `(?i)(--- FAIL|^FAIL|\bFAILED\b|\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`
 	for _, want := range []string{
 		`The retained output is searchable; search failures with read_transcript(transcript_ref="job:job_fmatch", `,
 		`output_match="` + markerPattern + `", context_lines=5) instead of paging the whole log.`,
@@ -1388,6 +1388,97 @@ func TestTerminalNotificationFailedShellJobWindowsDeepMarkers(t *testing.T) {
 	text := deliveredNotificationText(t, adapter)
 	if !strings.Contains(text, "--- FAIL: TestDeep") {
 		t.Fatalf("a marker past the per-line cap must still be visible in the block:\n%s", text)
+	}
+}
+
+// Passing tests whose names carry "Error", "Failed", or "Fatal" are
+// routine go-test progress, not failure evidence: the marker alternatives
+// must not match inside test identifiers, or a run of passing tests spends
+// the block's whole hit budget before the real failure's diagnostic appears.
+func TestTerminalNotificationFailedShellJobIgnoresPassingTestNames(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"=== RUN   TestApplyError\n" +
+		"--- PASS: TestApplyError (0.00s)\n" +
+		"=== RUN   TestRequestFailedTiming\n" +
+		"--- PASS: TestRequestFailedTiming (0.00s)\n" +
+		strings.Repeat("=== RUN   TestFatalPathHandler\n--- PASS: TestFatalPathHandler (0.00s)\n", 2) +
+		"--- FAIL: TestReal (0.01s)\n" +
+		"    real_test.go:99: expected 1 got 2\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_passnames", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("failed job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	if !strings.Contains(block, "--- FAIL: TestReal") {
+		t.Errorf("the real failure must lead the block even under passing-test-name noise:\n%s", block)
+	}
+	if !strings.Contains(block, "real_test.go:99: expected 1 got 2") {
+		t.Errorf("the real failure's diagnostic must stay in the block:\n%s", block)
+	}
+	if strings.Contains(block, "--- PASS:") {
+		t.Errorf("passing tests are progress, not failure evidence:\n%s", block)
+	}
+}
+
+// A too-long assertion line must hold exactly one slot in the clipped
+// window: a standalone truncation-marker line would take the place of a real
+// context line, so the details printed under a truncated assertion stay in
+// the block.
+func TestTerminalNotificationFailedShellJobTruncatesLongLinesInline(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	assertion := "    widget_test.go:42: want 3, got 4: " + strings.Repeat("a", 400)
+	middle := strings.Repeat("filler line\n", 200) +
+		assertion + "\n" +
+		"    detail one\n" +
+		"    detail two\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_inline", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("failed job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	if !strings.Contains(block, "detail one") {
+		t.Errorf("the first detail under a truncated assertion must stay in the block:\n%s", block)
+	}
+	if !strings.Contains(block, "detail two") {
+		t.Errorf("the second detail must not lose its context slot to a truncation marker:\n%s", block)
+	}
+	if strings.Contains(block, "[truncated]") {
+		t.Errorf("a clipped line must stay one line, not spend a second slot on its marker:\n%s", block)
 	}
 }
 

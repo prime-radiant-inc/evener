@@ -86,9 +86,10 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case .prose:
             if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
         case nil:
-            // A job's completion delivered to a watch: its output, else what
-            // the frame says.
-            if let line = excerpt.flatMap(lastLine) { return .output(line) }
+            // A job's completion delivered to a watch: its first diagnostic
+            // when a failed gate leads the excerpt, else its output, else
+            // what the frame says.
+            if let line = excerpt.flatMap(firstFailureLine) ?? excerpt.flatMap(lastLine) { return .output(line) }
             if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
         case .eventTriggered, .progressTick:
             break

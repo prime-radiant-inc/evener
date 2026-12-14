@@ -65,9 +65,8 @@ test("an unterminated failure block falls back to the tail bound", () => {
 // sequence can swallow the tail entirely when the preview is parsed back. The
 // head previews as plain text; the log tail keeps its ANSI rendering.
 test("a colored failure head bounds on visible text and never cuts an escape", () => {
-  const failure = "F".repeat(197) + "\u001B[31;1m" + "F".repeat(100) + "\u001B[0m";
-  const excerpt =
-    "first failure lines:\n" + failure + "\nexcerpt:\nLOG_LINE_MARKER\n" + "t".repeat(100) + "_TAIL_MARKER";
+  const failure = `${"F".repeat(197)}\u001B[31;1m${"F".repeat(100)}\u001B[0m`;
+  const excerpt = `first failure lines:\n${failure}\nexcerpt:\nLOG_LINE_MARKER\n${"t".repeat(100)}_TAIL_MARKER`;
   const preview = excerptPreview(excerpt, true);
   expect(preview).toContain("first failure lines:");
   expect(preview).toContain("F".repeat(200));
