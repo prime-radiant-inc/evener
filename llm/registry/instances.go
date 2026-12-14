@@ -114,6 +114,16 @@ func (r *Registry) authReadyToLaunch(name string, t Transport) bool {
 	return t.Auth != AuthOAuthGitHubCopilot || r.copilotAuthState(name) == copilotRecordReady
 }
 
+// implicitCredentialReady applies the same no-network credential gate to a
+// derived provider and its sparse availability shadow.
+func (r *Registry) implicitCredentialReady(rec *record, t Transport) bool {
+	if t.Auth == AuthNone || t.Auth == AuthOptionalBearer {
+		return true
+	}
+	cred, _ := r.credential(rec, t)
+	return cred.Source != "none"
+}
+
 func fileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && !st.IsDir()
@@ -1198,7 +1208,11 @@ func (r *Registry) computeInstances() {
 			pos = custom
 		}
 		t := r.connectionTransport(rec)
-		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: r.authReadyToLaunch(name, t)}
+		autoSelectable := r.authReadyToLaunch(name, t)
+		if rec.implicitShadow && t.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(rec, t) {
+			autoSelectable = false
+		}
+		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: autoSelectable}
 	}
 	for id, rec := range r.curated {
 		if rec.head.Implicit == nil || !*rec.head.Implicit || rec.head.Hidden {
@@ -1224,7 +1238,7 @@ func (r *Registry) computeInstances() {
 				continue
 			}
 			autoSelectable = state == copilotRecordReady
-		} else if cred, _ := r.credential(rec, t); cred.Source == "none" && t.Auth != AuthNone && t.Auth != AuthOptionalBearer {
+		} else if !r.implicitCredentialReady(rec, t) {
 			continue
 		}
 		pos, ok := rank[id]

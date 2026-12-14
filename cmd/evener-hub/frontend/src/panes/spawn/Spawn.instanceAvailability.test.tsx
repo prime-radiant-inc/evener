@@ -640,6 +640,30 @@ test("a fallback caused by draft availability does not save a sticky default", a
   expect(JSON.parse(localStorage.getItem("evener-hub.spawn-defaults./tmp/project") ?? "{}")).not.toHaveProperty(
     "model",
   );
+  await waitFor(() => expect(completionDraft("/tmp/project").fields.getState().model).toBe(""));
+  expect(completionDraft("/tmp/project").fields.getState().defaultModelFallback).toBeNull();
+});
+
+test("restoring a default instance retires its automatic fallback", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
+  expect(completionDraft("/tmp/project").fields.getState().defaultModelFallback).toBeNull();
 });
 
 test("a draft-enabled inherited fast-cheap model is explicit for that launch", async () => {

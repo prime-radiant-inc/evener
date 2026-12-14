@@ -2192,34 +2192,44 @@ function SpawnForm({
         ? "resolved-default"
         : "default";
 
-  // Catalog changes may install the uncredentialed-default fallback without
-  // re-resolving the launch config.
+  // Catalog changes install, replace, or retire the uncredentialed-default
+  // fallback. Only a model still bearing that marker is automatic; explicit
+  // picks, including one that repeats the fallback, are never rewritten.
   useEffect(() => {
     if (resolvedDefaults === null || scopedModelCatalog === null) return;
+    const current = modelRef.current;
+    const automatic = defaultModelFallback !== null && current === defaultModelFallback;
+    if (current !== "" && !automatic) return;
     const models = scopedModelCatalog.models;
     const defaultModel = resolvedDefaultModel;
     const slash = defaultModel.indexOf("/");
     const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
-    if (defaultModel === "" || modelRef.current !== "" || models.length === 0) return;
-    // Remote launches never adopt a controller-side first-model fallback.
-    if (remoteLaunch) return;
     const defaultCredentialed = models.some((entry) => entry.provider === defaultProvider);
     const fallback = models[0];
-    if (
+    const next =
+      defaultModel !== "" &&
+      !remoteLaunch &&
       usesEvenerModels &&
       advancedModel === "" &&
       !defaultCredentialed &&
       fallback &&
       !providerConnectionScopeMatches
-    ) {
-      const installed = `${fallback.provider}/${fallback.model}`;
-      setDefaultModelFallback(installed);
-      setModel(installed);
+        ? `${fallback.provider}/${fallback.model}`
+        : "";
+    if (next === "") {
+      if (automatic) {
+        setDefaultModelFallback(null);
+        setModel("");
+      }
+    } else if (next !== current || defaultModelFallback !== next) {
+      setDefaultModelFallback(next);
+      setModel(next);
     }
   }, [
     resolvedDefaults,
     scopedModelCatalog,
     resolvedDefaultModel,
+    defaultModelFallback,
     advancedModel,
     remoteLaunch,
     usesEvenerModels,

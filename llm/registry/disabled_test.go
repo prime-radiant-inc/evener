@@ -1161,6 +1161,22 @@ func TestProviderDisabledShadowKeepsImplicitInstance(t *testing.T) {
 	}
 }
 
+func TestProviderEnabledSparseShadowWithoutCredentialDoesNotWinDefault(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, nil, "[providers.openai]\ndisabled = false\n[providers.ollama]\ndefault_model = \"llama3:8b\"\n")
+	name, _, err := r.DefaultInstance()
+	if err != nil || name != "ollama" {
+		t.Fatalf("default = %q, %v, want the credentialed keyless sibling", name, err)
+	}
+	inst, ok := r.Instance("openai")
+	if !ok || !inst.Implicit || inst.Disabled {
+		t.Fatalf("openai shadow = %+v, ok=%v, want an enabled implicit instance", inst, ok)
+	}
+	if _, err := r.Resolve("openai/gpt-5.6"); err != nil {
+		t.Fatalf("explicit Resolve on the credential-less shadow: %v", err)
+	}
+}
+
 func TestProviderDisabled_SkipsDiscoveryButResolvesExplicitly(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, nil, "default = \"work\"\n[providers.work]\nbase = \"openai\"\napi_key = \"work-key\"\ndefault_model = \"gpt-5.6\"\ndisabled = true\n[providers.other]\nbase = \"openai\"\napi_key = \"other-key\"\ndefault_model = \"gpt-5.6\"\n")
