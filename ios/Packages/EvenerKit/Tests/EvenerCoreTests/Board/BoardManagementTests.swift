@@ -98,13 +98,22 @@ struct BoardManagementTests {
 
         let limit = BoardStore.projectCatalogLimit
         let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
-        harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [project("ordinary")]))
+        harness.reply(
+            await harness.read(projects),
+            NavFixture.response(projects, projects: [project("ordinary")], remaining: 1))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.fail(await harness.read(legacy))
         try await settled("the healthy projects stay while the legacy read retries") {
             board.projects.rows.map(\.key) == ["ordinary"] && board.projects.failed
         }
         #expect(!board.failed)
+        #expect(board.projects.loaded && board.projects.remaining == 1)
+        Task { await board.loadMoreProjects() }
+        let next = projects.at(offset: 1)
+        harness.reply(await harness.read(next), NavFixture.response(next, projects: [project("ordinary-two")]))
+        try await settled("the healthy catalog can page before the retry") {
+            board.projects.rows.map(\.key) == ["ordinary", "ordinary-two"]
+        }
 
         board.pause()
         board.resume()
@@ -112,7 +121,7 @@ struct BoardManagementTests {
             await harness.read(legacy),
             NavFixture.response(legacy, projects: [project("legacy-live")]))
         try await settled("the legacy project lands on the retry") {
-            board.projects.rows.map(\.key) == ["ordinary", "legacy-live"] && !board.projects.failed
+            board.projects.rows.map(\.key) == ["ordinary", "ordinary-two", "legacy-live"] && !board.projects.failed
         }
         board.stop()
         await harness.close()
@@ -123,27 +132,33 @@ struct BoardManagementTests {
         let board = BoardStore(session: harness.session)
         board.start()
         try await harness.connect()
-        await harness.answerBoot(testRuns: 2)
-        await until { board.manifest?.catalogs.testRuns.count == 2 }
-        board.showProjects()
+        await harness.answerBoot(testRuns: 4)
+        await until { board.manifest?.catalogs.testRuns.count == 4 }
+        board.selectCatalog(.archivedProjects)
 
         let limit = BoardStore.projectCatalogLimit
-        let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
+        let projects = NavigationResourceKey.catalog(.archivedProjects, offset: 0, limit: limit)
         harness.reply(await harness.read(projects), NavFixture.response(projects))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.reply(
             await harness.read(legacy),
-            NavFixture.response(legacy, projects: [project("legacy-one")], remaining: 1))
+            NavFixture.response(legacy, projects: [project("active-one")], remaining: 3))
         try await settled("the first legacy page landed") {
-            board.projects.rows.map(\.key) == ["legacy-one"] && board.projects.remaining == 1
+            board.projects.rows.isEmpty && board.projects.loaded && board.projects.remaining == 3
         }
 
         Task { await board.loadMoreProjects() }
-        let next = legacy.at(offset: 1)
-        harness.reply(
-            await harness.read(next),
-            NavFixture.response(next, projects: [project("legacy-two")]))
-        try await settled("the second legacy page landed") {
+        let hidden = legacy.at(offset: 1)
+        harness.reply(await harness.read(hidden), NavFixture.response(hidden, projects: [project("active-two")], remaining: 2))
+        try await settled("the page end advances even when the row belongs in Projects") {
+            board.projects.rows.isEmpty && board.projects.loaded && board.projects.remaining == 2
+        }
+
+        Task { await board.loadMoreProjects() }
+        let next = legacy.at(offset: 2)
+        let archived = [project("legacy-one", archived: true), project("legacy-two", archived: true)]
+        harness.reply(await harness.read(next), NavFixture.response(next, projects: archived))
+        try await settled("the next visible legacy page landed") {
             board.projects.rows.map(\.key) == ["legacy-one", "legacy-two"]
         }
 
@@ -155,8 +170,10 @@ struct BoardManagementTests {
                     kind: .catalog, catalog: NavigationCatalog.testRuns.rawValue, revision: 2)))
         harness.reply(
             await harness.read(legacy),
-            NavFixture.response(legacy, projects: [project("legacy-one")], remaining: 1, revision: 2))
-        harness.reply(await harness.read(next), NavFixture.response(next, projects: [project("legacy-two")], revision: 2))
+            NavFixture.response(legacy, projects: [project("active-one")], remaining: 3, revision: 2))
+        harness.reply(
+            await harness.read(hidden), NavFixture.response(hidden, projects: [project("active-two")], remaining: 2, revision: 2))
+        harness.reply(await harness.read(next), NavFixture.response(next, projects: archived, revision: 2))
         try await settled("the refreshed legacy pages keep both projects") {
             board.projects.rows.map(\.key) == ["legacy-one", "legacy-two"]
         }
@@ -181,7 +198,7 @@ struct BoardManagementTests {
             await sentRead(harness, legacy),
             NavFixture.response(legacy, projects: [project("shared", archived: true)]))
         try await settled("both catalogs settle with the shown project placed by its archive status") {
-            board.projects.rows.map(\.key) == ["shared"] && board.projects.loaded
+            board.projects.rows.map(\.key) == ["shared"] && board.projects.loaded && !board.projects.loading
         }
         let shared = try #require(board.projects.rows.first { $0.key == "shared" })
         #expect(board.sourceCatalog(for: shared) == .projects)

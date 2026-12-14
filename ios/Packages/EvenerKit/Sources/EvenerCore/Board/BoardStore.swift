@@ -1070,7 +1070,7 @@ public final class BoardStore {
             page.rows.append(row)
             sources[row.key] = .testRuns
         }
-        page.loaded = selected.loaded && legacy.loaded
+        page.loaded = selected.loaded || legacy.loaded
         page.remaining += legacy.remaining
         page.loading = selected.loading || legacy.loading
         page.failed = selected.failed || legacy.failed
