@@ -3,14 +3,26 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/reviewmcp"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -296,15 +308,8 @@ func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness(harnessID, recordDir, "block") +
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	held := f.startHeldTurn(client, entry)
-	defer f.cancelHeldTurn(client, entry, held.Turn)
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+	client, entry, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
 
 	child := startDelegation(t, session, 10, map[string]any{
 		"harness": harnessID, "name": "summary-child",
@@ -441,5 +446,413 @@ func TestServeACPDelegationActivityListReportsRunningChild(t *testing.T) {
 	if settled := threadListRootTally(t, client, entry.WorkspaceRef); settled == nil ||
 		settled.Running != 0 || settled.Failed != 0 || settled.Done != 1 {
 		t.Fatalf("root subagents tally after the child settled = %+v, want done=1", settled)
+	}
+}
+
+// TestServeACPDelegationRunningReadOmitsUnsettledFields pins the running read's
+// wire shape: outcome, reason, text, truncated and next_cursor are omitted
+// until the run settles, so a running report never carries zero-valued fields.
+func TestServeACPDelegationRunningReadOmitsUnsettledFields(t *testing.T) {
+	const harnessID = "child-read-shape"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, recordDir, "block") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "read-shape",
+		"brief": "stay inside the run", "request_id": "req-read-shape-1",
+	})
+	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
+
+	raw := delegationToolCall(t, session, 20, "delegate_read", map[string]any{"run": child.Run})
+	var result struct {
+		StructuredContent map[string]json.RawMessage `json:"structuredContent"` //nolint:tagliatelle // the MCP tool result wire field is camelCase
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("delegate_read result does not decode: %v (raw %s)", err, raw)
+	}
+	for _, key := range []string{"outcome", "reason", "text", "truncated", "next_cursor"} {
+		if _, present := result.StructuredContent[key]; present {
+			t.Fatalf("running delegate_read answer carries the unsettled field %q (answer %s)", key, raw)
+		}
+	}
+	var phase string
+	if err := json.Unmarshal(result.StructuredContent["phase"], &phase); err != nil {
+		t.Fatalf("running delegate_read answer has no phase: %v (raw %s)", err, raw)
+	}
+	if phase != string(appwire.DelegatePhaseRunning) {
+		t.Fatalf("running delegate_read phase = %q, want %q", phase, appwire.DelegatePhaseRunning)
+	}
+}
+
+// waitDelegationSettledWithin polls one run until it settles or the budget
+// expires, so a breach case that never settles fails with its last phase rather
+// than hanging the suite.
+func waitDelegationSettledWithin(t *testing.T, session *mcpSession, id int, run string, budget time.Duration) delegationReadResult {
+	t.Helper()
+	deadline := time.Now().Add(budget)
+	next := id
+	seen := ""
+	for {
+		next++
+		read := readDelegationRun(t, session, next, run, "")
+		if read.Outcome != "" {
+			return read
+		}
+		seen = fmt.Sprintf("phase %q outcome %q", read.Phase, read.Outcome)
+		if time.Now().After(deadline) {
+			t.Fatalf("the run %s never settled within %s: %s", run, budget, seen)
+		}
+	}
+}
+
+// TestServeACPDelegationObservedActivityBreachCancels pins the observed-activity
+// ceiling: a child that emits one tool call past the cap is cancelled through
+// the grace path (the child sees session/cancel and answers), and the run
+// settles cancelled with observed_activity_limit.
+func TestServeACPDelegationObservedActivityBreachCancels(t *testing.T) {
+	const harnessID = "child-tool-breach"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, recordDir, "tool-call-breach") +
+		"\n[mcp.fixture]\nchildren = [\"" + harnessID + "\"]\n")
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	receipt := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "breach",
+		"brief": "emit one tool call too many", "request_id": "req-tool-breach-1",
+	})
+	// The child observes the cancel notification and answers it: a SIGKILL
+	// would leave neither record.
+	waitDelegationChildRecord(t, recordDir, "cancel-seen.json")
+
+	settled := waitDelegationSettledWithin(t, session, 20, receipt.Run, 20*time.Second)
+	if settled.Outcome != string(appwire.DelegateOutcomeCancelled) {
+		t.Fatalf("observed-activity breach outcome = %q, want %q (report %+v)",
+			settled.Outcome, appwire.DelegateOutcomeCancelled, settled)
+	}
+	if settled.Reason != "observed_activity_limit" {
+		t.Fatalf("observed-activity breach reason = %q, want %q", settled.Reason, "observed_activity_limit")
+	}
+	if settled.Outcome == string(appwire.DelegateOutcomeCompleted) {
+		t.Fatalf("observed-activity breach settled completed, want a cancelled run")
+	}
+}
+
+// TestServeACPDelegationItemLimitBreachFails pins the item-size ceiling: one
+// observation past the limit settles the run failed/unavailable, never
+// cancelled and never completed.
+func TestServeACPDelegationItemLimitBreachFails(t *testing.T) {
+	const harnessID = "child-item-breach"
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, t.TempDir(), "item-limit-breach") +
+		"\n[mcp.fixture]\nchildren = [\"" + harnessID + "\"]\n")
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	receipt := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "item-breach",
+		"brief": "emit one observation too large", "request_id": "req-item-breach-1",
+	})
+	settled := waitDelegationSettledWithin(t, session, 20, receipt.Run, 20*time.Second)
+	if settled.Outcome != string(appwire.DelegateOutcomeFailed) {
+		t.Fatalf("item-limit breach outcome = %q, want %q (report %+v)",
+			settled.Outcome, appwire.DelegateOutcomeFailed, settled)
+	}
+	if settled.Reason != "unavailable" {
+		t.Fatalf("item-limit breach reason = %q, want %q", settled.Reason, "unavailable")
+	}
+	for _, forbidden := range []appwire.DelegateOutcome{appwire.DelegateOutcomeCancelled, appwire.DelegateOutcomeCompleted} {
+		if settled.Outcome == string(forbidden) {
+			t.Fatalf("item-limit breach settled %q, want failed/unavailable", settled.Outcome)
+		}
+	}
+}
+
+// TestACPUpdatesBreachLatchFreezesObservation pins the latch the child observer
+// shares: a breach short-circuits later observations to nil, the rows captured
+// before it still reach the store through Flush, and an injected store failure
+// is returned as itself instead of being masked by the latch.
+func TestACPUpdatesBreachLatchFreezesObservation(t *testing.T) {
+	var rows []schema.Turn
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(_ string, row schema.Turn) error {
+		rows = append(rows, row)
+		return nil
+	})
+	for n := range acpPendingCalls - 1 {
+		if err := p.Apply(acp.StartToolCall(acp.ToolCallId(fmt.Sprintf("held-%d", n)), "read")); err != nil {
+			t.Fatalf("pre-breach call %d: %v", n, err)
+		}
+	}
+	if err := p.Apply(acp.StartToolCall("kept-before-breach", "read")); err != nil {
+		t.Fatalf("the call before the breach: %v", err)
+	}
+	if err := p.Apply(acp.StartToolCall("overflow-latch", "read")); !errors.Is(err, errACPItemLimit) {
+		t.Fatalf("the breaching call error = %v, want errACPItemLimit", err)
+	}
+	if err := p.Apply(acp.StartToolCall("after-breach", "read")); err != nil {
+		t.Fatalf("observations after the breach = %v, want the latch to drop them", err)
+	}
+	if err := p.Apply(acp.UpdateAgentMessageText("after-breach-text")); err != nil {
+		t.Fatalf("text after the breach = %v, want the latch to drop it", err)
+	}
+	if err := p.Flush(); err != nil {
+		t.Fatalf("Flush after the breach = %v, want the captured rows preserved", err)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("Flush handed the store no rows captured before the breach")
+	}
+	kept := false
+	for _, row := range rows {
+		if tool := row.Message.Content[0].ToolCall; tool != nil {
+			if tool.ID == "kept-before-breach" {
+				kept = true
+			}
+			if tool.ID == "after-breach" || tool.ID == "overflow-latch" {
+				t.Fatalf("a post-breach tool call reached the store: %+v", tool)
+			}
+		}
+		if strings.Contains(row.Message.Text(), "after-breach-text") {
+			t.Fatalf("post-breach text reached the store: %q", row.Message.Text())
+		}
+	}
+	if !kept {
+		t.Fatalf("the call captured before the breach never reached the store through Flush")
+	}
+}
+
+// TestACPUpdatesStoreFailureStaysLoud pins that the latch never swallows an
+// injected store failure: the error returned is the store's own cause.
+func TestACPUpdatesStoreFailureStaysLoud(t *testing.T) {
+	cause := errors.New("store write failed")
+	p := newACPUpdates("turn", func(events.SessionEvent) {}, func(string, schema.Turn) error { return cause })
+	if err := p.Apply(acp.UpdateAgentMessageText("partial")); err != nil {
+		t.Fatalf("the first segment: %v", err)
+	}
+	err := p.Apply(acp.UpdateAgentMessageText(strings.Repeat("a", 4<<20)))
+	if !errors.Is(err, cause) {
+		t.Fatalf("segment write error = %v, want the injected store failure", err)
+	}
+	if errors.Is(err, errACPItemLimit) {
+		t.Fatalf("the latch masked the store failure as errACPItemLimit")
+	}
+	if err := p.Flush(); !errors.Is(err, cause) {
+		t.Fatalf("flush error = %v, want the injected store failure", err)
+	}
+}
+
+// TestACPDelegateObserverSynchronizesUpdateAndFlush pins that concurrent
+// session notifications arriving on the ACP reader goroutine do not race with
+// the run goroutine detaching and flushing acpUpdates at settlement.
+func TestACPDelegateObserverSynchronizesUpdateAndFlush(t *testing.T) {
+	t.Parallel()
+	var (
+		mu   sync.Mutex
+		rows int
+	)
+	updates := newACPUpdates("turn-race", func(events.SessionEvent) {}, func(string, schema.Turn) error {
+		mu.Lock()
+		rows++
+		mu.Unlock()
+		return nil
+	})
+	capture := newACPTrailingText()
+	breach := make(chan acpBreach, 1)
+	observer := &acpDelegateObserver{}
+	observer.begin(capture, updates, breach)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 200 {
+			_ = observer.Update(context.Background(), acp.SessionNotification{
+				Update: acp.UpdateAgentMessageText("chunk"),
+			})
+			if i == 10 {
+				close(done)
+			}
+		}
+	})
+	<-done
+	if err := updates.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	wg.Wait()
+}
+
+// delegationSecretEnv is the host variable a delegated child row declares and
+// the parent does not: the forwarding chain has to carry its value to the child
+// process and nowhere else.
+const delegationSecretEnv = "DELEGATION_QUALIFICATION_TOKEN"
+
+// delegationSecretValue is the marker scanned for. It is unique enough that a
+// hit is the value and not a coincidence, and it is never printed.
+const delegationSecretValue = "delegation-qualification-secret-7d1f0a"
+
+// delegationEnvChildHarness renders one manual child row that declares one host
+// environment name, so the child profile forwards exactly that value.
+func (f *acpMCPFixture) delegationEnvChildHarness(id, recordDir, mode, envName string) string {
+	return fmt.Sprintf("[[harness]]\nid=%q\ncommand=%q\nargs=[%q,%q,%q,%q,%q]\nenv=[%q]\n",
+		id, f.exe, "-test.run="+delegationChildPeerRun, "--", recordDir, f.state, mode, envName)
+}
+
+// readProcEnv decodes one process's initial environment block. A process that
+// has already exited answers ok=false, so a caller that needs the live child
+// checks the timing itself.
+func readProcEnv(pid int) (map[string]string, bool) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return nil, false
+	}
+	entries := map[string]string{}
+	for entry := range bytes.SplitSeq(raw, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		name, value, ok := strings.Cut(string(entry), "=")
+		if !ok {
+			continue
+		}
+		entries[name] = value
+	}
+	return entries, true
+}
+
+// readProcArgv decodes one process's command line.
+func readProcArgv(pid int) ([]string, bool) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return nil, false
+	}
+	argv := []string{}
+	for arg := range bytes.SplitSeq(raw, []byte{0}) {
+		if len(arg) == 0 {
+			continue
+		}
+		argv = append(argv, string(arg))
+	}
+	return argv, true
+}
+
+// TestServeACPDelegationSecretsLeakNowhere is the delegation leak control: the
+// helper grant every opted-in binding mints, and a provider token the child
+// profile declares, reach no child argv, no worker diagnostic, no state file,
+// and no delegate journal. The declared token does reach the child's
+// environment: that is the forwarding the row asked for, not a leak.
+func TestServeACPDelegationSecretsLeakNowhere(t *testing.T) {
+	const harnessID = "child-leak"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	t.Setenv(delegationSecretEnv, delegationSecretValue)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationEnvChildHarness(harnessID, recordDir, "echo-brief", delegationSecretEnv) +
+		fmt.Sprintf("\n[mcp.fixture]\ntools = true\nchildren = [%q]\n", harnessID))
+
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	held := f.startHeldTurn(client, entry)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	grant := envValue(stdio, reviewmcp.GrantEnv)
+	if grant == "" {
+		t.Fatalf("recorded descriptor carries no grant entry")
+	}
+	session := launchMCPHelperAfterBinding(t, stdio)
+	initializeMCPHelper(t, session)
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "leak",
+		"brief": "carry no secrets", "request_id": "req-leak-1",
+	})
+	if settled := waitDelegationSettled(t, session, 20, child.Run); settled.Outcome == "" {
+		t.Fatalf("child never settled: %+v", settled)
+	}
+
+	// The child is resident, so its process is still inspectable.
+	pid := delegationPeerPID(t, recordDir)
+	if runtime.GOOS != "linux" {
+		t.Skip("/proc exists only on Linux, so this host cannot read the child's argv and environment")
+	}
+	argv, ok := readProcArgv(pid)
+	if !ok {
+		t.Fatalf("read the child argv for pid %d", pid)
+	}
+	for i, arg := range argv {
+		if strings.Contains(arg, grant) {
+			t.Fatalf("child argv element %d carries the helper grant", i)
+		}
+		if strings.Contains(arg, delegationSecretValue) {
+			t.Fatalf("child argv element %d carries the declared provider token", i)
+		}
+	}
+	environ, ok := readProcEnv(pid)
+	if !ok {
+		t.Fatalf("read the child environment for pid %d", pid)
+	}
+	if got := environ[delegationSecretEnv]; got != delegationSecretValue {
+		t.Fatalf("child environment %s is absent or changed, want the value its row declared", delegationSecretEnv)
+	}
+	for name, value := range environ {
+		if strings.HasPrefix(name, "EVENER_") {
+			t.Fatalf("child environment carries the Evener variable %q", name)
+		}
+		if strings.Contains(value, grant) {
+			t.Fatalf("child environment value for %q carries the helper grant", name)
+		}
+	}
+
+	f.cancelHeldTurn(client, entry, held.Turn)
+	session.close()
+	closeOwner()
+
+	// The root and child transcripts, the child's owner journal and the
+	// delegatestore journal are all regular files under the state dir; the run
+	// dir holds the root peer's own sockets and receipts.
+	for _, location := range []struct{ label, dir string }{
+		{"state-dir", f.state},
+		{"run-dir", f.run},
+	} {
+		for _, needle := range []struct{ label, value string }{
+			{"the helper grant", grant},
+			{"the declared provider token", delegationSecretValue},
+		} {
+			if hits := regularFileHits(t, location.dir, []byte(needle.value)); len(hits) != 0 {
+				t.Fatalf("%s: %s appears in %d regular file(s): %v", location.label, needle.label, len(hits), hits)
+			}
+		}
+	}
+	if f.diag == nil {
+		t.Fatalf("the fixture captured no serve diagnostics")
+	}
+	for _, needle := range []struct{ label, value string }{
+		{"the helper grant", grant},
+		{"the declared provider token", delegationSecretValue},
+	} {
+		if n := bytes.Count(f.diag.Bytes(), []byte(needle.value)); n != 0 {
+			t.Fatalf("the serve diagnostic buffer carries %s (%d occurrence(s))", needle.label, n)
+		}
+	}
+
+	// The child's own archive exists and is clean, so the walk above was not
+	// vacuous. Its session metadata is the flat canonical file every reader
+	// uses, not a copy inside the archive directory.
+	childSessionID := delegationChildSessionID(t, child)
+	childDir := delegationChildDir(t, f.state, child)
+	if _, err := os.Stat(filepath.Join(childDir, "acp.json")); err != nil {
+		t.Fatalf("child archive acp.json missing from %s: %v", childDir, err)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(f.state, childSessionID)); err != nil {
+		t.Fatalf("child session meta missing: %v", err)
+	}
+	if _, err := os.Stat(schema.SessionDelegateJournalPath(f.state, entry.SessionID)); err != nil {
+		t.Fatalf("the delegates journal is missing: %v", err)
+	}
+	if _, err := os.Stat(schema.SessionTranscriptPath(f.state, childSessionID)); err != nil {
+		t.Fatalf("the child transcript is missing: %v", err)
 	}
 }
