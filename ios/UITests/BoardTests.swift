@@ -340,18 +340,28 @@ final class BoardTests: EvenerUITestCase {
 
     func testProjectSearchAfterBrowsingArchivedProjects() {
         launch("-demo", "idle")
-        let options = element("board.projects.options")
-        for _ in 0..<12 where !options.isHittable { app.swipeUp() }
-        waitFor(options).tap()
-        // UIKit exposes the menu as one collection whose first three cells
+        waitFor("board.title")
+        let jumps = element("board.jump.menu")
+        if jumps.isHittable { jumps.tap() }
+        tap("board.jump.projects")
+        let options = waitFor("board.projects.options")
+        waitUntilStill(options, "the project section has stopped moving")
+        options.tap()
+        // UIKit exposes the menu as one collection whose first two cells
         // are the catalog picker's rows, in catalog order, ahead of the
         // session-order picker's. Menu picker rows carry no app identifiers.
         let menu = waitFor(app.collectionViews.firstMatch)
-        let catalog = (0..<3).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
-        XCTAssertEqual(catalog.map(\.isSelected), [true, false, false],
-                       "the menu's first three rows are not the catalog picker's, with Projects chosen")
-        catalog[2].tap()
+        shot("board-project-menu")
+        let catalog = (0..<2).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
+        XCTAssertEqual(catalog.map(\.isSelected), [true, false],
+                       "the menu's first two rows are not the catalog picker's, with Projects chosen")
+        catalog[1].tap()
         waitFor("board.projects.empty")
+        rotate(to: .landscapeLeft)
+        let empty = element("board.projects.empty")
+        if !empty.exists || !empty.isHittable { app.scrollViews["board"].swipeUp() }
+        wait(for: empty, toBe: "isHittable == true")
+        shot("board-archived-turned")
 
         let field = openSearch()
         field.typeText("/Users/demo/src/harbor")
