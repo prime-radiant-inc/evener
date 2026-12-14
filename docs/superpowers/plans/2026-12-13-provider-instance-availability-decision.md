@@ -18,7 +18,7 @@
 - An opted-in hub-off default waits for a confirmed available catalog row or an explicit pick.
 - Direct catalog provider matching is case-insensitive and model-ID matching exact; launch uses the catalog's canonical `provider/model`. Existing slash ID/display-label matching remains unchanged and returns the canonical matched row.
 - Remote launches never inherit a controller-side automatic fallback.
-- Frontend production changes must remain within Jesse's approved 850-line cumulative ceiling; removal is expected to reduce the total.
+- Frontend production changes must remain within Jesse's approved 1,050-line cumulative ceiling. If the diff reaches 1,500 lines, stop and check in with Jesse.
 
 ## Review Focus
 
@@ -64,13 +64,16 @@ function resolveSessionLaunchModel(input: {
   primary: string;
   entry: ModelCatalogEntry | undefined;
   automatic: boolean;
+  fallback: boolean;
+  submit: boolean;
   excluded: boolean;
+  secondaryExcluded: boolean;
   pending: boolean;
   availableModels: ModelCatalogEntry[] | null;
 };
 ```
 
-`automatic` means default/fallback rather than explicit intent. `pending` covers an opted-in default without a confirmed snapshot and a local excluded default awaiting its fallback catalog. `availableModels` is null only when the scoped snapshot is unknown.
+`automatic` means default/fallback rather than explicit intent, while `fallback` identifies only the latter for display. `submit` distinguishes ordinary ambient defaults from explicit, opted-in, and fallback per-launch scalars. `excluded` covers the primary and `secondaryExcluded` covers Advanced secondary fields independently. `pending` covers an opted-in default without a confirmed snapshot and a local excluded default awaiting its fallback catalog. `availableModels` is null only when the scoped snapshot is unknown.
 
 - [ ] **Step 1: Add pure failing decision tests**
 
@@ -104,7 +107,7 @@ Publish `{scope, source, catalog, defaultModel, defaultStatus, scopeMismatch, in
 
 Remove `defaultModelFallback` from draft state, its reads/writes, the sticky-default special case, and test references. Do not remove provider-connection completion adoption, explicit picker writes, model-choice revision fencing, or stale-model cleanup.
 
-Run `git grep defaultModelFallback` and expect no hits. Run `git diff --check` and measure the cumulative frontend production diff; stop before committing if it exceeds 850 lines.
+Run `git grep defaultModelFallback -- cmd/evener-hub/frontend/src appwire-client` and expect no hits. Run `git diff --check` and measure the cumulative frontend production diff; stop before committing if it exceeds 1,050 lines, and check in with Jesse if it reaches 1,500 lines.
 
 - [ ] **Step 7: Run affected verification and commit**
 

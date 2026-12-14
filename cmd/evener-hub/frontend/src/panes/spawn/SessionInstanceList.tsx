@@ -45,7 +45,7 @@ export function SessionInstanceList({
               const enabled = sessionInstanceEnabled(instance, selection, source);
               const models = enabled
                 ? catalogModels
-                    .filter((model) => model.provider === instance.name)
+                    .filter((model) => model.provider.toLowerCase() === instance.name.toLowerCase())
                     .map((model) => model.model)
                     .join(", ")
                 : undefined;

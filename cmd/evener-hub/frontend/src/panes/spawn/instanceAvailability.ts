@@ -1,4 +1,5 @@
 import type { InstanceEntry, LaunchConfigLayer } from "@evener/appwire-client";
+import type { ModelCatalog, ModelCatalogEntry } from "../../widgets";
 
 /** Draft-only instance choices. A source mismatch means the new host's hub defaults. */
 export interface SessionInstanceSelection {
@@ -94,22 +95,109 @@ export function sessionDefaultOptedIn(
   );
 }
 
-/** A bare /model carries no scalar, so the ordinary Advanced/chip/default order remains. */
-export function sessionModelDecision(input: {
+function sessionCatalogEntry(catalog: ModelCatalog | null, ref: string): ModelCatalogEntry | undefined {
+  const slash = ref.indexOf("/");
+  if (slash <= 0) return undefined;
+  const provider = ref.slice(0, slash).trim().toLowerCase();
+  const model = ref.slice(slash + 1).trim();
+  return catalog?.models.find((entry) => entry.provider.trim().toLowerCase() === provider && entry.model === model);
+}
+
+function qualifiedModel(entry: ModelCatalogEntry): string {
+  return `${entry.provider}/${entry.model}`;
+}
+
+/** One canonical model decision for display, Start, effort, and final submission. */
+export function resolveSessionLaunchModel(input: {
   slashModel: string | null;
   overrides: LaunchConfigLayer;
   model: string;
   defaultModel: string;
+  defaultStatus: "pending" | "ready" | "error";
+  catalog: ModelCatalog | null;
   instances: InstanceEntry[];
   selection: SessionInstanceSelection | null;
   source: string;
   settled: boolean;
-}): { primary: string; excluded: boolean } {
-  const advanced = typeof input.overrides.model === "string" ? input.overrides.model.trim() : "";
-  const primary = input.slashModel?.trim() || advanced || input.model || input.defaultModel;
-  const excluded = [primary, ...secondaryModelRefs(input.overrides)].some(
-    (ref) =>
-      ref.trim() !== "" && !sessionProviderEnabled(ref, input.instances, input.selection, input.source, input.settled),
+  allowAutomaticFallback: boolean;
+}): {
+  primary: string;
+  entry: ModelCatalogEntry | undefined;
+  automatic: boolean;
+  fallback: boolean;
+  submit: boolean;
+  excluded: boolean;
+  secondaryExcluded: boolean;
+  pending: boolean;
+  availableModels: ModelCatalogEntry[] | null;
+} {
+  const availableModels =
+    input.catalog === null
+      ? null
+      : filterSessionModels(input.catalog.models, input.instances, input.selection, input.source, input.settled);
+  const secondaryExcluded = secondaryModelRefs(input.overrides).some(
+    (ref) => !sessionProviderEnabled(ref, input.instances, input.selection, input.source, input.settled),
   );
-  return { primary, excluded };
+  const advanced = typeof input.overrides.model === "string" ? input.overrides.model.trim() : "";
+  const explicit = input.slashModel?.trim() || advanced || input.model.trim();
+  let primary = explicit;
+  let entry = sessionCatalogEntry(input.catalog, explicit);
+  let automatic = false;
+  let fallback = false;
+  let submit = explicit !== "";
+  let pending = false;
+  let excluded =
+    explicit !== "" && !sessionProviderEnabled(explicit, input.instances, input.selection, input.source, input.settled);
+
+  if (explicit === "") {
+    primary = "";
+    entry = undefined;
+    submit = false;
+    const defaultModel = input.defaultModel.trim();
+    if (defaultModel !== "" && input.defaultStatus === "ready") {
+      automatic = true;
+      primary = defaultModel;
+      entry = sessionCatalogEntry(input.catalog, defaultModel);
+      const optedIn = sessionDefaultOptedIn(defaultModel, input.instances, input.selection, input.source);
+      const defaultEnabled = sessionProviderEnabled(
+        defaultModel,
+        input.instances,
+        input.selection,
+        input.source,
+        input.settled,
+      );
+      if (optedIn) {
+        submit = true;
+        if (input.catalog === null) {
+          pending = true;
+        } else if (!entry || !availableModels?.includes(entry)) {
+          primary = "";
+          excluded = true;
+          submit = false;
+        } else {
+          primary = qualifiedModel(entry);
+        }
+      } else {
+        const slash = defaultModel.indexOf("/");
+        const defaultProvider = (slash === -1 ? defaultModel : defaultModel.slice(0, slash)).toLowerCase();
+        const providerOffered =
+          availableModels?.some((candidate) => candidate.provider.toLowerCase() === defaultProvider) ?? false;
+        if (defaultEnabled && (input.catalog === null || providerOffered)) {
+          primary = entry ? qualifiedModel(entry) : defaultModel;
+        } else if (input.allowAutomaticFallback && availableModels === null) {
+          primary = "";
+          entry = undefined;
+          pending = true;
+        } else if (input.allowAutomaticFallback && availableModels?.[0]) {
+          entry = availableModels[0];
+          primary = qualifiedModel(entry);
+          fallback = true;
+          submit = true;
+        } else {
+          excluded = !defaultEnabled;
+        }
+      }
+    }
+  }
+  return { primary, entry, automatic, fallback, submit, excluded, secondaryExcluded, pending, availableModels };
 }

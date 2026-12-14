@@ -42,7 +42,7 @@ test("Advanced instance switches follow hub defaults and stay draft-scoped", asy
 test("the inline model list uses the current scoped catalog", () => {
   render(
     <SessionInstanceList
-      instances={[{ ...hubInstance("openai"), name: "work", models: [{ id: "stale-model" }] }]}
+      instances={[{ ...hubInstance("openai"), name: "Work", models: [{ id: "stale-model" }] }]}
       availableProviders={[]}
       catalogModels={[{ provider: "work", model: "fresh-model" }]}
       selection={null}
@@ -50,8 +50,8 @@ test("the inline model list uses the current scoped catalog", () => {
       onChange={() => {}}
     />,
   );
-  expect(screen.getByRole("switch", { name: "work" }).closest("li")?.textContent).toContain("fresh-model");
-  expect(screen.getByRole("switch", { name: "work" }).closest("li")?.textContent).not.toContain("stale-model");
+  expect(screen.getByRole("switch", { name: "Work" }).closest("li")?.textContent).toContain("fresh-model");
+  expect(screen.getByRole("switch", { name: "Work" }).closest("li")?.textContent).not.toContain("stale-model");
 });
 
 test("an unusable Advanced instance has a disabled switch and settings link", () => {

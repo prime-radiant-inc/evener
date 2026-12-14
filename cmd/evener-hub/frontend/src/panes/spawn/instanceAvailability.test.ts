@@ -1,8 +1,10 @@
 import type { InstanceEntry, ModelDescriptor } from "@evener/appwire-client";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { describe, expect, test } from "vitest";
+import type { ModelCatalog } from "../../widgets";
 import {
   filterSessionModels,
+  resolveSessionLaunchModel,
   sessionInstanceEnabled,
   sessionInstanceUsable,
   sessionProviderEnabled,
@@ -16,6 +18,114 @@ function instance(name: string, overrides: Partial<InstanceEntry> = {}): Instanc
 function model(provider: string, instanceDisabled = false): ModelDescriptor {
   return { provider, model: `${provider}-model`, instanceDisabled };
 }
+
+function catalog(...models: ModelDescriptor[]): ModelCatalog {
+  return {
+    models: models.map((entry) => ({
+      ...entry,
+      displayName: entry.displayName ?? `${entry.provider}/${entry.model}`,
+    })),
+    recent: [],
+    diagnostics: [],
+  };
+}
+
+function decisionInput(overrides: Partial<Parameters<typeof resolveSessionLaunchModel>[0]> = {}) {
+  return {
+    slashModel: null,
+    overrides: {},
+    model: "",
+    defaultModel: "OpenAI/gpt-5",
+    defaultStatus: "ready" as const,
+    catalog: catalog({ provider: "openai", model: "gpt-5" }, { provider: "anthropic", model: "claude" }),
+    instances: [instance("openai", { disabled: true })],
+    selection: { source: "local", enabled: { openai: true } },
+    source: "local",
+    settled: true,
+    allowAutomaticFallback: true,
+    ...overrides,
+  };
+}
+
+describe("resolveSessionLaunchModel", () => {
+  test("explicit slash, Advanced, and picker choices precede the resolved default", () => {
+    const input = decisionInput({
+      instances: [instance("openai")],
+      selection: null,
+      model: "picker/model",
+      overrides: { model: "advanced/model" },
+      slashModel: "slash/model",
+    });
+    expect(resolveSessionLaunchModel(input).primary).toBe("slash/model");
+    expect(resolveSessionLaunchModel({ ...input, slashModel: null }).primary).toBe("advanced/model");
+    expect(resolveSessionLaunchModel({ ...input, slashModel: null, overrides: {} }).primary).toBe("picker/model");
+  });
+
+  test("an ordinary resolved default remains ambient", () => {
+    expect(
+      resolveSessionLaunchModel(decisionInput({ instances: [instance("openai")], selection: null })),
+    ).toMatchObject({ primary: "openai/gpt-5", automatic: true, submit: false });
+  });
+
+  test("an opted-in default canonicalizes its provider and keeps model IDs exact", () => {
+    const resolved = resolveSessionLaunchModel(decisionInput());
+    expect(resolved.primary).toBe("openai/gpt-5");
+    expect(resolved.entry?.provider).toBe("openai");
+    expect(resolved.automatic).toBe(true);
+    expect(resolved.submit).toBe(true);
+    expect(resolveSessionLaunchModel(decisionInput({ defaultModel: "openai/GPT-5" }))).toMatchObject({
+      primary: "",
+      excluded: true,
+    });
+  });
+
+  test("an explicit excluded model never falls through to an automatic fallback", () => {
+    const resolved = resolveSessionLaunchModel(
+      decisionInput({ model: "openai/gpt-5", selection: null, defaultModel: "openai/gpt-5" }),
+    );
+    expect(resolved.primary).toBe("openai/gpt-5");
+    expect(resolved.automatic).toBe(false);
+    expect(resolved.excluded).toBe(true);
+  });
+
+  test("one complete snapshot derives fallback, restoration, and late availability changes", () => {
+    const input = decisionInput({ selection: null });
+    const fallback = resolveSessionLaunchModel(input);
+    expect(fallback.primary).toBe("anthropic/claude");
+    expect(fallback.submit).toBe(true);
+    expect(fallback.availableModels?.map((entry) => entry.provider)).toEqual(["anthropic"]);
+    const restored = resolveSessionLaunchModel({ ...input, selection: { source: "local", enabled: { openai: true } } });
+    expect(restored.primary).toBe("openai/gpt-5");
+    const changedAgain = resolveSessionLaunchModel({ ...input, selection: null });
+    expect(changedAgain.primary).toBe("anthropic/claude");
+    expect(input.catalog?.models.map((entry) => entry.provider)).toEqual(["openai", "anthropic"]);
+  });
+
+  test("an opted-in default waits for a snapshot and refuses a confirmed missing row", () => {
+    expect(resolveSessionLaunchModel(decisionInput({ catalog: null }))).toMatchObject({
+      primary: "OpenAI/gpt-5",
+      pending: true,
+      availableModels: null,
+    });
+    expect(
+      resolveSessionLaunchModel(decisionInput({ catalog: catalog({ provider: "anthropic", model: "claude" }) })),
+    ).toMatchObject({ primary: "", excluded: true, pending: false });
+  });
+
+  test("unresolved defaults never derive a fallback", () => {
+    for (const defaultStatus of ["pending", "error"] as const) {
+      expect(
+        resolveSessionLaunchModel(decisionInput({ defaultModel: "", defaultStatus, selection: null })),
+      ).toMatchObject({ primary: "", automatic: false, pending: false });
+    }
+  });
+
+  test("disabling automatic fallback refuses an excluded default instead of switching models", () => {
+    const resolved = resolveSessionLaunchModel(decisionInput({ selection: null, allowAutomaticFallback: false }));
+    expect(resolved.excluded).toBe(true);
+    expect(resolved.primary).not.toBe("anthropic/claude");
+  });
+});
 
 describe("session instance availability", () => {
   test("hub defaults and draft overrides remain independent per instance", () => {

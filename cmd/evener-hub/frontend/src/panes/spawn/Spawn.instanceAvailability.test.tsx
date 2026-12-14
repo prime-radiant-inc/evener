@@ -132,6 +132,7 @@ test("automatic default fallback reads only session-enabled instances", async ()
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toBe("anthropic/claude-sonnet-4-5"));
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
 });
 
 function singleHubOffClient() {
@@ -144,6 +145,30 @@ function singleHubOffClient() {
     fake.on("evener/launch/resolve", () => ({ effective: { model: "openai/gpt-5" }, layers: {}, provenance: {} }));
   });
 }
+
+test.each(["pending", "error"] as const)(
+  "a %s default resolution never auto-selects a catalog model",
+  async (status) => {
+    const user = setupUser();
+    const resolution = deferred<never>();
+    const fake = availabilityClient();
+    fake.on("evener/launch/resolve", () => {
+      if (status === "error") throw new Error("resolution unavailable");
+      return resolution.promise;
+    });
+    renderSpawn(fake);
+    await settled();
+    await setWorkingDir(user, "/tmp/project");
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await settled();
+    await waitForStartReady();
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    const params = fake.calls.find((call) => call.method === "thread/start")?.params as { model?: string };
+    expect(params.model).toBeUndefined();
+    expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
+  },
+);
 
 test("Start waits for the selected host's instance discovery", async () => {
   const user = setupUser();
@@ -375,6 +400,31 @@ test("final reconciliation catches an instance excluded during preflight", async
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
+test("a credential change during preflight cannot validate a stale slash model", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await fillPrompt(user, "/model anthropic/claude-sonnet-4-5");
+  await waitForStartReady();
+  const validation = deferred<{ path: string; valid: boolean }>();
+  fake.on("evener/path/validate", () => validation.promise);
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
+  act(() => fake.emitNotification({ method: "evener/auth/updated", params: { originClientId: "another-page" } }));
+  await settled();
+  await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
 test("final reconciliation applies an Advanced primary chosen during preflight", async () => {
   const user = setupUser();
   const fake = availabilityClient();
@@ -386,6 +436,8 @@ test("final reconciliation applies an Advanced primary chosen during preflight",
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
   act(() => {
     completionDraft("/tmp/project").fields.setState({ model: "anthropic/claude-sonnet-4-5" });
   });
@@ -394,12 +446,15 @@ test("final reconciliation applies an Advanced primary chosen during preflight",
   fake.on("evener/path/validate", () => validation.promise);
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
+  const catalogRequests = modelListRequests(fake).length;
   act(() => {
     completionDraft("/tmp/project").fields.setState({
       advancedOverrides: { model: "openai/gpt-5" },
       sessionInstances: { source: "local", enabled: { openai: true } },
     });
   });
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  expect(modelListRequests(fake)).toHaveLength(catalogRequests);
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
 
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -589,6 +644,49 @@ test("opting into a hub-off default submits it without saving a sticky default",
   );
 });
 
+test("an opted-in default launches explicitly during the catalog debounce", async () => {
+  const user = setupUser();
+  const fake = singleHubOffClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    model: "openai/gpt-5",
+  });
+});
+
+test("an opted-in default canonicalizes provider casing through the catalog", async () => {
+  const user = setupUser();
+  const fake = singleHubOffClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "OpenAI/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    model: "openai/gpt-5",
+  });
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
+  expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
+});
+
 test("an opted-in hub-off default absent from the filtered catalog is not adopted", async () => {
   const user = setupUser();
   const fake = readyClient((client) => {
@@ -633,6 +731,7 @@ test("a fallback caused by draft availability does not save a sticky default", a
   await user.click(await screen.findByRole("switch", { name: "openai" }));
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   await waitForStartReady();
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -642,7 +741,6 @@ test("a fallback caused by draft availability does not save a sticky default", a
     "model",
   );
   await waitFor(() => expect(completionDraft("/tmp/project").fields.getState().model).toBe(""));
-  expect(completionDraft("/tmp/project").fields.getState().defaultModelFallback).toBeNull();
 });
 
 test("restoring a default instance retires its automatic fallback", async () => {
@@ -661,10 +759,10 @@ test("restoring a default instance retires its automatic fallback", async () => 
   await user.click(await screen.findByRole("switch", { name: "openai" }));
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
-  expect(completionDraft("/tmp/project").fields.getState().defaultModelFallback).toBeNull();
 });
 
 test("an automatic fallback preserves and restores the chosen effort", async () => {
@@ -704,6 +802,7 @@ test("an automatic fallback preserves and restores the chosen effort", async () 
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitFor(() => expect(effortSelect().value).toBe(""));
+  expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
 
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
@@ -723,6 +822,59 @@ test("an automatic fallback preserves and restores the chosen effort", async () 
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   expect(effortSelect().value).toBe("high");
 });
+
+test.each(["advanced", "slash"] as const)(
+  "an automatic fallback suppresses unsupported %s effort without changing the choice",
+  async (source) => {
+    const user = setupUser();
+    const fake = availabilityClient();
+    fake.on("model/list", () => ({
+      data: [
+        {
+          provider: "openai",
+          model: "gpt-5",
+          instanceDisabled: true,
+          supportsReasoning: true,
+          reasoningEffortLevels: ["low"],
+        },
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          supportsReasoning: true,
+          reasoningEffortLevels: ["low", "high"],
+        },
+      ],
+    }));
+    fake.on("evener/launch/resolve", () => ({
+      effective: { model: "anthropic/claude-sonnet-4-5" },
+      layers: {},
+      provenance: {},
+    }));
+    renderSpawn(fake);
+    await settled();
+    await setWorkingDir(user, "/tmp/project");
+    await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    if (source === "advanced") {
+      act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides: { reasoningEffort: "high" } }));
+    } else {
+      await fillPrompt(user, "/reasoning-effort high");
+    }
+    await user.click(screen.getByText("Advanced"));
+    await user.click(await screen.findByRole("switch", { name: "openai" }));
+    await user.click(screen.getByRole("switch", { name: "anthropic" }));
+    await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+    await waitForStartReady();
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    const params = fake.calls.find((call) => call.method === "thread/start")?.params;
+    expect(params).toMatchObject({ model: "openai/gpt-5" });
+    expect(params).not.toHaveProperty("reasoningEffort", "high");
+    expect(params).not.toHaveProperty("launchOverrides.reasoningEffort", "high");
+    if (source === "advanced") {
+      expect(completionDraft("/tmp/project").fields.getState().advancedOverrides.reasoningEffort).toBe("high");
+    }
+  },
+);
 
 test("a draft-enabled inherited fast-cheap model is explicit for that launch", async () => {
   const user = setupUser();
