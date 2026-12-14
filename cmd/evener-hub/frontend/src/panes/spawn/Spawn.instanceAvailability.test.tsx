@@ -8,6 +8,7 @@ import {
   chooseHost,
   completionDraft,
   completionNavigate,
+  effortSelect,
   fillPrompt,
   installSpawnTestHooks,
   modelListRequests,
@@ -664,6 +665,63 @@ test("restoring a default instance retires its automatic fallback", async () => 
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   expect(completionDraft("/tmp/project").fields.getState().defaultModelFallback).toBeNull();
+});
+
+test("an automatic fallback preserves and restores the chosen effort", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("model/list", () => ({
+    data: [
+      {
+        provider: "openai",
+        model: "gpt-5",
+        displayName: "openai/gpt-5",
+        instanceDisabled: true,
+        supportsReasoning: true,
+        reasoningEffortLevels: ["low"],
+      },
+      {
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        displayName: "anthropic/claude-sonnet-4-5",
+        supportsReasoning: true,
+        reasoningEffortLevels: ["low", "high"],
+      },
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await user.selectOptions(effortSelect(), "high");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  await waitFor(() => expect(effortSelect().value).toBe(""));
+  expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
+
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  expect(effortSelect().value).toBe("high");
+
+  await user.click(screen.getByRole("switch", { name: "anthropic" }));
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
+    "reasoningEffort",
+    "high",
+  );
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  expect(effortSelect().value).toBe("high");
 });
 
 test("a draft-enabled inherited fast-cheap model is explicit for that launch", async () => {

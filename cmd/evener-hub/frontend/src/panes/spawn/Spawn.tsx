@@ -2301,21 +2301,6 @@ function SpawnForm({
     providerSetup.instances,
   ]);
 
-  // Retire a model this fallback installed once the target becomes remote: the
-  // value describes the CONTROLLER's catalog, and forwarding it would prevent
-  // the selected host from resolving its own default. Only a
-  // value still equal to the one the fallback installed is cleared, so a
-  // person's own choice - or a sticky draft default - is never touched. The
-  // mark is this draft's own, so another draft's identical model
-  // string is untouched, and it survives a pane remount.
-  useEffect(() => {
-    if (!remoteLaunch) return;
-    if (defaultModelFallback !== null && modelRef.current === defaultModelFallback) {
-      setDefaultModelFallback(null);
-      setModel("");
-    }
-  }, [remoteLaunch, defaultModelFallback, setDefaultModelFallback, setModel]);
-
   // The Effort ladder belongs to the model that will actually launch, in the
   // same precedence thread/start applies (floor §1.11, spawnSchema's
   // resolveScalars): an Advanced-options model override first, then the
@@ -2329,6 +2314,15 @@ function SpawnForm({
   );
   const effortLevels = knownEffortLevels ?? FALLBACK_EFFORT_LEVELS;
   const effortDisabled = !usesEvenerModels || (knownEffortLevels !== null && knownEffortLevels.length === 0);
+  const automaticFallback = defaultModelFallback !== null && model === defaultModelFallback;
+  const activeReasoningEffort =
+    automaticFallback &&
+    reasoningEffort !== "" &&
+    reasoningEffort !== "none" &&
+    knownEffortLevels !== null &&
+    !knownEffortLevels.includes(reasoningEffort)
+      ? ""
+      : reasoningEffort;
   // The effort a session started now would inherit, once launch/resolve has
   // landed with one: the open list names it on the empty option's
   // "(default)", and the closed readout shows it as the effort itself.
@@ -2449,17 +2443,15 @@ function SpawnForm({
     });
   }
 
-  // A chosen effort the (new) model's ladder doesn't name can't stay selected
-  // - the select must never display a value it doesn't offer, so the choice
-  // resets to "(default)". Only a KNOWN ladder resets: the fallback ladder is
-  // a guess, and clobbering a sticky default on a guess would lose the user's
-  // setting (the daemon clamps a level the model doesn't accept).
+  // An automatic fallback derives its own display/launch effort without
+  // discarding the choice that the restored model can use again. Other known
+  // ladder changes clear an unsupported choice; unknown ladders never do.
   useEffect(() => {
-    if (knownEffortLevels === null || scopedModelCatalog === null) return;
+    if (automaticFallback || knownEffortLevels === null || scopedModelCatalog === null) return;
     if (reasoningEffort !== "" && reasoningEffort !== "none" && !knownEffortLevels.includes(reasoningEffort)) {
       setReasoningEffort("");
     }
-  }, [knownEffortLevels, reasoningEffort, setReasoningEffort, scopedModelCatalog]);
+  }, [automaticFallback, knownEffortLevels, reasoningEffort, setReasoningEffort, scopedModelCatalog]);
 
   function handlePluginSelectionChange(next: PluginSelectionState): void {
     setKnownSelectionIssues((issues) => {
@@ -2715,7 +2707,7 @@ function SpawnForm({
         scopedModelCatalog,
         modelCatalogScopeMismatch,
         effortModel,
-        reasoningEffort,
+        reasoningEffort: activeReasoningEffort,
       });
       if (launch.kind === "block") {
         toasts.push("error", spawnBuiltinBlockMessage(launch));
@@ -2760,7 +2752,10 @@ function SpawnForm({
       scopedModelCatalog?.models.some((entry) => `${entry.provider}/${entry.model}` === resolvedDefaultModel) === true
         ? resolvedDefaultModel
         : "";
-    const resolved = resolveScalars({ model: latestFields.model || optedInDefault, reasoningEffort }, overrides);
+    const resolved = resolveScalars(
+      { model: latestFields.model || optedInDefault, reasoningEffort: activeReasoningEffort },
+      overrides,
+    );
     const scalars: { modelProvider?: string; model?: string; reasoningEffort?: string } = {
       modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
       model: slashScalars?.model ?? resolved.model,
@@ -3366,7 +3361,7 @@ function SpawnForm({
                       off, even when the ladder does not name "none". */}
                     <ReasoningEffortControl
                       levels={effortLevels}
-                      current={reasoningEffort}
+                      current={activeReasoningEffort}
                       defaultLevel={resolvedEffortDefault}
                       onChange={handleEffortChange}
                       testId="spawn-effort"

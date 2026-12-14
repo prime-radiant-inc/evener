@@ -1323,10 +1323,15 @@ func (r *Registry) DefaultInstance() (string, []string, error) {
 	var warnings []string
 	if r.userDefault != "" {
 		if inst, ok := r.instances[r.userDefault]; ok {
-			if !BoolValue(inst.rec.head.Disabled) {
+			t := r.connectionTransport(inst.rec)
+			switch {
+			case BoolValue(inst.rec.head.Disabled):
+				warnings = append(warnings, fmt.Sprintf("default = %q: instance is disabled; falling through", r.userDefault))
+			case inst.rec.implicitShadow && t.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(inst.rec, t):
+				warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+			default:
 				return r.userDefault, nil, nil
 			}
-			warnings = append(warnings, fmt.Sprintf("default = %q: instance is disabled; falling through", r.userDefault))
 		} else {
 			rec := r.curated[r.userDefault]
 			switch {

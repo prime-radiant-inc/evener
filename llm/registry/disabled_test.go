@@ -2,6 +2,7 @@ package registry
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -1163,17 +1164,26 @@ func TestProviderDisabledShadowKeepsImplicitInstance(t *testing.T) {
 
 func TestProviderEnabledSparseShadowWithoutCredentialDoesNotWinDefault(t *testing.T) {
 	t.Parallel()
-	r := fixtureLoad(t, nil, "[providers.openai]\ndisabled = false\n[providers.ollama]\ndefault_model = \"llama3:8b\"\n")
-	name, _, err := r.DefaultInstance()
-	if err != nil || name != "ollama" {
-		t.Fatalf("default = %q, %v, want the credentialed keyless sibling", name, err)
-	}
-	inst, ok := r.Instance("openai")
-	if !ok || !inst.Implicit || inst.Disabled {
-		t.Fatalf("openai shadow = %+v, ok=%v, want an enabled implicit instance", inst, ok)
-	}
-	if _, err := r.Resolve("openai/gpt-5.6"); err != nil {
-		t.Fatalf("explicit Resolve on the credential-less shadow: %v", err)
+	for _, namedDefault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named_default=%t", namedDefault), func(t *testing.T) {
+			t.Parallel()
+			config := "[providers.openai]\ndisabled = false\n[providers.ollama]\ndefault_model = \"llama3:8b\"\n"
+			if namedDefault {
+				config = "default = \"openai\"\n" + config
+			}
+			r := fixtureLoad(t, nil, config)
+			name, _, err := r.DefaultInstance()
+			if err != nil || name != "ollama" {
+				t.Fatalf("default = %q, %v, want the credentialed keyless sibling", name, err)
+			}
+			inst, ok := r.Instance("openai")
+			if !ok || !inst.Implicit || inst.Disabled {
+				t.Fatalf("openai shadow = %+v, ok=%v, want an enabled implicit instance", inst, ok)
+			}
+			if _, err := r.Resolve("openai/gpt-5.6"); err != nil {
+				t.Fatalf("explicit Resolve on the credential-less shadow: %v", err)
+			}
+		})
 	}
 }
 
