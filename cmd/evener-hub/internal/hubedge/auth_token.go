@@ -78,6 +78,13 @@ func cookieCredential(token string) string {
 	return derivedCredential(token, "evener-hub-cookie-v1")
 }
 
+// CookieCredentialValid reports whether presented is the derived session
+// credential for token. It is the single check for cookie authentication;
+// callers must not compare a presented cookie against the raw token.
+func CookieCredentialValid(presented, token string) bool {
+	return tokensEqual(presented, cookieCredential(token))
+}
+
 // LoadOrCreateAuthToken returns the existing token at
 // $hubStateRoot/auth-token, or generates a fresh 256-bit token and
 // persists it. The file is created with mode 0600.
@@ -123,10 +130,25 @@ func tokenFromRequest(r *http.Request, expected string) string {
 			return expected
 		}
 	}
-	if c, err := r.Cookie(cookieName(expected)); err == nil && tokensEqual(c.Value, cookieCredential(expected)) {
+	if c, err := r.Cookie(cookieName(expected)); err == nil && CookieCredentialValid(c.Value, expected) {
 		return expected
 	}
 	return ""
+}
+
+// isSPAPagePath reports whether path is a client-side SPA page route. These
+// are the only routes that use the fragment bootstrap redirect; file, image,
+// manifest, and static-asset requests are served directly with their token.
+func isSPAPagePath(path string) bool {
+	switch path {
+	case "/", "/new", "/schedules", "/settings", "/credentials":
+		return true
+	}
+	if strings.HasPrefix(path, "/settings/") || strings.HasPrefix(path, "/thread/") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/s/")
+	return ok && rest != "" && !strings.Contains(rest, "/")
 }
 
 // isPublicShellRequest reports whether a request only needs the static SPA
@@ -137,16 +159,8 @@ func isPublicShellRequest(r *http.Request) bool {
 		return false
 	}
 	path := r.URL.Path
-	switch path {
-	case "/", "/new", "/schedules", "/settings", "/credentials", "/popout.html":
-		return true
-	}
-	if strings.HasPrefix(path, "/settings/") || strings.HasPrefix(path, "/thread/") ||
-		strings.HasPrefix(path, "/webassets/") || strings.HasPrefix(path, "/assets/") {
-		return true
-	}
-	rest, ok := strings.CutPrefix(path, "/s/")
-	return ok && rest != "" && !strings.Contains(rest, "/")
+	return isSPAPagePath(path) || path == "/popout.html" ||
+		strings.HasPrefix(path, "/webassets/") || strings.HasPrefix(path, "/assets/")
 }
 
 // isBrowserRequest reports whether the request came from a browser context.
@@ -226,7 +240,7 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 			if tokensEqual(tokenFromRequest(r, token), token) {
 				// Slide the non-JS cookie's expiry forward on every
 				// cookie-authed request. Bearer clients get no cookie.
-				if c, err := r.Cookie(cookieName(token)); err == nil && tokensEqual(c.Value, cookieCredential(token)) {
+				if c, err := r.Cookie(cookieName(token)); err == nil && CookieCredentialValid(c.Value, token) {
 					setAuthCookie(w, token)
 				}
 				next.ServeHTTP(w, r)
@@ -243,7 +257,7 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 				// or browser cache retain either the redirect or its
 				// token-bearing request context.
 				w.Header().Set("Cache-Control", "no-store")
-				if isDocumentNavigation(r) {
+				if isDocumentNavigation(r) && isSPAPagePath(r.URL.Path) {
 					http.Redirect(w, r, authBootstrapURL(cleanRequestURI(r), token), http.StatusFound)
 					return
 				}
@@ -304,10 +318,11 @@ func HandleAuth(token string) http.HandlerFunc {
 		// request context.
 		w.Header().Set("Cache-Control", "no-store")
 		if isBrowserRequest(r) {
-			// A browser must not keep the capability token in a cookie:
-			// cookies are host-scoped, so co-located ports would receive it.
-			// Hand the token to the SPA in the fragment for origin-scoped
-			// storage instead.
+			// The raw capability token must not ride in a cookie: cookies are
+			// host-scoped, so co-located ports would receive it. Set the
+			// derived session cookie and hand the token to the SPA in the
+			// fragment for origin-scoped storage.
+			setAuthCookie(w, token)
 			http.Redirect(w, r, authBootstrapURL(next, token), http.StatusFound)
 			return
 		}

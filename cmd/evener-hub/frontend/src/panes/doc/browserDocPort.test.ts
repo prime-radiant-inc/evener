@@ -6,14 +6,16 @@ import { browserDocPort } from "./browserDocPort";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 test("fetches the given URL with same-origin credentials and the bearer token", async () => {
+  vi.stubGlobal("window", { localStorage: { getItem: () => "secret" } });
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("x"));
   await browserDocPort.fetch("/doc/file?format=raw&session=s1&path=notes.txt");
   expect(spy).toHaveBeenCalledWith("/doc/file?format=raw&session=s1&path=notes.txt", {
     credentials: "same-origin",
-    headers: {},
+    headers: { Authorization: "Bearer secret" },
   });
 });
 

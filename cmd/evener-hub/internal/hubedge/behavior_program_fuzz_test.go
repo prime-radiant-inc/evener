@@ -12,6 +12,8 @@ func FuzzHubEdgeBehaviorProgram(f *testing.F) {
 		checkAuthGuard_AllowsExemptRoutes,
 		checkAuthGuard_PathFormAuthenticatesEndToEnd,
 		checkHandleAuth_BrowserBootstrapUsesOriginScopedCredential,
+		checkAuthCookie_LegacyRawCookieReplacedOnSPASignIn,
+		checkAuthGuard_QueryTokenDocumentOnDataRouteServesDirect,
 		checkAuthGuard_PublicShellNeedsNoCredential,
 		checkAuthGuard_RejectsLegacyRawTokenCookie,
 		checkAuthGuard_RejectsQueryFormOnAuthEndpoint,

@@ -4,6 +4,7 @@ import { checkAuthStatus, SIGN_IN_PROMPT_MESSAGE } from "./auth";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("checkAuthStatus", () => {
@@ -32,20 +33,22 @@ describe("checkAuthStatus", () => {
   });
 
   test("probes the capability-gated endpoint with same-origin credentials and the bearer token", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => "secret" } });
     const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     await checkAuthStatus(fetchImpl);
     expect(fetchImpl).toHaveBeenCalledWith("/api/debug/subscriptions", {
       credentials: "same-origin",
-      headers: {},
+      headers: { Authorization: "Bearer secret" },
     });
   });
 
   test("defaults to the global fetch when no override is given", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => "secret" } });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
     await expect(checkAuthStatus()).resolves.toBe("authenticated");
     expect(fetchSpy).toHaveBeenCalledWith("/api/debug/subscriptions", {
       credentials: "same-origin",
-      headers: {},
+      headers: { Authorization: "Bearer secret" },
     });
   });
 });

@@ -27,7 +27,8 @@ export function withAuthToken(url: string, hub: URL = new URL(window.location.hr
   const wsOrigin = parsed.protocol === wsProtocol && parsed.host === hub.host;
   if (!sameOrigin && !wsOrigin) return url;
   parsed.searchParams.set("token", token);
-  return url.startsWith("/") ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString();
+  const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return url.startsWith("/") && !path.startsWith("//") ? path : parsed.toString();
 }
 
 export function consumeAuthFragment(): string | null {

@@ -8,9 +8,16 @@ import { bindNavigationConnection } from "../stores/navigation/binding";
 type BackgroundOwner = { dispose(): Promise<void> };
 type ClientSlot = { client: AppwireClientLike; owned: AppwireClient | null };
 
+// createBrowserClient builds the one authenticated browser client used for
+// both the initial connection and Retry. The token is read at creation time,
+// so a retry after re-authorization uses the current credential.
+export function createBrowserClient(): AppwireClient {
+  return new AppwireClient({ url: withAuthToken(rpcURLFromLocation(window.location)) });
+}
+
 function createClientSlot(injected: AppwireClientLike | undefined): ClientSlot {
   if (injected) return { client: injected, owned: null };
-  const real = new AppwireClient({ url: withAuthToken(rpcURLFromLocation(window.location)) });
+  const real = createBrowserClient();
   return { client: real, owned: real };
 }
 

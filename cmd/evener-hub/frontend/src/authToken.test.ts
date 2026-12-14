@@ -61,6 +61,15 @@ describe("withAuthToken", () => {
     expect(withAuthToken("ws://hub.example.test/rpc", httpsHub)).toBe("ws://hub.example.test/rpc");
   });
 
+  test("keeps the hub authority when a network-path reference's pathname starts with //", () => {
+    window.localStorage.setItem(STORAGE_KEY, "secret");
+    const hub = new URL("https://hub.example.test/");
+    const result = withAuthToken("//hub.example.test//evil.example/x", hub);
+    const parsed = new URL(result, hub);
+    expect(parsed.origin).toBe("https://hub.example.test");
+    expect(parsed.searchParams.get("token")).toBe("secret");
+  });
+
   test("refuses non-HTTP(S) schemes", () => {
     window.localStorage.setItem(STORAGE_KEY, "secret");
     const hub = new URL("https://hub.example.test/");

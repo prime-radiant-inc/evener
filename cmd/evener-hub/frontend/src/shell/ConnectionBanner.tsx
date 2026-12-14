@@ -3,7 +3,6 @@ import {
   APPWIRE_PROTOCOL_VERSION,
   AppwireClient,
   type ConnectionState,
-  rpcURLFromLocation,
   type TerminalReason,
 } from "@evener/appwire-client";
 import { useEffect, useState } from "react";
@@ -12,6 +11,7 @@ import { connectionStore, useConnectionStore } from "../stores/connection";
 import { Banner, type BannerAction } from "../widgets";
 import { checkWebNotBuilt, NOT_BUILT_MESSAGE } from "./chrome/webNotBuilt";
 import { reloadPage } from "./pageReload";
+import { createBrowserClient } from "./useBrowserConnection";
 
 export interface ConnectionBannerProps {
   state: ConnectionState;
@@ -56,10 +56,6 @@ const MINIMUM_HUB_PROTOCOL = APPWIRE_PROTOCOL_VERSION.replace(/^evener-appwire-/
 // incompatibility (no upgradeRequired). Neither a retry nor a reload can help:
 // the hub has to be upgraded on its host, which no in-page action can do.
 const HUB_BELOW_FLOOR_MESSAGE = `This hub is older than the minimum supported protocol (${MINIMUM_HUB_PROTOCOL}). Upgrade Evener on the hub's host to continue.`;
-
-function defaultCreateClient(): AppwireClientLike {
-  return new AppwireClient({ url: rpcURLFromLocation(window.location) });
-}
 
 // Why a retry can't just call connect() again on the SAME client:
 // AppwireClient.connect() (protocol/client.ts) caches a single
@@ -117,7 +113,7 @@ const ATTENTION_STATES: ReadonlySet<ConnectionState> = new Set(["reconnecting", 
  */
 export function ConnectionBanner({
   state,
-  createClient = defaultCreateClient,
+  createClient = createBrowserClient,
   delayMs = DEFAULT_DELAY_MS,
   onClientReplaced,
 }: ConnectionBannerProps) {

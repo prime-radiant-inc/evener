@@ -27,7 +27,9 @@ flowchart LR
   as well as `/`. With authentication enabled, [the `/auth/<token>` link](../../cmd/evener-hub/internal/hubedge/auth_token.go)
   hands the token to the SPA in the URL fragment. The SPA keeps it in
   origin-scoped storage and sends it as a bearer token on protected HTTP
-  requests and the WebSocket upgrade. Host pickers route work through that same controller.
+  requests and the WebSocket upgrade. Every sign-in also sets a derived
+  session cookie; because cookies are host-scoped, same-host ports share it,
+  and it never contains the raw token. Host pickers route work through that same controller.
 - **Placement.** [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
   initializes display preferences and notifications. Routes, browser history
   and pane actions update the [workspace](../../cmd/evener-hub/frontend/src/shell/workspace.ts):

@@ -3,6 +3,7 @@ package hubedge
 import (
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -166,10 +167,10 @@ func checkAuthGuard_PathFormAuthenticatesEndToEnd(t *testing.T) {
 	}
 }
 
-// A browser visiting /auth/<token> must not receive the capability token in
-// a cookie: RFC 6265 scopes cookies by host, not port, so every co-located
-// origin would receive it. The browser gets a non-capability shell cookie and
-// the token in the URL fragment, which only this origin's SPA can read.
+// A browser visiting /auth/<token> must not receive the raw capability token
+// in a cookie: RFC 6265 scopes cookies by host, not port, so co-located ports
+// share the derived session cookie. The SPA also gets the token in the URL
+// fragment for origin-scoped storage.
 func checkHandleAuth_BrowserBootstrapUsesOriginScopedCredential(t *testing.T) {
 	h := HandleAuth("secret")
 	req := httptest.NewRequest(http.MethodGet, "/auth/secret?next=/settings", nil)
@@ -200,8 +201,99 @@ func checkHandleAuth_BrowserBootstrapUsesOriginScopedCredential(t *testing.T) {
 	if fragment.Get("next") != "/settings" {
 		t.Errorf("fragment next = %q, want /settings", fragment.Get("next"))
 	}
-	if cookies := rec.Result().Cookies(); len(cookies) != 0 {
-		t.Errorf("browser bootstrap must not set any cookie, got %+v", cookies)
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != cookieName("secret") {
+		t.Errorf("browser bootstrap should set the derived session cookie, got %d cookies", len(cookies))
+	} else if cookies[0].Value == "secret" {
+		t.Errorf("browser cookie must not carry the raw capability token")
+	}
+}
+
+// A browser that still carries the pre-upgrade raw-token cookie must have it
+// replaced on its first SPA sign-in, and the replacement must authenticate.
+// The raw token remains valid as a bearer credential (unchanged).
+func checkAuthCookie_LegacyRawCookieReplacedOnSPASignIn(t *testing.T) {
+	const token = "secret"
+	hubURL, err := url.Parse("http://hub.example.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar.SetCookies(hubURL, []*http.Cookie{{Name: cookieName(token), Value: token, Path: "/"}})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/", HandleAuth(token))
+	mux.Handle("/api/debug/subscriptions", okHandler())
+	h := AuthGuard(token)(mux)
+	get := func(path string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://hub.example.test"+path, nil)
+		for name, value := range headers {
+			req.Header.Set(name, value)
+		}
+		for _, c := range jar.Cookies(req.URL) {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := get("/api/debug/subscriptions", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy raw cookie: code = %d, want 401", rec.Code)
+	}
+
+	rec := get("/auth/"+token, map[string]string{"Accept": "text/html", "Sec-Fetch-Dest": "document"})
+	if rec.Code != http.StatusFound {
+		t.Fatalf("sign-in code = %d, want 302", rec.Code)
+	}
+	jar.SetCookies(hubURL, rec.Result().Cookies())
+	cookies := jar.Cookies(hubURL)
+	if len(cookies) != 1 {
+		t.Fatalf("jar has %d cookies, want 1", len(cookies))
+	}
+	if cookies[0].Name != cookieName(token) {
+		t.Fatalf("replacement cookie name = %q, want %q", cookies[0].Name, cookieName(token))
+	}
+	if cookies[0].Value == token {
+		t.Fatal("replacement cookie must not carry the raw capability token")
+	}
+	if rec := get("/api/debug/subscriptions", nil); rec.Code != http.StatusOK {
+		t.Fatalf("replacement cookie: code = %d, want 200", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://hub.example.test/api/debug/subscriptions", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	bearerRec := httptest.NewRecorder()
+	h.ServeHTTP(bearerRec, req)
+	if bearerRec.Code != http.StatusOK {
+		t.Fatalf("raw bearer: code = %d, want 200", bearerRec.Code)
+	}
+}
+
+// A top-level document request for a file or image must be served directly,
+// not redirected to the SPA bootstrap: the SPA would rewrite the address and
+// never request the resource.
+func checkAuthGuard_QueryTokenDocumentOnDataRouteServesDirect(t *testing.T) {
+	h := AuthGuard("secret")(okHandler())
+	for _, path := range []string{
+		"/doc/file?token=secret",
+		"/doc/image?token=secret",
+		"/manifest.webmanifest?token=secret",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: code = %d, want 200", path, rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); loc != "" {
+			t.Errorf("%s: unexpected redirect to %q", path, loc)
+		}
 	}
 }
 
