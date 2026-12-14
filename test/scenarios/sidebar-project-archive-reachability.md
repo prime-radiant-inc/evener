@@ -35,7 +35,9 @@ catalog snapshot, read `key` and `working_dir` from `data.entities[].value`
 for each `project` entity. Both projects belong in `projects` only. The
 compatibility catalog `test_runs` has count zero, no entities, no children
 in its `projects` container and `data.metadata.remaining` equal to zero.
-Repeat these reads after each mutation.
+Repeat these reads after each mutation. If the counts and rows disagree,
+compare the project buckets in `cmd/evener-hub/navigation_projection.go:187-190`
+with the manifest counts at `:217-220` and the catalog read at `:1286-1287`.
 
 ## Exercise the rail
 
