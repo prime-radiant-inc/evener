@@ -1,5 +1,5 @@
-// The Board's Projects, Test runs and Archived sections as one flat list of
-// items (spec 7.1): project rows, host groups, a project's Today and Recent
+// The Board's Projects and Archived sections as one flat list of items
+// (spec 7.1): project rows, host groups, a project's Today and Recent
 // captions and its folded Archived group, and the rows that load more. Pure:
 // BoardScreen owns the reads and renders the items.
 //
@@ -20,7 +20,7 @@ import type { ProjectBrowserSnapshot, ProjectSessionTier } from "../projectBrows
 import type { OrganizeBy } from "./boardMemory";
 
 export type Grouping = "flat" | OrganizeBy;
-export type ProjectSection = "projects" | "test-runs" | "archived";
+export type ProjectSection = "projects" | "archived";
 
 /** One tier's page as the project data holds it. */
 export interface TierPage {
@@ -58,8 +58,8 @@ export interface ProjectTreeInput {
 	/** Each project's loaded pages; a project never expanded has none. */
 	pages: ReadonlyMap<string, ProjectPages>;
 	sources: readonly Source[];
-	/** Applies to the Projects section alone: Test runs and Archived stay flat,
-	 * as on the web (Rail.tsx projectsTierFor). */
+	/** Applies to the Projects section alone: Archived stays flat, as on the
+	 * web (Rail.tsx projectsTierFor). */
 	organizeBy: OrganizeBy;
 	isFolded(fold: string, byDefault: boolean): boolean;
 	/** A connected host group's live count, or null when it can't be known. */
@@ -69,10 +69,9 @@ export interface ProjectTreeInput {
 }
 
 /** The sections' own folds (part 1's FoldedSections keys): Projects starts
- * unfolded, Test runs and Archived folded (spec 7.1). */
+ * unfolded, Archived folded (spec 7.1). */
 export const SECTION_FOLDS: Record<ProjectSection, { fold: string; foldedByDefault: boolean }> = {
 	projects: { fold: "projects", foldedByDefault: false },
-	"test-runs": { fold: "test-runs", foldedByDefault: true },
 	archived: { fold: "archived", foldedByDefault: true },
 };
 
@@ -84,7 +83,6 @@ export function grouping(sources: readonly Source[], organizeBy: OrganizeBy): Gr
 
 const PROJECT_FOLD_PREFIX: Record<ProjectSection, string> = {
 	projects: "project",
-	"test-runs": "test-run",
 	archived: "archived-project",
 };
 /** The fold that holds a project's rows: the project row, or its copy under one host. */

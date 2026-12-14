@@ -538,11 +538,14 @@ function Board({
 	// Every category keeps its section; only the chips hide empty ones.
 	const pins = snapshot.pins.rows;
 	const projects = manifest?.catalogs.projects.count ?? 0;
+	const archived = manifest?.catalogs.archived_projects.count ?? 0;
+	const projectsView = projectSections.projects.view;
+	const projectsCount = Math.max(projects, projectsView.projects.length);
+	const archivedCount = Math.max(archived, projectSections.archived.view.projects.length);
 	// Projects shows while the manifest counts projects, until its catalog
 	// loads empty; the chip follows the section.
 	const projectsShown =
-		projects > 0 && !(projectSections.projects.view.loaded && projectSections.projects.view.projects.length === 0);
-	const archived = manifest?.catalogs.archived_projects.count ?? 0;
+		(projects > 0 || projectsView.projects.length > 0) && !(projectsView.loaded && projectsView.projects.length === 0);
 	const chips: ChipProps[] = [];
 	const liveChipCount = manifest?.sections.live.count ?? liveTotal;
 	if (liveChipCount > 0)
@@ -571,16 +574,16 @@ function Board({
 		chips.push({
 			key: "projects",
 			name: "Projects",
-			count: projects,
-			label: sectionLabel("Projects", projects, "project"),
+			count: projectsCount,
+			label: sectionLabel("Projects", projectsCount, "project"),
 			onPress: () => scrollTo("projects"),
 		});
-	if (archived > 0)
+	if (archivedCount > 0)
 		chips.push({
 			key: "archived",
 			name: "Archived",
-			count: archived,
-			label: sectionLabel("Archived", archived, "project"),
+			count: archivedCount,
+			label: sectionLabel("Archived", archivedCount, "project"),
 			onPress: () => scrollTo("archived"),
 		});
 
@@ -710,7 +713,7 @@ function Board({
 		.filter((minutes): minutes is number[] => minutes !== undefined);
 	const fleetPerMinute = workingMinutes.length ? fleetMinutes(workingMinutes) : undefined;
 
-	// Projects (or Hosts), Test runs and Archived, after the pinned categories.
+	// Projects (or Hosts) and Archived, after the pinned categories.
 	const hostSources = sources ?? [];
 	const projectGrouping = grouping(hostSources, organizeBy);
 	const chooseOrganizeBy = (next: OrganizeBy) => {
@@ -725,15 +728,10 @@ function Board({
 			label: projectTitle,
 			shown: projectsShown,
 		},
-		"test-runs": {
-			title: `Test runs · ${testRuns}`,
-			label: sectionLabel("Test runs", testRuns, "project"),
-			shown: testRuns > 0,
-		},
 		archived: {
-			title: `Archived · ${archived}`,
-			label: sectionLabel("Archived", archived, "project"),
-			shown: archived > 0,
+			title: `Archived · ${archivedCount}`,
+			label: sectionLabel("Archived", archivedCount, "project"),
+			shown: archivedCount > 0,
 		},
 	};
 	const shownProjectSections = PROJECT_SECTIONS.filter((section) => projectHeaders[section].shown);
@@ -881,28 +879,49 @@ function Board({
 	useProvideSheetHost(rowMenuHosts, sheetKey(hubId), rowMenuHost);
 	const itemsOf = (section: ProjectSection) => shownSections.find((shown) => shown.section === section)?.items ?? [];
 	// A section's catalog is read when it's first shown unfolded, so a folded
-	// Test runs or Archived costs no read.
+	// Archived costs no read; an older hub's catalog is read when it counts projects.
 	const opening = focused ? shownSections.filter((shown) => !shown.folded).map((shown) => shown.section) : [];
 	const openingKey = opening.join(" ");
 	// The sections' controllers change together, with the connection.
 	const projectsController = projectSections.projects.controller;
+	const legacyController = projectSections.legacy.controller;
 	useEffect(() => {
 		for (const section of opening) projectSections[section].open();
-	}, [openingKey, projectsController]);
+		if (focused && testRuns > 0) projectSections.legacy.open();
+	}, [openingKey, projectsController, legacyController, focused, testRuns]);
 	// After each render, the browsers read exactly the projects on screen.
 	useEffect(() => {
 		if (!focused) return;
+		const expanded = {
+			projects: expandedProjectKeys(itemsOf("projects")),
+			archived: expandedProjectKeys(itemsOf("archived")),
+		};
 		for (const section of PROJECT_SECTIONS) {
 			const controller = projectSections[section].controller;
-			if (controller) showExpanded(controller, expandedProjectKeys(itemsOf(section)));
+			if (controller) showExpanded(controller, expanded[section]);
+		}
+		if (legacyController) {
+			const legacyExpanded = new Set(
+				projectSections.legacy.view.projects
+					.filter((project) => expanded[project.is_archived ? "archived" : "projects"].has(project.key))
+					.map((project) => project.key),
+			);
+			showExpanded(legacyController, legacyExpanded);
 		}
 	});
 	// A "more" row reads its next page when pressed, and once at least half of
 	// it is on screen (checked on scroll and on layout, as Live's paging is).
 	const readMore = (section: ProjectSection, item: MoreItem) => {
-		const controller = projectSections[section].controller;
-		if (item.kind === "moreProjects") void controller?.loadMoreProjects();
-		else void controller?.loadMoreSessions(item.projectKey, item.tier);
+		if (item.kind === "moreProjects") {
+			projectSections[section].loadMoreProjects();
+			return;
+		}
+		const legacyProject = projectSections.legacy.view.projects.find((project) => project.key === item.projectKey);
+		const source =
+			legacyProject && !!legacyProject.is_archived === (section === "archived")
+				? legacyController
+				: projectSections[section].controller;
+		void source?.loadMoreSessions(item.projectKey, item.tier);
 	};
 	const readVisibleMore = () => {
 		const { offset, height } = viewport.current;

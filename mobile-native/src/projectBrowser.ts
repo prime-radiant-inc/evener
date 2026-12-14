@@ -3,8 +3,8 @@ import type { ConversationClientLike } from "./conversation/services/conversatio
 import { ArchivedPages } from "./archivedPages";
 import { NavigationPages, type PageSource, type PageState } from "./navigationPages";
 
-/** The hub's three project catalogs, one per Board section: Projects,
- * Archived and Test runs. */
+/** The hub's project catalogs: Projects and Archived, which the Board shows,
+ * plus the older Test runs catalog for its legacy project rows. */
 export type ProjectCatalog = "projects" | "archived_projects" | "test_runs";
 /** A project's session tiers: current (the last 24 hours, the Board's
  * "Today"), recent, and archived. Navigation serves the first two; archived

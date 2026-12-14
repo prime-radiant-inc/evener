@@ -91,9 +91,9 @@ describe("demo fleet manifest", () => {
 			pin_sections: { count: 2 },
 		});
 		expect(manifest.catalogs).toMatchObject({
-			projects: { count: 10 },
+			projects: { count: 11 },
 			archived_projects: { count: 1 },
-			test_runs: { count: 1 },
+			test_runs: { count: 0 },
 		});
 		// "9 working" per the Live summary line (7.1) excludes the approval row,
 		// which shares state "active" with the working band but is not it.
@@ -318,12 +318,15 @@ describe("demo fleet location", () => {
 		});
 	});
 
-	it("reports a test-run session under the tier project_page actually serves it", () => {
-		// tierRows serves every hub-test-env row under "current", so a location must
-		// not derive "recent" from age for s-test2 (26h) or a reveal would ask a
-		// project_page tier that returns an empty page (navigationReveal.ts).
-		for (const ref of ["s-test1", "s-test2", "s-test3"].map((slug) => refOf("local", slug)))
-			expect(read(fleet, params({ resource: "location", ref }))).toMatchObject({ tier: "current" });
+	it("reports a project session under the tier project_page actually serves it", () => {
+		// s-test1 is under a day old; s-test2 (26h) and s-test3 (30h) are past
+		// it, as tierRows splits them. A reveal asks the tier this names.
+		for (const [slug, tier] of [
+			["s-test1", "current"],
+			["s-test2", "recent"],
+			["s-test3", "recent"],
+		] as const)
+			expect(read(fleet, params({ resource: "location", ref: refOf("local", slug) }))).toMatchObject({ tier });
 	});
 
 	it("leaves pin_section_id off a row that sits in no pin section", () => {
@@ -362,15 +365,19 @@ describe("demo fleet catalogs and projects", () => {
 		expect(catalog.projects).toEqual([expect.objectContaining({ key: "evener", session_count: 271 })]);
 	});
 
-	it("groups the three test-run sessions under the synthetic hub-test-env project", () => {
-		const catalog = read(fleet, params({ resource: "catalog", catalog: "test_runs", limit: 100 }));
-		expect(catalog.projects).toEqual([expect.objectContaining({ key: "hub-test-env", session_count: 3 })]);
-		const page = sessionsOf(
+	it("lists the test environment's sessions as an ordinary project, leaving the retired catalog empty", () => {
+		const testRuns = read(fleet, params({ resource: "catalog", catalog: "test_runs", limit: 100 }));
+		expect(testRuns.projects).toEqual([]);
+		const projects = read(fleet, params({ resource: "catalog", catalog: "projects", limit: 100 }));
+		expect(projects.projects).toContainEqual(expect.objectContaining({ key: "hub-test-env", session_count: 3 }));
+		const current = sessionsOf(
 			read(fleet, params({ resource: "project_page", projectKey: "hub-test-env", tier: "current" })),
 		);
-		expect(page.map((row) => row.session_id).sort()).toEqual(
-			["s-test1", "s-test2", "s-test3"].map(demoSessionId).sort(),
+		expect(current.map((row) => row.session_id)).toEqual([demoSessionId("s-test1")]);
+		const recent = sessionsOf(
+			read(fleet, params({ resource: "project_page", projectKey: "hub-test-env", tier: "recent" })),
 		);
+		expect(recent.map((row) => row.session_id).sort()).toEqual(["s-test2", "s-test3"].map(demoSessionId).sort());
 	});
 
 	it("splits a project's sessions into today (current) and older (recent) tiers", () => {
@@ -529,12 +536,12 @@ describe("demo fleet paging", () => {
 		const projectsOf = (materialized: Record<string, unknown>) => materialized.projects as unknown[];
 		const first = read(fleet, params({ resource: "catalog", catalog: "projects", offset: 0, limit: 4 }));
 		expect(projectsOf(first)).toHaveLength(4);
-		expect(first.remaining).toBe(6);
+		expect(first.remaining).toBe(7);
 		const second = read(fleet, params({ resource: "catalog", catalog: "projects", offset: 4, limit: 4 }));
 		expect(projectsOf(second)).toHaveLength(4);
-		expect(second.remaining).toBe(2);
+		expect(second.remaining).toBe(3);
 		const third = read(fleet, params({ resource: "catalog", catalog: "projects", offset: 8, limit: 4 }));
-		expect(projectsOf(third)).toHaveLength(2);
+		expect(projectsOf(third)).toHaveLength(3);
 		expect(third.remaining).toBe(0);
 	});
 
@@ -1103,11 +1110,11 @@ describe("demo fleet archived lists", () => {
 		expect(fleet.answerArchivedList({ projectKey: "hub-test-env" })).toEqual({
 			sessions: [],
 			total: 0,
-			catalog: "test_runs",
+			catalog: "projects",
 		});
 	});
 
-	it("follows a project to the other member of the pair, and never into or out of test runs", () => {
+	it("follows a project to the other member of the pair", () => {
 		expect(fleet.answerArchivedList({ catalog: "archived_projects", projectKey: "deslop" })).toEqual({
 			sessions: [],
 			total: 0,
@@ -1116,6 +1123,7 @@ describe("demo fleet archived lists", () => {
 		expect(fleet.answerArchivedList({ catalog: "projects", projectKey: "hub-test-env" })).toEqual({
 			sessions: [],
 			total: 0,
+			catalog: "projects",
 		});
 	});
 
