@@ -529,10 +529,16 @@ where macOS denies them. Everything below stays denied on both.
 But every git **config and hook** surface is read-only:
 
 - `.git/config`, per-worktree config (`config.worktree`), submodule configs
-  (`.git/modules/*/config`), and `.git/hooks`.
+  (`.git/modules/**/config`, including submodule paths named `objects`, `refs`,
+  `logs`, or `worktrees`), and `.git/hooks`.
 - The two redirect files a git dir carries — `commondir` (which common dir git
-  reads config from) and `gitdir` — are write-denied for the same reason: a
-  repointed `commondir` makes git read an attacker-controlled `core.hooksPath`.
+  reads config from) and `gitdir` — are write-denied for the same reason, both
+  in the workspace's own git dir and in every linked worktree's
+  `<main>/.git/worktrees/<id>/` directory: a repointed `commondir` makes git
+  read an attacker-controlled `core.hooksPath`.
+- A submodule's `.git` pointer file inside the worktree is write-denied like the
+  classified workspace's own pointer: rewriting it selects a git dir whose
+  config and hooks Evener does not protect.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
   (git must read common config even from a linked worktree) but never writable.

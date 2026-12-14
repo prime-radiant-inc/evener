@@ -276,6 +276,122 @@ func TestClassifyMainCheckoutWithSubmoduleProtectsModuleConfig(t *testing.T) {
 	assertNoWritableProtected(t, got)
 }
 
+// TestClassifyMainCheckoutProtectsContentNamedSubmodule is the
+// F-8699387093 regression: a submodule registered at a path whose first
+// component is objects, refs, logs, or worktrees has its git dir under
+// .git/modules/<name>/..., and the modules walk must not prune those names as
+// if they were object-store subtrees.
+func TestClassifyMainCheckoutProtectsContentNamedSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		marker string
+	}{
+		{name: "objects", path: "objects/foo", marker: "config"},
+		{name: "refs", path: "refs/foo", marker: "config"},
+		{name: "logs", path: "logs/foo", marker: "config"},
+		{name: "worktrees", path: "worktrees/foo", marker: "config"},
+		// A planted config inside a path-component dir must not turn its
+		// child content-named dir into a prune candidate.
+		{name: "nested content names", path: "objects/refs/foo", marker: "objects/config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := clean(t.TempDir())
+			upstream := filepath.Join(base, "upstream")
+			super := filepath.Join(base, "super")
+			gittest.Run(t, base, "init", "-q", "upstream")
+			gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, base, "init", "-q", "super")
+			gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, tc.path)
+			super = clean(super)
+			// A config file planted outside the protected registry must not
+			// make the walk prune the real submodule path.
+			marker := filepath.Join(super, ".git", "modules", tc.marker)
+			if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(marker, []byte("[core]\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := ClassifyWorkspace(super, nil)
+			if err != nil {
+				t.Fatalf("ClassifyWorkspace: %v", err)
+			}
+			if got.Kind != MainCheckout {
+				t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+			}
+			moduleGitDir := filepath.Join(super, ".git", "modules", tc.path)
+			mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (submodule config)")
+			mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (submodule hooks)")
+			assertNoWritableProtected(t, got)
+		})
+	}
+}
+
+// TestClassifyMainCheckoutProtectsSubmoduleGitPointer is the X-9a0e8b5ee9
+// regression: each submodule's in-worktree .git pointer file redirects git to
+// its real git dir, so it must be write-protected exactly like the classified
+// workspace's own .git pointer.
+func TestClassifyMainCheckoutProtectsSubmoduleGitPointer(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "libs/foo")
+	// A submodule whose registered name differs from its path: the protected
+	// module config's core.worktree is the authority for the pointer location.
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "custom-name", upstream, "libs/bar")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if got.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "libs", "foo", ".git"), "ProtectedPaths (submodule .git pointer)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "libs", "bar", ".git"), "ProtectedPaths (renamed submodule .git pointer)")
+	assertNoWritableProtected(t, got)
+}
+
+// TestClassifyMainCheckoutProtectsLinkedWorktreeRedirects is the X-4387ce51db
+// regression: a MAIN checkout that owns a linked worktree must protect that
+// worktree's commondir and gitdir redirect files, not only its config surfaces.
+// Repointing commondir makes git read an attacker-planted common config.
+func TestClassifyMainCheckoutProtectsLinkedWorktreeRedirects(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	main := clean(t.TempDir())
+	gittest.Run(t, main, "init", "-q")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := main + "-wt"
+	gittest.Run(t, main, "worktree", "add", "-q", wt)
+
+	got, err := ClassifyWorkspace(main, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace(main): %v", err)
+	}
+	if got.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+	}
+	wtDir := filepath.Join(main, ".git", "worktrees", filepath.Base(wt))
+	for _, leaf := range []string{"config", "config.worktree", "hooks", "commondir", "gitdir"} {
+		mustContain(t, got.ProtectedPaths, filepath.Join(wtDir, leaf), "ProtectedPaths (linked worktree "+leaf+")")
+	}
+	assertNoWritableProtected(t, got)
+}
+
 // TestClassifyMainCheckoutProtectsPerWorktreeConfig is the finding-#1 regression:
 // a MAIN checkout that owns a linked worktree must protect that worktree's
 // per-worktree config.worktree, which can carry a core.hooksPath redirect. A
