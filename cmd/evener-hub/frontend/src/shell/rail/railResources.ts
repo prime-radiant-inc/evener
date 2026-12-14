@@ -503,6 +503,7 @@ function projectsFor(
   wireSortKey: ProjectSortKey | "",
 ): RailProject[] {
   const output: RailProject[] = [];
+  const seen = new Set<string>();
   const catalogResources = [...state.resources.values()]
     .filter(
       (resource): resource is GraphResource =>
@@ -526,7 +527,8 @@ function projectsFor(
     });
     for (const summary of summaries) {
       const key = projectDisplayKey(summary.key, catalog);
-      if (output.some((project) => project.key === key)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
       // A recent-activity order reads its own root resource. Until that read
       // answers, the default order's root (already on screen) still supplies
       // the rows, so switching the preference never blanks a project.

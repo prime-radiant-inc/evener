@@ -65,18 +65,28 @@ function projectCatalog(count: number) {
   return { state: { ...navigationStore.getState(), resources }, load };
 }
 
-test("bounds project page key reads even when every graph is reused", () => {
+test("bounds page and catalog key reads on a warm projection", () => {
   const n = 32;
   const { state } = projectCatalog(n);
   const first = railResources(state).projects;
-  let reads = 0;
+  let pageReads = 0;
   for (const { key } of state.resources.values()) {
     if (key.kind !== "project_page") continue;
     const { projectKey } = key;
     Object.defineProperty(key, "projectKey", {
       get: () => {
-        reads++;
+        pageReads++;
         return projectKey;
+      },
+    });
+  }
+  let catalogReads = 0;
+  for (const project of first) {
+    const { key } = project;
+    Object.defineProperty(project, "key", {
+      get: () => {
+        catalogReads++;
+        return key;
       },
     });
   }
@@ -86,7 +96,27 @@ test("bounds project page key reads even when every graph is reused", () => {
     expect(project).toBe(first[i]);
     expect(project.nextOffsets?.current).toBe(1);
   });
-  expect(reads).toBeLessThanOrEqual(8 * n);
+  expect(pageReads).toBeLessThanOrEqual(8 * n);
+  expect(catalogReads).toBeLessThanOrEqual(8 * n);
+});
+
+test("keeps the first summary per catalog and scopes unresolved folders' pages", () => {
+  const { state, load } = projectCatalog(1);
+  const folder = { key: "no-project", name: "folder" };
+  const projects = [{ key: "p0", name: "p0", favorite: true }, folder];
+  load({ resource: "catalog", catalog: "projects", offset: 1 }, { projects });
+  load({ resource: "catalog", catalog: "archived_projects" }, { projects });
+  for (const catalog of [undefined, "archived_projects"]) {
+    const address = { projectKey: folder.key, catalog };
+    load({ resource: "project", ...address });
+    load({ resource: "project_page", ...address, tier: "current", offset: catalog ? 7 : 2 });
+  }
+  const rail = railResources(state);
+  expect(rail.projects.map((project) => project.key)).toEqual(["p0", "no-project"]);
+  expect(rail.projects[0]?.favorite).toBeUndefined();
+  expect(rail.projects[1]?.nextOffsets?.current).toBe(2);
+  expect(rail.archivedProjects.map((project) => project.key)).toEqual(["p0", "archived_projects:no-project"]);
+  expect(rail.archivedProjects[1]?.nextOffsets?.current).toBe(7);
 });
 
 test("continues each tier in the answering root's order and refreshes changed pages", () => {
