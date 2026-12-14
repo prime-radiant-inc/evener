@@ -46,7 +46,7 @@ struct BoardManagementTests {
         harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [project("ordinary")]))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.reply(
-            try #require(await sentRead(harness, legacy)),
+            await sentRead(harness, legacy),
             NavFixture.response(legacy, projects: [
                 project("legacy-live"), project("legacy-archived", archived: true),
             ]))
@@ -100,7 +100,7 @@ struct BoardManagementTests {
         let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
         harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [project("ordinary")]))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
-        harness.fail(try #require(await harness.read(legacy)))
+        harness.fail(await harness.read(legacy))
         try await settled("the healthy projects stay while the legacy read retries") {
             board.projects.rows.map(\.key) == ["ordinary"] && board.projects.failed
         }
@@ -109,7 +109,7 @@ struct BoardManagementTests {
         board.pause()
         board.resume()
         harness.reply(
-            try #require(await harness.read(legacy)),
+            await harness.read(legacy),
             NavFixture.response(legacy, projects: [project("legacy-live")]))
         try await settled("the legacy project lands on the retry") {
             board.projects.rows.map(\.key) == ["ordinary", "legacy-live"] && !board.projects.failed
@@ -132,7 +132,7 @@ struct BoardManagementTests {
         harness.reply(await harness.read(projects), NavFixture.response(projects))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.reply(
-            try #require(await harness.read(legacy)),
+            await harness.read(legacy),
             NavFixture.response(legacy, projects: [project("legacy-one")], remaining: 1))
         try await settled("the first legacy page landed") {
             board.projects.rows.map(\.key) == ["legacy-one"] && board.projects.remaining == 1
@@ -141,7 +141,7 @@ struct BoardManagementTests {
         Task { await board.loadMoreProjects() }
         let next = legacy.at(offset: 1)
         harness.reply(
-            try #require(await harness.read(next)),
+            await harness.read(next),
             NavFixture.response(next, projects: [project("legacy-two")]))
         try await settled("the second legacy page landed") {
             board.projects.rows.map(\.key) == ["legacy-one", "legacy-two"]
@@ -178,7 +178,7 @@ struct BoardManagementTests {
         harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [project("shared")]))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.reply(
-            try #require(await sentRead(harness, legacy)),
+            await sentRead(harness, legacy),
             NavFixture.response(legacy, projects: [project("shared", archived: true)]))
         try await settled("both catalogs settle with the shown project placed by its archive status") {
             board.projects.rows.map(\.key) == ["shared"] && board.projects.loaded
@@ -203,8 +203,8 @@ struct BoardManagementTests {
             projectKey: "late-legacy", tier: .current, offset: 0, limit: BoardStore.projectPageLimit, catalog: .projects)
         let recent = NavigationResourceKey.projectPage(
             projectKey: "late-legacy", tier: .recent, offset: 0, limit: BoardStore.projectPageLimit, catalog: .projects)
-        harness.reply(try #require(await harness.read(current)), NavFixture.response(current))
-        harness.reply(try #require(await harness.read(recent)), NavFixture.response(recent))
+        harness.reply(await harness.read(current), NavFixture.response(current))
+        harness.reply(await harness.read(recent), NavFixture.response(recent))
 
         let limit = BoardStore.projectCatalogLimit
         let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
