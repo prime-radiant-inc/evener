@@ -36,6 +36,22 @@ public struct HubOrigin: Sendable, Hashable, CustomStringConvertible {
 
     public var description: String { serialized }
 
+    /// Whether the host is this device, a local network or a tailnet:
+    /// loopback, RFC 1918, link-local, carrier-grade NAT (Tailscale), a
+    /// single-label name, or a `.local`, `.localhost` or `.ts.net` name.
+    public var isLocal: Bool {
+        if let address = IPv4Address(dotted: Substring(host)) { return address.isLocal }
+        if host.contains(":") { return IPv6Address.isLocalCanonical(host) }
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        // A single-label name resolves through the local network's search domain.
+        if !host.contains(".") { return true }
+        return host.hasSuffix(".local") || host.hasSuffix(".ts.net")
+    }
+
+    /// Whether a credential may travel this origin's transport: HTTPS, or
+    /// plain HTTP to a local network host.
+    public var permitsCleartext: Bool { scheme == .https || isLocal }
+
     public init(_ raw: String) throws(HubOriginError) {
         // Delimiters are found by code point, as the references do. Swift's
         // Character operations would miss one followed by a combining mark.
@@ -192,9 +208,22 @@ public struct HubOrigin: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
+/// The hub's origin would carry its credential over a public network in clear.
+public struct InsecureHubTransportError: Error, Equatable, Sendable {
+    public let origin: HubOrigin
+
+    public init(origin: HubOrigin) {
+        self.origin = origin
+    }
+}
+
 /// A strict dotted-decimal IPv4 address: four decimal parts, no leading zeros.
 struct IPv4Address {
     let octets: [UInt8]
+
+    init(octets: [UInt8]) {
+        self.octets = octets
+    }
 
     init?(dotted: Substring) {
         let parts = dotted.split(separator: ".", omittingEmptySubsequences: false)
@@ -211,6 +240,15 @@ struct IPv4Address {
     }
 
     var isUnspecified: Bool { octets.allSatisfy { $0 == 0 } }
+
+    var isLocal: Bool {
+        let a = octets[0], b = octets[1]
+        return a == 127 || a == 10
+            || (a == 172 && (16...31).contains(b))
+            || (a == 192 && b == 168)
+            || (a == 169 && b == 254)
+            || (a == 100 && (64...127).contains(b))
+    }
 }
 
 /// An IPv6 address parsed with inet_pton and serialized the WHATWG way:
@@ -236,6 +274,23 @@ struct IPv6Address {
     var isUnspecified: Bool { pieces.allSatisfy { $0 == 0 } }
 
     var isMappedUnspecified: Bool { pieces == [0, 0, 0, 0, 0, 0xffff, 0, 0] }
+
+    /// Whether the canonical spelling `HubOrigin` holds is loopback,
+    /// unique-local, link-local, or an IPv4-mapped local address.
+    static func isLocalCanonical(_ host: String) -> Bool {
+        if host == "::1" { return true }
+        let first = host.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        if let value = UInt16(first, radix: 16),
+           (value & 0xfe00) == 0xfc00 || (value & 0xffc0) == 0xfe80 { return true }
+        // WHATWG serializes an IPv4-mapped address as two hex pieces.
+        guard host.hasPrefix("::ffff:") else { return false }
+        let pieces = host.dropFirst("::ffff:".count).split(separator: ":")
+        guard pieces.count == 2,
+              let high = UInt16(pieces[0], radix: 16),
+              let low = UInt16(pieces[1], radix: 16)
+        else { return false }
+        return IPv4Address(octets: [UInt8(high >> 8), UInt8(high & 0xff), UInt8(low >> 8), UInt8(low & 0xff)]).isLocal
+    }
 
     var canonical: String {
         var compressStart = -1

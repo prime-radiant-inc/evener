@@ -1,6 +1,7 @@
 import { APPWIRE_PROTOCOL_VERSION } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
 import type { WebSocketLike } from "@evener/appwire-client";
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { connectionTarget, createHubClient, HubProfiles, parsePairingURL } from "./connection";
 import { connectionFailure } from "./connectionRecovery";
 
@@ -45,6 +46,38 @@ describe("hub connections", () => {
 			"http://127.1",
 		])
 			expect(() => connectionTarget(url)).toThrow();
+	});
+	it("requires HTTPS for a public hub and permits plain HTTP on a local network", () => {
+		expect(connectionTarget("https://hub.example")).toBe("wss://hub.example/rpc");
+		expect(connectionTarget("http://192.168.1.20:9180")).toBe("ws://192.168.1.20:9180/rpc");
+		expect(connectionTarget("http://100.64.1.2:9180")).toBe("ws://100.64.1.2:9180/rpc");
+		for (const origin of ["http://hub.example", "http://8.8.8.8:9180"]) {
+			expect(() => connectionTarget(origin)).toThrow(HubTransportError);
+		}
+	});
+	it("refuses to save a credential for a public plain-HTTP hub", async () => {
+		const data = new Map<string, string>();
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.save({ id: "a", name: "Public", origin: "http://hub.example", token: "secret" }),
+		).rejects.toThrow(HubTransportError);
+		expect(data.size).toBe(0);
+	});
+	it("does not expose a token saved for a public plain-HTTP hub", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		expect(await profiles.list()).toEqual([]);
+		await expect(profiles.token("a")).rejects.toThrow(HubTransportError);
+	});
+	it("never attaches a token to a public plain-HTTP socket", () => {
+		expect(() =>
+			createHubClient("http://hub.example", "secret", () => {
+				throw new Error("must not dial");
+			}),
+		).toThrow(HubTransportError);
 	});
 	it("refuses invalid input before writing a profile or replacing a saved one", async () => {
 		const data = new Map<string, string>();

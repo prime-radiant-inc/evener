@@ -280,6 +280,9 @@ The phone uses the operating system's Tailscale connection when the Hub is on a
 tailnet. No microphone access is needed for pairing.
 
 Direct credential QR codes, pairing links and manual entry remain available.
-The shared [device pairing protocol](../docs/device-pairing.md) specifies the
-invitation and encrypted approval; the Hub is the approval authority, while the
-native Hub store remains the authority for saved connections.
+A saved hub uses HTTPS unless its address is local (a LAN, loopback or tailnet
+address or name); a public `http://` address is refused before its token is
+stored or sent. The shared
+[device pairing protocol](../docs/device-pairing.md) specifies the invitation
+and encrypted approval; the Hub is the approval authority, while the native Hub
+store remains the authority for saved connections.

@@ -384,18 +384,18 @@ struct PairingFlowTests {
 
     @Test func aPastedAddressIsProbedThenTakesATokenAndSavesTheHub() async throws {
         let world = try await World()
-        world.hub.health(at: "http://studio.example:9180", .ok(fixtures.healthReply))
+        world.hub.health(at: "http://192.168.1.20:9180", .ok(fixtures.healthReply))
 
-        #expect(world.flow.submit("http://studio.example:9180/"))
+        #expect(world.flow.submit("http://192.168.1.20:9180/"))
 
-        #expect(world.flow.address == "http://studio.example:9180/")
+        #expect(world.flow.address == "http://192.168.1.20:9180/")
         #expect(world.flow.step == .address(.testing))
         await eventually { world.flow.step.address != .testing }
         guard case .address(.hub(let found, let health)) = world.flow.step else {
             Issue.record("expected a hub, got \(world.flow.step)")
             return
         }
-        #expect(found == origin("http://studio.example:9180"))
+        #expect(found == origin("http://192.168.1.20:9180"))
         #expect(health.version == "dev")
         #expect(world.hubs.hubs.isEmpty)
 
@@ -408,7 +408,7 @@ struct PairingFlowTests {
         #expect(hub.origin == found)
         #expect(hub.token == "s3cret")
         // The address was already known to be a hub, so it is not asked again.
-        #expect(world.hub.probed == ["http://studio.example:9180"])
+        #expect(world.hub.probed == ["http://192.168.1.20:9180"])
     }
 
     @Test func aTypedAddressAndTokenConnectInOneStep() async throws {
@@ -441,15 +441,53 @@ struct PairingFlowTests {
 
     @Test func anAddressTypedWithoutASchemeIsTriedAsHTTPSThenHTTP() async throws {
         let world = try await World()
-        world.hub.health(at: "http://studio.example:9180", .ok(fixtures.healthReply))
+        world.hub.health(at: "http://192.168.1.20:9180", .ok(fixtures.healthReply))
         world.flow.enterAddress()
-        world.flow.address = " studio.example:9180/ "
+        world.flow.address = " 192.168.1.20:9180/ "
 
         world.flow.connect()
         await eventually { world.flow.step.isOver }
 
-        #expect(world.hub.probed == ["https://studio.example:9180", "http://studio.example:9180"])
-        #expect(world.hubs.activeHub?.origin == origin("http://studio.example:9180"))
+        #expect(world.hub.probed == ["https://192.168.1.20:9180", "http://192.168.1.20:9180"])
+        #expect(world.hubs.activeHub?.origin == origin("http://192.168.1.20:9180"))
+    }
+
+    @Test func aPublicAddressTypedWithoutASchemeIsOnlyTriedOverHTTPS() async throws {
+        let world = try await World()
+        world.hub.health(at: "https://studio.example", .unreachable)
+        world.flow.enterAddress()
+        world.flow.address = "studio.example"
+
+        world.flow.connect()
+        await eventually { world.flow.step.address != .testing }
+
+        #expect(world.hub.probed == ["https://studio.example"])
+        #expect(world.flow.step.address == .unreachable)
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func aPublicPlainHTTPHubIsNeverSavedWithItsToken() async throws {
+        let world = try await World()
+        world.hub.health(at: "http://studio.example:9180", .ok(fixtures.healthReply))
+        world.flow.enterAddress()
+        world.flow.address = "http://studio.example:9180"
+        world.flow.token = "s3cret"
+
+        world.flow.connect()
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.insecure(origin("http://studio.example:9180"))))
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func aPublicPlainHTTPPairingLinkIsNotSaved() async throws {
+        let world = try await World()
+
+        world.flow.submit("http://studio.example/auth/s3cret")
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.insecure(origin("http://studio.example"))))
+        #expect(world.hubs.hubs.isEmpty)
     }
 
     @Test func anAddressThatAnswersOverHTTPSIsNotTriedOverHTTP() async throws {
@@ -522,7 +560,7 @@ struct PairingFlowTests {
         await eventually { world.flow.step.address != .testing }
 
         #expect(world.flow.step == .address(.notAHub))
-        #expect(world.hub.probed == ["https://studio.example", "http://studio.example"])
+        #expect(world.hub.probed == ["https://studio.example"])
     }
 
     @Test func anAddressThatDoesNotAnswerIsAskedAgainWithoutNewInput() async throws {

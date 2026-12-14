@@ -102,6 +102,69 @@ export function parseHubOrigin(raw: string): string {
   return url.origin;
 }
 
+/** Refused because a hub credential would cross a public network in clear. */
+export class HubTransportError extends Error {
+  constructor() {
+    super("This hub needs an HTTPS address.");
+    this.name = "HubTransportError";
+  }
+}
+
+/**
+ * Whether a canonical hostname names this device, a LAN, or a tailnet, where
+ * a hub's plain-HTTP transport stays off the public internet. `hostname` is
+ * the canonical host `parseHubOrigin` produced, so an IPv6 literal may carry
+ * the brackets URL.hostname spells it with.
+ */
+export function isLocalHubHostname(hostname: string): boolean {
+  const host = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  if (host.includes(":")) return isLocalIPv6(host);
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  // A single-label name resolves through the local network's search domain.
+  if (!host.includes(".")) return true;
+  if (host.endsWith(".local") || host.endsWith(".ts.net")) return true;
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^[0-9]{1,3}$/.test(part))) return false;
+  return isLocalIPv4(Number(parts[0]), Number(parts[1]));
+}
+
+function isLocalIPv4(a: number, b: number): boolean {
+  return (
+    a === 127 || // loopback
+    a === 10 || // RFC 1918
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || // link-local
+    (a === 100 && b >= 64 && b <= 127) // CGNAT, which Tailscale uses
+  );
+}
+
+function isLocalIPv6(host: string): boolean {
+  if (host === "::1") return true;
+  const first = Number.parseInt(host.split(":", 1)[0] ?? "", 16);
+  // fc00::/7 unique-local and fe80::/10 link-local.
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
+  // WHATWG serializes an IPv4-mapped address as two hex pieces.
+  if (!host.startsWith("::ffff:")) return false;
+  const pieces = host.slice("::ffff:".length).split(":");
+  const high = Number.parseInt(pieces[0] ?? "", 16);
+  const low = Number.parseInt(pieces[1] ?? "", 16);
+  if (!Number.isFinite(high) || !Number.isFinite(low)) return false;
+  return isLocalIPv4(high >> 8, high & 0xff);
+}
+
+/**
+ * The canonical origin when its transport may carry the hub credential:
+ * HTTPS, or plain HTTP to a local host. Any other plain-HTTP origin throws
+ * `HubTransportError` before a token can be attached to a socket.
+ */
+export function requireSecureHubOrigin(raw: string): string {
+  const origin = parseHubOrigin(raw);
+  const url = new URL(origin);
+  if (url.protocol === "https:" || isLocalHubHostname(url.hostname)) return origin;
+  throw new HubTransportError();
+}
+
 /** Validate an origin and construct the root AppWire WebSocket endpoint. */
 export function hubRPCURL(origin: string): string {
   const normalized = parseHubOrigin(origin);

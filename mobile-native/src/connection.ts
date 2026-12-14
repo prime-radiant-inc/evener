@@ -1,6 +1,6 @@
 import { AppwireClient } from "@evener/appwire-client";
 import type { WebSocketLike } from "@evener/appwire-client";
-import { hubRPCURL, parseHubOrigin } from "@evener/appwire-client/hubOrigin";
+import { hubRPCURL, parseHubOrigin, requireSecureHubOrigin } from "@evener/appwire-client/hubOrigin";
 
 export interface HubProfile {
 	id: string;
@@ -69,7 +69,7 @@ export interface SecureStorage {
 }
 
 export function connectionTarget(input: string): string {
-	return hubRPCURL(input);
+	return hubRPCURL(requireSecureHubOrigin(input));
 }
 
 const INDEX = "evener.hubs";
@@ -178,7 +178,7 @@ export class HubProfiles {
 		return this.write(() => this.saveProfile(input));
 	}
 	private async saveProfile(input: HubInput & { id: string }): Promise<HubProfile> {
-		const origin = parseHubOrigin(input.origin);
+		const origin = requireSecureHubOrigin(input.origin);
 		if (!input.name.trim()) throw new Error("Give this hub a name.");
 		if (/[\r\n]/.test(input.token)) throw new Error("The token must be a single line.");
 		const profile = {

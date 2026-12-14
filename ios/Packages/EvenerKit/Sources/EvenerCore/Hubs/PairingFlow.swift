@@ -77,6 +77,9 @@ public final class PairingFlow {
         case envelope(HubOrigin, PairingEnvelopeError)
         /// The credential store refused to save the hub.
         case notSaved(HubOrigin, HubCredentialStoreError)
+        /// The hub's address would send its credential over a public network
+        /// without encryption.
+        case insecure(HubOrigin)
     }
 
     public private(set) var step: Step = .start {
@@ -241,7 +244,11 @@ public final class PairingFlow {
         do throws(HubOriginError) {
             if text.isEmpty { throw .empty }
             if text.contains("://") { return [try HubOrigin(text)] }
-            return [try HubOrigin("https://\(text)"), try HubOrigin("http://\(text)")]
+            let https = try HubOrigin("https://\(text)")
+            let http = try HubOrigin("http://\(text)")
+            // A public address is never tried over plain HTTP, so an
+            // unanswered HTTPS probe cannot silently downgrade the credential.
+            return http.permitsCleartext ? [https, http] : [https]
         } catch {
             step = .address(.notAnAddress(error))
             return nil
@@ -326,6 +333,10 @@ public final class PairingFlow {
     // MARK: Saving
 
     private func save(_ credential: HubCredential) async {
+        guard credential.origin.permitsCleartext else {
+            step = .failed(.insecure(credential.origin))
+            return
+        }
         step = .saving(credential.origin)
         do {
             let added = try await hubs.add(credential)

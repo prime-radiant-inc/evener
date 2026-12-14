@@ -151,6 +151,7 @@ struct FailureReading: View {
         case .codeMismatch: "The codes did not match"
         case .envelope: "Pairing could not finish"
         case .notSaved: "The hub was not saved"
+        case .insecure: "The hub was not saved"
         }
     }
 
@@ -173,6 +174,9 @@ struct FailureReading: View {
                  comment: "The placeholder is a numeric system status code.")
         case .notSaved:
             Text("This iPhone could not store the hub's credential. Try again.")
+        case .insecure:
+            Text("This hub address uses HTTP, which would send its access token without encryption. Use an HTTPS address, or a local network address.",
+                 comment: "Shown when a hub address is not HTTPS and not on the local network.")
         }
     }
 
@@ -180,7 +184,7 @@ struct FailureReading: View {
         switch failure {
         case .unrecognized: nil
         case .expired(let origin), .denied(let origin), .invitationFull(let origin), .codeMismatch(let origin),
-             .envelope(let origin, _), .notSaved(let origin, _):
+             .envelope(let origin, _), .notSaved(let origin, _), .insecure(let origin):
             origin.serialized
         }
     }

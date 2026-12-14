@@ -781,6 +781,12 @@ It is a separate subpath so ordinary AppWire consumers do not load NaCl. See
 `hubRPCURL(origin)` for HTTP(S) hub origins and their root `/rpc` WebSocket
 endpoint. It rejects credentials, wildcard hosts, ambiguous numeric addresses,
 query, fragment and non-root paths before URL normalization. Validation errors
-are `HubOriginError` with `code` and `field`, never the supplied URL. Callers
-retain their own reachability and credential policies; this module does not
-change the low-level WebSocket transport URL API.
+are `HubOriginError` with `code` and `field`, never the supplied URL.
+`requireSecureHubOrigin(raw)` returns the canonical origin only when it may
+carry the hub credential: HTTPS, or plain HTTP to a local host as classified by
+`isLocalHubHostname(hostname)` (loopback, RFC 1918, link-local, carrier-grade
+NAT/Tailscale, a single-label name, `.local`, `.localhost`, or `.ts.net`). Any
+other plain-HTTP origin throws `HubTransportError`. Native hub clients call it
+before saving a credential or opening a socket. Callers retain their own
+reachability policy; this module does not change the low-level WebSocket
+transport URL API.

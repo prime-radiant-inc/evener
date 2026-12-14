@@ -31,6 +31,9 @@ const config = {
 				"expo-build-properties",
 				{
 					android: {
+						// Local hubs may use plain HTTP. src/connection.ts refuses every
+						// non-local http origin before a token reaches a socket, so the
+						// platform's cleartext permission stays scoped to the LAN/tailnet.
 						usesCleartextTraffic: true,
 					},
 				},

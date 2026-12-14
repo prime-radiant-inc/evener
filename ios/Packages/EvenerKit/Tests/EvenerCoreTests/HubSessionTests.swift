@@ -26,6 +26,23 @@ struct HubSessionTests {
         return nil
     }
 
+    @Test func refusesAPublicCleartextHub() throws {
+        let hub = try savedHub("http://hub.example:9180")
+        #expect(throws: InsecureHubTransportError.self) {
+            try HubSession(hub: hub, client: client)
+        }
+    }
+
+    @Test func refusesAPublicCleartextHubWithAnExplicitDialer() throws {
+        let hub = try savedHub("http://hub.example:9180")
+        let dial = try URLSessionWireTransport.dialer(origin: hub.origin.root, token: hub.token)
+        #expect(throws: InsecureHubTransportError.self) {
+            try HubSession(
+                hub: hub, client: client, dial: dial,
+                http: URLSessionHubHTTPClient(), clock: ManualClock())
+        }
+    }
+
     @Test func completesInitializeAndExposesTheFeatures() async throws {
         let hub = scriptedHub(initialize: initializeAnswer(
             features: #"{"threadStartIdempotency":true,"mutationStatusV1":true,"fileInput":true}"#,
