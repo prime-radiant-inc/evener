@@ -22,7 +22,9 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
+	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -71,7 +73,7 @@ func TestHubRestartCommandWaitsForNewIncarnation(t *testing.T) {
 		mu.Lock()
 		at := started
 		mu.Unlock()
-		restartFixtureHealth(t, w, r, at)
+		restartFixtureHealth(t, w, r, at, token)
 	})
 	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
 	defer srv.Close()
@@ -135,7 +137,7 @@ func TestHubRestartCommandUsesResponseIncarnation(t *testing.T) {
 		mu.Lock()
 		at := healthStarted
 		mu.Unlock()
-		restartFixtureHealth(t, w, r, at)
+		restartFixtureHealth(t, w, r, at, token)
 	})
 	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
 	defer srv.Close()
@@ -262,7 +264,7 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 					}
 					replacementResult <- replaceErr
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"boot_id": "restart-successor", "hub_addr": r.Host, "started_at": after})
+				restartFixtureHealthBoot(t, w, r, after, token, "restart-successor")
 			}))
 			defer successor.Close()
 			newAddr := strings.TrimPrefix(successor.URL, "http://")
@@ -284,7 +286,7 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 					// A new timestamp at the old URL alone cannot prove selection.
 					at = after
 				}
-				restartFixtureHealth(t, w, r, at)
+				restartFixtureHealth(t, w, r, at, token)
 			})
 			rpcConn := make(chan net.Conn, 1)
 			predecessor := httptest.NewUnstartedServer(hubedge.AuthGuard(token)(mux))
@@ -614,7 +616,7 @@ func TestHubRestartCommandAbsentDefault(t *testing.T) {
 			mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
-				restartFixtureHealth(t, w, r, started)
+				restartFixtureHealth(t, w, r, started, token)
 			})
 			srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
 			defer srv.Close()
@@ -814,7 +816,7 @@ func TestHubRestartCommandReportsRefusal(t *testing.T) {
 	mux.HandleFunc("/rpc", appServer.ServeWebSocket)
 	started := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		restartFixtureHealth(t, w, r, started)
+		restartFixtureHealth(t, w, r, started, token)
 	})
 	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
 	defer srv.Close()
@@ -836,7 +838,7 @@ func TestWaitForNewIncarnationTimesOut(t *testing.T) {
 	_, root := endpointTestRoot(t)
 	fixed := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		restartFixtureHealth(t, w, r, fixed)
+		restartFixtureHealth(t, w, r, fixed, "")
 	}))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
@@ -920,7 +922,7 @@ func TestHubRestartCommandRefusesDifferentEndpointBeforeTokenRead(t *testing.T) 
 		if r.URL.Path != "/api/health" {
 			t.Error("mismatched endpoint received a control request")
 		}
-		restartFixtureHealth(t, w, r, started)
+		restartFixtureHealth(t, w, r, started, "")
 	}))
 	defer srv.Close()
 	publishRestartFixture(t, root, strings.TrimPrefix(srv.URL, "http://"), started)
@@ -941,7 +943,7 @@ func TestHubRestartControlRefusesChangedIdentityBeforeSendingToken(t *testing.T)
 		if r.URL.Path != "/api/health" {
 			t.Error("changed identity received a control request")
 		}
-		restartFixtureHealth(t, w, r, started.Add(time.Second))
+		restartFixtureHealth(t, w, r, started.Add(time.Second), "")
 	}))
 	defer srv.Close()
 	publishRestartFixture(t, root, strings.TrimPrefix(srv.URL, "http://"), started)
@@ -963,6 +965,35 @@ func TestHubRestartControlRefusesChangedIdentityBeforeSendingToken(t *testing.T)
 	}
 }
 
+func TestHubRestartControlRefusesReplayedIdentityBeforeSendingToken(t *testing.T) {
+	_, root := endpointTestRoot(t)
+	started := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			t.Error("replayed identity received a control request")
+		}
+		_ = json.NewEncoder(w).Encode(healthResponseWithProof{HealthResponse: hubapi.HealthResponse{BootID: "restart-fixture", HubAddr: r.Host, StartedAt: started}})
+	}))
+	defer srv.Close()
+	publishRestartFixture(t, root, strings.TrimPrefix(srv.URL, "http://"), started)
+	record, err := hubendpoint.Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := attachOrigin(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := dialHubControl(t.Context(), origin, "restart-test-token", record)
+	if client != nil {
+		_ = client.Close()
+		t.Fatal("replayed identity was attached")
+	}
+	if !errors.Is(err, hubendpoint.ErrIdentityMismatch) {
+		t.Fatalf("replayed identity: %v", err)
+	}
+}
+
 func TestHubRestartCommandRequiresSelectedConfigIdentity(t *testing.T) {
 	_, root := endpointTestRoot(t) // No token: identity refusal must precede its read.
 	started := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
@@ -972,7 +1003,7 @@ func TestHubRestartCommandRequiresSelectedConfigIdentity(t *testing.T) {
 			controls.Add(1)
 			t.Error("unverified config received a control request")
 		}
-		restartFixtureHealth(t, w, r, started)
+		restartFixtureHealth(t, w, r, started, "")
 	}))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
@@ -987,12 +1018,20 @@ func TestHubRestartCommandRequiresSelectedConfigIdentity(t *testing.T) {
 	}
 }
 
-func restartFixtureHealth(t *testing.T, w http.ResponseWriter, r *http.Request, started time.Time) {
+func restartFixtureHealth(t *testing.T, w http.ResponseWriter, r *http.Request, started time.Time, token string) {
+	t.Helper()
+	restartFixtureHealthBoot(t, w, r, started, token, "restart-fixture")
+}
+
+func restartFixtureHealthBoot(t *testing.T, w http.ResponseWriter, r *http.Request, started time.Time, token, bootID string) {
 	t.Helper()
 	if r.Header.Get("Authorization") != "" {
 		t.Error("health probe sent a credential")
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"boot_id": "restart-fixture", "hub_addr": r.Host, "started_at": started})
+	_ = json.NewEncoder(w).Encode(healthResponseWithProof{
+		HealthResponse: hubapi.HealthResponse{BootID: bootID, HubAddr: r.Host, StartedAt: started},
+		IdentityProof:  endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
+	})
 }
 
 func publishRestartFixture(t *testing.T, root, addr string, started time.Time) {

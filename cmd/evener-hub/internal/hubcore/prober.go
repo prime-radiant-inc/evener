@@ -25,6 +25,9 @@ import (
 type StatusProber struct {
 	Timeout time.Duration
 	client  *http.Client
+	// identity verifies the process behind an entry before a token-bearing
+	// dial. Nil uses the host's process identity.
+	identity func(rendezvous.Entry) ProcessIdentity
 
 	poolMu sync.Mutex
 	// pooled is lazily initialized: the prober is constructed by value.
@@ -128,6 +131,15 @@ func (p *StatusProber) Probe(entry rendezvous.Entry) ProbeResult {
 // is the caller's to own, with the lifetime cancel that stops the client's
 // keepalive when the connection is retired.
 func (p *StatusProber) dialDaemon(entry rendezvous.Entry, deadline time.Time) (*appwire.WSTransport, *appwire.Client, context.CancelFunc, ProbeResult) {
+	if entry.HubToken != "" {
+		identity := p.identity
+		if identity == nil {
+			identity = processIdentity
+		}
+		if identity(entry) != ProcessOwnsEntry {
+			return nil, nil, nil, ProbeResult{}
+		}
+	}
 	client := p.client
 	if client == nil {
 		client = &http.Client{Timeout: time.Until(deadline)}

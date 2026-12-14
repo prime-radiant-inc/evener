@@ -172,6 +172,40 @@ func TestEndpointReadOnly(t *testing.T) {
 		t.Fatal("discovery modified token file")
 	}
 }
+func TestEndpointReportRejectsReplayedHealthWhenTokenExists(t *testing.T) {
+	root, state := endpointTestRoot(t)
+	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	release, err := hostlock.AcquireLock(filepath.Join(state, "hub.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	started := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"boot_id": "boot-1", "hub_addr": ln.Addr().String(), "started_at": started})
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	defer func() { _ = server.Close(); <-done }()
+	record := hubendpoint.Record{SchemaVersion: 1, BootID: "boot-1", PID: os.Getpid(), StartedAt: started, ConfigPath: path, HubStateRoot: state, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: ln.Addr().String(), LocalURL: "http://" + ln.Addr().String()}
+	remove, err := hubendpoint.Publish(state, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remove() }()
+	if err := os.WriteFile(filepath.Join(state, "auth-token"), []byte("fixture-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if report := endpointCommand(t, path); report.State == "running" || report.Running != nil {
+		t.Fatalf("replayed health accepted as running: %+v", report)
+	}
+}
+
 func TestEndpointBoundPortZero(t *testing.T) {
 	root, state := endpointTestRoot(t)
 	path := endpointTestConfig(t, root, state, "127.0.0.1:0")

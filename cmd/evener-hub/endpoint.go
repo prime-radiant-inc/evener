@@ -52,7 +52,9 @@ func runEndpoint(args []string, stdout, stderr io.Writer, deps mainDeps) error {
 }
 
 // resolveHubEndpoint selects the state-root owner, then checks lock, record,
-// numeric local socket and serving process identity without reading credentials.
+// numeric local socket and serving process identity. When the state root's
+// token is readable it also requires a fresh proof that the responder holds
+// it; a missing token leaves the report credential-free.
 func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps) (hubendpoint.Report, error) {
 	if ctx.Err() != nil {
 		return hubendpoint.Report{}, ctx.Err()
@@ -113,18 +115,8 @@ func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps
 	if err != nil || origin.Scheme() != "http" || !hubendpoint.LocalTarget(origin) {
 		return unavailableEndpoint(report, "nonlocal_target")
 	}
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(origin.Hostname(), strconv.Itoa(int(origin.Port()))))
-	if err != nil {
-		if ctx.Err() != nil {
-			return hubendpoint.Report{}, ctx.Err()
-		}
-		report.State = "unavailable"
-		report.Reason = "unreachable"
-		return report, nil
-	}
-	health, verifyErr := hubendpoint.VerifiedLocalHealth(ctx, conn, origin, record)
-	_ = conn.Close()
+	token, _ := readAuthToken(cfg.HubStateRoot)
+	health, verifyErr := verifiedLocalHealth(ctx, origin, record, token)
 	if verifyErr != nil {
 		if ctx.Err() != nil {
 			return hubendpoint.Report{}, ctx.Err()
@@ -154,6 +146,19 @@ func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps
 	report.State = "running"
 	report.Running = &record
 	return report, nil
+}
+
+// verifiedLocalHealth dials the record's numeric local listener and verifies
+// the responder. A non-empty token requires fresh proof of token possession on
+// the same connection a caller may subsequently use.
+func verifiedLocalHealth(ctx context.Context, origin hubendpoint.Origin, record hubendpoint.Record, token string) (hubendpoint.VerifiedHealth, error) {
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(origin.Hostname(), strconv.Itoa(int(origin.Port()))))
+	if err != nil {
+		return hubendpoint.VerifiedHealth{}, err
+	}
+	defer conn.Close()
+	return hubendpoint.VerifiedLocalHealth(ctx, conn, origin, record, token)
 }
 
 // endpointConfigPath is shared by publication and inspection. An existing file
