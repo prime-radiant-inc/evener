@@ -57,6 +57,82 @@ func containsEntryID(entries []PastEntry, id string) bool {
 	return false
 }
 
+func TestFTSQueryWork(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), "probe")
+	db, err := idx.readHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inspect SQLite's program rather than timing a scan on a small fixture.
+	check := func(query, unwanted string, args ...any) {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), "EXPLAIN "+query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var op string
+			var skip any
+			if err := rows.Scan(&skip, &op, &skip, &skip, &skip, &skip, &skip, &skip); err != nil {
+				t.Fatal(err)
+			}
+			if op == unwanted {
+				t.Errorf("%s uses %s", query, op)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(countPastSessionsFTS, "VNext")
+	check(deletePastSessionsFTS(1), "VNext", id)
+	check(matchPastSessionsFTS, "SorterOpen", pastFTSQuery("probe"))
+}
+
+func TestFTSReplacementsFollowSessionAcrossRankChanges(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "search")
+	a := schema.SessionMeta{ID: hubtest.SessionID(t), OriginalPrompt: "needle alpha", UpdatedAt: time.Unix(1, 0)}
+	b := schema.SessionMeta{ID: hubtest.SessionID(t), OriginalPrompt: "needle bravo", UpdatedAt: time.Unix(2, 0)}
+	writeMeta(t, project, a)
+	writeMeta(t, project, b)
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder := func() {
+		t.Helper()
+		hits, ok := idx.searchFTS("needle")
+		if !ok || len(hits) != 2 || hits[0].Row().ID != a.ID || hits[1].Row().ID != b.ID {
+			t.Fatalf("want newest first after rank shift, got %v (available=%t)", hits, ok)
+		}
+	}
+	a.UpdatedAt = time.Unix(3, 0)
+	idx.UpdateMeta(a.ID, a)
+	assertOrder()
+	for _, prompt := range []string{"needle charlie", "needle delta"} {
+		old := a.OriginalPrompt
+		a.OriginalPrompt = prompt
+		idx.UpdateMeta(a.ID, a)
+		assertOrder()
+		if hits, ok := idx.searchFTS(old); !ok || len(hits) != 0 {
+			t.Fatalf("superseded prompt: %d hits (available=%t)", len(hits), ok)
+		}
+	}
+	// A missing unrelated row must invalidate even a current owner/seq token.
+	db, err := idx.readHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM past_sessions_fts WHERE id = ?`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.Name = "renamed"
+	idx.UpdateMeta(a.ID, a)
+	assertOrder()
+}
+
 // The trigram tokenizer indexes each 3-rune sequence, so a quoted phrase
 // matches its text anywhere inside a field. A word shorter than a trigram has
 // no token at all; the query then leaves the whole search to the resident-row
