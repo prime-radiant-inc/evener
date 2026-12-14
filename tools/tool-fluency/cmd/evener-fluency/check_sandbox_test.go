@@ -114,3 +114,44 @@ func TestCheckRunnerOnlyProbesWithChecksNeedTheSandbox(t *testing.T) {
 		t.Fatalf("checkless probe did not run its worker: %v", err)
 	}
 }
+
+// TestSolvedPromptEvalChecksRunConfined: the original-test checks must create
+// their temp dirs under the sandbox's TMPDIR, not the host /tmp.
+func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
+	host := sandbox.RealProber{}.Probe()
+	linuxBwrap := host.OS == "linux" && host.BwrapCapable && host.BwrapPath != ""
+	darwinSeatbelt := host.OS == "darwin" && host.SeatbeltAvailable()
+	if !linuxBwrap && !darwinSeatbelt {
+		t.Skip("no enforcing sandbox backend on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+	origHost := runnerProbeSandboxHost
+	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
+	t.Cleanup(func() { runnerProbeSandboxHost = origHost })
+
+	for _, name := range []string{
+		"ambiguous-export.yaml", "bugfix-tally.yaml", "bugfix-tally-asked.yaml",
+		"delegate-textutil.yaml", "invoice-bugs.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			probe := decodeTaskStrict(t, filepath.Join(promptEvalTasksDir, name))
+			work := filepath.Join(t.TempDir(), "work")
+			if err := materializeFixture(work, probe.Fixture); err != nil {
+				t.Fatal(err)
+			}
+			if ok, detail := runCheck(nil, work, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
+				t.Fatalf("reference solution failed: %s", detail)
+			}
+			runner, err := newCheckRunner(runConfig{sandbox: "workspace-write", sandboxNet: "on"}, probe, work)
+			if err != nil {
+				t.Fatalf("newCheckRunner: %v", err)
+			}
+			defer runner.Close()
+			for _, check := range probe.Expect.Checks {
+				if ok, detail := runCheck(runner, work, check, checkTimeout); !ok {
+					t.Errorf("check %q failed confined: %s", check.Name, detail)
+				}
+			}
+		})
+	}
+}

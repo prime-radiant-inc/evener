@@ -49,7 +49,7 @@ expect:
     - name: original tests pass
       run: |
         first=$(git rev-list --max-parents=0 HEAD) || exit 1
-        tmp=$(mktemp -d /tmp/prompt-eval-original-tests.XXXXXX) || exit 1
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/prompt-eval-original-tests.XXXXXX") || exit 1
         trap 'rm -rf "$tmp"' EXIT INT TERM
         cp -R . "$tmp/work" || exit 1
         rm -rf "$tmp/work/.git"
