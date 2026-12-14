@@ -59,8 +59,9 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
    `{"representationVersion":3,"resource":"catalog","catalog":"projects"}`.
    Repeat with `archived_projects`. Check `data.entities[].value.key` on both pages.
 5. **(d) Open pane, then delete its project.** In `$W2`, spawn and let finish a
-   session; navigate the browser to `/auth/$TOKEN?next=/s/local:$SID2`
-   and confirm the session pane is up. Then delete that project — either from
+   session. Send `thread/shutdown` with `{"ref":"local:$SID2"}` and confirm
+   the daemon has stopped. Navigate to `/auth/$TOKEN?next=/s/local:$SID2`
+   and confirm the session pane is up. Then delete that project, either from
    the row menu (`⋯` → **Delete project…** → the `Delete project?` dialog's
    **Delete** button; see Sharp edges) or with the same AppWire request from a
    separate client. Snapshot the page immediately and again ~3s later:
@@ -73,8 +74,10 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
    })
    ```
 6. **(f) Re-creation is not silent-archive.** Spawn a brand-new session at
-   `$W2`'s exact working dir. Repeat the catalog reads. Expand `$W2` in
-   Projects and check that it contains only the new session.
+   `$W2`'s exact working dir. Repeat the catalog reads. Use `$W2`'s key from
+   `projects` to call `evener/navigation/read` with
+   `{"representationVersion":3,"resource":"project","projectKey":"<key>"}`.
+   Check `data.entities[].value.ref` for entities of kind `session`.
 
 ## Expected
 

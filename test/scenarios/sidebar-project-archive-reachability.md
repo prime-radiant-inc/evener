@@ -11,11 +11,13 @@ exercise the same hub.
   to build the web UI and start a disposable hub with its own home, state
   directory and port. Use the runbook's browser isolation and authentication
   steps. Never run this against a personal hub.
-- Keep two scratch working directories, `$A` and `$B`, on disk for the whole
-  run. The archive and delete requests check each project's canonical path.
-- Use the runbook's `thread/start` recipe for each directory. Once the turn
-  finishes, send `thread/shutdown` with `{"ref":"local:<SID>"}`. Confirm each
-  daemon has stopped. An idle daemon still blocks project deletion.
+- Create two scratch directories, `$A` and `$B`, outside any Git repository
+  so they resolve to separate projects. Keep both directories on disk. The
+  archive and delete requests check each project's canonical path.
+- Use the runbook's `thread/start` recipe in each directory. Record the session
+  IDs as `$SID_A` and `$SID_B`. After each turn finishes, send `thread/shutdown`
+  with `{"ref":"local:<SID>"}` for that session. Confirm each daemon has
+  stopped. An idle daemon still blocks project deletion.
 
 ## Read the projects
 
@@ -53,7 +55,7 @@ Repeat these reads after each mutation.
 4. Open `$A`'s row menu and unarchive the project. Both rows return to the
    active section and the empty archive disclosure disappears. Repeat the
    archive and unarchive cycle from the row menu. Each move preserves the
-   same project key and session reference.
+   same project key and session reference (`local:$SID_A`).
 5. Open `$B`'s menu and verify that the project can be archived and deleted.
    Close the menu. From AppWire, send `evener/project/delete` with
    `{"key":"<B key>","workingDir":"<B working_dir>"}`. The response lists
