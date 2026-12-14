@@ -184,10 +184,8 @@ test("a fallback installed for one draft does not retire another draft's identic
   expect(params.model).toBe(MODEL_A_FALLBACK);
 });
 
-// The marker lives WITH the draft, so it survives the pane unmounting and
-// remounting (a single-pane/mobile host mounts only the active route, and the
-// draft map outlives the form). A form-local ref lost it there, which left the
-// controller's fallback model to ride a remote launch after all.
+// A pane remount re-derives the fallback from the complete scoped catalog.
+// The remote switch must still retire that derived controller-side model.
 test("a controller-catalog fallback model is still retired after a pane remount", async () => {
   const user = setupUser();
   seedSources([
@@ -209,11 +207,11 @@ test("a controller-catalog fallback model is still retired after a pane remount"
   await settled();
   await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
 
-  // A remount with no navigation keeps the same draft - and so its provenance.
+  // A remount with no navigation keeps the same draft and re-derives its model.
   mounted.unmount();
   renderSpawn(fake);
   await settled();
-  expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK);
+  await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
 
   await chooseHost("buildbox");
   await settled();
