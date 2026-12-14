@@ -2438,6 +2438,28 @@ test("boot hydrates default-expanded projects in catalog order, not resource-map
   expect(projectCalls).toEqual(["projects", "archived_projects", "test_runs"]);
 });
 
+test("boot hydrates both default-expanded unresolved folders on an older hub", async () => {
+  const m = emptyManifest({
+    catalogs: { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 1 } },
+  });
+  const key = "no-project";
+  await init((params) => {
+    if (params.resource === "manifest") return wireSnapshot(params, m);
+    if (params.resource === "catalog") return wireSnapshot(params, { projects: [{ key, default_expanded: true }] });
+    if (params.resource === "project") {
+      const empty = { sessions: [], remaining: 0 };
+      return wireSnapshot(params, { key, current: empty, recent: empty, archived: empty });
+    }
+    return wireSnapshot(params, { sessions: [], remaining: 0 });
+  });
+  await flush();
+  const roots = [...store.getState().resources.values()].filter((r) => r.key.kind === "project" && r.data);
+  expect(roots.map((r) => r.key)).toEqual([
+    { kind: "project", projectKey: key },
+    { kind: "project", projectKey: key, catalog: "test_runs" },
+  ]);
+});
+
 test("zero-count pin descriptors and collapsed projects do not issue requests", async () => {
   const m = emptyManifest({
     sections: { live: { count: 0 }, needs_you: { count: 0 }, pin_sections: { count: 1 } },

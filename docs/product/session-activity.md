@@ -1643,12 +1643,16 @@ its archive status. Saved session origins do not affect placement. Older clients
 require the `test_runs` descriptor, so the hub keeps its count at zero and
 returns an empty page for that catalog until the next protocol break.
 
-Older hubs can send both active and archived projects in `test_runs`. Clients
-place those rows by `is_archived` and use the original catalog for catalog
-pages, scoped project reads and archived sessions. A project key alone can be
-ambiguous. Hubs that omit the catalog from a location require unscoped
-project reads.
-Keep this reader until the minimum supported hub no longer sends those rows.
+Older hubs can mix active and archived projects in `test_runs` in any order.
+Clients place rows by `is_archived`. Both Projects and Archived can fetch the
+next page, even if every row so far belongs to the other list. Switching lists
+keeps the pages already loaded.
+
+An older hub can give two unrelated folders the same `no-project` key. Keep
+their rows and expansion state separate. Use the original key and catalog for
+scoped project reads and archived sessions. A location without a catalog uses
+an unscoped project read. Keep this reader until the minimum supported hub no
+longer sends projects in `test_runs`.
 
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no

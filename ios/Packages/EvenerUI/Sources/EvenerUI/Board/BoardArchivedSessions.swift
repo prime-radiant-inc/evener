@@ -16,7 +16,9 @@ struct BoardArchivedSessions: View {
         self.hub = hub
         self.project = project
         self.host = host
-        _archive = State(initialValue: ArchivedSessionList(organization: hub.organization, project: project.key, catalog: catalog))
+        _archive = State(
+            initialValue: ArchivedSessionList(
+                organization: hub.organization, project: hub.board.wireProjectKey(project.key), catalog: catalog))
     }
 
     var body: some View {

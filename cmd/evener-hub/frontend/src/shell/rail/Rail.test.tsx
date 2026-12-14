@@ -1240,6 +1240,63 @@ describe("resource-backed Rail", () => {
     expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeNull();
   });
 
+  test.each([false, true])(
+    "same-key folders on an older hub expand and page independently, reveal: %s",
+    async (reveal) => {
+      const client = new FakeClient("ready");
+      const key = "no-project";
+      const catalogs = { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 1 } };
+      client.on("evener/navigation/read", (params) => {
+        const reply = (body: unknown) => wireSnapshot(params, body, '"one"', 1, "g1");
+        if (params.resource === "manifest") return reply({ ...emptyManifest(), catalogs });
+        if (params.resource === "catalog") {
+          return reply({ projects: [{ key, name: params.catalog, session_count: 2, default_expanded: false }] });
+        }
+        if (params.resource === "location") {
+          const response = reply({ session: summary({ ref: params.ref, live: false }) });
+          const snapshot = response.data as NavigationSnapshot;
+          const metadata = {
+            ...(snapshot.metadata as Record<string, unknown>),
+            project_key: key,
+            catalog: "test_runs",
+            tier: "current",
+          };
+          return { ...response, data: { ...snapshot, metadata } };
+        }
+        if (params.projectKey === key) {
+          const source = params.catalog ?? "projects";
+          const row = summary({ ref: `local:${source}-${params.offset ?? 0}`, live: false });
+          if (params.resource === "project_page") return reply({ sessions: [row], remaining: 0 });
+          const body = { current: { sessions: [row], remaining: 1 } };
+          const response = reply(body);
+          const snapshot = response.data as NavigationSnapshot;
+          return { ...response, data: { ...snapshot, metadata: projectRemaining(snapshot.metadata, body) } };
+        }
+        throw new Error(`unexpected navigation request ${JSON.stringify(params)}`);
+      });
+      connectionStore.setState({ state: "ready", serverInfo: undefined, client });
+      navigationStore.init(client, { version: 1, generationId: "g1", sequence: 1, readVersions: [3] });
+      await Promise.all([
+        navigationStore.getState().loadCatalog("projects"),
+        navigationStore.getState().loadCatalog("test_runs"),
+      ]);
+      render(<Rail revealTarget={reveal ? "local:test_runs-0" : undefined} />, client);
+      const folders = () => document.querySelectorAll<HTMLElement>('[data-project-key] [data-testid="rail-chevron"]');
+      const refs = () =>
+        Array.from(document.querySelectorAll<HTMLElement>("[data-session-ref]"), (row) => row.dataset.sessionRef);
+      expect(folders()).toHaveLength(2);
+      if (!reveal) fireEvent.click(folders()[1]!);
+      await waitFor(() => expect(refs()).toEqual(["local:test_runs-0"]));
+      if (reveal) return;
+      fireEvent.click(screen.getByTestId("rail-row-overflow"));
+      await waitFor(() => expect(refs()).toEqual(["local:test_runs-0", "local:test_runs-1"]));
+      fireEvent.click(folders()[0]!);
+      await waitFor(() => expect(refs()).toEqual(["local:projects-0", "local:test_runs-0", "local:test_runs-1"]));
+      fireEvent.click(folders()[1]!);
+      expect(refs()).toEqual(["local:projects-0"]);
+    },
+  );
+
   // A location names the catalog that holds its project, so a deep link can
   // open the right fold before any catalog page has arrived.
   test("a location's source catalog places a reveal before its project is listed", async () => {
@@ -1271,7 +1328,7 @@ describe("resource-backed Rail", () => {
     expect(loadProject).toHaveBeenCalledWith("old");
   });
 
-  test("a legacy catalog continues from the offset its page arrived under", () => {
+  test.each([false, true])("Projects continues a legacy page ending in an archived project: %s", (archived) => {
     localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
     installState([
       resource(
@@ -1279,7 +1336,7 @@ describe("resource-backed Rail", () => {
         {
           generation_id: "g1",
           revision: 1,
-          projects: [{ key: "legacy", name: "Legacy", session_count: 0 }],
+          projects: [{ key: "legacy", name: "Legacy", session_count: 0, is_archived: archived }],
           remaining: 2,
         },
       ),
@@ -1287,7 +1344,7 @@ describe("resource-backed Rail", () => {
     const loadCatalog = vi.fn().mockResolvedValue(undefined);
     navigationStore.setState({ loadCatalog });
     render(<Rail />);
-    // The Projects fold owns the legacy catalog's continuation row.
+    // Later rows can be active even if everything loaded so far is archived.
     expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
     act(() => {
       navigationStore.getState().setRowExpanded(PROJECTS_SECTION_KEY, true);
@@ -5006,14 +5063,20 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
-  test.each(["archived_projects", "test_runs"] as const)(
-    "Archived pages %s when its continuation becomes visible",
-    async (catalog) => {
+  test.each([
+    ["archived_projects", true],
+    ["test_runs", true],
+    ["test_runs", false],
+  ] as const)(
+    "Archived pages %s when its continuation becomes visible (archived row loaded: %s)",
+    async (catalog, hasArchived) => {
       vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
       try {
         const loadCatalog = vi.fn().mockResolvedValue(undefined);
         const active = catalog === "test_runs" ? [{ key: "active", name: "Active", session_count: 1 }] : [];
-        const projects = [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }];
+        const projects = hasArchived
+          ? [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }]
+          : active;
         localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
         installState([
           resource(

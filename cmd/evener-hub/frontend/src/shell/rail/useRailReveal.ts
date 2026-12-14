@@ -1,5 +1,10 @@
-import type { NavigationSessionSummary } from "@evener/appwire-client";
-import { isSettledGone, type ProjectSortKey, projectNodeExpansionKey } from "@evener/appwire-client/state/navigation";
+import type { NavigationSessionLocation } from "@evener/appwire-client";
+import {
+  isSettledGone,
+  type ProjectSortKey,
+  projectDisplayKey,
+  projectNodeExpansionKey,
+} from "@evener/appwire-client/state/navigation";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { useReducedMotion } from "../../motion";
 import {
@@ -116,27 +121,6 @@ export function useRailReveal({
     },
     [isExpanded, setRowExpanded],
   );
-  // Where a revealed project's row lives: the fold it is rendered in, whether
-  // that fold starts open, and the catalog that carries its page. Placement
-  // follows archive status; an older hub's test_runs summary keeps that
-  // source catalog for its reads.
-  const projectPlacement = useCallback(
-    (location: { project_key?: string; tier?: string; catalog?: string }) => {
-      const source = sourceCatalog(location);
-      const archived =
-        location.tier === "archived" ||
-        source === "archived_projects" ||
-        resources.archivedProjects.some((project) => project.key === location.project_key);
-      const catalog =
-        source ?? allRailProjects(resources).find((project) => project.key === location.project_key)?.catalog;
-      return {
-        sectionKey: archived ? ARCHIVED_SECTION_KEY : PROJECTS_SECTION_KEY,
-        defaultOpen: !archived,
-        catalog: catalog ?? (archived ? "archived_projects" : "projects"),
-      } as const;
-    },
-    [resources],
-  );
 
   useEffect(() => {
     if (!revealTarget) return;
@@ -181,15 +165,7 @@ export function useRailReveal({
       consumeReveal();
       return;
     }
-    const location = resourceData<{
-      project_key?: string;
-      tier?: string;
-      catalog?: string;
-      pin_section_id?: string;
-      session?: NavigationSessionSummary;
-      top_level?: boolean;
-      top_level_ref?: string;
-    }>(currentState, locationKey);
+    const location = resourceData<NavigationSessionLocation>(currentState, locationKey);
     if (!location) {
       if (revealLookupInFlight.current?.target !== revealTarget) {
         const target = revealTarget;
@@ -236,36 +212,32 @@ export function useRailReveal({
       }
     }
     if (location.project_key) {
-      const projectState = resourceState(currentState, projectRootKey(location.project_key, projectSortKey));
+      const source = sourceCatalog(location);
+      const key = projectDisplayKey(location.project_key, source);
+      const projectState = resourceState(currentState, projectRootKey(key, projectSortKey));
       if (isSettledGone(projectState)) {
         consumeReveal();
         return;
       }
-      const projectID = projectNodeExpansionKey(location.project_key);
+      const projectID = projectNodeExpansionKey(key);
       if (expansion.get(projectID) !== true) {
         setRowExpanded(projectID, true);
         return;
       }
-      // One decision covers both which fold must open and which catalog holds
-      // the row; deriving them separately is how a test run ends up opening
-      // one fold while loading another catalog's rows.
-      const placement = projectPlacement(location);
-      if (!openRevealSection(placement.sectionKey, placement.defaultOpen)) return;
-      requestRevealResource(revealTarget, `catalog:${placement.catalog}`, () =>
-        navigationStore.getState().loadCatalog(placement.catalog),
-      );
-      requestRevealResource(revealTarget, `project:${location.project_key}`, () =>
-        projectSortKey
-          ? navigationStore.getState().loadProject(location.project_key as string, projectSortKey)
-          : navigationStore.getState().loadProject(location.project_key as string),
+      // The source catalog can contain projects from both folds on older hubs.
+      const project = allRailProjects(resources).find((candidate) => candidate.key === key);
+      const catalog = source ?? project?.catalog;
+      const archived = location.tier === "archived" || catalog === "archived_projects" || project?.is_archived;
+      if (!openRevealSection(archived ? ARCHIVED_SECTION_KEY : PROJECTS_SECTION_KEY, !archived)) return;
+      const page = catalog ?? (archived ? "archived_projects" : "projects");
+      requestRevealResource(revealTarget, `catalog:${page}`, () => currentState.loadCatalog(page));
+      requestRevealResource(revealTarget, `project:${key}`, () =>
+        projectSortKey ? currentState.loadProject(key, projectSortKey) : currentState.loadProject(key),
       );
       // An archived row lives in its project's archived list, not in a
       // navigation resource: page the list until the row loads, then the fold
       // chain above opens it. A list that ends without the row cannot reveal it.
       if (location.tier === "archived") {
-        const source = sourceCatalog(location);
-        const project = allRailProjects(resources).find((candidate) => candidate.key === location.project_key);
-        const catalog = source ?? project?.catalog;
         const list = catalog ? archivedLists[archivedListKey(catalog, location.project_key)] : undefined;
         // A nested row (a fork original) is found through the row that carries
         // it, the location's top_level_ref.
@@ -298,7 +270,7 @@ export function useRailReveal({
       // Once the root has settled without the row, land on the project node:
       // the command still reveals the project, and the row is one scroll away.
       if (projectState?.data != null) {
-        const projectRow = findRowByProjectKey(location.project_key);
+        const projectRow = findRowByProjectKey(key);
         if (projectRow) {
           projectRow.scrollIntoView({ block: "center", behavior: scrollBehavior });
           consumeReveal();
@@ -329,7 +301,6 @@ export function useRailReveal({
     setRowExpanded,
     requestRevealResource,
     openRevealSection,
-    projectPlacement,
     archivedLists,
     bodyRef,
     scrollBehavior,

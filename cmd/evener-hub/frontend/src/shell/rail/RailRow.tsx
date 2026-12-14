@@ -58,6 +58,7 @@ import {
   type BoardState,
   boardState,
   passedQuotaResetText,
+  projectAddress,
   quotaWaitState,
   stateWord,
   waitingForQuotaText,
@@ -362,7 +363,7 @@ function projectMenuItems(
   spawnHost?: string,
   canSpawn = true,
 ): MenuItem[] {
-  if (project.key === NO_PROJECT_KEY) return [];
+  if (projectAddress(project.key).projectKey === NO_PROJECT_KEY) return [];
   const cwd = project.working_dir;
   return [
     // An offline host copy offers no launch at all: the request would
@@ -1192,7 +1193,7 @@ function ProjectRow({
           )}
           <span className={CLASS.rightSlot}>
             <span className={CLASS.actions}>
-              {project.key !== NO_PROJECT_KEY && canSpawn && (
+              {projectAddress(project.key).projectKey !== NO_PROJECT_KEY && canSpawn && (
                 <IconButton
                   label={`New session in ${project.name}`}
                   icon={<PlusIcon />}

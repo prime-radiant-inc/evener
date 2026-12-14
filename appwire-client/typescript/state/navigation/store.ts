@@ -56,6 +56,7 @@ import {
   type NavigationRequest,
   nextNavigationOffset,
   type ProjectSortKey,
+  projectAddress,
   type ResourceKey,
   type ResourceState,
 } from "./types";
@@ -556,10 +557,12 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     return requestRevalidator.load<T>(resourceKey, requestFor<T>(resourceKey, requestClient));
   }
   async function withProjectRecovery(
-    projectKey: string,
+    displayKey: string,
     sortKey?: ProjectSortKey,
   ): Promise<ResourceState<NavigationProjectResource>> {
-    const projectResourceKey = { kind: "project", projectKey, ...(sortKey ? { sortKey } : {}) } as const;
+    const address = projectAddress(displayKey);
+    const { projectKey, catalog } = address;
+    const projectResourceKey = { kind: "project", ...address, ...(sortKey ? { sortKey } : {}) } as const;
     const first = await load<NavigationProjectResource>(projectResourceKey);
     // Only a settled tombstone triggers catalog recovery: a stale one retained
     // across a generation reset may precede the fresh response, and recovery
@@ -567,7 +570,9 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     const gone = isSettledGone(first);
     if (!gone && !isNavigationUnavailable(first.error)) return first;
     const state = store.getState();
-    const catalogs = [...state.resources.values()].filter((r) => r.key.kind === "catalog");
+    const catalogs = [...state.resources.values()].filter(
+      (r) => r.key.kind === "catalog" && (!catalog || r.key.catalog === catalog),
+    );
     const known = catalogs.filter((r) => {
       const data = r.data as NavigationProjectCatalog | null;
       return data?.projects.some((p) => p.key === projectKey) ?? false;
@@ -592,7 +597,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       await Promise.all(candidates.map((r) => load(r.key).catch(() => undefined)));
     }
     const present = [...store.getState().resources.values()].some((r) => {
-      if (r.key.kind !== "catalog" || r.stale || r.error) return false;
+      if (r.key.kind !== "catalog" || (catalog && r.key.catalog !== catalog) || r.stale || r.error) return false;
       return (r.data as NavigationProjectCatalog | null)?.projects.some((p) => p.key === projectKey) ?? false;
     });
     if (!present) return first;
@@ -665,7 +670,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
         registerForeground(resourceKey);
         revalidator.track(resourceKey, requestFor(resourceKey, activeClient));
       },
-      loadProject: (projectKey: string, sortKey?: ProjectSortKey) => withProjectRecovery(projectKey, sortKey),
+      loadProject: withProjectRecovery,
       loadProjectPage: (
         projectKey: string,
         tier: "current" | "recent" | "archived",
@@ -675,7 +680,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       ) =>
         load<NavigationProjectPage>({
           kind: "project_page",
-          projectKey,
+          ...projectAddress(projectKey),
           tier,
           offset,
           limit,

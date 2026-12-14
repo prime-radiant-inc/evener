@@ -1,5 +1,6 @@
 // The reads behind the Board's Projects and Archived sections (spec 7.1). An
 // older hub's test-run catalog has its own browser; its rows show by archive status.
+import { projectAddress, projectDisplayKey } from "@evener/appwire-client/state/navigation";
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useConnection } from "../ConnectionProvider";
@@ -73,16 +74,13 @@ export function useProjectSections(hubId: string) {
 		archived: useSectionView(hubId, controllers?.archived ?? null),
 	};
 	const legacy = useSectionView(hubId, controllers?.legacy ?? null);
-	// Older hubs send active rows first, then archived rows, with one cursor.
-	const legacyCarrier = legacy.projects.some((project) => projectSection(project) === "archived")
-		? "archived"
-		: "projects";
+	// Older hubs sort both kinds by name. Either section can need the next page.
 	const merged = useMemo(
 		() => ({
-			projects: withLegacy(views.projects, legacy, "projects", legacyCarrier === "projects"),
-			archived: withLegacy(views.archived, legacy, "archived", legacyCarrier === "archived"),
+			projects: withLegacy(views.projects, legacy, "projects"),
+			archived: withLegacy(views.archived, legacy, "archived"),
 		}),
-		[views.projects, views.archived, legacy, legacyCarrier],
+		[views.projects, views.archived, legacy],
 	);
 	const section = (name: ProjectSection): ProjectSectionData => {
 		const controller = controllers?.[name] ?? null;
@@ -91,8 +89,9 @@ export function useProjectSections(hubId: string) {
 			controller,
 			open: () => void controller?.initialLoad(),
 			loadMoreProjects: () => {
-				if (views[name].remaining > 0) void controller?.loadMoreProjects();
-				else if (legacyCarrier === name && legacy.remaining > 0) void controllers?.legacy.loadMoreProjects();
+				const page = controller?.getSnapshot().projects;
+				if (page?.loaded && page.remaining > 0 && !page.error && !page.loading) void controller?.loadMoreProjects();
+				else if (legacy.remaining > 0) void controllers?.legacy.loadMoreProjects();
 			},
 		};
 	};
@@ -108,24 +107,20 @@ export function useProjectSections(hubId: string) {
 }
 
 /** A section's projects plus the legacy rows for its archive status and pages. */
-function withLegacy(
-	view: ProjectsView,
-	legacy: ProjectsView,
-	section: ProjectSection,
-	carriesRemaining: boolean,
-): ProjectsView {
-	const rows = legacy.projects.filter((project) => projectSection(project) === section);
-	if (rows.length === 0 && !(carriesRemaining && legacy.remaining > 0)) return view;
-	const keys = new Set(rows.map((project) => project.key));
+function withLegacy(view: ProjectsView, legacy: ProjectsView, section: ProjectSection): ProjectsView {
+	const rows = legacy.projects
+		.filter((project) => projectSection(project) === section)
+		.map((project) => ({ ...project, key: projectDisplayKey(project.key, LEGACY_CATALOG) }));
+	if (rows.length === 0 && !legacy.remaining) return view;
 	const pages = new Map(view.pages);
-	for (const key of keys) {
-		const fromLegacy = legacy.pages.get(key);
-		if (fromLegacy) pages.set(key, fromLegacy);
+	for (const project of rows) {
+		const fromLegacy = legacy.pages.get(projectAddress(project.key).projectKey);
+		if (fromLegacy) pages.set(project.key, fromLegacy);
 	}
 	return {
 		...view,
-		projects: [...view.projects.filter((project) => !keys.has(project.key)), ...rows],
-		remaining: view.remaining + (carriesRemaining ? legacy.remaining : 0),
+		projects: [...view.projects, ...rows],
+		remaining: view.remaining + legacy.remaining,
 		pages,
 	};
 }

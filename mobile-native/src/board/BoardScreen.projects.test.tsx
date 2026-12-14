@@ -37,6 +37,8 @@ import { expect, it, vi } from "vitest";
 import { alertRequests, settleMicrotasks, until } from "../renderNative.testkit";
 import { markers } from "../markerTestUtils";
 import { ACTIVITY_POLL_MS, STALE_AFTER_MS } from "./activityPoll";
+import { BoardRow } from "./BoardRow";
+import { ProjectTreeRow } from "./ProjectTreeRow";
 import { SearchResults } from "./SearchResults";
 import { SwipeRow } from "./SwipeRow";
 import { boardHoldKey, type HeldRecord } from "./boardHold";
@@ -638,6 +640,13 @@ const foldProjectSection = (tree: ReactTestRenderer, section: string) => {
 
 type MoreItem = Extract<ProjectTreeItem, { kind: "more" | "moreProjects" }>;
 
+const shownSessions = (tree: ReactTestRenderer) =>
+	tree.root.findAllByType(BoardRow).map(({ props }) => props.item.row.ref);
+const projectsByKey = (tree: ReactTestRenderer, key: string) =>
+	tree.root
+		.findAllByType(ProjectTreeRow)
+		.filter(({ props }) => props.item.kind === "project" && props.item.project.key === key);
+
 const pressProjectRow = (tree: ReactTestRenderer, section: string, projectKey: string) => {
 	const row = projectSection(tree, section).findAll(
 		(node) => node.props.item?.kind === "project" && node.props.item.project.key === projectKey,
@@ -1072,15 +1081,15 @@ it("shows a legacy hub's test-run projects under Projects and Archived, reading 
 	const tree = await mount(navigation());
 	expect(sectionHeaders(tree)).toEqual(["projects", "archived"]);
 	expect(catalogReads(fake)).toContain("test_runs");
-	expect(projectRows(tree, "hub-test-env")).toHaveLength(1);
-	expect(projectRows(tree, "old-site")).toHaveLength(0);
+	expect(projectsByKey(tree, "hub-test-env")).toHaveLength(1);
+	expect(projectsByKey(tree, "old-site")).toHaveLength(0);
 	foldProjectSection(tree, "archived");
 	await settleMicrotasks();
-	expect(projectRows(tree, "old-site")).toHaveLength(1);
-	expect(hasRow(tree, "Legacy work")).toBe(false);
-	pressLabel(tree, "hub-test-env");
+	expect(projectsByKey(tree, "old-site")).toHaveLength(1);
+	expect(shownSessions(tree)).not.toContain("local:legacy");
+	pressProjectRow(tree, "projects", "hub-test-env");
 	await settleMicrotasks();
-	expect(hasRow(tree, "Legacy work")).toBe(true);
+	expect(shownSessions(tree)).toContain("local:legacy");
 	expect(sessionPageReads(fake).sort()).toEqual(["unscoped current@0", "unscoped recent@0"]);
 	expect(fake.archivedReads.map((read) => [read.catalog, read.projectKey])).toEqual([["test_runs", "hub-test-env"]]);
 	act(() => tree.unmount());
@@ -1115,32 +1124,32 @@ it("keeps a legacy project's next page reachable after a reconnect", async () =>
 	const nav = navigation();
 	const tree = await mount(nav);
 	expect(sectionHeaders(tree)).toEqual(["projects", "archived"]);
-	expect(projectRows(tree, "evener")).toHaveLength(1);
-	expect(projectRows(tree, "hub-test-env")).toHaveLength(1);
-	expect(projectRows(tree, "old-site")).toHaveLength(0);
-	pressLabel(tree, "hub-test-env");
+	expect(projectsByKey(tree, "evener")).toHaveLength(1);
+	expect(projectsByKey(tree, "hub-test-env")).toHaveLength(1);
+	expect(projectsByKey(tree, "old-site")).toHaveLength(0);
+	pressProjectRow(tree, "projects", "hub-test-env");
 	await settleMicrotasks();
-	expect(hasRow(tree, "Legacy 1")).toBe(true);
-	expect(hasRow(tree, "Legacy 25")).toBe(false);
+	expect(shownSessions(tree)).toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[24].ref);
 	pressMoreRow(
 		tree,
 		"projects",
 		(item) => item.kind === "more" && item.projectKey === "hub-test-env" && item.tier === "current",
 	);
 	await settleMicrotasks();
-	expect(hasRow(tree, "Legacy 25")).toBe(true);
+	expect(shownSessions(tree)).toContain(rows[24].ref);
 	expect(sessionPageReads(first)).toContain("unscoped current@20");
 	connect(id, null, "reconnecting");
 	rerender(tree, nav);
 	await settleMicrotasks();
-	expect(hasRow(tree, "Legacy 25")).toBe(true);
+	expect(shownSessions(tree)).toContain(rows[24].ref);
 	let holding = true;
 	const next = hub(shape, () => holding);
 	connect(id, next.client, "ready");
 	rerender(tree, nav);
 	await settleMicrotasks();
 	expect(catalogReads(next)).toContain("test_runs");
-	expect(hasRow(tree, "Legacy 1")).toBe(true);
+	expect(shownSessions(tree)).toContain(rows[0].ref);
 	holding = false;
 	next.release();
 	await settleMicrotasks();
@@ -1161,9 +1170,10 @@ it("expands only the section whose project row was opened", async () => {
 	const active = evenerProject({ key: "shared", name: "shared", session_count: 1 });
 	const fake = hub({
 		...fleet,
-		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 1, 0) }),
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(2, 1, 1) }),
 		catalogs: {
-			projects: [active],
+			projects: [active, evenerProject({ key: "no-project", name: "ordinary-directory" })],
+			test_runs: [evenerProject({ key: "no-project", name: "other-directory", session_count: 21 })],
 			archived_projects: [evenerProject({ key: "shared", name: "shared", is_archived: true, session_count: 0 })],
 		},
 		projectPages: {
@@ -1175,6 +1185,21 @@ it("expands only the section whose project row was opened", async () => {
 					updated_at: minutesAgo(20),
 				}),
 			],
+			"no-project:current": [
+				session("local:ordinary-directory", {
+					title: "Ordinary directory work",
+					project: "no-project",
+					live: false,
+					updated_at: minutesAgo(20),
+				}),
+			],
+			"test_runs:no-project:current": Array.from({ length: 21 }, (_, index) =>
+				session(`local:legacy-directory-${index}`, {
+					project: "no-project",
+					live: false,
+					updated_at: minutesAgo(20 + index),
+				}),
+			),
 		},
 	});
 	connect(id, fake.client, "ready");
@@ -1185,17 +1210,57 @@ it("expands only the section whose project row was opened", async () => {
 	pressProjectRow(tree, "projects", "shared");
 	await settleMicrotasks();
 	expect(fake.archivedReads.map((read) => read.catalog).sort()).toEqual(["projects"]);
+	const folders = projectSection(tree, "projects")
+		.findAllByType(ProjectTreeRow)
+		.filter(({ props }) => props.item.kind === "project" && props.item.project.key !== active.key);
+	expect(folders).toHaveLength(2);
+	for (const folder of folders) expect(folder.props.onLongPress).toBeUndefined();
+	const legacyKey = folders[1].props.item.project.key;
+	pressProjectRow(tree, "projects", "no-project");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:ordinary-directory");
+	expect(shownSessions(tree)).not.toContain("local:legacy-directory-0");
+	expect(sessionPageReads(fake)).toContain("unscoped current@0");
+	pressProjectRow(tree, "projects", legacyKey);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
+	expect(sessionPageReads(fake)).toContain("test_runs current@0");
+	expect(sessionPageReads(fake)).toContain("test_runs recent@0");
+	pressMoreRow(tree, "projects", (item) => item.kind === "more" && item.projectKey === legacyKey);
+	await settleMicrotasks();
+	expect(sessionPageReads(fake)).toContain("test_runs current@20");
+	expect(shownSessions(tree)).toContain("local:legacy-directory-20");
+	pressProjectRow(tree, "projects", "no-project");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).not.toContain("local:ordinary-directory");
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
+	pressProjectRow(tree, "projects", legacyKey);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).not.toContain("local:legacy-directory-0");
+	const bar = searchField(tree);
+	bar.focus();
+	await bar.type("other-directory");
+	const result = tree.root.findByProps({ testID: "project-result" });
+	await act(async () => result.props.onPress());
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
 	act(() => tree.unmount());
 });
 
-it.each(["projects", "archived"] as const)("continues an older hub's project page in %s", async (section) => {
+it.each([
+	["projects", 0],
+	["projects", 10],
+	["projects", 50],
+	["archived", 49],
+	["archived", 50],
+] as const)("continues an older hub's project page in %s after %i opposite rows", async (section, opposite) => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
 	const legacyProjects = Array.from({ length: 51 }, (_, index) =>
 		evenerProject({
 			key: `legacy-${index}`,
-			name: `legacy-${index}`,
-			is_archived: section === "archived" && index >= 49,
+			name: `legacy-${String(index).padStart(2, "0")}`,
+			is_archived: index < opposite ? section === "projects" : section === "archived",
 			session_count: 0,
 		}),
 	);
@@ -1206,17 +1271,62 @@ it.each(["projects", "archived"] as const)("continues an older hub's project pag
 	});
 	connect(id, fake.client, "ready");
 	const tree = await mount(navigation());
+	expect(sectionHeaders(tree)).toContain(section);
 	if (section === "archived") {
 		foldProjectSection(tree, "projects");
 		foldProjectSection(tree, "archived");
 		await settleMicrotasks();
 	}
-	expect(projectRows(tree, "legacy-49")).toHaveLength(1);
-	expect(projectRows(tree, "legacy-50")).toHaveLength(0);
+	expect(projectsByKey(tree, "legacy-49")).toHaveLength(opposite === 50 ? 0 : 1);
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(0);
 	pressMoreRow(tree, section, (item) => item.kind === "moreProjects");
 	await settleMicrotasks();
 	expect(catalogPages(fake)).toContain("test_runs@50");
-	expect(projectRows(tree, "legacy-50")).toHaveLength(1);
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(1);
+	act(() => tree.unmount());
+});
+
+it("pages an older hub's healthy catalog after an ordinary continuation fails", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	let failContinuation = true;
+	const ordinaryProjects = Array.from({ length: 70 }, (_, index) =>
+		evenerProject({ key: `ordinary-${index}`, name: `ordinary-${index}`, session_count: 0 }),
+	);
+	const legacyProjects = Array.from({ length: 51 }, (_, index) =>
+		evenerProject({ key: `legacy-${index}`, name: `legacy-${index}`, session_count: 0 }),
+	);
+	const fake = hub(
+		{
+			...fleet,
+			manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(70, 0, 51) }),
+			catalogs: { projects: ordinaryProjects, test_runs: legacyProjects },
+		},
+		undefined,
+		(read) => failContinuation && read.resource === "catalog" && read.catalog === "projects" && (read.offset ?? 0) > 0,
+	);
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	expect(projectsByKey(tree, "ordinary-49")).toHaveLength(1);
+	expect(projectsByKey(tree, "legacy-49")).toHaveLength(1);
+	// The ordinary catalog has another page; its first continuation fails.
+	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
+	await settleMicrotasks();
+	expect(catalogPages(fake)).toContain("projects@50");
+	// The legacy catalog still has an unread active page. The section's More
+	// reads that healthy source instead of retrying the failed one.
+	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
+	await settleMicrotasks();
+	expect(catalogPages(fake)).toContain("test_runs@50");
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(1);
+	// The ordinary catalog's retry still works when the Board returns.
+	failContinuation = false;
+	setFocused(false);
+	await settleMicrotasks();
+	setFocused(true);
+	await settleMicrotasks();
+	expect(catalogPages(fake).filter((page) => page === "projects@50")).toHaveLength(2);
+	expect(projectsByKey(tree, "ordinary-50")).toHaveLength(1);
 	act(() => tree.unmount());
 });
 

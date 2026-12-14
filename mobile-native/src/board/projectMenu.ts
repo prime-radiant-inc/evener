@@ -2,6 +2,7 @@
 // Projects screen offers, for projects the phone can organize today, and
 // whether the organization journal holds one.
 import type { NavigationProjectSummary } from "@evener/appwire-client";
+import { projectAddress } from "@evener/appwire-client/state/navigation";
 import { controllerOwnedProject } from "../organizationNavigation";
 import { journalOperation } from "./organizationCheck";
 import type { BoardOrganization } from "./useBoardOrganization";
@@ -21,7 +22,7 @@ export function projectMenuActions(
 ): ProjectMenuAction[] {
 	// Offline, or with the journal busy, a change is held until it can go
 	// (phase 6 ruling 18).
-	if (project.key === "no-project" || !controllerOwnedProject(project.sources)) return [];
+	if (projectAddress(project.key).projectKey === "no-project" || !controllerOwnedProject(project.sources)) return [];
 	const actions: ProjectMenuAction[] = [project.favorite ? "unpin" : "pin"];
 	if (project.working_dir) actions.push(context.archived || project.is_archived ? "unarchive" : "archive");
 	return actions;

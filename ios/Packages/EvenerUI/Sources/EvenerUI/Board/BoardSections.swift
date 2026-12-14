@@ -271,7 +271,9 @@ struct BoardProjectRows: View {
             .buttonStyle(BoardRowButtonStyle(isSelected: false))
             .accessibilityIdentifier("board.project.\(project.key)")
             .contextMenu {
-                if project.key != "no-project" { Button("Manage project", systemImage: "folder") { managing = true } }
+                if board.wireProjectKey(project.key) != "no-project" {
+                    Button("Manage project", systemImage: "folder") { managing = true }
+                }
             }
             if board.launchHost(for: project, on: host) != nil {
                 Button {

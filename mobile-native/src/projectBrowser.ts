@@ -1,4 +1,5 @@
 import type { NavigationProjectSummary, NavigationSessionSummary } from "@evener/appwire-client";
+import { projectAddress, projectDisplayKey } from "@evener/appwire-client/state/navigation";
 import type { ConversationClientLike } from "./conversation/services/conversation";
 import { ArchivedPages } from "./archivedPages";
 import { NavigationPages, type PageSource, type PageState } from "./navigationPages";
@@ -119,10 +120,11 @@ export function createProjectBrowserController(
 	const groupFor = (project: NavigationProjectSummary): Group => {
 		const existing = groups.get(project.key);
 		if (existing) return existing;
+		const address = projectAddress(projectDisplayKey(project.key, catalogName));
 		const make = (tier: Exclude<ProjectSessionTier, "archived">) =>
 			new NavigationPages<NavigationSessionSummary>(
 				client,
-				{ resource: "project_page", projectKey: project.key, tier },
+				{ resource: "project_page", ...address, tier },
 				"sessions",
 				sessionKey,
 				20,

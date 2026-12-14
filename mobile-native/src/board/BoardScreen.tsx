@@ -58,6 +58,8 @@ import {
 	liveRows,
 	liveSummary,
 	plural,
+	projectAddress,
+	projectDisplayKey,
 	rowClassifier,
 	sectionLabel,
 	summaryText,
@@ -727,12 +729,12 @@ function Board({
 		projects: {
 			title: projectTitle,
 			label: projectTitle,
-			shown: projectsShown,
+			shown: projectsShown || projectsView.remaining > 0,
 		},
 		archived: {
-			title: `Archived · ${archivedCount}`,
-			label: sectionLabel("Archived", archivedCount, "project"),
-			shown: archivedCount > 0,
+			title: archivedCount ? `Archived · ${archivedCount}` : "Archived",
+			label: archivedCount ? sectionLabel("Archived", archivedCount, "project") : "Archived",
+			shown: archivedCount > 0 || projectSections.archived.view.remaining > 0,
 		},
 	};
 	const shownProjectSections = PROJECT_SECTIONS.filter((section) => projectHeaders[section].shown);
@@ -904,7 +906,7 @@ function Board({
 		if (legacyController) {
 			const legacyExpanded = new Set(
 				projectSections.legacy.view.projects
-					.filter((project) => expanded[projectSection(project)].has(project.key))
+					.filter((project) => expanded[projectSection(project)].has(projectDisplayKey(project.key, "test_runs")))
 					.map((project) => project.key),
 			);
 			showExpanded(legacyController, legacyExpanded);
@@ -918,10 +920,11 @@ function Board({
 			return;
 		}
 		const fromLegacy = projectSections.legacy.view.projects.some(
-			(project) => project.key === item.projectKey && projectSection(project) === section,
+			(project) =>
+				projectDisplayKey(project.key, "test_runs") === item.projectKey && projectSection(project) === section,
 		);
 		const source = fromLegacy ? legacyController : projectSections[section].controller;
-		void source?.loadMoreSessions(item.projectKey, item.tier);
+		void source?.loadMoreSessions(projectAddress(item.projectKey).projectKey, item.tier);
 	};
 	const readVisibleMore = () => {
 		const { offset, height } = viewport.current;

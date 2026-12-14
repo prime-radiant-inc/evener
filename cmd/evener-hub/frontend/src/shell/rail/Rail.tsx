@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import type { ProjectSortKey } from "@evener/appwire-client/state/navigation";
+import { type ProjectSortKey, projectAddress } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -637,7 +637,8 @@ function NavigationRail({
     for (const project of allRailProjects(resources)) {
       if (!project.loaded || !project.catalog) continue;
       const total = project.archived_total ?? 0;
-      const key = archivedListKey(project.catalog, project.key);
+      const { projectKey } = projectAddress(project.key);
+      const key = archivedListKey(project.catalog, projectKey);
       const list = archivedLists[key];
       // A move seen while the list loads waits for the answer, which may carry
       // the old total.
@@ -645,9 +646,9 @@ function NavigationRail({
       const countMoved = archivedCountsSeen.current.get(key) !== total;
       archivedCountsSeen.current.set(key, total);
       if (!list) {
-        if (total > 0) void refreshArchivedList(project.catalog, project.key);
+        if (total > 0) void refreshArchivedList(project.catalog, projectKey);
       } else if (countMoved && (!list.loaded || list.total !== total)) {
-        void refreshArchivedList(project.catalog, project.key);
+        void refreshArchivedList(project.catalog, projectKey);
       }
     }
   }, [resources, archivedLists]);
@@ -795,7 +796,7 @@ function NavigationRail({
   }
   async function loadOverflowPage(page: OverflowPage): Promise<void> {
     if (page.projectKey && page.tier === "archived" && page.catalog) {
-      await loadMoreArchivedList(page.catalog, page.projectKey);
+      await loadMoreArchivedList(page.catalog, projectAddress(page.projectKey).projectKey);
       return;
     }
     if (page.projectKey && page.tier) {
@@ -1122,15 +1123,12 @@ function NavigationRail({
     "catalog:projects",
     "projects",
   );
-  // Older hubs send active rows first, then archived rows, with one cursor.
+  // Older hubs sort both kinds by name. Either fold can need the next page.
   const legacy = resources.catalogOverflow?.test_runs;
   if (legacy) {
     const more = catalogOverflowNode("catalog:test_runs", "test_runs", legacy.remaining, legacy.offset, legacy.limit);
-    if (heldResources.archivedProjects.some((project) => project.catalog === "test_runs")) {
-      archivedNodes.push(...more.map((node) => ({ ...node, inArchive: true })));
-    } else {
-      projectsSectionNodes = [...projectsSectionNodes, ...more];
-    }
+    projectsSectionNodes = [...projectsSectionNodes, ...more];
+    archivedNodes.push(...more.map((node) => ({ ...node, id: `archived:${node.id}`, inArchive: true })));
   }
   // A host-grouping fold born mid-session opens itself: a project-first
   // host branch, or a host-first copy that just gained rows. Left closed,

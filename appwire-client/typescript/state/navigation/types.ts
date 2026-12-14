@@ -24,6 +24,16 @@ export function isNavigationUnavailable(error: unknown): boolean {
 
 export type NavigationCatalog = "projects" | "archived_projects" | "test_runs";
 
+// Only unresolved folders can occur in two catalogs. Keep their folds separate
+// on older hubs, without changing the wire key or scoping ordinary reads.
+const legacyFolder = "test_runs:no-project";
+export function projectDisplayKey(key: string, catalog?: NavigationCatalog): string {
+  return key === "no-project" && catalog === "test_runs" ? legacyFolder : key;
+}
+export function projectAddress(key: string): { projectKey: string; catalog?: NavigationCatalog } {
+  return key === legacyFolder ? { projectKey: "no-project", catalog: "test_runs" } : { projectKey: key };
+}
+
 /** The orders a project or project page read may name. "createdAt" is the
  * default, so a key carrying it is the same resource as one carrying none. */
 export type ProjectSortKey = "createdAt" | "lastActivity";

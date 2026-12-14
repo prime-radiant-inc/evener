@@ -177,11 +177,20 @@ struct BoardManagementTests {
         try await settled("the refreshed legacy pages keep both projects") {
             board.projects.rows.map(\.key) == ["legacy-one", "legacy-two"]
         }
+
+        board.selectCatalog(.projects)
+        let active = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
+        harness.reply(await harness.read(active), NavFixture.response(active))
+        try #require(await sentRead(harness, legacy) == nil)
+        try await settled("the newly selected catalog finished loading") { !board.projects.loading }
+        #expect(board.projects.rows.map(\.key) == ["active-one", "active-two"])
+        #expect(board.projects.remaining == 0)
         board.stop()
         await harness.close()
     }
 
-    @Test func aFilteredOutLegacyProjectDoesNotTakeOverAShownProjectsSource() async throws {
+    @Test(arguments: [true, false])
+    func sharedKeysKeepTheSourceOfEachShownProject(legacyArchived: Bool) async throws {
         let harness = try BoardHarness()
         let board = BoardStore(session: harness.session)
         board.start()
@@ -192,16 +201,17 @@ struct BoardManagementTests {
 
         let limit = BoardStore.projectCatalogLimit
         let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
-        harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [project("shared")]))
+        let ordinary = project("no-project")
+        var other = project("no-project", archived: legacyArchived)
+        other.name = "Other"
+        harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [ordinary]))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
-        harness.reply(
-            await sentRead(harness, legacy),
-            NavFixture.response(legacy, projects: [project("shared", archived: true)]))
+        harness.reply(await sentRead(harness, legacy), NavFixture.response(legacy, projects: [other]))
         try await settled("both catalogs settle with the shown project placed by its archive status") {
-            board.projects.rows.map(\.key) == ["shared"] && board.projects.loaded && !board.projects.loading
+            board.projects.loaded && !board.projects.loading
         }
-        let shared = try #require(board.projects.rows.first { $0.key == "shared" })
-        #expect(board.sourceCatalog(for: shared) == .projects)
+        let sources = board.projects.rows.map { board.sourceCatalog(for: $0) }
+        #expect(sources == (legacyArchived ? [.projects] : [.projects, .testRuns]))
         board.stop()
         await harness.close()
     }
@@ -255,6 +265,73 @@ struct BoardManagementTests {
             .filter { $0.navigationRead == reboundCurrent.readParams() }.count
         #expect(switchedReads > servingReads,
                 "the open legacy group read the serving catalog again after Archived and Projects")
+        board.stop()
+        await harness.close()
+    }
+
+    @Test(arguments: [false, true])
+    func sameKeyProjectsExpandAndPageInTheirOwnCatalogs(archived: Bool) async throws {
+        let harness = try BoardHarness()
+        let board = BoardStore(session: harness.session)
+        board.start()
+        try await harness.connect()
+        await harness.answerBoot(testRuns: 1)
+        await until { board.manifest?.catalogs.testRuns.count == 1 }
+        board.showProjects()
+        if archived { board.selectCatalog(.archivedProjects) }
+
+        let limit = BoardStore.projectCatalogLimit
+        let selectedCatalog: NavigationCatalog = archived ? .archivedProjects : .projects
+        let projects = NavigationResourceKey.catalog(selectedCatalog, offset: 0, limit: limit)
+        var folder = project("no-project", archived: archived)
+        folder.workingDir = "/tmp/no-project"
+        harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [folder]))
+        let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
+        harness.reply(await harness.read(legacy), NavFixture.response(legacy, projects: [folder]))
+        await until { board.projects.rows.count == 2 }
+        #expect(board.projects.rows.count == 2, "both identical unresolved projects are shown")
+        let ordinaryRow = try #require(board.projects.rows.first { board.sourceCatalog(for: $0) == selectedCatalog })
+        let legacyRow = try #require(board.projects.rows.first { board.sourceCatalog(for: $0) == .testRuns })
+        #expect(ordinaryRow.key != legacyRow.key)
+        #expect(Set([ordinaryRow, legacyRow]).count == 2)
+        #expect(board.wireProjectKey(ordinaryRow.key) == "no-project")
+        #expect(board.wireProjectKey(legacyRow.key) == "no-project")
+        #expect(board.launchHost(for: ordinaryRow, on: nil) == nil)
+        #expect(board.launchHost(for: legacyRow, on: nil) == nil)
+
+        board.expand(projectKey: ordinaryRow.key)
+        board.expand(projectKey: legacyRow.key)
+        let ordinaryCurrent = NavigationResourceKey.projectPage(
+            projectKey: "no-project", tier: .current, offset: 0, limit: BoardStore.projectPageLimit, catalog: selectedCatalog)
+        let ordinaryRecent = NavigationResourceKey.projectPage(
+            projectKey: "no-project", tier: .recent, offset: 0, limit: BoardStore.projectPageLimit, catalog: selectedCatalog)
+        let legacyCurrent = NavigationResourceKey.projectPage(
+            projectKey: "no-project", tier: .current, offset: 0, limit: BoardStore.projectPageLimit, catalog: .testRuns)
+        let legacyRecent = NavigationResourceKey.projectPage(
+            projectKey: "no-project", tier: .recent, offset: 0, limit: BoardStore.projectPageLimit, catalog: .testRuns)
+        harness.reply(
+            await harness.read(ordinaryCurrent),
+            NavFixture.response(ordinaryCurrent, sessions: [projectSession("local:ordinary")], remaining: 1))
+        harness.reply(await harness.read(ordinaryRecent), NavFixture.response(ordinaryRecent))
+        harness.reply(
+            await harness.read(legacyCurrent),
+            NavFixture.response(legacyCurrent, sessions: [projectSession("local:legacy")]))
+        harness.reply(await harness.read(legacyRecent), NavFixture.response(legacyRecent))
+        try await settled("both same-key projects open") {
+            board.projectGroups.first { $0.id == ordinaryRow.key }?.sessions.map(\.ref) == ["local:ordinary"]
+                && board.projectGroups.first { $0.id == legacyRow.key }?.sessions.map(\.ref) == ["local:legacy"]
+        }
+
+        Task { await board.loadMoreSessions(projectKey: ordinaryRow.key, tier: .current) }
+        let next = ordinaryCurrent.at(offset: 1)
+        harness.reply(
+            await harness.read(next),
+            NavFixture.response(next, sessions: [projectSession("local:ordinary-two")]))
+        try await settled("the ordinary project pages on its own") {
+            board.projectGroups.first { $0.id == ordinaryRow.key }?.sessions.map(\.ref).sorted()
+                == ["local:ordinary", "local:ordinary-two"]
+        }
+        #expect(board.projectGroups.first { $0.id == legacyRow.key }?.sessions.map(\.ref) == ["local:legacy"])
         board.stop()
         await harness.close()
     }

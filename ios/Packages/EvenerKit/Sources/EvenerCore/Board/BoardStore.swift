@@ -320,7 +320,8 @@ public final class BoardStore {
     /// A host-grouped project targets its own host. A merged project uses
     /// the same owner order as the web rail, with this hub first.
     public func launchHost(for project: NavigationProjectSummary, on host: String?) -> String? {
-        guard !project.isArchived, project.key != "no-project", !project.workingDir.isEmpty else { return nil }
+        guard !project.isArchived, wireProjectKey(project.key) != "no-project", !project.workingDir.isEmpty
+        else { return nil }
         let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
         let sources = manifest?.sources ?? []
         if let host {
@@ -363,6 +364,14 @@ public final class BoardStore {
     /// The catalog a shown project was read from.
     public func sourceCatalog(for project: NavigationProjectSummary) -> NavigationCatalog {
         projectSource(project.key)
+    }
+
+    // An older hub can send identical unresolved folders in two catalogs.
+    // Give only the legacy row a separate identity for display and expansion.
+    private static let legacyFolder = "test_runs:no-project"
+
+    public func wireProjectKey(_ key: String) -> String {
+        key == Self.legacyFolder ? "no-project" : key
     }
 
     private func projectSource(_ key: String) -> NavigationCatalog {
@@ -756,17 +765,9 @@ public final class BoardStore {
     }
 
     private func attachCatalog() {
-        self.readers?.catalog = projectReader(visibleCatalog)
-        if advertisesLegacyRows, self.readers?.legacyCatalog == nil {
-            self.readers?.legacyCatalog = projectReader(.testRuns)
-        }
-        if paused {
-            self.readers?.catalog?.cancel()
-            self.readers?.legacyCatalog?.cancel()
-        } else {
-            if let catalog = self.readers?.catalog { Task { await catalog.refresh() } }
-            if let legacy = self.readers?.legacyCatalog { Task { await legacy.refresh() } }
-        }
+        let catalog = projectReader(visibleCatalog)
+        readers?.catalog = catalog
+        if paused { catalog.cancel() } else { Task { await catalog.refresh() } }
     }
 
     private func projectReader(_ catalog: NavigationCatalog) -> NavigationPageReader<NavigationProjectSummary> {
@@ -782,13 +783,7 @@ public final class BoardStore {
         )
     }
 
-    /// An older hub still lists projects in the retired test-run catalog;
-    /// none on a hub that groups projects by archive status alone.
-    private var advertisesLegacyRows: Bool { (manifest?.catalogs.testRuns.count ?? 0) > 0 }
-
-    /// Attaches or retires the legacy test-run reader as the manifest says.
-    /// Retiring it is the whole compatibility cost once the supported hub
-    /// floor excludes hubs that serve those rows.
+    /// Both views share the older hub's reader, including all loaded pages.
     private func followLegacyCatalog(_ manifest: NavigationManifest?) {
         guard projectsShown, (manifest?.catalogs.testRuns.count ?? 0) > 0 else {
             guard let legacy = readers?.legacyCatalog else { return }
@@ -816,11 +811,12 @@ public final class BoardStore {
             return try await session.call(.evenerNavigationRead, params)
         }
         let source = projectSource(projectKey)
+        let wireKey = wireProjectKey(projectKey)
         let group = ProjectGroupReaders(
             current: sessionReader(
-                .projectPage(projectKey: projectKey, tier: .current, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read),
+                .projectPage(projectKey: wireKey, tier: .current, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read),
             recent: sessionReader(
-                .projectPage(projectKey: projectKey, tier: .recent, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read)
+                .projectPage(projectKey: wireKey, tier: .recent, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read)
         )
         self.readers?.groups[projectKey] = group
         if paused { group.cancel() } else { group.refreshUnloaded() }
@@ -1066,7 +1062,9 @@ public final class BoardStore {
         var page = selected
         let archived = visibleCatalog == .archivedProjects
         var keys = Set(page.rows.map(\.key))
-        for row in legacy.rows where row.isArchived == archived && keys.insert(row.key).inserted {
+        for var row in legacy.rows where row.isArchived == archived {
+            if row.key == "no-project" { row.key = Self.legacyFolder }
+            guard keys.insert(row.key).inserted else { continue }
             page.rows.append(row)
             sources[row.key] = .testRuns
         }
