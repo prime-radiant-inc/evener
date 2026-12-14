@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -44,16 +43,13 @@ func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry) (*L
 		entries := list()
 		out := make([]LocalDaemonEntry, 0, len(entries))
 		for _, entry := range entries {
-			out = append(out, LocalDaemonEntry{Entry: entry})
+			out = append(out, LocalDaemonEntry{Entry: withTestPeerIdentity(entry)})
 		}
 		return out
 	}, nil)
+	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
-	// Relay tests script the transport; the process behind a fake entry is
-	// not a real daemon, so identity verification is stubbed at the OS seam.
-	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
-		return daemonprocess.IdentityOwner
-	}
+	stubPeerIdentity(source)
 	return source, daemon
 }
 
@@ -125,13 +121,13 @@ func (t *countedRelayTransport) Close() error {
 }
 
 func relayEntry(threadID string) rendezvous.Entry {
-	return rendezvous.Entry{
+	return withTestPeerIdentity(rendezvous.Entry{
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws://127.0.0.1/" + threadID,
 		SourceID:  "local",
 		ThreadID:  threadID,
 		SessionID: threadID,
-	}
+	})
 }
 
 func readRelayAsync(ctx context.Context, lease RelaySessionLease, params appwire.ThreadReadParams) <-chan relayReadOutcome {
@@ -1058,10 +1054,11 @@ func TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: root},
-			{Entry: root, SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root)},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
+	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
 	consumer, err := source.acquireRelaySession(consumerParams)
@@ -1165,11 +1162,12 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: root},
-			{Entry: root, SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
-			{Entry: root, SessionID: "sess_warm", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root)},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_warm", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
+	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 
 	// A consumer on the root ref keeps its delivery channel drained so the
@@ -2516,10 +2514,11 @@ func openCommittedRelay(t *testing.T, source *LocalDaemonSource, daemon *relayTe
 // relay session was keyed by it. The departure announcement must use that
 // resolved id, or it never finds the relay session to tell.
 func TestRelaySessionDaemonGoneReachesALegacyEntryThroughItsResolvedSession(t *testing.T) {
-	legacy := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"}
+	legacy := withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"})
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16)}
 	listing, leaveRoster := rosterListing([]LocalDaemonEntry{{Entry: legacy, SessionID: "resolved"}})
 	source := NewLocalDaemonSourceWithEntries("local", listing, nil)
+	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 	_, deliveries, call := openCommittedRelay(t, source, daemon, "resolved")
 

@@ -34,9 +34,10 @@ func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 				ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 			}
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-				return []LocalDaemonEntry{{Entry: entry}}
+				return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 			}, nil)
-			wanted := source.threadFromEntry(LocalDaemonEntry{Entry: entry})
+			stubPeerIdentity(source)
+			wanted := source.threadFromEntry(LocalDaemonEntry{Entry: withTestPeerIdentity(entry)})
 			if wanted.Evener.InstanceID != entry.SessionID {
 				t.Fatalf("wanted instance = %q, binding instance = %q", wanted.Evener.InstanceID, entry.SessionID)
 			}
@@ -149,7 +150,8 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
-			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
+			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
+			stubPeerIdentity(source)
 			source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) { return bindingTestOwner{}, nil }, func() (string, error) { return "hub-local", nil })
 			source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
 				transport := newScriptedAppwireTransport(nil)
@@ -218,9 +220,10 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
-	wanted := source.threadFromEntry(LocalDaemonEntry{Entry: entry})
+	stubPeerIdentity(source)
+	wanted := source.threadFromEntry(LocalDaemonEntry{Entry: withTestPeerIdentity(entry)})
 	if wanted.Evener.InstanceID != entry.SessionID {
 		t.Fatalf("wanted instance = %q, binding instance = %q", wanted.Evener.InstanceID, entry.SessionID)
 	}
@@ -414,8 +417,9 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
+	stubPeerIdentity(source)
 	var bindingRequests atomic.Int32
 	bindAttempted := make(chan struct{}, 1)
 	releaseBind := make(chan struct{})
@@ -559,8 +563,9 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
+	stubPeerIdentity(source)
 	var bindingRequests atomic.Int32
 	// The daemon honors one live session-tools binding: it records the binding
 	// each successful bind negotiates and cancels it when the connection that
@@ -765,8 +770,9 @@ func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
+	stubPeerIdentity(source)
 	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
 		return bindingTestOwner{}, nil
 	}, func() (string, error) { return "hub-local", nil })

@@ -182,13 +182,13 @@ func startSkillInputGateDaemon(t *testing.T, caps appwire.ThreadCapabilities, re
 func skillInputGateSource(t *testing.T, srv *httptest.Server) *LocalDaemonSource {
 	t.Helper()
 	return NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + srv.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  "th_1",
 			SessionID: "sess_1",
-		}}
+		})}
 	}, srv.Client())
 }
 
@@ -307,6 +307,7 @@ func TestSkillInputMutationsAreGatedOnTargetCapability(t *testing.T) {
 			t.Run(mutation.name+" "+tc.name, func(t *testing.T) {
 				srv, rec := startSkillInputGateDaemon(t, tc.caps, nil)
 				source := skillInputGateSource(t, srv)
+				stubPeerIdentity(source)
 				err := mutation.invoke(context.Background(), source)
 				if tc.supported {
 					if err != nil {
@@ -380,6 +381,7 @@ func TestSkillInputUnreachableEndpointCannotAuthorizeForwarding(t *testing.T) {
 func TestSkillInputPlainTextSkipsCapabilityRead(t *testing.T) {
 	srv, rec := startSkillInputGateDaemon(t, appwire.ThreadCapabilities{SkillInput: false}, nil)
 	source := skillInputGateSource(t, srv)
+	stubPeerIdentity(source)
 	if _, err := source.StartTurn(context.Background(), appwire.TurnStartParams{
 		Ref: "local:th_1", ClientMutationID: "mutation", ExpectedInstanceID: "sess_1",
 		Input: []appwire.InputItem{{Type: "text", Text: "plain send"}},

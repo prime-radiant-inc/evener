@@ -61,6 +61,7 @@ func TestRecoveryCancelsInitializedDaemonRPC(t *testing.T) {
 		t.Run(tc.method+"/"+boundary, func(t *testing.T) {
 			source := NewLocalDaemonSource("local", nil, nil)
 			entry := rendezvousEntry("ws://127.0.0.1/daemon")
+			stubPeerIdentity(source)
 			accepted := 0
 			attempted := 0
 			var transport *scriptedAppwireTransport

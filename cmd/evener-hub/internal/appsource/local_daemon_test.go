@@ -25,15 +25,17 @@ import (
 // server's endpoint, advertising the th_1/sess_1 live entry this package's
 // relay and paging scenarios key on.
 func newTestLocalDaemonSource(httpServer *httptest.Server) *LocalDaemonSource {
-	return NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{
+	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + httpServer.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  "th_1",
 			SessionID: "sess_1",
-		}}
+		})}
 	}, httpServer.Client())
+	stubPeerIdentity(source)
+	return source
 }
 
 func TestRelaySessionHealthyRejoinUsesCanonicalConnection(t *testing.T) {
@@ -45,8 +47,9 @@ func TestRelaySessionHealthyRejoinUsesCanonicalConnection(t *testing.T) {
 		SessionID: "thread-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
+	stubPeerIdentity(source)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -279,6 +282,7 @@ func fuzzScenarioLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t 
 			SessionID: "sess_1",
 		}}
 	}, nil)
+	stubPeerIdentity(source)
 
 	// Use a context whose deadline expires while the daemon hangs. Because
 	// ctx.Err() will be DeadlineExceeded at the moment dial returns, the
@@ -1165,6 +1169,7 @@ func fuzzScenarioLocalDaemonSourceSendsHubTokenBearer(t *testing.T) {
 			HubToken:  "secret-token",
 		}}
 	}, httpServer.Client())
+	stubPeerIdentity(source)
 
 	if _, err := source.ReadThread(context.Background(), appwire.ThreadReadParams{Ref: "local:th_1"}); err != nil {
 		t.Fatalf("ReadThread: %v", err)
@@ -1256,8 +1261,8 @@ func TestLocalDaemonRootAndReadOnlyAliasShareRelaySession(t *testing.T) {
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: entry, SessionID: "sess_root"},
-			{Entry: entry, SessionID: "sess_child", OwnerSessionID: "sess_root", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(entry), SessionID: "sess_root"},
+			{Entry: withTestPeerIdentity(entry), SessionID: "sess_child", OwnerSessionID: "sess_root", ReadOnlyAlias: true},
 		}
 	}, nil)
 	rootRef, err := source.ResolveRelaySession(appwire.ThreadReadParams{Ref: "local:sess_root"})
@@ -1309,8 +1314,8 @@ func TestLocalDaemonResolveRelaySessionCanonicalizesAliasesWithoutAcquiring(t *t
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: entry, SessionID: "sess_root"},
-			{Entry: entry, SessionID: "sess_child", OwnerSessionID: "sess_root", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(entry), SessionID: "sess_root"},
+			{Entry: withTestPeerIdentity(entry), SessionID: "sess_child", OwnerSessionID: "sess_root", ReadOnlyAlias: true},
 		}
 	}, nil)
 
@@ -1444,8 +1449,8 @@ func TestLocalDaemonResolveSubscriptionAdmissionSingleSnapshot(t *testing.T) {
 					return nil // A second inventory read cannot resolve this target.
 				}
 				return []LocalDaemonEntry{
-					{Entry: entry},
-					{Entry: entry, SessionID: "child", OwnerSessionID: "current", ReadOnlyAlias: true},
+					{Entry: withTestPeerIdentity(entry)},
+					{Entry: withTestPeerIdentity(entry), SessionID: "child", OwnerSessionID: "current", ReadOnlyAlias: true},
 				}
 			}, nil)
 			got, err := source.ResolveSubscriptionAdmission(tc.params)
@@ -1472,8 +1477,8 @@ func TestLocalDaemonListKeepsChildReferencesDistinctFromOwnerWorkspace(t *testin
 			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/rpc", SourceID: "local", ThreadID: "current", SessionID: "current", WorkspaceRef: workspaceRef}
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 				return []LocalDaemonEntry{
-					{Entry: entry},
-					{Entry: entry, SessionID: "child", OwnerSessionID: "current", ReadOnlyAlias: true},
+					{Entry: withTestPeerIdentity(entry)},
+					{Entry: withTestPeerIdentity(entry), SessionID: "child", OwnerSessionID: "current", ReadOnlyAlias: true},
 				}
 			}, nil)
 			response, err := source.ListThreads(context.Background(), appwire.ThreadListParams{IncludeSubagents: true})
@@ -1537,7 +1542,7 @@ func TestLocalDaemonSourceRejectsHubEndpoint(t *testing.T) {
 		WorkspaceRef: "local:thread-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry, SessionID: "thread-1"}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry), SessionID: "thread-1"}}
 	}, hubHTTP.Client())
 
 	for _, subscribe := range []bool{false, true} {

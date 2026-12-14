@@ -32,7 +32,10 @@ type LocalDaemonSource struct {
 	entries                 func() []LocalDaemonEntry
 	client                  *http.Client
 	dial                    appwireDialFunc
-	identifyEntry           func(rendezvous.Entry) daemonprocess.Identity
+	// identifyEntry reports whether the process a roster entry names is the
+	// daemon that wrote it. Production uses daemonprocess.IdentifyEntry;
+	// same-package tests may substitute the OS inspection.
+	identifyEntry func(rendezvous.Entry) daemonprocess.Identity
 
 	itemPagingLocks keyedMutexRegistry
 	itemSnapshots   *itemSnapshotStateCache
@@ -1960,16 +1963,19 @@ func (s *LocalDaemonSource) verifyDaemonPeer(entry rendezvous.Entry) error {
 	if !loopbackDaemonEndpoint(entry.Endpoint) {
 		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not loopback")}
 	}
-	identityEntry := daemonProcessIdentityEntry(entry)
-	if !daemonEntryIdentityKnown(identityEntry) {
-		// A legacy entry carries no process identity to verify; the roster's
-		// liveness route is all there is.
-		return nil
-	}
 	identify := s.identifyEntry
 	if identify == nil {
 		identify = daemonprocess.IdentifyEntry
 	}
+	identityEntry := daemonProcessIdentityEntry(entry)
+	if !daemonEntryIdentityKnown(identityEntry) {
+		// No legacy fallback: an entry that cannot name its process is not
+		// dialed. A fresh daemon spawn writes a complete entry; until then
+		// the session is unavailable and a restart is required.
+		return DaemonInitializeError{Err: appwire.SessionUnavailable("local daemon entry lacks process identity; restart the daemon")}
+	}
+	// The verifier is consulted only after the entry carries the metadata
+	// it needs, so a substitute cannot bypass the metadata requirement.
 	if identify(identityEntry) != daemonprocess.IdentityOwner {
 		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not owned by the roster entry's process")}
 	}
@@ -2006,7 +2012,7 @@ func daemonProcessIdentityEntry(entry rendezvous.Entry) rendezvous.Entry {
 
 // daemonEntryIdentityKnown reports whether entry carries the fields the
 // process verifier needs. Current daemons always write them; a legacy entry
-// without them keeps the roster's liveness-only behavior.
+// without them is refused rather than dialed.
 func daemonEntryIdentityKnown(entry rendezvous.Entry) bool {
 	if entry.PID <= 0 || entry.StartedAt.IsZero() || strings.TrimSpace(entry.StateDir) == "" {
 		return false

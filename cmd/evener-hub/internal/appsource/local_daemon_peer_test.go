@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,39 @@ func callPeerTestEntry(source *LocalDaemonSource, entry rendezvous.Entry) error 
 		func(err error) error { return err })
 }
 
+// Tests in this package script daemon transports, so they must not depend on
+// the host's process table. Identity-specific tests below opt back into the
+// real daemonprocess.IdentifyEntry classifier.
+func useRealPeerIdentity(source *LocalDaemonSource) {
+	source.identifyEntry = daemonprocess.IdentifyEntry
+}
+
+// stubPeerIdentity replaces the OS process inspection at its test seam for
+// synthetic fixtures that script a daemon transport.
+func stubPeerIdentity(source *LocalDaemonSource) {
+	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
+		return daemonprocess.IdentityOwner
+	}
+}
+
+// withTestPeerIdentity fills the process identity fields the production
+// metadata check requires before it consults the verifier.
+func withTestPeerIdentity(entry rendezvous.Entry) rendezvous.Entry {
+	if entry.PID <= 0 {
+		entry.PID = 4242
+	}
+	if entry.StartedAt.IsZero() {
+		entry.StartedAt = time.Unix(1_700_000_000, 0).UTC()
+	}
+	if strings.TrimSpace(entry.StateDir) == "" {
+		entry.StateDir = "/tmp/evener-test-state"
+	}
+	if strings.TrimSpace(entry.InstanceID) == "" && strings.TrimSpace(entry.SessionID) == "" && strings.TrimSpace(entry.ThreadID) == "" {
+		entry.SessionID = "test-session"
+	}
+	return entry
+}
+
 func TestLocalDaemonSourceRefusesNonLoopbackEndpointBeforeDial(t *testing.T) {
 	entry := peerTestEntry("ws://192.0.2.1:9999/rpc")
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -71,6 +105,7 @@ func TestLocalDaemonSourceRefusesPeerThatIsNotEntryProcess(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry}}
 	}, nil)
+	useRealPeerIdentity(source)
 	var dialed bool
 	var header http.Header
 	source.dial = peerTestDial(&dialed, &header)
@@ -119,12 +154,18 @@ func TestLocalDaemonSourceDialsVerifiedOwner(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry}}
 	}, nil)
+	var calls []string
 	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
+		calls = append(calls, "verify")
 		return daemonprocess.IdentityOwner
 	}
 	var dialed bool
 	var header http.Header
-	source.dial = peerTestDial(&dialed, &header)
+	dial := peerTestDial(&dialed, &header)
+	source.dial = func(ctx context.Context, endpoint string, client *http.Client, h http.Header) (appwire.Transport, error) {
+		calls = append(calls, "dial")
+		return dial(ctx, endpoint, client, h)
+	}
 
 	err := callPeerTestEntry(source, entry)
 	if !errors.Is(err, errPeerTestDial) {
@@ -132,6 +173,9 @@ func TestLocalDaemonSourceDialsVerifiedOwner(t *testing.T) {
 	}
 	if !dialed {
 		t.Fatal("verified owner was not dialed")
+	}
+	if got := strings.Join(calls, ","); got != "verify,dial" {
+		t.Fatalf("call order = %q, want verification before dial", got)
 	}
 	if got := header.Get("Authorization"); got != "Bearer hub-token" {
 		t.Fatalf("Authorization = %q, want the roster credential", got)
@@ -209,25 +253,60 @@ func TestLocalDaemonSourceRefusesUnverifiableProcessIdentity(t *testing.T) {
 	}
 }
 
-func TestLocalDaemonSourceDialsLoopbackEntryWithCredential(t *testing.T) {
-	// A legacy entry without process identity fields keeps the roster's
-	// liveness-only route; the loopback credential path must still work.
+func TestLocalDaemonSourceRefusesMissingIdentityMetadata(t *testing.T) {
+	// An entry without process identity metadata cannot be verified, so it
+	// must be refused before the credential leaves the hub.
 	entry := peerTestEntry("ws://127.0.0.1:1/rpc")
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry}}
 	}, nil)
+	useRealPeerIdentity(source)
 	var dialed bool
 	var header http.Header
 	source.dial = peerTestDial(&dialed, &header)
 
 	err := callPeerTestEntry(source, entry)
-	if !errors.Is(err, errPeerTestDial) {
-		t.Fatalf("error = %T (%v), want the dial result", err, err)
+	if err == nil {
+		t.Fatal("entry without identity metadata was accepted")
 	}
-	if !dialed {
-		t.Fatal("loopback entry was not dialed")
+	if dialed {
+		t.Fatal("unverifiable entry was dialed, delivering the roster credential")
 	}
-	if got := header.Get("Authorization"); got != "Bearer hub-token" {
-		t.Fatalf("Authorization = %q, want the roster credential", got)
+	var initErr DaemonInitializeError
+	if !errors.As(err, &initErr) {
+		t.Fatalf("error = %T (%v), want DaemonInitializeError", err, err)
+	}
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("error = %T (%v), want appwire.WireError", err, err)
+	}
+	if data, ok := wire.Data.(appwire.ErrorData); ok && data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		t.Fatal("missing identity metadata must not be retried automatically")
+	}
+}
+
+func TestLocalDaemonSourceRefusesMissingMetadataBeforeVerifier(t *testing.T) {
+	entry := peerTestEntry("ws://127.0.0.1:1/rpc")
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: entry}}
+	}, nil)
+	verifierCalled := false
+	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
+		verifierCalled = true
+		return daemonprocess.IdentityOwner
+	}
+	var dialed bool
+	var header http.Header
+	source.dial = peerTestDial(&dialed, &header)
+
+	err := callPeerTestEntry(source, entry)
+	if err == nil {
+		t.Fatal("entry without identity metadata was accepted")
+	}
+	if dialed {
+		t.Fatal("unverifiable entry was dialed, delivering the roster credential")
+	}
+	if verifierCalled {
+		t.Fatal("identity verifier was consulted before the metadata refusal")
 	}
 }
