@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -337,6 +339,41 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 	})
 }
 
+func TestSlowReadPhaseAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _ := captureLogfServer()
+		conn := server.NewConnection("test")
+		conn.setInitialized()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan context.Context)
+		HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			started <- ctx
+			<-ctx.Done()
+			return appwire.ThreadReadResponse{}, ctx.Err()
+		})
+		for id := range int64(2) {
+			conn.executeOrdered(ctx, rawRequest(t, id+1, appwire.MethodThreadRead, appwire.ThreadReadParams{}))
+		}
+		first, second := <-started, <-started
+		time.Sleep(5 * time.Second)
+		if got := conn.inflightSlowReads(); !strings.Contains(got, "handler_max_ms=5000;") {
+			t.Errorf("unexpected initial phase age: %s", got)
+		}
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		MarkSlowRead(second, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		fields := strings.Fields(strings.ReplaceAll(conn.inflightSlowReads(), ";", ""))
+		for _, want := range []string{"oldest_ms=7000", "relay=2", "relay_max_ms=2000", "targets=0"} {
+			if !slices.Contains(fields, want) {
+				t.Errorf("missing %s in %v", want, fields)
+			}
+		}
+	})
+}
+
 func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 	server, _ := captureLogfServer()
 	conn := server.NewConnection("test")
@@ -350,6 +387,7 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 		if params.ThreadID == "second" {
 			owner.ThreadID = "other-root"
 		}
+		MarkSlowReadTarget(ctx, "private-"+params.ThreadID)
 		MarkSlowRead(ctx, "relay", owner)
 		if params.ThreadID != "ready" {
 			<-ctx.Done()
@@ -364,11 +402,14 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 		return strings.Contains(s, "relay=2") && strings.Contains(s, "reply=1")
 	})
 	s := conn.inflightSlowReads()
-	if !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
+	if !strings.Contains(s, "targets=3") || !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
 		t.Fatalf("unexpected slow read summary: %s", s)
 	}
 	cancel()
 	testwait.Until(t, "cancelled reads to release", func() bool { return len(conn.slowReadSlots) == 0 })
+	if s := conn.inflightSlowReads(); !strings.Contains(s, "targets=0 ") || !strings.Contains(s, "owners=0 ") {
+		t.Errorf("cancelled reads still counted: %s", s)
+	}
 }
 
 // TestServeWebSocketSlowReadCapComposedSaturationRecoversOnRelease pins test

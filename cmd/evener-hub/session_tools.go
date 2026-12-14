@@ -1178,6 +1178,12 @@ func compatibilityItemCandidateResultForRead(
 	return sourceItemCandidateResultForRead(ctx, source, params, response)
 }
 
+func refreshReadRoster(ctx context.Context, roster *hubcore.Roster, resumePhase string) error {
+	appserver.MarkSlowRead(ctx, "roster", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, resumePhase, appwire.Ref{})
+	return hubRosterRefresh(ctx, roster)
+}
+
 // resolveReadSource resolves the source a thread/read reads from, refreshing the
 // roster and resolving once more when a transient failure would otherwise answer
 // from the persisted transcript. That saved projection carries no mutation
@@ -1196,7 +1202,7 @@ func resolveReadSource(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	// the race with this read needs to land. Its own failure is not reported —
 	// this branch's answer is the saved history below, and an unrelated refresh
 	// error would replace readable history with an outage.
-	_ = hubRosterRefresh(ctx, cfg.Roster)
+	_ = refreshReadRoster(ctx, cfg.Roster, "resolve")
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1232,7 +1238,12 @@ func readSourceRetryable(cfg hubcore.WebConfig, sources *appsource.Registry, par
 	return retryableLiveReadFailure(err)
 }
 
+func markHistoryTarget(ctx context.Context, ref, threadID string) {
+	appserver.MarkSlowReadTarget(ctx, normalizedAdmissionRef(appwire.ThreadReadParams{Ref: ref, ThreadID: threadID}))
+}
+
 func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	markHistoryTarget(ctx, params.Ref, params.ThreadID)
 	if params.FetchCursor != "" {
 		if response, ok, err := o.retainedFetchRead(ctx, params); ok {
 			return response, err
@@ -1363,7 +1374,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	}
 	if cfg.Roster != nil {
 		if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
-			if err := hubRosterRefresh(ctx, cfg.Roster); err != nil {
+			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
 				// Refresh may fail on an unrelated marker. Recheck the target
 				// before allowing its saved, non-authoritative projection.
 				_, required, ownershipErr = restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
@@ -1514,7 +1525,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 				read.finish(false)
 				read = nil
 			}
-			if refreshErr := hubRosterRefresh(ctx, cfg.Roster); refreshErr != nil {
+			if refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub"); refreshErr != nil {
 				if ctx.Err() != nil {
 					return appwire.ThreadReadResponse{}, ctx.Err()
 				}
@@ -1546,7 +1557,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		recovered := false
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
-			refreshErr := hubRosterRefresh(ctx, cfg.Roster)
+			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
 			_, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
 			if ctx.Err() != nil {
 				return appwire.ThreadReadResponse{}, ctx.Err()
