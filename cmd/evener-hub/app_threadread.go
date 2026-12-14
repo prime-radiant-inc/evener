@@ -476,6 +476,7 @@ func pastEntryItemReadResponseOwned(
 	entry hubcore.PastEntry,
 	configureWindow func(*transcriptWindowPackOptions),
 ) (appwire.ThreadReadResponse, bool, error) {
+	appserver.MarkSlowRead(ctx, "saved", appwire.Ref{})
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
@@ -2052,9 +2053,10 @@ func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
 }
 
 // pastRowThreadBase is the saved row's merge-visible projection: identity,
-// title, ordering timestamps, and project fields. pastEntryThreadSummary
-// builds the served row on top of it (status, notes, usage, capabilities,
-// roots), and the live-row merge of a thread list copies from it directly —
+// title, ordering timestamps, turn-history evidence, and project fields.
+// pastEntryThreadSummary builds the served row on top of it (status, notes,
+// usage, capabilities, roots), and the live-row merge of a thread list copies
+// from it directly —
 // the fields a merge consumes are the ones this constructor owns, so the two
 // paths cannot drift. Status, notes, cost, reasoning, resume requirements,
 // roots, and capabilities stay with their own paths, as does the harness
@@ -2076,11 +2078,13 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 		CWD:           cwd,
 		Source:        "local",
 		Evener: appwire.EvenerThread{
-			Ref:       ref,
-			ParentRef: parentRef,
-			Kind:      kind,
-			Profile:   row.ProfileID,
-			ForkLabel: row.ForkLabel,
+			Ref:                ref,
+			ParentRef:          parentRef,
+			Kind:               kind,
+			Profile:            row.ProfileID,
+			ForkLabel:          row.ForkLabel,
+			TurnCount:          row.TurnCount,
+			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
 }

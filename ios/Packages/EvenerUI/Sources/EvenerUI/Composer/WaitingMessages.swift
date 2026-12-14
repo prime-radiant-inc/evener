@@ -261,6 +261,7 @@ private struct WaitingRow: View {
     let disabled: Bool
     let perform: (WaitingEntry.Action) -> Void
 
+    @Environment(\.canRevealDraft) private var canRevealDraft
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The narrowest column a message is still read in beside its buttons.
     @ScaledMetric(relativeTo: .body) private var narrowestMessage: CGFloat = 150
@@ -365,6 +366,7 @@ private struct WaitingRow: View {
                     title(of: first)
                 }
                 .buttonStyle(.quiet)
+                .disabled(first == .edit && !canRevealDraft)
                 .accessibilityIdentifier(identifier(of: first))
                 if entry.actions.count > 1 {
                     Menu {
@@ -378,6 +380,7 @@ private struct WaitingRow: View {
                                     Image(systemName: symbol(of: action))
                                 }
                             }
+                            .disabled(action == .edit && !canRevealDraft)
                             .accessibilityIdentifier(identifier(of: action))
                         }
                     } label: {

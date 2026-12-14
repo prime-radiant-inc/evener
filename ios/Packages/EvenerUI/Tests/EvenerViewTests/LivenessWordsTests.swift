@@ -48,6 +48,22 @@ import Testing
         }
     }
 
+    @Test @MainActor func aStalledRetryMakesRoomForItsDuration() throws {
+        let retry = Liveness.retrying(.init(cause: .rateLimited, attempt: 3, attemptCap: 5, stuckFor: nil))
+        for size in [DynamicTypeSize.large, .accessibility1] {
+            func render(width: CGFloat, silence: Duration) throws -> UIImage {
+                let words = try #require(LivenessWords(board: row(.stuck(silence: silence)), live: retry))
+                let view = LivenessLabel(words: words).frame(width: width).dynamicTypeSize(size)
+                return try #require(ImageRenderer(content: view).uiImage)
+            }
+            let compact = try render(width: 320, silence: .seconds(720))
+            let wide = try render(width: 600, silence: .seconds(720))
+            let later = try render(width: 320, silence: .seconds(780))
+            #expect(compact.size.height > wide.size.height)
+            #expect(try #require(compact.pngData()) != #require(later.pngData()))
+        }
+    }
+
     @Test func quietKeepsTheRunningToolsEvidence() throws {
         let board = row(.quiet(silence: .seconds(240)))
         let words = try #require(LivenessWords(board: board, live: tool))

@@ -294,8 +294,8 @@ current intent or a wait on running agents. A newer step or provider retry
 replaces a finished call's intent. A live retry also takes priority over a
 background job. A quiet call still opens its evidence. The conversation keeps
 the longer silence measured by the Board or the thread, so the stuck warning
-can appear while the Board is offscreen. During a retry, the warning shows
-the cause and attempt alongside that duration. When the thread confirms a
+can appear while the Board is offscreen. During a retry, the warning wraps
+to keep the cause, attempt and duration visible. When the thread confirms a
 turn has ended, its activity clears without waiting for the Board to refresh.
 A wait on agents, jobs or watches can outlast the turn.
 Tapping a wait on running agents opens Agents, even after the parent turn ends.
@@ -401,14 +401,12 @@ identifies a pending approval, its tool and target travel together into the
 Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
 
-The rail's title card and its working rows are the navigation surfaces that
-also consume the [session pulse meter](pulse-meter.md): while the card is
-open on a working row, and while a Live row works, each asks the [rail
-activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-for that row's ref on the read's documented cadence and ground rules, so a
-working row's second line names the session's latest tool intent over the
-job it is running, the way the phone Board's row does; the card keeps its
-own read while it is open.
+Working Live rows and their open title cards share the [session pulse
+meter](pulse-meter.md) sample for each ref. The [rail activity
+hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) batches
+reads by source. Opening a card on a sampled row reuses its status. The
+row's second line prefers the latest tool intent over the running job,
+as the phone Board does.
 
 The card settles a working status in the phone Board's order: running
 subagents, then the shared quiet/stuck rule, then `latestIntent`, then the
@@ -418,6 +416,16 @@ state word; a job that stated no intent keeps showing its command. It does
 not derive a subagent line from the row's tally, which the card's own Subagents
 row already names. The non-working statuses keep their existing vocabulary
 (`Not started`, `Failed`, or the humanized state).
+
+A quiet session is `dormant` only when its owning hub's indexed metadata
+records neither a completed model response nor an accepted user input.
+`thread/list` carries both counts (`turnCount` and `acceptedInputTurns`) for
+live and saved rows, and the receiving hub preserves them in remote navigation
+summaries. On hubs that exchange this history, a previously used idle session
+keeps its activity age; only a genuinely never-run quiet session presents
+`Not started`. An older owning hub that omits these counts leaves the receiving
+hub without accepted-input evidence, so a used idle session can still present
+`Not started`.
 
 A row speaks for one job, and the command and intent it carries always come
 from that same job, so a row never pairs one command with another job's
@@ -1081,12 +1089,20 @@ does or while the open conversation's own question or approval waits on the
 person. From
 a conversation pushed over another, the queue keeps the one beneath, and the
 tap returns to it when it is the next that needs attention. The first row of
-the dock stops short of it, and it stays in reach with the keyboard up. The
-question's card is a row of the transcript and scrolls with it, while its
-Send stays above the composer. Where the device draws a vertical rail, as
-the Duo cover and open poses do, the control lives in the rail with the
-conversation's other toolbar actions. Beside the composer, the control stays
-level with Send as the keyboard opens or closes and as the draft grows.
+the dock stops short of it, and it stays in reach with the keyboard up.
+On both Duo displays, the control sits in the vertical rail with the other
+toolbar actions. It stays level with Send as the keyboard opens or closes
+and as the draft grows.
+
+The question, options, answer field and Next or Send button scroll together
+as one transcript card. Next brings the new prompt into view. A question on
+the Board hides the message composer while the conversation opens. After the
+first read, the thread alone determines whether a question is pending, even
+while its body loads. Clearing the last question restores the draft without
+waiting for the Board to refresh. While a question or approval hides the draft,
+Quote and queued-message Edit wait. Selecting text and removing a queued
+message remain available.
+
 The Board keeps recent conversations and New session; the system chevron
 and edge swipe return there. A Board row's
 Session info shortcut inspects that row without selecting its conversation.
@@ -1493,7 +1509,7 @@ collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. Transcript watch
 references use the transcript's own watch evidence. This view lifetime does not
 cause an `evener/thread/*` activity read for every session in the navigation
-rail; the rail's open title card makes only its own one-ref pulse read, as
+rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
 Interactive root sessions write entity references as Markdown links with

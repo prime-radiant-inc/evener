@@ -67,10 +67,9 @@ type Connection struct {
 	// requestTotalSaturationAdvised does the same for the connection's total
 	// of admitted requests. Only the worker goroutine touches it.
 	requestTotalSaturationAdvised bool
-	// slowReadMu guards slowReadInflight, the per-method tally of in-flight
-	// slow reads the stall advisory names.
+	// slowReadMu guards the active slots and their diagnostic fields.
 	slowReadMu       sync.Mutex
-	slowReadInflight map[string]int
+	slowReadInflight map[*slowRead]struct{}
 	// workerExited closes when the serial worker returns; tests assert
 	// worker teardown against it instead of sleeping.
 	workerExited chan struct{}

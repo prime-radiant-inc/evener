@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -482,6 +484,176 @@ func TestRootFrontierCleanGoalContinuationWhileProviderHeld(t *testing.T) {
 		t.Fatalf("%d scripted provider calls did not run", script.remaining())
 	}
 	t.Log("real clean goal continuation agrees across every read shape during its first provider hold and after update_goal completion")
+}
+
+func TestRootFrontierCleanGoalResumeWhileProviderHeld(t *testing.T) {
+	t.Parallel()
+	sess, script, workDir, stateDir := newScriptedSession(t)
+	h := newRootFrontierHarness(t, sess, stateDir)
+	if _, err := sess.SetGoal(h.ctx, "ROOT_FRONTIER_RESUME_GOAL"); err != nil {
+		t.Fatal(err)
+	}
+	// The continuation turn runs to the goal round cap: 30 nonterminal tool
+	// rounds cut it, and the delivered goal resumes silently -- no
+	// GOAL_CONTINUATION, only TURN_STARTED carrying the real turn id.
+	steps := []func(llm.Request) (llm.Response, error){
+		step(parityCommunicate("frontier-resume-seed", "SEED_RESULT", true)),
+	}
+	for i := range 30 {
+		steps = append(steps, step(parityResponse(parityCall(
+			fmt.Sprintf("frontier-resume-round-%d", i), "write_file",
+			map[string]any{"file_path": "progress.txt", "content": fmt.Sprintf("ROUND_%d", i)},
+		))))
+	}
+	resume := newRootFrontierGate(t)
+	// The held response is a tool call, not a turn end: steering accepted
+	// during the hold must drain into this same execution at the round
+	// boundary.
+	steps = append(steps, resume.step(h.ctx, parityResponse(parityCall(
+		"frontier-resume-progress", "write_file",
+		map[string]any{"file_path": "resume-progress.txt", "content": "ROOT_FRONTIER_RESUME_PROGRESS"},
+	))))
+	// The injection event is routed before the request that follows it even
+	// starts, so a request retained in a shared variable would race the test
+	// goroutine's read. The callback publishes immutable evidence through a
+	// channel instead: the send happens before the gate closes, so a receive
+	// after gate entry can never miss or race it.
+	type steerEvidence struct {
+		deliveries         int
+		carriedResumeRound bool
+	}
+	postSteer := newRootFrontierGate(t)
+	evidence := make(chan steerEvidence, 1)
+	checkSteering := func(req llm.Request) (llm.Response, error) {
+		ev := steerEvidence{}
+		for _, message := range req.Messages {
+			for _, part := range message.Content {
+				if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "frontier-resume-progress" {
+					ev.carriedResumeRound = true
+				}
+			}
+		}
+		for _, text := range userTexts(req) {
+			if strings.Contains(text, "ROOT_FRONTIER_RESUME_STEER") {
+				ev.deliveries++
+			}
+		}
+		evidence <- ev
+		close(postSteer.entered)
+		select {
+		case <-postSteer.release:
+		case <-h.ctx.Done():
+			return llm.Response{}, h.ctx.Err()
+		}
+		return parityResponse(parityCall("frontier-resume-complete", "update_goal", map[string]any{"status": "complete"})), nil
+	}
+	steps = append(steps, checkSteering, step(parityCommunicate("frontier-resume-report", "RESUME_RESULT", true)))
+	script.script(steps...)
+
+	run := h.start(t, "ROOT_FRONTIER_RESUME_BEGIN", agent.EntryUserInput)
+	h.await(t, events.EventUserInput, nil)
+	h.mu.Lock()
+	userTurnID := h.started[0]
+	h.mu.Unlock()
+	goal := h.await(t, events.EventGoalContinuation, nil).Data.(events.GoalContinuationData)
+	if goal.StableTurnID == "" || goal.StableTurnID == userTurnID {
+		t.Fatalf("goal continuation identity = %q, original = %q", goal.StableTurnID, userTurnID)
+	}
+	h.awaitHeldFirst(t, goal.StableTurnID)
+	// The cut at round 30 resumes the delivered goal silently: the fresh
+	// execution announces itself only as a goal-resume turn start.
+	resumeID := h.await(t, events.EventTurnStarted, func(ev events.SessionEvent) bool {
+		data, ok := ev.Data.(events.TurnStartedData)
+		return ok && data.GoalResume
+	}).Data.(events.TurnStartedData).TurnID
+	if resumeID == "" || resumeID == goal.StableTurnID || resumeID == userTurnID {
+		t.Fatalf("silent resume identity = %q, continuation = %q, original = %q", resumeID, goal.StableTurnID, userTurnID)
+	}
+	resume.await(h.ctx, t) // The silent resume's first provider request.
+	// Steering is submitted against the held execution, before any of its
+	// rounds can answer.
+	steer, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "frontier-resume-steer", ExpectedInstanceID: sess.ID(),
+		Input: []appwire.InputItem{{Type: "text", Text: "ROOT_FRONTIER_RESUME_STEER"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume.open()
+	injected := h.await(t, events.EventSteeringInjected, func(ev events.SessionEvent) bool {
+		return ev.Data.(events.SteeringInjectedData).ClientMutationID == "frontier-resume-steer"
+	}).Data.(events.SteeringInjectedData)
+	if injected.Text != "ROOT_FRONTIER_RESUME_STEER" || injected.StableTurnID != steer.Receipt.TurnID {
+		t.Fatalf("injected steering = (%q, %q), want the submitted steer on its reserved turn %q",
+			injected.Text, injected.StableTurnID, steer.Receipt.TurnID)
+	}
+	h.awaitHeldFirst(t, resumeID)
+	h.assertShapes(t, resumeID, true)
+	if content, err := os.ReadFile(filepath.Join(workDir, "resume-progress.txt")); err != nil || string(content) != "ROOT_FRONTIER_RESUME_PROGRESS" {
+		t.Fatalf("real resume tool result = %q, error = %v", content, err)
+	}
+	// Gate entry comes before the evidence read. The accepted steer reaches
+	// the model exactly once, inside the held resume's own execution: the
+	// request that follows the injection carries both the steering message
+	// and the resume round's tool result.
+	postSteer.await(h.ctx, t)
+	ev := <-evidence
+	if ev.deliveries != 1 || !ev.carriedResumeRound {
+		t.Fatalf("post-injection request steering deliveries = %d, resume round carried = %t; want the steer delivered once inside the held execution %q",
+			ev.deliveries, ev.carriedResumeRound, resumeID)
+	}
+	// The steer must not have started an execution of its own: while the
+	// post-injection request is held, the running execution is still the
+	// silent resume, and no later start has displaced it.
+	if running := sess.LatestExecutionTurnID(); running != resumeID {
+		t.Fatalf("running execution while the post-injection request is held = %q, want the silent resume %q", running, resumeID)
+	}
+	h.mu.Lock()
+	lastStarted := h.started[len(h.started)-1]
+	h.mu.Unlock()
+	if lastStarted != resumeID {
+		t.Fatalf("latest started execution while the post-injection request is held = %q, want the silent resume %q", lastStarted, resumeID)
+	}
+	postSteer.open()
+	run.await(h.ctx, t)
+	h.await(t, events.EventGoalEnded, nil)
+	h.await(t, events.EventSessionEnd, nil)
+	h.assertShapes(t, resumeID, true)
+	h.mu.Lock()
+	routed := append([]events.SessionEvent(nil), h.routed...)
+	h.mu.Unlock()
+	continuations, resumes, injections := 0, 0, 0
+	for _, ev := range routed {
+		switch ev.Kind {
+		case events.EventGoalContinuation:
+			continuations++
+		case events.EventTurnStarted:
+			if data, ok := ev.Data.(events.TurnStartedData); ok && data.GoalResume {
+				resumes++
+			}
+		case events.EventSteeringInjected:
+			injections++
+		}
+	}
+	if continuations != 1 || resumes != 1 || injections != 1 {
+		t.Fatalf("continuations = %d, silent resumes = %d, steering deliveries = %d; want one full admission, one silent resume and one delivered steer",
+			continuations, resumes, injections)
+	}
+	// The silent resume records no goal carrier of its own: the first
+	// admission's marker is the only one.
+	records := 0
+	for _, turn := range transcriptTurns(t, sess.TranscriptPath()) {
+		if turn.Kind == schema.TurnSteering && turn.GoalContinuation != nil {
+			records++
+		}
+	}
+	if records != 1 {
+		t.Fatalf("recorded goal carriers = %d, want only the first admission's", records)
+	}
+	if script.remaining() != 0 {
+		t.Fatalf("%d scripted provider calls did not run", script.remaining())
+	}
+	t.Log("real silent goal resume took steering against its held turn id, delivered it once, and recorded no additional goal carrier")
 }
 
 func TestRootFrontierAttentionWakeOpensOnAssistantRecord(t *testing.T) {

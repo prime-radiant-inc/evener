@@ -68,9 +68,9 @@ private struct LivenessPill: View {
     let scope: SessionScope
 
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let line = LivenessLabel(words: words)
         Group {
             if let destination = words.destination {
                 Button {
@@ -95,14 +95,26 @@ private struct LivenessPill: View {
         .padding(.bottom, 6)
         .accessibilityIdentifier("conversation.status")
     }
+}
 
-    private var line: some View {
+struct LivenessLabel: View {
+    let words: LivenessWords
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var lineLimit: Int? {
+        // A stuck warning ends with the duration, even during a retry.
+        if words.signal == .needsYou { return nil }
+        return typeSize.isAccessibilitySize ? 2 : 1
+    }
+
+    var body: some View {
         HStack(alignment: .center, spacing: 8) {
             if let signal = words.signal { StatusMark(signal) }
             words.line
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .lineLimit(lineLimit)
                 .truncationMode(.tail)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")

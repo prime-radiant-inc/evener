@@ -20,6 +20,7 @@ func (r *hubRelay) readThread(ctx context.Context, source appsource.Source, para
 // raised an approval card nobody received, and the blocked waiter outlived
 // relay cleanup.
 func (r *hubRelay) readThreadWithSubscription(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams, feed bool) (*hubThreadReadResult, error) {
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	if r.cfg.RelayHooks.BeforeReadThread != nil {
 		r.cfg.RelayHooks.BeforeReadThread()
 	}
@@ -36,6 +37,7 @@ func (r *hubRelay) readThreadWithSubscription(ctx context.Context, source appsou
 			// params said.
 			params.Subscribe = false
 		}
+		appserver.MarkSlowRead(ctx, "source", appwire.Ref{})
 		response, err := source.ReadThread(ctx, params)
 		return &hubThreadReadResult{response: response}, err
 	}
@@ -55,6 +57,7 @@ func (r *hubRelay) readThreadWithSubscription(ctx context.Context, source appsou
 	if err != nil {
 		return nil, err
 	}
+	appserver.MarkSlowRead(ctx, "relay", canonicalRef)
 	handle, state, publish, release, err := r.acquireRelaySession(ctx, relaySource, source, params, canonicalRef)
 	if err != nil {
 		return nil, err

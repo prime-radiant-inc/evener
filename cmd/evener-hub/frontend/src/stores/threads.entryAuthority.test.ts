@@ -229,9 +229,13 @@ it("rejects a pre-deletion hydration and repopulates only from a subsequent sour
   tab.client.on("thread/read", (params) => ({ ...read(3), requestGeneration: params.requestGeneration }));
   tab.client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: read().thread.id } });
   await tab.threads.settleEntryTranscriptForTests(ref);
-  expect(tab.client.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore + 1);
+  const reads = tab.client.calls.filter((call) => call.method === "thread/read");
+  expect(reads).toHaveLength(readsBefore + 1);
   const repopulated = tab.outline.outlineSessionForTests(ref);
   const stored = await tab.port.getSession(hubScope, repopulated!.cacheKey);
+  // The deleted predecessor cannot support a delta. Only a fresh window
+  // can seed the cache under the post-deletion generation.
+  expect(reads.at(-1)?.params).not.toHaveProperty("heldSnapshot");
   expect(stored.session?.items.map((row) => row.transcriptKey)).toContain("row-3");
 });
 

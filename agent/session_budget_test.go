@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -413,7 +414,8 @@ func TestSession_GoalRoundCapExitIsNotToolBudgetExhaustion(t *testing.T) {
 				lastPartial = fmt.Sprintf("partial round %d", calls)
 				return nonterminalBudgetResponse(fmt.Sprintf("goal-round-%d", calls), lastPartial)
 			}
-			sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured}, responder)
+			sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
+			collect := drainEvents(sess)
 			store := sess.getOrCreateGoalStore()
 			store.Set("ship it", sess.sclock().Now())
 			before, ok := store.Snapshot()
@@ -439,6 +441,111 @@ func TestSession_GoalRoundCapExitIsNotToolBudgetExhaustion(t *testing.T) {
 				t.Fatalf("goal after round cap = %+v ok=%t, want active", after, ok)
 			}
 			requireGoalBudgetStateUnchanged(t, before, after)
+			// The goal-controlled cut is a scheduling boundary, not a
+			// worker stop: it reports no exhaustion diagnostics at all.
+			sess.Close()
+			if got := countTurnLimitEvents(collect()); got != 0 {
+				t.Fatalf("turn-limit events on goal-controlled cut = %d, want 0", got)
+			}
+			if got := countTurnLimitNotices(t, sessionTranscriptPath(sess)); got != 0 {
+				t.Fatalf("turn-limit notices on goal-controlled cut = %d, want 0", got)
+			}
 		})
+	}
+}
+
+// countTurnLimitEvents counts TurnLimitData events in a drained event slice.
+func countTurnLimitEvents(evs []events.SessionEvent) int {
+	n := 0
+	for _, ev := range evs {
+		if ev.Kind == events.EventTurnLimit {
+			n++
+		}
+	}
+	return n
+}
+
+// countTurnLimitNotices reads the attached transcript for recorded
+// NoticeTurnLimit entries. It fails the test on a transcript read error.
+func countTurnLimitNotices(t *testing.T, path string) int {
+	t.Helper()
+	_, entries, _, err := readTranscript(context.Background(), path, "")
+	if err != nil {
+		t.Fatalf("read transcript: %v", err)
+	}
+	n := 0
+	for _, entry := range entries {
+		if turn := entry.Turn; turn.Kind == schema.TurnNotice &&
+			turn.Notice != nil && turn.Notice.Kind == schema.NoticeTurnLimit {
+			n++
+		}
+	}
+	return n
+}
+
+// TestGoalRoundCapHonorsSmallerLimit pins the real exhaustion the goal clamp
+// must not swallow: a configured limit below GoalTurnMaxRounds still stops the
+// continuation and reports the exhaustion once — one notice, one event.
+func TestGoalRoundCapHonorsSmallerLimit(t *testing.T) {
+	t.Parallel()
+	configured := goal.GoalTurnMaxRounds - 1
+	calls := 0
+	responder := func(llm.Request) llm.Response {
+		calls++
+		return nonterminalBudgetResponse(fmt.Sprintf("small-cap-%d", calls), fmt.Sprintf("round %d", calls))
+	}
+	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
+	collect := drainEvents(sess)
+	store := sess.getOrCreateGoalStore()
+	store.Set("ship it", sess.sclock().Now())
+
+	out, _, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+	if out == "" {
+		t.Fatal("exhaustion output = empty, want the final partial")
+	}
+	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, configured, true)
+	if got := len(adapter.Requests()); got != configured {
+		t.Fatalf("model requests = %d, want %d", got, configured)
+	}
+	sess.Close()
+	if got := countTurnLimitEvents(collect()); got != 1 {
+		t.Fatalf("turn-limit events = %d, want 1", got)
+	}
+	if got := countTurnLimitNotices(t, sessionTranscriptPath(sess)); got != 1 {
+		t.Fatalf("turn-limit notices = %d, want 1", got)
+	}
+}
+
+// TestGoalRoundCapWithoutActiveGoalStillReportsLimit pins that the silent
+// round-cap cut belongs to a real goal scheduling cut: a supervision-style
+// continuation with no active goal keeps the ordinary round-limit diagnostics
+// — one notice, one event — and returns without a typed exhaustion error.
+func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
+	t.Parallel()
+	configured := goal.GoalTurnMaxRounds
+	calls := 0
+	responder := func(llm.Request) llm.Response {
+		calls++
+		return nonterminalBudgetResponse(fmt.Sprintf("no-goal-%d", calls), fmt.Sprintf("round %d", calls))
+	}
+	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
+	collect := drainEvents(sess)
+
+	out, _, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+	if out == "" {
+		t.Fatal("exhaustion output = empty, want the final partial")
+	}
+	if err != nil {
+		t.Fatalf("processOneInput error = %v, want nil", err)
+	}
+	if got := len(adapter.Requests()); got != configured {
+		t.Fatalf("model requests = %d, want %d", got, configured)
+	}
+	sess.Close()
+	if got := countTurnLimitEvents(collect()); got != 1 {
+		t.Fatalf("turn-limit events = %d, want 1", got)
+	}
+	if got := countTurnLimitNotices(t, sessionTranscriptPath(sess)); got != 1 {
+		t.Fatalf("turn-limit notices = %d, want 1", got)
 	}
 }

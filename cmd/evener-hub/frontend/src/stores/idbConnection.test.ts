@@ -1,9 +1,10 @@
 // @vitest-environment node
 
-import { type IDBDatabase, IDBFactory } from "fake-indexeddb";
+import { type IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, expect, test, vi } from "vitest";
 import { IDBConnection, IDBUpgradeError, requestResult, transactionCompletion } from "./idbConnection";
-import { holdIndexedDBEvent } from "./testing/stalledIndexedDB";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { holdIndexedDBEvent, nextRealTask } from "./testing/stalledIndexedDB";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -86,8 +87,7 @@ test("an open advances the stored schema and fences the older live connection on
   }
 });
 
-// Legacy case: idbConnection.test.ts:14 "the cache keeps a blocked open pending and uses it when the older connection closes".
-test("a blocked open stays pending and installs when the older connection closes", async () => {
+test("without a blocked-open error, an open waits for the older connection", async () => {
   const indexedDB = new IDBFactory();
   const older = await openAt(indexedDB, "evener-session-cache", 1);
   const diagnostics: Diagnostic[] = [];
@@ -107,6 +107,31 @@ test("a blocked open stays pending and installs when the older connection closes
   } finally {
     older.close();
     connection.close();
+  }
+});
+
+test("a blocked transcript lookup rejects before the blocker closes and the next lookup recovers", async () => {
+  const indexedDB = new IDBFactory();
+  const name = "blocked-transcript";
+  const older = await openAt(indexedDB, name, 1);
+  const open = vi.spyOn(indexedDB, "open");
+  const cache = new IndexedDBTranscriptCachePort({ indexedDB, databaseName: name, keyRange: IDBKeyRange });
+  try {
+    let rejected = false;
+    const first = cache.getSessionByRef("hub", "ref", true).catch(() => {
+      rejected = true;
+    });
+    const request = open.mock.results[0]?.value;
+    if (!request) throw new Error("expected a database open request");
+    await new Promise<void>((resolve) => request.addEventListener("blocked", () => resolve(), { once: true }));
+    await nextRealTask();
+    expect(rejected).toBe(true);
+    older.close();
+    await first;
+    expect(await cache.getSessionByRef("hub", "ref")).toEqual({ fence: { clearEpoch: 0, refGenerations: { ref: 0 } } });
+  } finally {
+    older.close();
+    cache.close();
   }
 });
 

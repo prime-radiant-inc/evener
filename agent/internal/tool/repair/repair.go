@@ -56,6 +56,9 @@ var aliasTable = map[string]string{
 	"filename": "file_path",
 	"contents": "content",
 	"cmd":      "command",
+	"query":    "pattern",
+	"content":  "body",
+	"job_id":   "target",
 }
 
 var aliasTableKeys = slices.Sorted(maps.Keys(aliasTable))

@@ -20,9 +20,8 @@ struct ConversationView: View {
         let approvals = scope.approvals
         let presentation = scope.presentation
         let isReading = presentation.find != nil || presentation.showingLocatedHistory
-        let hasApproval = !approvals.pending.isEmpty
-        let showsComposer = !isReading && !hasApproval
-        let showsQuestion = !hasApproval && !scope.questions.batches.isEmpty
+        let canRevealDraft = !scope.awaitsQuestionOrApproval
+        let showsComposer = !isReading && canRevealDraft
         // The floating triage queue, read once and shared with the dock: it
         // is away beside a rail, where the chrome's toolbar item carries it,
         // and while this conversation asks its question or waits on its
@@ -41,7 +40,7 @@ struct ConversationView: View {
         // The dock's content beyond the triage queue. Without any of it the
         // dock holds only the queue's button, and its bar floats over the
         // transcript instead of ending it at the fold for one control.
-        let holdsDockContent = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
+        let holdsDockContent = showsComposer || !scope.acpPermissions.pending.isEmpty
             || showsStop || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
         let showsStopWhenDivided = offersStop && approvalHidesStop
@@ -49,10 +48,10 @@ struct ConversationView: View {
             showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided,
             alignsSendWithRail: duoRail && showsComposer
         ) {
-            TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
+            TranscriptView(scope: scope, decisionMade: { resolved += 1 })
         } dock: {
             ConversationDock(
-                scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
+                scope: scope, needsYou: needsYou, showsComposer: showsComposer,
                 showsStop: showsStop, showsStopWhenDivided: showsStopWhenDivided,
                 revealDraft: revealDraft, resolved: $resolved)
         }
@@ -93,6 +92,7 @@ struct ConversationView: View {
                 focusAfterSelection = true
             }
         }
+        .environment(\.canRevealDraft, canRevealDraft)
         .alert("Couldn’t save the quote to your draft", isPresented: $quoteFailed) { Button("OK") {} }
     }
 
@@ -104,6 +104,8 @@ struct ConversationView: View {
 }
 
 extension EnvironmentValues {
+    /// A draft action can leave Find or located history, but it can't dismiss a decision.
+    @Entry var canRevealDraft = true
     /// A read-only transcript has no composer to receive a quote.
     @Entry var messageQuotes: MessageQuoteActions?
     @Entry var quoteFocus: Binding<Bool> = .constant(false)

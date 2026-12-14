@@ -62,6 +62,7 @@ export function useRailReveal({
   const revealResourceRequests = useRef(new Map<string, RevealRequestGuard>());
   const revealCompletedTarget = useRef<string | null>(null);
   const revealRequestTarget = useRef<string | null>(null);
+  const releaseLocation = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (revealRequestTarget.current === revealTarget) return;
@@ -69,6 +70,16 @@ export function useRailReveal({
     revealLookupInFlight.current = null;
     revealResourceRequests.current.clear();
     revealCompletedTarget.current = null;
+  }, [revealTarget]);
+
+  useEffect(() => {
+    if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
+    releaseLocation.current = navigationStore.getState().retainLocation(revealTarget);
+    return () => {
+      revealLookupInFlight.current = null;
+      releaseLocation.current?.();
+      releaseLocation.current = undefined;
+    };
   }, [revealTarget]);
 
   const requestRevealResource = useCallback(
@@ -96,6 +107,7 @@ export function useRailReveal({
   const consumeReveal = useCallback(() => {
     if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
     revealCompletedTarget.current = revealTarget;
+    releaseLocation.current?.();
     onRevealConsumed?.();
   }, [revealTarget, onRevealConsumed]);
 
@@ -131,7 +143,7 @@ export function useRailReveal({
   );
 
   useEffect(() => {
-    if (!revealTarget) return;
+    if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
     const findRowBySessionRef = (ref: string) =>
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-session-ref]") ?? []).find(
         (element) => element.dataset.sessionRef === ref,
@@ -154,7 +166,7 @@ export function useRailReveal({
       }),
     ];
     const row = findRowBySessionRef(revealTarget);
-    if (row && revealCompletedTarget.current !== revealTarget) {
+    if (row) {
       row.scrollIntoView({ block: "center", behavior: scrollBehavior });
       consumeReveal();
       return;
@@ -188,7 +200,7 @@ export function useRailReveal({
         revealLookupInFlight.current = guard;
         let request: Promise<unknown>;
         try {
-          request = Promise.resolve(navigationStore.getState().lookupLocation(target));
+          request = Promise.resolve(navigationStore.getState().lookupLocation(target, "retained"));
         } catch (error) {
           request = Promise.reject(error);
         }

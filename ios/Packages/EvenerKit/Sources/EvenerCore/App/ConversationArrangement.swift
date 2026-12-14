@@ -1,7 +1,7 @@
 import CoreGraphics
 
-/// Where a conversation puts its dock: the liveness line, the queue, the
-/// approval, the question and the composer.
+/// Where a conversation puts its dock. Questions and approvals stay in the
+/// transcript even when the dock sits below the fold.
 ///
 /// It is decided from the conversation's own size and from where the system
 /// says the device is folded now, never from a device model, an orientation

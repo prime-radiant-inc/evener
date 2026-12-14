@@ -187,6 +187,15 @@ final class TranscriptTests: EvenerUITestCase {
         shot("leading-transcript", wholeScreen: true)
     }
 
+    /// Resolve deep targets before starting the timer. The window follows
+    /// the unfolded display's orientation even when the app frame does not.
+    private func windowCoordinate(x: CGFloat, y: CGFloat) -> XCUICoordinate {
+        let window = app.windows.firstMatch
+        let origin = window.frame.origin
+        return window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: x - origin.x, dy: y - origin.y))
+    }
+
     /// XCTest pumps the main run loop during the press. Sample after the
     /// 160-point drag at 250 points per second, before XCTest lifts the finger.
     private func pullLeft(from start: XCUICoordinate, whileHeld check: @escaping @MainActor () -> Void) {
@@ -195,7 +204,8 @@ final class TranscriptTests: EvenerUITestCase {
             MainActor.assumeIsolated { check() }
         }
         defer { sample.invalidate() }
-        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2)
+        // Finding the matching clock and capturing its pixels can span several snapshots.
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 4)
         XCTAssertFalse(sample.isValid)
     }
 
@@ -850,6 +860,19 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the parent passage is visible again") { self.row(reading: passage) != nil }
     }
 
+    func testAPendingQuestionAllowsTextSelectionWithoutQuotingIntoAHiddenDraft() {
+        launch("-demo", "-session", "question")
+        waitFor("dock.question")
+        scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
+        let canQuote = waitFor("transcript.menu.quote").isEnabled
+        tap("transcript.menu.select")
+        let words = waitFor("quote.text")
+        words.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 27, dy: 27)).doubleTap()
+        waitFor(app.menuItems.firstMatch)
+        XCTAssertFalse(waitFor("quote.insert").isEnabled)
+        XCTAssertFalse(canQuote)
+    }
+
     func testQuotingAPassageKeepsTheDraftAndPlacesTheNextWordsAfterTheQuote() {
         openLongConversation()
         let field = element("dock.field")
@@ -911,13 +934,8 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-image")
         let message = try XCTUnwrap(onScreen("transcript.row.user"))
         let margin = message.frame.minX
-        // Resolve the image before the timed drag. The window follows the
-        // unfolded display's orientation, and the image may extend offscreen.
         let before = image.frame
-        let window = app.windows.firstMatch
-        let origin = window.frame.origin
-        let start = window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: before.minX - origin.x + 240, dy: before.minY - origin.y + 50))
+        let start = windowCoordinate(x: before.minX + 240, y: before.minY + 50)
         pullLeft(from: start) {
             XCTAssertLessThan(image.frame.minX, before.minX)
             XCTAssertEqual(message.frame.minX, margin, accuracy: 1)
@@ -1374,6 +1392,7 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let draft = "Keep this draft"
         type(draft, into: "dock.field")
+        waitForKeyboard()
         dismissTranscriptKeyboard()
         tap("conversation.find")
         type("budget", into: "find.field")
@@ -1382,7 +1401,7 @@ final class TranscriptTests: EvenerUITestCase {
         let focusedMatch = waitFor("find.passage")
         let keyboard = waitFor(app.keyboards.firstMatch)
         waitUntil("the highlighted result is visible above the keyboard") {
-            keyboard.frame.minY < self.app.frame.maxY && focusedMatch.isHittable
+            self.keyboardIsVisible(keyboard) && focusedMatch.isHittable
                 && focusedMatch.frame.maxY <= keyboard.frame.minY
         }
         let count = waitFor("find.count")
@@ -1566,7 +1585,8 @@ final class TranscriptTests: EvenerUITestCase {
         let start = passage.frame
         let tail = following?.frame.minX
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
-        pullLeft(from: passage.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))) { [self] in
+        let point = windowCoordinate(x: start.minX + start.width * 0.85, y: start.midY)
+        pullLeft(from: point) { [self] in
             let held = passage.frame
             XCTAssertLessThan(held.minX, start.minX - 40)
             if let tail, let following {

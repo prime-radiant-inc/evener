@@ -104,7 +104,9 @@ type Goal struct {
 // evaluator and compared on re-entry so cleared or retargeted goals drop stale
 // verdicts.
 type EvalState struct {
-	Objective         string
+	Objective string
+	// Generation names the store-local epoch; every Set starts a new one.
+	Generation        uint64
 	Iterations        int
 	NoProgressStreak  int
 	LoopDetected      bool
@@ -141,8 +143,9 @@ type Snapshot struct {
 
 // Store holds one goal per session behind its own mutex (mirrors agent TaskStore).
 type Store struct {
-	mu   sync.Mutex
-	goal *Goal // nil = no goal set
+	mu         sync.Mutex
+	goal       *Goal // nil = no goal set
+	generation uint64
 }
 
 // NewStore returns an empty Store.
@@ -152,6 +155,7 @@ func NewStore() *Store { return &Store{} }
 func (s *Store) Set(objective string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.generation++
 	s.goal = &Goal{
 		Objective: objective,
 		Status:    StatusActive,
@@ -283,6 +287,7 @@ func (s *Store) DueEvaluation() (EvalState, bool) {
 	g := s.goal
 	return EvalState{
 		Objective:         g.Objective,
+		Generation:        s.generation,
 		Iterations:        g.Iterations,
 		NoProgressStreak:  g.NoProgressStreak,
 		LoopDetected:      g.EvalLoopDetected,
@@ -302,6 +307,7 @@ func (s *Store) EvaluationSnapshot() (EvalState, bool) {
 	g := s.goal
 	return EvalState{
 		Objective:         g.Objective,
+		Generation:        s.generation,
 		Iterations:        g.Iterations,
 		NoProgressStreak:  g.NoProgressStreak,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
@@ -427,6 +433,7 @@ func (s *Store) PersistState() (PersistedState, bool) {
 func (s *Store) RestoreState(ps PersistedState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.generation++
 	intervention := cloneStallIntervention(ps.StallIntervention)
 	if intervention != nil && intervention.Count < 1 {
 		intervention.Count = 1

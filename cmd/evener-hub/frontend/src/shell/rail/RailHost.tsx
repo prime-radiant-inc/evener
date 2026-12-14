@@ -27,6 +27,7 @@ import { chromeStore, useChromeStore } from "../chromeStore";
 import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { useDismissNavigationChrome } from "../navigationChrome";
+import { PaneVisibilityContext } from "../paneVisibility";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
 import styles from "./RailHost.module.css";
@@ -74,14 +75,16 @@ function DesktopRailFrame({
       exit={reducedMotion ? undefined : { x: "-100%", transition: exitTransition }}
       transition={reducedMotion ? { duration: 0 } : yielded ? exitTransition : transition}
     >
-      <Rail
-        onHide={() => prefsStore.getState().setSidebarHidden(true)}
-        width={sidebarWidth}
-        onWidthChange={(width) => prefsStore.getState().setSidebarWidth(width)}
-        revealTarget={revealTarget}
-        onRevealConsumed={onRevealConsumed}
-        scrollOwner="rail"
-      />
+      <PaneVisibilityContext.Provider value={!offscreen}>
+        <Rail
+          onHide={() => prefsStore.getState().setSidebarHidden(true)}
+          width={sidebarWidth}
+          onWidthChange={(width) => prefsStore.getState().setSidebarWidth(width)}
+          revealTarget={revealTarget}
+          onRevealConsumed={onRevealConsumed}
+          scrollOwner="rail"
+        />
+      </PaneVisibilityContext.Provider>
     </m.aside>
   );
 }

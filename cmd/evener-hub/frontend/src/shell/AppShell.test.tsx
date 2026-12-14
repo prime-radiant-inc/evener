@@ -381,6 +381,8 @@ test.each([
     const initialized = await client.connect();
     initNavigation(client, initialized);
     window.history.pushState({}, "", `/s/${encodeURIComponent(routeRef)}`);
+    const releaseWarmPlacement =
+      order !== "restoration-before-location" && navigationStore.getState().retainLocation(routeRef);
     if (order !== "restoration-before-location") {
       reply.resolve();
       // A real cached server location, not installLocation or a workspace seed.
@@ -388,6 +390,7 @@ test.each([
     }
     if (order === "completed-placement-before-restoration") resetDockChunkForTests();
     await act(async () => render(<PlacementCommitWitness />));
+    if (releaseWarmPlacement) releaseWarmPlacement();
     await restored.promise;
     if (order === "restoration-before-location") {
       await requested.promise;

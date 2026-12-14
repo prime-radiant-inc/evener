@@ -554,6 +554,9 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   const locationRef = sessionRouteRef ?? restoredSessionRef;
   const navigationMode = useNavigationStore((state) => state.mode);
   const locationResource = useNavigationStore(selectLocation(locationRef ?? ""));
+  useEffect(() => {
+    if (locationRef !== null) return navigationStore.getState().retainLocation(locationRef);
+  }, [locationRef]);
   const locationFailed = locationResource?.error != null;
   // A stale `gone` tombstone retained across a generation reset is not
   // authoritative: the new generation may show the session present again,
@@ -571,7 +574,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       return;
     void navigationStore
       .getState()
-      .lookupLocation(locationRef)
+      .lookupLocation(locationRef, "retained")
       .catch(() => undefined);
   }, [locationFailed, locationGone, locationRef, locationResource, navigationMode]);
   const [viewportReady, setViewportReady] = useState(false);

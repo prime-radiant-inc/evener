@@ -1,5 +1,6 @@
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { vi } from "vitest";
+import { nextTask as nextRealTask } from "../idbConnection";
 import { SESSION_CACHE_DATABASE_NAME } from "../sessionCacheSchema";
 
 /** The v5 store holding each hub scope's durable clear epoch. */
@@ -196,21 +197,8 @@ export function holdNextTranscriptWrite() {
   ]);
 }
 
-// One real macrotask hop, off the faked timers: MessageChannel is a task the
-// setTimeout fake does not touch. fake-indexeddb delivers open, delete and
-// versionchange events on such a task, which a fake-timer advance does not
-// reach.
-export function nextRealTask(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => {
-      channel.port1.close();
-      channel.port2.close();
-      resolve();
-    };
-    channel.port2.postMessage(null);
-  });
-}
+// Fake timers do not advance the task queue that delivers IndexedDB events.
+export { nextRealTask };
 
 // Yield to the real task queue until `ready()`, bounded, so parked work can
 // progress without its fake watchdog firing first. The bound is a tripwire, not

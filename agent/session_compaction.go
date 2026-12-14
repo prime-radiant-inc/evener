@@ -1040,6 +1040,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 
 	s.mu.Lock()
 	liveBaseline := s.turnHistoryBaseline
+	// Capture before the fold runs: it can remove the turns carrying these
+	// tools' recorded schema disclosures, and the next call should not have
+	// to fail to relearn them.
+	usedDeferredTools := s.deferredToolsCalledInLocked(history)
 	s.mu.Unlock()
 
 	// Per-call compaction metadata, installed into the fold's context:
@@ -1277,6 +1281,15 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			// there to point at.
 			s.steerCompactionTaskReminderForFold(commit.publishedRevision)
 			s.steerCompactionTranscriptReminderForFold(commit.publishedRevision)
+		}
+		if commit.actualCompaction && len(usedDeferredTools) > 0 {
+			// Additive like the steering records above: the fold may have
+			// removed the turns carrying these tools' recorded schema
+			// disclosures, so append the now-invisible ones to resident history
+			// before the request being prepared takes its snapshot. The
+			// visibility re-check inside drops anything the fold left visible,
+			// so folds that hid nothing append nothing, superseded or not.
+			s.appendFoldedSchemaRedisclosure(usedDeferredTools)
 		}
 		if noteCommit != nil {
 			noteCommit()

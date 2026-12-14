@@ -10,11 +10,13 @@ import { connectFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { setTranscriptCachePortForTests, settleOutlineWritesForTests } from "./outlineTranscriptSync";
 import {
   acquireBackgroundThread,
   backgroundTranscriptSnapshotForTests,
   installHydrationRetrySchedulerForTests,
+  previewCachedThread,
+  releaseCachedThreadPreview,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
   threadsStore,
@@ -124,6 +126,48 @@ function observeThreadReadSettlements(client: AppwireClient) {
 }
 
 describe("background thread claims", () => {
+  test("promotion at 49 ms keeps the original cold lookup deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const ref = "local:slow-open";
+    const gate = deferred<void>();
+    const lookup = cache.getSessionByRef.bind(cache);
+    const lookups = vi.spyOn(cache, "getSessionByRef").mockImplementation(async (...args) => {
+      await gate.promise;
+      return lookup(...args);
+    });
+    const fake = connectFakeClient();
+    fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
+    const requests: Array<{ heldSnapshot?: unknown }> = [];
+    fake.on("thread/read", (params) => {
+      requests.push(params);
+      return readResponse(ref);
+    });
+    const lease = acquireBackgroundThread(ref);
+    try {
+      await vi.advanceTimersByTimeAsync(49);
+      expect(lookups).toHaveBeenCalledTimes(1);
+      const promoted = threadsStore.getState().ensureThread(ref);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.heldSnapshot).toBeUndefined();
+      await Promise.all([promoted, lease.ready]);
+      const live = threadsStore.getState().threads.get(ref);
+      expect(live).toBeDefined();
+      gate.resolve();
+      await lookups.mock.results[0]?.value;
+      expect(lookups).toHaveBeenCalledTimes(1);
+      expect(requests).toHaveLength(1);
+      expect(threadsStore.getState().threads.get(ref)).toBe(live);
+    } finally {
+      gate.resolve();
+      vi.useRealTimers();
+      threadsStore.getState().releaseThread(ref);
+      await lease.release();
+    }
+  });
+
   test("last owner release cancels a queued real-client read before it can issue", async () => {
     // Keep IndexedDB task scheduling real while faking the protocol clock.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -525,6 +569,42 @@ describe("background thread claims", () => {
       optimisticDisplay: { text: ref },
     });
   }
+
+  test("an offline preview cannot release a queued send before history confirmation", async () => {
+    const ref = "local:offline";
+    const storage = new MutationOutboxIndexedDB({ databaseName: crypto.randomUUID() });
+    setMutationStorageForTests(storage);
+    const fake = connectFakeClient();
+    fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
+    fake.on("thread/read", () => readResponse(ref));
+    const store = threadsStore.getState();
+    await store.ensureThread(ref);
+    await settleOutlineWritesForTests();
+    store.releaseThread(ref);
+    fake.emitStateChange("reconnecting");
+    await previewCachedThread(ref);
+    expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("");
+    await queueForRecovery(storage, ref);
+    const confirm = deferred<void>();
+    const requests: Array<{ heldSnapshot?: unknown }> = [];
+    fake.on("thread/read", async (params) => {
+      requests.push(params);
+      await confirm.promise;
+      return { ...readResponse(ref), deltaOnly: true };
+    });
+    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    const sends = () => fake.calls.filter((call) => call.method === "turn/queue");
+    fake.emitReady();
+    const opening = store.ensureThread(ref);
+    releaseCachedThreadPreview(ref);
+    await flushIndexedDBUntil(() => requests.length > 0);
+    expect(sends()).toHaveLength(0);
+    confirm.resolve();
+    await opening;
+    await flushIndexedDBUntil(() => sends().length > 0);
+    expect(requests.map((read) => read.heldSnapshot)).toEqual([readResponse(ref).snapshot]);
+    expect(sends().map((call) => call.params)).toMatchObject([{ ref }]);
+  });
 
   test.each(["before reconnect", "during the read", "after a queue push"])(
     "a message queued %s waits for the open pane's own reconnect read only",

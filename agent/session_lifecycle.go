@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -515,6 +516,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		return "", admissionErr
 	}
 	defer release()
+	// The suppression decision expires with the drain: enter and leave clean.
+	s.resetGoalHandoff()
+	defer s.resetGoalHandoff()
 	s.inputsInFlight.Add(1)
 	defer s.inputsInFlight.Add(-1)
 	// A SessionStart hook's continue:false is recorded while an input is being
@@ -1076,6 +1080,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// CURRENT objective so a retarget pursues the new goal.
 			s.rearmSessionEndUnlessClosing()
 			if cont, ok := s.currentGoalContinuation(); ok {
+				// This continuation was scheduled by the drain itself.
+				s.armInlineGoalContinuation()
 				next = cont
 				nextImages = nil
 				nextKind = EntryContinuation
@@ -1487,8 +1493,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// by its own durable reservation; a goal continuation and a notification
 	// wake have nothing to name them.
 	//
-	// A continuation is named here because acceptContinuationInput cannot
-	// refuse. A notification wake took its name above, before it consumed any
+	// A notification wake took its name above, before it consumed any
 	// wake state, so that a wake it cannot name stands down while standing
 	// down is still free.
 	if kind == EntryContinuation {
@@ -1509,15 +1514,15 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if evalErr != nil {
 			return "", false, evalErr
 		}
-		if !proceed {
+		// A filtered wake and an ineligible inline drive stand down the same
+		// way: no turn admitted, no fold.
+		if !proceed || !s.acceptContinuationInput(ctx, renderedInput, runningTurnID) {
 			s.mu.Lock()
 			s.contStoodDown = true
 			s.mu.Unlock()
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", false, nil
 		}
-		input = renderedInput
-		s.acceptContinuationInput(ctx, input, runningTurnID)
 	} else if kind == EntryNotification {
 		if !s.acceptNotificationInput(ctx, runningTurnID) {
 			// The name taken above is released by the deferred handback, which
@@ -2041,6 +2046,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if bareReply {
 			done, reply, err := s.deliverBareReply(ctx, lastText, bareStop)
 			if done || err != nil {
+				if err == nil {
+					// The worker chose to stop and say something.
+					s.noteGoalBoundary(wouldStop)
+				}
 				return reply, progressed, err
 			}
 			yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &toolSigs, &toolSigFailed)
@@ -2052,10 +2061,13 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
 			s.emit(timings)
 			if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
+				// A scheduling cut: the worker was still doing tools.
+				s.noteGoalBoundary(moreWork)
 				s.finishProcessingAtFailureBoundary(ctx)
 				return "", progressed, nil
 			}
 			if kind != EntryNotification && s.peekNotifications() > 0 {
+				s.noteGoalBoundary(moreWork)
 				s.finishProcessingAtFailureBoundary(ctx)
 				return "", progressed, nil
 			}
@@ -2069,12 +2081,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return "", progressed, err
 			}
 			if done {
+				s.noteGoalBoundary(wouldStop)
 				return reply, progressed, nil
 			}
 		}
 		if len(calls) == 0 {
 			route := routeNoToolCalls(kind, s.hasAcceptedTerminalCommunicate())
 			if route == finishIdle {
+				s.noteGoalBoundary(wouldStop)
 				s.finishProcessingAtBoundary(ctx, SessionIdle)
 				return "", progressed, nil
 			}
@@ -2254,6 +2268,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, deliverErr
 		}
 		if done {
+			// The worker delivered a reply or asked — it stopped on purpose.
+			s.noteGoalBoundary(wouldStop)
 			return text, progressed, nil
 		}
 		// The round did not produce a reply or a question, so the recorded stop
@@ -2295,6 +2311,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			}
 		}
 		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
+			// A scheduling cut: the worker was still doing tools.
+			s.noteGoalBoundary(moreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
@@ -2304,18 +2322,25 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// delivery already: it folds the arrival in at the start of its next
 		// round, once that round is certain to make a model request.
 		if kind != EntryNotification && s.peekNotifications() > 0 {
+			s.noteGoalBoundary(moreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
 	}
 
-	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
-	s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
-	if goalControlsCap {
-		s.finishProcessingAtFailureBoundary(ctx)
-		return lastText, progressed, nil
+	// A clamped continuation exits successfully; only a live goal resumes
+	// silently.
+	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
+	if goalControlsCap && goalLive {
+		s.noteGoalBoundary(moreWork)
+	} else {
+		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
+		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
 	}
 	s.finishProcessingAtFailureBoundary(ctx)
+	if goalControlsCap {
+		return lastText, progressed, nil
+	}
 	return lastText, progressed, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
 		Limit:     s.cfg.MaxToolRoundsPerInput,
@@ -2735,7 +2760,9 @@ const goalContinuationMarker = "Continuing toward the goal."
 // MaxTurns check, and the s.turns++ accounting (goal turns are bounded by the
 // no-progress breaker, not the session's user-input ceiling; SESSION_END.Turns
 // reads the separate modelResponses counter, so skipping s.turns++ is safe).
-func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID string) {
+// It returns false when an inline drive lost eligibility; a silent resumption
+// of the same delivered goal skips the record and marker.
+func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID string) bool {
 	// A goal continuation is a fresh top-level input: reset active provenance so
 	// the continuation turn's events do not inherit a prior watch origin.
 	s.replaceActiveProvenance(nil)
@@ -2744,25 +2771,58 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		_ = s.maybeAppendEnvironmentContext()
 	}
 
-	// Surface only a compact marker to the UI, not the full rendered continuation
-	// prompt: the appwire projection turns EventGoalContinuation into a systemMessage,
-	// so emitting the whole ~2.5KB prompt floods the thread every iteration (/par B6).
-	// The model still receives the full prompt via the steering turn below.
-	marker := goalContinuationMarker
-	if eval, ok := s.getOrCreateGoalStore().EvaluationSnapshot(); ok {
-		if eval.Objective != "" {
-			marker = "Continuing toward: " + eval.Objective
-		}
-		id := goalIdentity{objective: eval.Objective, createdAt: eval.CreatedAt, valid: true}
+	// Serialize the snapshot and this admission against SetGoal/ClearGoal so
+	// the typed delivery commits against the rendered generation.
+	s.goalUpdateMu.Lock()
+	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
+	handoff := s.takeGoalHandoff()
+	if (handoff.inline || handoff.goalDrive) && !active {
+		s.goalUpdateMu.Unlock()
+		return false
+	}
+	silent := handoff.inline && handoff.boundary == moreWork && handoff.delivered == eval.Generation
+	if (handoff.inline || handoff.goalDrive) && !silent {
+		// Re-render from the final snapshot: the drive's render predates the
+		// due evaluation and any concurrent SetGoal. Only inline may suppress.
+		input = goal.Render(eval.Objective)
+	}
+	if active {
+		id := goalIdentity{objective: eval.Objective, createdAt: eval.CreatedAt, generation: eval.Generation, valid: true}
 		s.mu.Lock()
 		s.contGoalIdentity = id
 		s.mu.Unlock()
 	}
-	turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
-	turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}
-	turn.StableTurnID = stableTurnID
-	s.recordTurn(turn, turn)
-	s.emit(events.GoalContinuationData{Text: marker, StableTurnID: stableTurnID})
+	if silent {
+		// The delivered goal resumes at the cut: its full prompt is already in
+		// history, so no record or marker. Announce the real turn id.
+		s.goalUpdateMu.Unlock()
+		s.emit(events.TurnStartedData{TurnID: stableTurnID, GoalResume: true})
+	} else {
+		// Surface a compact marker to the UI, not the full prompt (the appwire
+		// projection would flood the thread); the model gets it via the steering
+		// turn below.
+		marker := goalContinuationMarker
+		if active {
+			marker = "Continuing toward: " + eval.Objective
+		}
+		turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
+		turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}
+		turn.StableTurnID = stableTurnID
+		rec := s.recordTurn(turn, turn)
+		if active {
+			persisted := s.attachedTranscript() != nil
+			s.mu.Lock()
+			// Only a committed typed delivery of the current objective's render
+			// establishes the delivered generation: a supplied input leaves the
+			// prior delivery standing; a transcript commits only a recorded write.
+			if (handoff.inline || input == goal.Render(eval.Objective)) && (rec.Recorded || !persisted) {
+				s.goalHandoff.delivered = eval.Generation
+			}
+			s.mu.Unlock()
+		}
+		s.goalUpdateMu.Unlock()
+		s.emit(events.GoalContinuationData{Text: marker, StableTurnID: stableTurnID})
+	}
 
 	// On resume the agent re-reads the current notes beside the continuation
 	// prompt, so a human edit that landed while the goal loop ran is visible.
@@ -2770,6 +2830,7 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 
 	// Drain any pending steering messages before the first LLM call (spec 2.5).
 	s.injectDrainedSteering()
+	return true
 }
 
 func (s *Session) acceptDelegateAttentionInput() {

@@ -38,12 +38,15 @@ session when it is still available. Otherwise the detail column asks you to
 choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
-A waiting question shows its formatted prompt, answer choices and any reason
-or fallback the agent provided. Its card is a row of the transcript, so it
-scrolls with the conversation, and its Send stays above the composer. You can
-answer from the Board or conversation.
-The dock and transcript use the choices recorded when the tool ran, including
-edits from a pre-tool hook. When an outline omits that result, the dock fetches
+Open a waiting question from the Board to see its formatted prompt, answer
+choices and any reason or fallback the agent provided. The answer field and
+Next or Send button scroll with the question in the transcript. The message
+composer stays hidden while the question loads and until the last question
+clears, then returns with your draft. While a question or approval is pending,
+you can still select text and remove queued messages. **Quote in reply** and
+**Edit** become available again when the draft can open.
+The card uses the choices recorded when the tool ran, including
+edits from a pre-tool hook. When an outline omits that result, the app fetches
 the call and presents the complete set in transcript order. A later turn can ask
 another question using the same provider call ID.
 Open the recorded question in the transcript to reread its prompt and choices.
@@ -516,8 +519,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
-| `dock.decisions` | The options for a harness permission choice and the Send action for a pending question |
-| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
+| `dock.decisions` | The options for a harness permission choice |
+| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |

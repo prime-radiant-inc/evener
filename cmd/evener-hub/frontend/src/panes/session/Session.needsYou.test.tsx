@@ -1089,6 +1089,35 @@ test("live ACP choices submit the offered option to the viewed session", async (
   await waitFor(() => expect(screen.queryByRole("button", { name: selected.name })).toBeNull());
 });
 
+test("a failed live ACP permission choice uses the shared error notice", async () => {
+  const fake = connectReadyFakeClient();
+  const pane = attentionSession("acp", "host:workspace");
+  const ref = "host:workspace";
+  fake.on("thread/read", () => attentionRead(ref));
+  fake.on("evener/acp/permission/resolve", () => Promise.reject(new Error("permission fixture failed")));
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  const selected = { optionId: "deny/once.9", name: "Skip this save", kind: "reject_once" };
+  const permission = {
+    requestId: "boot.17",
+    title: "Save report",
+    options: [{ optionId: "yes!36", name: "Do this save", kind: "allow_once" }, selected],
+  };
+  act(() =>
+    fake.emitNotification({
+      method: "evener/acp/permissions/changed",
+      params: { ref, threadId: `thr_${ref}`, permissions: [permission] },
+    }),
+  );
+  const button = await screen.findByRole("button", { name: selected.name });
+  fireEvent.click(button);
+  const alert = await screen.findByRole("alert");
+  expect(alert.tagName).toBe("DIV");
+  expect(within(alert).queryByRole("button")).toBeNull();
+  expect((button as HTMLButtonElement).disabled).toBe(false);
+});
+
 // A turn stopped on send_and_await_answer is a session that needs you: the
 // Next control's list carries it with its own reason while the composer keeps
 // the reply surface.

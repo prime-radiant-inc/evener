@@ -18,20 +18,15 @@ import SwiftUI
 /// geometry.
 struct TranscriptView: View {
     let scope: SessionScope
-    var approvalDecided: (() -> Void)? = nil
-    /// Whether the session waits on a question. The conversation computes
-    /// this once for the dock and the transcript, so the question's card
-    /// rides in the page it belongs to.
-    var showsQuestion: Bool = false
+    /// Only the interactive conversation can answer questions or approvals.
+    var decisionMade: (() -> Void)? = nil
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let presentation = scope.presentation
         ZStack {
             if presentation.isReady {
-                TranscriptPage(
-                    scope: scope, presentation: presentation, approvalDecided: approvalDecided,
-                    showsQuestion: showsQuestion)
+                TranscriptPage(scope: scope, presentation: presentation, decisionMade: decisionMade)
             } else {
                 TranscriptWaiting(scope: scope)
             }
@@ -123,17 +118,18 @@ private struct TranscriptWaiting: View {
 private struct TranscriptPage: View {
     let scope: SessionScope
     let presentation: TranscriptPresentation
-    let approvalDecided: (() -> Void)?
-    let showsQuestion: Bool
+    let decisionMade: (() -> Void)?
 
     /// The identity of the page's end: the margin under its last row,
     /// question card included.
     static let endID = "transcript.end"
-    /// The identity of the question's card, which sits below the list inside
-    /// the same scroll.
+    /// The question is the last card of the transcript.
     static let questionID = "transcript.question"
 
-    private var hasApproval: Bool { approvalDecided != nil && !scope.approvals.pending.isEmpty }
+    private var hasApproval: Bool { decisionMade != nil && !scope.approvals.pending.isEmpty }
+    private var activeQuestion: AskQuestion.ID? {
+        decisionMade != nil && !hasApproval ? scope.questions.onShow?.question.key : nil
+    }
 
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -170,14 +166,10 @@ private struct TranscriptPage: View {
     /// While a wide block or photo strip moves sideways, the page stays still.
     @State private var sidewaysScrolling = false
 
-    init(
-        scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?,
-        showsQuestion: Bool
-    ) {
+    init(scope: SessionScope, presentation: TranscriptPresentation, decisionMade: (() -> Void)?) {
         self.scope = scope
         self.presentation = presentation
-        self.approvalDecided = approvalDecided
-        self.showsQuestion = showsQuestion
+        self.decisionMade = decisionMade
         // The scroll view's first layout is already at the place it opens
         // at, so it never passes the live end on the way and takes the
         // person for someone reading there.
@@ -206,13 +198,12 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // A question arrives as the approval does: a card taller than
-            // the viewport opens on its text, not on its last option, and
-            // answering returns the person to the end their reply joins.
-            .onChange(of: showsQuestion, initial: true) { _, pending in
-                if pending, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+            // Open each question on its prompt, including when Next is
+            // tapped at the bottom of a card taller than the viewport.
+            .onChange(of: activeQuestion, initial: true) { _, question in
+                if question != nil, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
                     showQuestion()
-                } else if !pending, opening == TranscriptPage.questionID {
+                } else if question == nil, opening == TranscriptPage.questionID {
                     goToEnd(animated: false)
                 }
             }
@@ -228,7 +219,7 @@ private struct TranscriptPage: View {
                     JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
                         if hasApproval {
                             showApproval()
-                        } else if showsQuestion {
+                        } else if activeQuestion != nil {
                             showQuestion()
                         } else {
                             goToEnd(animated: true)
@@ -268,7 +259,7 @@ private struct TranscriptPage: View {
     }
 
     private var canRevealBoardApproval: Bool {
-        approvalDecided != nil && app.router.pendingApprovalReveal == scope.ref
+        decisionMade != nil && app.router.pendingApprovalReveal == scope.ref
             && scope.thread.model != nil && !scope.thread.isReading && scope.thread.readFailure == nil
     }
 
@@ -319,7 +310,9 @@ private struct TranscriptPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
-                                   approvalDecided: approvalDecided, openImage: { viewing = $0 },
+                                   approvalDecided: hasApproval ? decisionMade : nil,
+                                   questionAnswered: activeQuestion != nil ? decisionMade : nil,
+                                   focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
                                    viewportHeight: viewportHeight, revealPassage: { anchor in
                         revealMeasuredPassage(anchor)
                         if presentation.find == nil {
@@ -327,13 +320,6 @@ private struct TranscriptPage: View {
                             scroll.scrollTo(anchor, anchor: .center)
                         }
                     })
-                    if showsQuestion {
-                        // A question is a row of the page it belongs to: it
-                        // scrolls with the conversation above it. The dock
-                        // keeps only the Send that resolves it.
-                        QuestionDock(scope: scope)
-                            .id(TranscriptPage.questionID)
-                    }
                     Color.clear
                         .frame(height: 16)
                         .id(TranscriptPage.endID)
@@ -715,9 +701,12 @@ private struct TranscriptList: View {
     let presentation: TranscriptPresentation
     let shelf: TranscriptImageShelf
     let approvalDecided: (() -> Void)?
+    let questionAnswered: (() -> Void)?
+    let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
     let viewportHeight: CGFloat?
     let revealPassage: (String) -> Void
+    @FocusState private var questionFocused: Bool
     /// A short source can wrap past the readable viewport at large sizes.
     @State private var measuredInline: (anchor: String, height: CGFloat)?
     @State private var retainedExcerptAnchor: String?
@@ -772,9 +761,21 @@ private struct TranscriptList: View {
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
             }
-            if let approvalDecided, !presentation.showingLocatedHistory, !scope.approvals.pending.isEmpty {
+            if let approvalDecided, !presentation.showingLocatedHistory {
                 TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
                     .id(Self.approvalID)
+            }
+            // Keep the card in the same stack as the rows above it: a lazy
+            // stack can revise its height estimate while the card scrolls.
+            if let questionAnswered {
+                QuestionDock(scope: scope, answered: questionAnswered)
+                    .focused($questionFocused)
+                    .onChange(of: questionFocused) { _, focused in
+                        // Release the opening hold on the prompt so the
+                        // answer and Send rise with the keyboard.
+                        if focused { focusAnswer() }
+                    }
+                    .id(TranscriptPage.questionID)
             }
         }
         .multilineTextAlignment(.leading)

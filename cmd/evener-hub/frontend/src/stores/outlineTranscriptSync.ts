@@ -216,7 +216,7 @@ function latestPosition(items: readonly ItemModel[]): ThreadItemPosition | undef
   return newest;
 }
 
-function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
+export function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
   const { meta } = session;
   const header = meta.cachedHeader;
   if (header === undefined) throw new Error("cached outline carries no display header");
@@ -251,6 +251,12 @@ function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
     ...turn.metadata,
     items: itemsByTurn.get(turn.turnId) ?? [],
   }));
+  // An item delta can introduce a turn before its scalars arrive. Use the
+  // same provisional status as the live history merge until they do.
+  const recorded = new Set(turns.map((turn) => turn.id));
+  for (const [id, items] of itemsByTurn) {
+    if (!recorded.has(id)) turns.push({ id, status: "inProgress", items });
+  }
   turns.sort((left, right) => {
     const oldest = (items: ItemModel[]) => items.find((item) => item.position !== undefined)?.position;
     const leftOldest = oldest(left.items);
@@ -453,6 +459,26 @@ export interface OutlineOpen {
   readonly cached?: CachedSessionOutline;
 }
 
+/** Bound the whole connected decision, including validation, without cancelling persistence. */
+export function waitForOutlineBase(
+  open: Promise<OutlineOpen | undefined>,
+): Promise<OutlineOpen | undefined | "timeout"> {
+  return withTimeout<OutlineOpen | undefined | "timeout">(
+    open.catch(() => undefined),
+    50,
+    "timeout",
+  );
+}
+
+export async function outlineWriteFence(ref: string): Promise<OutlineOpen | undefined> {
+  const session = sessions.get(ref);
+  const fence =
+    session && session.fence !== NO_CACHE_FENCE
+      ? session.fence
+      : await readOutlineFenceNow(session?.requestedRefs ?? [ref]);
+  return fence === undefined ? undefined : { fence };
+}
+
 /**
  * Reads the cached outline a first paint may use. When a live client is
  * supplied, gates on the peer's outline protocol feature; when omitted
@@ -466,21 +492,44 @@ export interface OutlineOpen {
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: { now?: number; readerOpened?: boolean; stillValid?: () => boolean; threadId?: string } = {},
+  options: {
+    now?: number;
+    readerOpened?: boolean;
+    stillValid?: () => boolean;
+    threadId?: string;
+    preview?: Promise<OutlineOpen | undefined>;
+  } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
-  const captured = await withTimeout(
-    port.getSessionByRef(hubScope, ref, options.readerOpened === true).catch(() => undefined),
-    OUTLINE_OPEN_LOOKUP_MS,
-    undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
-  );
+  const captured = options.preview
+    ? await options.preview.then((open) => open && { fence: open.fence, session: open.cached })
+    : await withTimeout(
+        port.getSessionByRef(hubScope, ref, options.readerOpened === true).catch(() => undefined),
+        OUTLINE_OPEN_LOOKUP_MS,
+        undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
+      );
   if (captured === undefined) return undefined;
+  const cached = captured.session;
+  if (cached === undefined || cached.meta.cachedHeader === undefined) return { fence: captured.fence };
+  const { meta } = cached;
+  const identity = meta.resolvedIdentity;
+  if (
+    meta.hubScope !== hubScope ||
+    identity.hubScope !== hubScope ||
+    identity.hostId !== meta.hostId ||
+    identity.sessionId !== meta.sessionId ||
+    identity.incarnation !== meta.incarnation ||
+    !meta.requestedRefs.includes(ref) ||
+    !meta.requestedRefs.includes(cached.meta.cachedHeader.ref) ||
+    meta.cacheKey !== transcriptCacheKey(hubScope, identity.hostId, identity.sessionId, identity.incarnation)
+  )
+    return { fence: captured.fence };
   const liveFence = await withTimeout(
-    port.readFence(hubScope, [ref]).catch(() => undefined),
+    port.readFence(hubScope, meta.requestedRefs).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as CacheFence | undefined,
   );
@@ -489,8 +538,6 @@ export async function openCachedOutline(
   // under, so a later authoritative read can replace the row; it must not
   // install a session or a model for rows the caller already retired.
   if (options.stillValid?.() === false) return { fence: captured.fence, cached: captured.session };
-  const cached = captured.session;
-  if (cached === undefined || cached.meta.cachedHeader === undefined) return { fence: captured.fence };
   const authority = authorityFromMeta(cached.meta);
   const session = ensureSession({
     client,
@@ -688,11 +735,11 @@ async function putOutlineSafely(write: OutlineCacheWrite): Promise<CacheWriteOut
   }
 }
 
-async function readOutlineFenceNow(ref: string): Promise<CacheFence | undefined> {
+async function readOutlineFenceNow(refs: readonly string[]): Promise<CacheFence | undefined> {
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
   return withTimeout(
-    port.readFence(transcriptCacheHubScope(), [ref]).catch(() => undefined),
+    port.readFence(transcriptCacheHubScope(), refs).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as CacheFence | undefined,
   );
@@ -869,13 +916,14 @@ function pauseOutlineSession(
 ): void {
   const newlyPaused = !session.paused;
   session.paused = true;
-  if (
-    !newlyPaused ||
-    client === undefined ||
-    outcome === "stale-fence" ||
-    sessions.get(session.ref) !== session ||
-    suppressionReader(session.ref)
-  ) {
+  if (outcome === "stale-fence") {
+    // Clear or deletion retired both the fence and its predecessor. Only a
+    // subsequent source read may capture a new fence and seed a full window.
+    session.cacheWritten = false;
+    session.fence = NO_CACHE_FENCE;
+    return;
+  }
+  if (!newlyPaused || client === undefined || sessions.get(session.ref) !== session || suppressionReader(session.ref)) {
     return;
   }
   repairRequester?.(client, session.ref);
@@ -1050,7 +1098,7 @@ async function commitOutlineReadNow(
   const fence =
     input.fence ??
     deferredOpen?.fence ??
-    (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
+    (input.readFreshFence === true ? await readOutlineFenceNow([input.ref]) : undefined);
   if (
     (deferredOpen !== undefined || input.readFreshFence === true) &&
     (input.stillValid?.() === false || suppressionReader(input.ref))

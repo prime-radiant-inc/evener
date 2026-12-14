@@ -214,7 +214,7 @@ func (s *Server) NewConnection(id string) *Connection {
 		slowReadSlots:                make(chan struct{}, slowReadDispatchCap),
 		requestPools:                 make(map[string]int),
 		requestPoolSaturationAdvised: make(map[string]bool),
-		slowReadInflight:             map[string]int{},
+		slowReadInflight:             map[*slowRead]struct{}{},
 		workerExited:                 make(chan struct{}),
 		pendingAdmissions:            map[*subscriptionAdmission]struct{}{},
 	}

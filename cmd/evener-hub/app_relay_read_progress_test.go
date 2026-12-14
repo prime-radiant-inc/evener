@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"runtime/pprof"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -24,6 +26,48 @@ import (
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
+
+func TestHubRelaySlowReadDiscoveryDoesNotImplyTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stall := make(chan string, 1)
+		server := appserver.NewServer(appserver.ServerConfig{Logf: func(format string, args ...any) {
+			if line := fmt.Sprintf(format, args...); strings.Contains(line, "oldest_ms=") {
+				stall <- line
+			}
+		}})
+		relays := newHubRelay(server, hubcore.WebConfig{}, appsource.NewRegistry())
+		release := make(chan struct{})
+		defer close(release)
+		// Each lease calls Begin, then parks without sending a daemon request.
+		source := &relaySessionTestSource{lease: &scriptedRelaySessionLease{
+			deliveries: make(chan appsource.RelayDelivery),
+			readHook:   func() { <-release },
+			readErr:    context.Canceled,
+		}}
+		appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			_, err := relays.readThread(ctx, source, params)
+			return appwire.ThreadReadResponse{}, err
+		})
+		transport, err := server.NewInProcessTransport(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := appwire.NewClient(transport)
+		defer client.Close()
+		client.Start(t.Context())
+		if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
+			t.Fatal(err)
+		}
+		for range 17 {
+			go func() {
+				_, _ = client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: "local:root", Subscribe: true})
+			}()
+		}
+		if line := <-stall; !strings.Contains(line, "relay=16;") || !strings.Contains(line, "owners=1 ") {
+			t.Fatalf("unexpected discovery phases: %s", line)
+		}
+	})
+}
 
 // This exercises the source's real response-cut acknowledgement barrier. A
 // scripted lease returning a response independently of delivery acknowledgements

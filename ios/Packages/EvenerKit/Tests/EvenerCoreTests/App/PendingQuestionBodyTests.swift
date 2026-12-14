@@ -62,8 +62,10 @@ struct PendingQuestionBodyTests {
         // The pending dock requests the executed questions.
         let request = try #require(await wire.next(fetchMethod))
         #expect(scope.questions.batches.isEmpty)
+        #expect(scope.awaitsQuestionOrApproval)
         wire.reply(request, fetched)
         try await settled("all pending questions are available") { scope.questions.questions.count == 3 }
+        #expect(scope.awaitsQuestionOrApproval)
         #expect(scope.questions.questions.map(\.key.call.callId) == ["c2", "c2", "c3"])
         #expect(scope.questions.questions.map(\.question) == ["One", "Two", "Three"])
         let frames = (wire.socket?.sentFrames ?? []).compactMap(SentFrame.init)

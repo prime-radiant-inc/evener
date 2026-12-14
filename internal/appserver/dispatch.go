@@ -543,10 +543,14 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 			// exits without executing anything further.
 			return
 		}
+		read := &slowRead{conn: c, method: method, phase: "handler", started: time.Now()}
+		c.slowReadMu.Lock()
+		c.slowReadInflight[read] = struct{}{}
+		c.slowReadMu.Unlock()
 		go func() {
 			defer c.finishSubscriptionAdmission(admission)
-			defer c.releaseSlowReadSlot(method)
-			c.handleAndEnqueue(ctx, msg)
+			defer c.releaseSlowReadSlot(read)
+			c.handleAndEnqueue(context.WithValue(ctx, slowReadKey{}, read), msg)
 		}()
 		return
 	}
@@ -634,9 +638,6 @@ func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) boo
 		<-c.slowReadSlots
 		return false
 	}
-	c.slowReadMu.Lock()
-	c.slowReadInflight[method]++
-	c.slowReadMu.Unlock()
 	return true
 }
 
@@ -695,25 +696,57 @@ func (c *Connection) releaseRequestSlot(pool string) {
 	}
 }
 
+type slowReadKey struct{}
+
+type slowRead struct {
+	conn    *Connection
+	method  string
+	started time.Time
+	phase   string
+	owner   appwire.Ref
+}
+
+// MarkSlowRead records a fixed phase name, never request data. The canonical
+// relay owner, once resolved, is used only to count distinct roots at a stall.
+func MarkSlowRead(ctx context.Context, phase string, owner appwire.Ref) {
+	read, _ := ctx.Value(slowReadKey{}).(*slowRead)
+	if read == nil {
+		return
+	}
+	read.conn.slowReadMu.Lock()
+	read.phase = phase
+	if owner != (appwire.Ref{}) {
+		read.owner = owner
+	}
+	read.conn.slowReadMu.Unlock()
+}
+
 // releaseSlowReadSlot frees the cap slot when a slow read's handleAndEnqueue
 // returns — completion, not response delivery, is what drains the cap.
-func (c *Connection) releaseSlowReadSlot(method string) {
+func (c *Connection) releaseSlowReadSlot(read *slowRead) {
 	c.slowReadMu.Lock()
-	c.slowReadInflight[method]--
-	if c.slowReadInflight[method] <= 0 {
-		delete(c.slowReadInflight, method)
-	}
+	delete(c.slowReadInflight, read)
 	c.slowReadMu.Unlock()
 	<-c.slowReadSlots
 }
 
-// inflightSlowReads renders the per-method tally the stall advisory names.
-// Every key is a concurrentDispatchMethod member, so the strings are ours,
-// not client-controlled.
+// Only a stalled acquire pays for aggregation, bounded by slowReadDispatchCap.
 func (c *Connection) inflightSlowReads() string {
+	methods, phases := map[string]int{}, map[string]int{}
+	owners := map[appwire.Ref]struct{}{}
+	var oldest time.Duration
 	c.slowReadMu.Lock()
-	defer c.slowReadMu.Unlock()
-	return formatTally(c.slowReadInflight)
+	now := time.Now()
+	for r := range c.slowReadInflight {
+		methods[r.method]++
+		phases[r.phase]++
+		if r.owner != (appwire.Ref{}) {
+			owners[r.owner] = struct{}{}
+		}
+		oldest = max(oldest, now.Sub(r.started))
+	}
+	c.slowReadMu.Unlock()
+	return fmt.Sprintf("%s; %s; owners=%d outbound=%d oldest_ms=%d", formatTally(methods), formatTally(phases), len(owners), len(c.send), oldest.Milliseconds())
 }
 
 // handleAndEnqueue runs one request through HandleMessage and enqueues its
@@ -725,6 +758,7 @@ func (c *Connection) inflightSlowReads() string {
 // barrier so both dispatch modes contain a panic identically.
 func (c *Connection) handleAndEnqueue(ctx context.Context, msg appwire.Message) {
 	c.handleRecovered(ctx, msg, func(resp appwire.Message) {
+		MarkSlowRead(ctx, "reply", appwire.Ref{})
 		c.enqueueDispatched(ctx, resp)
 	})
 }
