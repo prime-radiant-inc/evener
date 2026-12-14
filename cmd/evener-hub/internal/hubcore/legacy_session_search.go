@@ -77,8 +77,9 @@ func legacySearchSchema(ctx context.Context, tx *sql.Tx) (string, string, error)
 	if err != nil || fts == "" && state == "" {
 		return "", "", err
 	}
+	spacing := strings.NewReplacer("( ", "(", " )", ")")
 	normalize := func(ddl string) string {
-		return strings.NewReplacer("( ", "(", " )", ")").Replace(strings.Join(strings.Fields(ddl), " "))
+		return spacing.Replace(strings.Join(strings.Fields(ddl), " "))
 	}
 	return normalize(fts), normalize(state), nil
 }
