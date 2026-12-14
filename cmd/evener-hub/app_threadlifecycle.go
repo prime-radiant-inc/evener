@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -620,6 +621,30 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 	return out, nil
 }
 
+// enforceHostSandboxFloor refuses a native thread/start whose per-launch
+// sandbox is weaker than the host's global launch layer. thread/start carries
+// no caller identity, so the global layer is the only host-wide floor a
+// sandboxed session cannot waive with launchOverrides.
+func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
+	hostName := strings.TrimSpace(resolved.Layers[launchconfig.LayerGlobal].Sandbox)
+	launchName := strings.TrimSpace(resolved.Layers[launchconfig.LayerLaunch].Sandbox)
+	if launchName == "" || launchconfig.SandboxIsOff(hostName) {
+		return nil
+	}
+	host, err := agentsandbox.ParseMode(hostName)
+	if err != nil {
+		return nil // launch-config diagnostics and the spawn report a bad mode
+	}
+	launch, err := agentsandbox.ParseMode(launchName)
+	if err != nil {
+		return nil
+	}
+	if launch.AtLeastAsConfining(host) {
+		return nil
+	}
+	return appwire.InvalidParams("launchOverrides.sandbox may not weaken the host sandbox")
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -695,6 +720,9 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	spawnResolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, overrides)
 	if resolveErr != nil {
 		return localSpawnPlan{}, resolveErr
+	}
+	if err := enforceHostSandboxFloor(spawnResolved); err != nil {
+		return localSpawnPlan{}, err
 	}
 	// The env floor (EVENER_MODEL etc.) applies to the spawn decision too,
 	// matching the agent's own flag > env fallback: a session started now

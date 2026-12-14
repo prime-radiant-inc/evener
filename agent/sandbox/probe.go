@@ -165,6 +165,12 @@ type HostFacts struct {
 	// hub configuration and credentials are kept.
 	EvenerConfigRoot string
 
+	// EvenerHubStateRoot is the hub's resolved state root, passed to a
+	// hub-spawned session as EVENER_HUB_STATE_ROOT. It is independent of the
+	// session's own state-root resolution and holds the hub capability token,
+	// so Resolve masks it wherever it lives.
+	EvenerHubStateRoot string
+
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
 	// resolved once at session start. Empty means unset: Go's own default
@@ -474,6 +480,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
+	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
 	facts.EvenerManagedContentRoots = userdirs.PluginContentDirs(storeRoot)

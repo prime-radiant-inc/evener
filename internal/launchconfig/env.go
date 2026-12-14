@@ -14,7 +14,11 @@ type EnvInputs struct {
 	ParentEnv []string // typically os.Environ()
 	RunDir    string
 	StateDir  string
-	HubToken  string
+	// HubStateRoot is the hub's resolved state root, passed as
+	// EVENER_HUB_STATE_ROOT so the child's sandbox can mask it. It is
+	// independent of StateDir, the child's own project state directory.
+	HubStateRoot string
+	HubToken     string
 	// ProvidersConfigPath is passed as EVENER_PROVIDERS_CONFIG so the child
 	// reads the same user layer the hub does. NoUserLayer overrides it.
 	ProvidersConfigPath string
@@ -60,6 +64,9 @@ func ToEnv(in EnvInputs) []string {
 	}
 	if in.StateDir != "" {
 		out = envvars.Set(out, envvars.EVENERStateDir.Name, in.StateDir)
+	}
+	if in.HubStateRoot != "" {
+		out = envvars.Set(out, envvars.EVENERHubStateRoot.Name, in.HubStateRoot)
 	}
 	if in.HubToken != "" {
 		out = envvars.Set(out, envvars.EVENERHubToken.Name, in.HubToken)

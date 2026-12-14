@@ -540,6 +540,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked = withEvenerHubStateMask(masked, host)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1186,6 +1187,18 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 		return nil
 	}
 	return out
+}
+
+// withEvenerHubStateMask adds the hub state root the hub passed to this
+// spawned session. It is independent of the XDG state root the session's own
+// resolution would name, so the hub names it explicitly; it holds the hub
+// capability token and the hub's durable indexes.
+func withEvenerHubStateMask(masked []string, host HostFacts) []string {
+	root := filepath.Clean(strings.TrimSpace(host.EvenerHubStateRoot))
+	if root == "" || root == "." || !filepath.IsAbs(root) || slices.Contains(masked, root) {
+		return masked
+	}
+	return append(slices.Clone(masked), root)
 }
 
 // withEvenerConfigMask returns the masked set with Evener's own config root in

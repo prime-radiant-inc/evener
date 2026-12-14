@@ -440,6 +440,11 @@ prevent their contents entering model context. `restricted` excludes these
 paths only when they are outside its granted read roots. Relocated state roots
 must be checked against the effective policy too.
 
+A session the hub spawns also masks the hub's configured `hub_state_root`,
+wherever it lives. The hub passes its resolved root to the child as
+`EVENER_HUB_STATE_ROOT`, so the child masks it even when it is outside the XDG
+state home; the hub's `auth-token` is not readable from a hub-spawned session.
+
 Masking `/proc` is load-bearing: without it a `read_file("/proc/<evener-pid>/environ")`
 would leak Evener's own environment, including the provider API key. On Linux, masking the
 daemon sockets turns a `connect()` into `ECONNREFUSED`, so a session cannot drive a
