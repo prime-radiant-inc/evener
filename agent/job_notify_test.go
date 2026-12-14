@@ -1549,6 +1549,55 @@ func TestTerminalNotificationFailedShellJobSkipsPassingTestLocationLog(t *testin
 	}
 }
 
+// A verbose `go test -v` run prints a failing test's assertion before its
+// "--- FAIL:" line, so the assertion arrives in the match's Before context,
+// not its After. The block must keep it — the marker names the failure, the
+// assertion says why — while an indented location line far from any marker
+// stays progress noise.
+func TestTerminalNotificationFailedShellJobKeepsAssertionPrintedBeforeMarker(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"=== RUN   TestStandalone\n" +
+		"    standalone_test.go:9: unrelated progress note\n" +
+		"    quiet progress one\n" +
+		"    quiet progress two\n" +
+		"    quiet progress three\n" +
+		"=== RUN   TestVerbose\n" +
+		"    verbose_test.go:18: want 1, got 2\n" +
+		"--- FAIL: TestVerbose (0.01s)\n" +
+		"    detail after the marker\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_before", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("failed job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	for _, want := range []string{"--- FAIL: TestVerbose", "verbose_test.go:18: want 1, got 2", "detail after the marker"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the block must carry %q:\n%s", want, block)
+		}
+	}
+	if strings.Contains(block, "unrelated progress note") {
+		t.Errorf("an indented location line far from any marker stays progress noise:\n%s", block)
+	}
+}
+
 // A too-long assertion line must hold exactly one slot in the clipped
 // window: a standalone truncation-marker line would take the place of a real
 // context line, so the details printed under a truncated assertion stay in

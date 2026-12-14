@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -60,6 +61,13 @@ const (
 // interpolates this same pattern, so the evidence block and the search it
 // points the model at recognize the same diagnostics.
 var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
+
+// assertionContextRe matches the indented location-diagnostic shape go test
+// prints for a test's own t.Log and assertion output. An indented location
+// line is progress noise as a standalone hit, but in a verbose run the
+// failing test's assertion prints immediately before its "--- FAIL:" line,
+// so the evidence block keeps such a line from a match's Before context.
+var assertionContextRe = regexp.MustCompile(`^[ \t]+\S+\.go:[0-9]+:`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -271,11 +279,15 @@ func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobN
 
 // failedJobFailureLines returns the first failure-marker lines from a failed
 // job's retained output, searched from the reader's visible start so the
-// notice never shows bytes the model cannot retrieve. The search runs over
-// the retained file itself through the same windowed source read_transcript's
-// output_match uses, so the block and the search it teaches surface the same
-// matches under the same caps. The partial first line is skipped exactly as
-// every reader skips it. Each match keeps its terminalShellFailureContext
+// notice never shows bytes the model cannot retrieve. The visible window is
+// read and validated once — the per-window reader re-validates the whole file
+// for every 16 KiB page a search touches, and a synchronous completion notice
+// must not hash the log once per page — then searched in place under the same
+// limits read_transcript's output_match uses, so the block and the search it
+// teaches surface the same matches. The partial first line is skipped exactly
+// as every reader skips it. Each match leads with its marker line so row
+// previews name the failure, keeps a verbose run's assertion printed ahead of
+// the marker from its Before context, and then its terminalShellFailureContext
 // lines of what printed under it; a line already emitted under an earlier
 // match's context is not repeated, so the block never spends its byte budget
 // on duplicates. Emitted lines are clipped to the block's per-line cap with
@@ -288,34 +300,52 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 		Record:     rec,
 		OutputPath: path,
 	}
-	metadata, err := readLocalJobRetainedMetadata(target)
+	snapshot, err := readLocalJobOutputWindowSnapshot(path, visibleStart, int(rec.OutputBytes-visibleStart))
 	if err != nil {
 		return ""
 	}
-	if visibleStart < metadata.RetainedStart {
+	if err := validateLocalJobRetainedTotal(target, snapshot.TotalBytes); err != nil {
 		return ""
 	}
-	envelope, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
-		Regexp:            failureMarkerRe,
-		StartOffset:       visibleStart,
-		SkipPartialPrefix: metadata.RetainedStartPartial && visibleStart == metadata.RetainedStart,
-		MaxMatches:        terminalShellFailureHits,
-		ContextLines:      terminalShellFailureContext,
-	})
+	envelope, err := searchRetainedOutput(
+		artifactSearchSource{reader: bytes.NewReader(snapshot.Content), total: int64(len(snapshot.Content))},
+		retainedSearchOptions{
+			Regexp:            failureMarkerRe,
+			SkipPartialPrefix: snapshot.RetainedStartPartial && visibleStart == snapshot.RetainedStart,
+			MaxMatches:        terminalShellFailureHits,
+			ContextLines:      terminalShellFailureContext,
+		},
+	)
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
 	emitted := make(map[int]bool, len(envelope.Matches))
 	for _, match := range envelope.Matches {
-		for i, line := range append([]string{match.Line}, match.After...) {
-			// Adjacent matches sit inside each other's context window; a line
-			// already emitted under an earlier match is skipped by its offset.
-			off := match.LineOffset + i
-			if emitted[off] {
+		// The marker leads its group so row previews name the failure; a
+		// verbose run's assertion rides in from the match's Before context.
+		lines := make([]string, 0, 1+len(match.Before)+len(match.After))
+		offsets := make([]int, 0, cap(lines))
+		lines = append(lines, match.Line)
+		offsets = append(offsets, match.LineOffset)
+		for i, line := range match.Before {
+			if !assertionContextRe.MatchString(line) {
 				continue
 			}
-			emitted[off] = true
+			lines = append(lines, line)
+			offsets = append(offsets, match.LineOffset-len(match.Before)+i)
+		}
+		lines = append(lines, match.After...)
+		for i := range match.After {
+			offsets = append(offsets, match.LineOffset+1+i)
+		}
+		for i, line := range lines {
+			// Adjacent matches sit inside each other's context window; a line
+			// already emitted under an earlier match is skipped by its offset.
+			if emitted[offsets[i]] {
+				continue
+			}
+			emitted[offsets[i]] = true
 			line = failureEvidenceLine(line, terminalShellFailureLineChars)
 			if b.Len()+len(line)+1 > terminalShellFailureBytes {
 				return b.String()
