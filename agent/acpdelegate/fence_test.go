@@ -174,6 +174,13 @@ func (d *gatedStopDriver) setEnding(childID string, ending Ending) {
 	d.endings[childID] = ending
 }
 
+// ChildLive reports whether the driver still holds the child's vendor session.
+func (d *gatedStopDriver) ChildLive(childID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.resident[childID] && !d.stale[childID]
+}
+
 // releaseAll opens every run and close gate for cleanup.
 func (d *gatedStopDriver) releaseAll() {
 	d.mu.Lock()
@@ -889,6 +896,9 @@ func TestStopChildClosesAChildTheControllerDoesNotReportLive(t *testing.T) {
 			c.mu.Unlock()
 			if tc.stale {
 				d.markStale(child.ChildID)
+			}
+			if live := d.ChildLive(child.ChildID); live != !tc.stale {
+				t.Fatalf("driver liveness = %v with stale = %v, want %v", live, tc.stale, !tc.stale)
 			}
 
 			type stopResult struct {

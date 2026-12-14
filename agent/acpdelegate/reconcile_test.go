@@ -177,17 +177,14 @@ func reopenReconciledController(t *testing.T, opts Options, driver *gatedStopDri
 }
 
 // assertLaterStopAdmitted proves a repaired fence admits a later stop.
-func assertLaterStopAdmitted(t *testing.T, c *Controller, d *gatedStopDriver, ctx context.Context, reported *transitionErrorLog, requestID string) {
+func assertLaterStopAdmitted(ctx context.Context, t *testing.T, c *Controller, d *gatedStopDriver, reported *transitionErrorLog, requestID string) {
 	t.Helper()
 	late := startGated(t, c, d, requestID)
 	if _, err := c.StopChild(ctx, late.ChildID, 0); err != nil {
 		t.Fatalf("stop of a later child after a repaired fence: %v", err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if len(delegateEventsOfKind(loadJournal(t, c), late.ChildID, delegatestore.EventDelegateSubtreeStopRequested)) == 1 {
-			break
-		}
+	for len(delegateEventsOfKind(loadJournal(t, c), late.ChildID, delegatestore.EventDelegateSubtreeStopRequested)) != 1 {
 		if time.Now().After(deadline) {
 			t.Fatalf("stop of a later child never committed its subtree stop request (last reported error: %s)", reported.last())
 		}
@@ -283,7 +280,7 @@ func TestReconcileCompletesAStrandedStopFence(t *testing.T) {
 			}
 
 			// The one-pending-stop invariant no longer sees the stranded sequence.
-			assertLaterStopAdmitted(t, c, driver, ctx, reported, tc.requestID)
+			assertLaterStopAdmitted(ctx, t, c, driver, reported, tc.requestID)
 
 			if tc.repeatStop {
 				// A fresh stop reads as already closed.

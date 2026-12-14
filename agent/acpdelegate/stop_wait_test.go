@@ -44,10 +44,10 @@ func (d *slowCancelDriver) Spawn(ctx context.Context, child Child) (Ending, erro
 }
 
 func (d *slowCancelDriver) Send(context.Context, Child) (Ending, error) {
-	d.sent <- Child{}
 	d.mu.Lock()
 	d.sends++
 	d.mu.Unlock()
+	d.sent <- Child{}
 	return Ending{Status: OutcomeCompleted, Text: "follow-up"}, nil
 }
 
