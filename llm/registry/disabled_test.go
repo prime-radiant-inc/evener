@@ -1153,6 +1153,14 @@ func TestMarshalConfig_RoundTripsProviderDisabledSparsely(t *testing.T) {
 	}
 }
 
+func TestInstanceDisabledNilRegistryIsUnknown(t *testing.T) {
+	t.Parallel()
+	var r *Registry
+	if disabled, ok := r.InstanceDisabled("openai"); disabled || ok {
+		t.Fatalf("InstanceDisabled = %t, %t, want unknown on an unavailable registry", disabled, ok)
+	}
+}
+
 func TestProviderDisabledShadowKeepsImplicitInstance(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, nil, "[providers.ollama]\ndisabled = true\n")

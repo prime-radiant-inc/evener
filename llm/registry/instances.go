@@ -1442,6 +1442,9 @@ func (r *Registry) HasInstance(name string) bool {
 
 // InstanceDisabled reads current availability without resolving credentials.
 func (r *Registry) InstanceDisabled(name string) (disabled bool, ok bool) {
+	if r == nil {
+		return false, false
+	}
 	inst, ok := r.instances[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
 		return false, false

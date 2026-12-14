@@ -2176,6 +2176,7 @@ function SpawnForm({
         match: slashModelMatch,
         remoteLaunch,
         scopedModelCatalog: availableSlashCatalog,
+        effortCatalog: scopedModelCatalog,
         modelCatalogScopeMismatch,
         effortModel: slashEffortValidationModel({
           requested: slashModelMatch.command.id === "reasoning-effort" ? slashModelMatch.argsText.trim() : "",
@@ -2691,6 +2692,7 @@ function SpawnForm({
         match: builtinMatch,
         remoteLaunch,
         scopedModelCatalog: availableCatalog,
+        effortCatalog: latestCatalog,
         modelCatalogScopeMismatch: latestLaunch.scopeMismatch,
         effortModel: slashEffortValidationModel({
           requested: builtinMatch.command.id === "reasoning-effort" ? builtinMatch.argsText.trim() : "",
@@ -2755,6 +2757,16 @@ function SpawnForm({
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: launchEffort,
     };
+    const inheritedProviderConfigured = (ref: string) => {
+      const slash = ref.indexOf("/");
+      if (slash <= 0 || !latestLaunch.settled) return true;
+      const provider = ref.slice(0, slash).trim().toLowerCase();
+      const instance = latestLaunch.instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
+      if (!instance) return true;
+      const override =
+        latestSessionInstances?.source === submittedSource ? latestSessionInstances.enabled[instance.name] : undefined;
+      return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
+    };
     const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
     const unresolvedExclusions = latestLaunch.defaultStatus !== "ready" && draftExclusions;
     const defaultSubmit =
@@ -2763,10 +2775,10 @@ function SpawnForm({
       const inherited = latestLaunch.fastCheapModel;
       if (
         sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
-        providerAllowed(inherited)
+        inheritedProviderConfigured(inherited)
       ) {
         overrides = { ...overrides, fastCheapModel: inherited };
-      } else if (!providerAllowed(inherited) && submittedDecision.primary) {
+      } else if (!inheritedProviderConfigured(inherited) && submittedDecision.primary) {
         overrides = { ...overrides, fastCheapModel: submittedDecision.primary };
       }
     }

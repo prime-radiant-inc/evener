@@ -430,40 +430,49 @@ test("a slash model preserves the draft effort for the restored model", async ()
   expect(effortSelect().value).toBe("high");
 });
 
-test("slash effort validates against the availability-selected fallback", async () => {
-  const user = setupUser();
-  const fake = availabilityClient();
-  fake.on("model/list", () => ({
-    data: [
-      { provider: "openai", model: "gpt-5", instanceDisabled: true },
-      {
-        provider: "anthropic",
-        model: "claude-sonnet-4-5",
-        supportsReasoning: true,
-        reasoningEffortLevels: ["xhigh"],
-      },
-    ],
-  }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  await settled();
-  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
-  await fillPrompt(user, "/reasoning-effort xhigh");
-  await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    model: "anthropic/claude-sonnet-4-5",
-    reasoningEffort: "xhigh",
-  });
-});
+test.each([false, true])(
+  "slash effort uses the availability decision (default supports xhigh: %s)",
+  async (defaultSupports) => {
+    const user = setupUser();
+    const fake = availabilityClient();
+    fake.on("model/list", () => ({
+      data: [
+        {
+          provider: "openai",
+          model: "gpt-5",
+          instanceDisabled: true,
+          supportsReasoning: true,
+          reasoningEffortLevels: defaultSupports ? ["xhigh"] : [],
+        },
+        {
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          supportsReasoning: true,
+          reasoningEffortLevels: ["xhigh"],
+        },
+      ],
+    }));
+    fake.on("evener/launch/resolve", () => ({
+      effective: { model: "openai/gpt-5" },
+      layers: {},
+      provenance: {},
+    }));
+    renderSpawn(fake);
+    await settled();
+    await setWorkingDir(user, "/tmp/project");
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await settled();
+    await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    await fillPrompt(user, "/reasoning-effort xhigh");
+    await waitForStartReady();
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+      model: "anthropic/claude-sonnet-4-5",
+      reasoningEffort: "xhigh",
+    });
+  },
+);
 
 test("a valid slash model overrides an excluded Advanced primary model", async () => {
   const user = setupUser();
@@ -1137,6 +1146,35 @@ test("a draft-enabled inherited fast-cheap model is explicit for that launch", a
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     launchOverrides: { fastCheapModel: "openai/gpt-5" },
   });
+});
+
+test("an inherited model's per-model credential override survives instance credential status", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/instance/list", () => ({
+    instances: [
+      { ...hubInstance("openai"), disabled: false, credentialRequired: true, activeSource: "none" },
+      { ...hubInstance("anthropic"), disabled: false },
+    ],
+    availableProviders: [],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
+    "launchOverrides.fastCheapModel",
+    "anthropic/claude-sonnet-4-5",
+  );
 });
 
 test("a draft-excluded inherited fast-cheap model falls back to the primary", async () => {
