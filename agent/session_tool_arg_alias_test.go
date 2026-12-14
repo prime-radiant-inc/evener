@@ -51,6 +51,20 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 			canonical:  "target",
 			wantDetail: "job_id→target",
 		},
+		{
+			name:       "job_watch job_id to source",
+			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
+			args:       `{"operation":"create","job_id":"job_1","note":"n"}`,
+			canonical:  "source",
+			wantDetail: "job_id→source",
+		},
+		{
+			name:       "job_watch target to source",
+			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
+			args:       `{"operation":"create","target":"job_1"}`,
+			canonical:  "source",
+			wantDetail: "target→source",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := tool.NewRegistry()
@@ -79,6 +93,39 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 				t.Fatalf("no ChangeAlias %q (%q) in %+v", tc.canonical, tc.wantDetail, res.Changes)
 			}
 		})
+	}
+}
+
+// job_watch declares `source`, and the job_id/target aliases must heal to it
+// without overwriting a canonical value the caller already sent: the safe-apply
+// rule skips the rename when source is present, and the unknown job_id key
+// drops with an unknown-property change instead.
+func TestPrepareToolCall_JobWatchCanonicalSourceWins(t *testing.T) {
+	t.Parallel()
+	def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
+	reg := tool.NewRegistry()
+	if err := reg.Register(regTool(def)); err != nil {
+		t.Fatal(err)
+	}
+	call := llm.ToolCallData{ID: "alias-jw-canonical", Name: def.Name, Arguments: json.RawMessage(`{"operation":"create","source":"job_1","job_id":"job_2"}`)}
+	res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("call refused: %s", res.PrevalErr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(res.Call.Arguments, &got); err != nil {
+		t.Fatalf("unmarshal healed args: %v", err)
+	}
+	if got["source"] != "job_1" {
+		t.Fatalf("canonical source overwritten: %v", got)
+	}
+	if _, ok := got["job_id"]; ok {
+		t.Fatalf("unknown job_id key survived: %v", got)
+	}
+	for _, c := range res.Changes {
+		if c.Kind == repair.ChangeAlias && c.Field == "source" {
+			t.Fatalf("canonical source renamed anyway: %+v", res.Changes)
+		}
 	}
 }
 

@@ -80,7 +80,7 @@ func FuzzRepairArgs(f *testing.F) {
 		}
 		before := cloneTestValue(args)
 
-		out, _ := RepairArgs(params, args)
+		out, _ := RepairArgs("", params, args)
 		if !reflect.DeepEqual(args, before) {
 			t.Fatalf("RepairArgs mutated input: before=%#v after=%#v", before, args)
 		}
@@ -93,7 +93,7 @@ func FuzzRepairArgs(f *testing.F) {
 			t.Fatalf("RepairArgs output did not parse: %v; output=%s", err, encoded)
 		}
 
-		outAgain, _ := RepairArgs(params, args)
+		outAgain, _ := RepairArgs("", params, args)
 		if !reflect.DeepEqual(outAgain, out) {
 			t.Fatalf("RepairArgs output was not deterministic: first=%#v second=%#v", out, outAgain)
 		}
@@ -158,14 +158,14 @@ func FuzzRepairArgs(f *testing.F) {
 		}
 		for _, ec := range editCases {
 			beforeEdit := cloneTestValue(ec)
-			outEdit, _ := RepairArgs(editSchema, ec)
+			outEdit, _ := RepairArgs("", editSchema, ec)
 			if !reflect.DeepEqual(ec, beforeEdit) {
 				t.Fatalf("RepairArgs mutated nested multi-edit input: before=%#v after=%#v", beforeEdit, ec)
 			}
 			if _, err := json.Marshal(outEdit); err != nil {
 				t.Fatalf("multi-edit RepairArgs output is not JSON-serializable: %v; output=%#v", err, outEdit)
 			}
-			outEditAgain, _ := RepairArgs(editSchema, ec)
+			outEditAgain, _ := RepairArgs("", editSchema, ec)
 			if !reflect.DeepEqual(outEditAgain, outEdit) {
 				t.Fatalf("multi-edit RepairArgs output was not deterministic: first=%#v second=%#v", outEdit, outEditAgain)
 			}
@@ -200,7 +200,7 @@ func FuzzRepairArgs(f *testing.F) {
 			},
 		} {
 			beforeCase := cloneTestValue(tc.args)
-			outCase, _ := RepairArgs(tc.params, tc.args)
+			outCase, _ := RepairArgs("", tc.params, tc.args)
 			if _, err := json.Marshal(outCase); err != nil {
 				t.Fatalf("extra RepairArgs case was not serializable: %v", err)
 			}

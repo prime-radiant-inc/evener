@@ -721,7 +721,10 @@ func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
 		return watchArgs{}, errors.New("invalid_request: operation is required")
 	}
 	if _, ok := args["target"]; ok {
-		return watchArgs{}, errors.New("invalid_request: job_watch uses source, not target")
+		return watchArgs{}, errors.New("invalid_request: job_watch uses source, not target or job_id")
+	}
+	if _, ok := args["job_id"]; ok {
+		return watchArgs{}, errors.New("invalid_request: job_watch uses source, not target or job_id")
 	}
 	if _, ok := args["send"]; ok {
 		return watchArgs{}, errors.New("invalid_request: job_watch delivers to the watcher automatically; send is not a public argument")
