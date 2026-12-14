@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -169,6 +170,92 @@ func TestCurrentNameRedirectingBuildIsRejectedAndRebuilt(t *testing.T) {
 			t.Fatalf("redirected build file %s changed during the rejected read", name)
 		}
 	}
+}
+
+// TestRefusalDoesNotReadMetadataOutsideTheSidecar: refuseRebuild keeps the
+// raw CURRENT token so repair can replace it, but it must not read metadata
+// through a name the shared validator rejects.
+func TestRefusalDoesNotReadMetadataOutsideTheSidecar(t *testing.T) {
+	path, dir, _ := sidecarNameFixture(t)
+	sibling := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sibling, metaFile), []byte(`{"entries":41}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := filepath.Rel(dir, sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, currentFileName), []byte(raw+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refusing := openRefusing(t, path, dir)
+	err = refusing.CatchUp()
+	var refusal *RebuildRequiredError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("refusing catch-up: err = %v, want *RebuildRequiredError", err)
+	}
+	if refusal.Build != raw {
+		t.Fatalf("refusal build = %q, want the raw CURRENT token %q", refusal.Build, raw)
+	}
+	if refusal.LastEntry != 0 {
+		t.Fatalf("refusal last entry = %d, want 0: metadata outside the sidecar was read", refusal.LastEntry)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repair, err := OpenWithoutCatchUp(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repair.Close() //nolint:errcheck // test handle hygiene
+	if err := repair.RebuildIfStillRefused(info.Size(), refusal.Build); err != nil {
+		t.Fatalf("repair after the refusal: %v", err)
+	}
+	live, err := liveBuildName(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live == raw || !validSidecarNameForTest(live) {
+		t.Fatalf("CURRENT after repair = %q, want a rebuilt single-component name", live)
+	}
+}
+
+// TestSidecarNameRejectsSeparatorsAndNUL: updates-file names with a path
+// separator or an embedded NUL are corruption, so an ordinary catch-up
+// rebuilds the sidecar instead of failing on an ordinary open error. Empty
+// metadata names keep their defaults.
+func TestSidecarNameRejectsSeparatorsAndNUL(t *testing.T) {
+	for _, name := range []string{"/", "bad\x00name", "sub/dir", ".."} {
+		t.Run(strconv.Quote(name), func(t *testing.T) {
+			_, dir, x := sidecarNameFixture(t)
+			rawName, err := json.Marshal(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rewriteMetaField(t, dir, "updates_file", string(rawName))
+			if err := x.refresh(); !errors.Is(err, errCorrupt) {
+				t.Fatalf("refresh with updates_file %q: err = %v, want errCorrupt", name, err)
+			}
+			catchUp(t, x)
+			if _, err := x.Latest(10); err != nil {
+				t.Fatalf("read after the rebuilt sidecar: %v", err)
+			}
+		})
+	}
+	t.Run("empty defaults", func(t *testing.T) {
+		_, dir, x := sidecarNameFixture(t)
+		rewriteMetaField(t, dir, "updates_file", `""`)
+		rewriteMetaField(t, dir, "turn_slots_file", `""`)
+		if err := x.refresh(); err != nil {
+			t.Fatalf("refresh with empty updates_file and turn_slots_file: %v", err)
+		}
+		if _, err := x.Latest(10); err != nil {
+			t.Fatalf("read with default sidecar names: %v", err)
+		}
+	})
 }
 
 func readBuildFiles(t *testing.T, build string) map[string][]byte {

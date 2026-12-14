@@ -1328,7 +1328,7 @@ func (x *Index) rebuild(length int64, incarnation string) error {
 func (x *Index) refuseRebuild() error {
 	last := uint64(0)
 	build, err := liveBuildName(x.dir)
-	if err == nil && build != "" {
+	if err == nil && build != "" && validSidecarName(build) {
 		if data, err := os.ReadFile(filepath.Join(x.dir, build, metaFile)); err == nil {
 			var m meta
 			if json.Unmarshal(data, &m) == nil && m.Entries > 0 {
@@ -1497,6 +1497,7 @@ func (x *Index) scan(length int64) error {
 // sidecar directory redirect opens outside the build being read.
 func validSidecarName(name string) bool {
 	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, "/\\\x00") &&
 		filepath.Base(name) == name && filepath.VolumeName(name) == ""
 }
 
