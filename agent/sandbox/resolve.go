@@ -539,8 +539,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		backend = chosen
 	}
 
-	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
 	masked = withEvenerHubStateMask(masked, host)
+	masked = withEvenerStateMask(masked, host)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1246,6 +1247,18 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 		return append(slices.Clone(masked), cr), nil
 	}
 	return append(slices.Clone(masked), cr), append(configMasks, cr)
+}
+
+// withEvenerStateMask returns the masked set with Evener's own state root in
+// it. Unlike the config root, the state root has no default denylist entry to
+// follow, so it is masked whenever it resolves: it holds the hub auth token,
+// provider OAuth records and run/ tokens.
+func withEvenerStateMask(masked []string, host HostFacts) []string {
+	sr := filepath.Clean(host.EvenerStateRoot)
+	if !filepath.IsAbs(host.EvenerStateRoot) || slices.Contains(masked, sr) {
+		return masked
+	}
+	return append(slices.Clone(masked), sr)
 }
 
 // sameDir reports whether a and b name the same directory: by file identity,

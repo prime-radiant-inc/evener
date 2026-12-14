@@ -165,11 +165,16 @@ type HostFacts struct {
 	// hub configuration and credentials are kept.
 	EvenerConfigRoot string
 
-	// EvenerHubStateRoot is the hub's resolved state root, passed to a
+// EvenerHubStateRoot is the hub's resolved state root, passed to a
 	// hub-spawned session as EVENER_HUB_STATE_ROOT. It is independent of the
 	// session's own state-root resolution and holds the hub capability token,
 	// so Resolve masks it wherever it lives.
 	EvenerHubStateRoot string
+
+	// EvenerStateRoot is Evener's state root ($XDG_STATE_HOME/evener, else
+	// ~/.local/state/evener). Resolve masks it wherever it lives, since that is
+	// where the hub auth token, provider OAuth records and run/ tokens are kept.
+	EvenerStateRoot string
 
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
@@ -479,8 +484,9 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitGlobalConfigPaths = probeGitGlobalConfigPaths(system)
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
-	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
+facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
 	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
+	facts.EvenerStateRoot = probeEvenerStateRoot(system)
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
 	facts.EvenerManagedContentRoots = userdirs.PluginContentDirs(storeRoot)
@@ -1139,6 +1145,26 @@ func goPathEntries(host HostFacts) []string {
 func probeEvenerConfigRoot(system probeSystem) string {
 	root := userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
 	if root == "" || filepath.IsAbs(root) {
+		return root
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	return abs
+}
+
+// probeEvenerStateRoot returns Evener's state root as Evener resolves it:
+// $XDG_STATE_HOME/evener, else ~/.local/state/evener. A relative
+// XDG_STATE_HOME is resolved against the working directory, as Evener's own
+// process does, so the mask covers the directory it really uses. "" when it
+// cannot be resolved.
+func probeEvenerStateRoot(system probeSystem) string {
+	root, err := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
+	if err != nil || root == "" {
+		return ""
+	}
+	if filepath.IsAbs(root) {
 		return root
 	}
 	abs, err := filepath.Abs(root)

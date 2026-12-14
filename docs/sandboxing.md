@@ -429,16 +429,14 @@ file tool nor a spawned process can read them:
   (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`,
   `/run/containerd/containerd.sock`, `/run/dbus/system_bus_socket`).
 
-**The default state root is not on this denylist.** In `read-only` and
-`workspace-write`, file tools can read outside the worktree except where masked.
-That can include OAuth records in
-`${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth/`, the hub's `auth-token`, and
-secrets in `run/`. These modes do not guarantee that Evener's own state secrets
-are hidden from the session. File mode `0600` does not block processes running
-as the file's owner. `--sandbox-net off` does not block file-tool reads or
-prevent their contents entering model context. `restricted` excludes these
-paths only when they are outside its granted read roots. Relocated state roots
-must be checked against the effective policy too.
+**Evener's state root is masked wherever it lives.** The state root
+(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's `auth-token`,
+OAuth records under `auth/`, and secrets in `run/`, so every sandboxed mode
+masks it in both layers, resolved the way Evener resolves it. A state root
+reached through a symlink is masked at its real location too, so neither
+spelling reads it. A hub configured with a `hub_state_root` outside the Evener
+state root is not covered by this mask; check the effective policy for that
+path.
 
 A session the hub spawns also masks the hub-owned credential and runtime
 paths under its configured `hub_state_root`: `auth-token`, `auth/`, and `run/`.
