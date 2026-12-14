@@ -203,13 +203,15 @@ type InstanceEntry struct {
 	Implicit bool `json:"implicit"`
 	// Hidden marks a provider with no resolvable base URL in this
 	// environment (its *_BASE_URL variable is unset).
-	Hidden         bool     `json:"hidden,omitempty"`
-	IsDefault      bool     `json:"isDefault"`
-	AuthModes      []string `json:"authModes,omitempty"`
-	ActiveSource   string   `json:"activeSource"`
-	HasStoredFile  bool     `json:"hasStoredFile,omitempty"`
-	HasStoredOAuth bool     `json:"hasStoredOAuth"`
-	EnvVar         string   `json:"envVar,omitempty"`
+	Hidden           bool     `json:"hidden,omitempty"`
+	Disabled         bool     `json:"disabled,omitempty"`
+	BaseURLIsDefault bool     `json:"baseUrlIsDefault,omitempty"`
+	IsDefault        bool     `json:"isDefault"`
+	AuthModes        []string `json:"authModes,omitempty"`
+	ActiveSource     string   `json:"activeSource"`
+	HasStoredFile    bool     `json:"hasStoredFile,omitempty"`
+	HasStoredOAuth   bool     `json:"hasStoredOAuth"`
+	EnvVar           string   `json:"envVar,omitempty"`
 	// ShadowedEnvVar names an environment variable that is set but loses to
 	// a higher-precedence credential (api_key, credential_headers, or
 	// store); empty when no such variable is set, including when
@@ -416,6 +418,14 @@ type InstanceSetDefaultParams struct {
 	// recognizes its own echo by id instead of refetching as if another client
 	// changed the list. Optional: empty (an older build, the TUI) leaves the
 	// broadcast without an id.
+	OriginClientId string `json:"originClientId,omitempty"`
+}
+
+// InstanceSetDisabledParams changes one instance's hub availability without
+// removing its configuration or credentials.
+type InstanceSetDisabledParams struct {
+	Name           string `json:"name"`
+	Disabled       bool   `json:"disabled"`
 	OriginClientId string `json:"originClientId,omitempty"`
 }
 

@@ -555,6 +555,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/instance/refreshModels":           false,
 		"evener/instance/remove":                  true,
 		"evener/instance/setDefault":              true,
+		"evener/instance/setDisabled":             false,
 		"evener/instance/setModelDisabled":        false,
 		"evener/instance/modelGet":                false,
 		"evener/instance/modelEdit":               false,

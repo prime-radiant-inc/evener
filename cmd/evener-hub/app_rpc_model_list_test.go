@@ -231,6 +231,34 @@ exit 2
 	}
 }
 
+func TestHubRPCModelListFiltersHubOffRowsAfterSharedCache(t *testing.T) {
+	spawner := &countLaunchContractSpawner{modelsFn: func(int, string) appwire.ModelListResponse {
+		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{
+			{Provider: "enabled", Model: "m1"},
+			{Provider: "hub-off", Model: "m2", InstanceDisabled: true},
+		}}
+	}}
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{Spawner: spawner})
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	for _, params := range []appwire.ModelListParams{{}, {IncludeDisabled: true}, {}} {
+		resp, err := client.ModelList(context.Background(), params)
+		if err != nil {
+			t.Fatalf("ModelList(%+v): %v", params, err)
+		}
+		want := 1
+		if params.IncludeDisabled {
+			want = 2
+		}
+		if len(resp.Data) != want {
+			t.Fatalf("ModelList(includeDisabled=%v) = %+v, want %d rows", params.IncludeDisabled, resp.Data, want)
+		}
+	}
+	if got := spawner.callCount(); got != 1 {
+		t.Fatalf("launch contract calls = %d, want one shared complete-catalog load", got)
+	}
+}
+
 type fakeRPCWorkingDirModelContractSpawner struct {
 	fakeRPCSpawner
 	fallback              appwire.ModelListResponse

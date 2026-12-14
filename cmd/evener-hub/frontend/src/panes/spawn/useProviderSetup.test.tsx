@@ -109,6 +109,20 @@ test("an implicit keyless provider offering models is available without credenti
   await waitFor(() => expect(result.current.status).toBe("ready"));
 });
 
+test("a hub-off implicit keyless provider requests its models for draft opt-in", async () => {
+  const client = connect([
+    { ...provider, name: "ollama", implicit: true, auth: "optional-bearer", credentialRequired: false, disabled: true },
+  ]);
+  client.on("model/list", () => ({ data: [{ provider: "ollama", model: "local-model", instanceDisabled: true }] }));
+  const { result } = renderHook(useProviderSetup);
+  await waitFor(() => expect(result.current.status).toBe("ready"));
+  expect(
+    client.calls
+      .filter((call) => call.method === "model/list")
+      .every((call) => (call.params as { includeDisabled?: boolean }).includeDisabled === true),
+  ).toBe(true);
+});
+
 test("failed status requests offer retry instead of claiming credentials are missing", async () => {
   const client = connect([]);
   client.on("evener/instance/list", () => {
@@ -247,4 +261,15 @@ test("a registry-driven re-registration re-reads the host's listing without a re
   // The store re-read the name under its new registration, so the form shows that
   // answer instead of the empty partition the drop left.
   await waitFor(() => expect(result.current.instances).toEqual([{ ...provider, name: "fresh", activeSource: "none" }]));
+});
+
+test("a settled instance-list error is not an in-flight discovery gate", async () => {
+  const client = new FakeClient("ready");
+  client.on("evener/instance/list", () => {
+    throw new Error("offline");
+  });
+  connectionStore.getState().connect(client);
+  const { result } = renderHook(() => useProviderSetup());
+  await waitFor(() => expect(result.current.status).toBe("error"));
+  expect(result.current.instancesPending).toBe(false);
 });

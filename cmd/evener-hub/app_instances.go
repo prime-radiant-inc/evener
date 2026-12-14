@@ -40,6 +40,9 @@ type hubInstancesController struct {
 	reg                 *hubcore.ProviderRegistry
 	providersConfigPath string
 	auth                *hubAuthController
+	// providerAvailabilitySupported checks the selected runtime before writing
+	// provider-level disabled. Nil means this embedder has no process runtime.
+	providerAvailabilitySupported func(context.Context) (bool, error)
 	// mu is held exclusively across every mutation's read, write and reload,
 	// and shared by List across its whole snapshot: a listing must not pair the
 	// authored layer of one generation of providers.toml with the registry view
@@ -487,6 +490,8 @@ func (c *hubInstancesController) entryFor(r *registry.Registry, inst registry.In
 		Vars:                inst.Vars,
 		Implicit:            inst.Implicit,
 		Hidden:              inst.Hidden,
+		Disabled:            inst.Disabled,
+		BaseURLIsDefault:    inst.BaseURLIsDefault,
 		IsDefault:           inst.Default,
 		AuthModes:           status.AuthModes,
 		ActiveSource:        status.ActiveSource,
@@ -3308,6 +3313,47 @@ func (c *hubInstancesController) restoreProvidersFile(origBytes []byte, origPerm
 		c.providerFileSignature = ""
 		return nil
 	}
+}
+
+// SetDisabled changes one instance's hub availability without touching its
+// endpoint, credentials, model inventory, or per-model settings.
+func (c *hubInstancesController) SetDisabled(params appwire.InstanceSetDisabledParams) (err error) {
+	if err := c.refuseWhenBroken(); err != nil {
+		return err
+	}
+	if err := c.requireAuth(); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(params.Name)
+	if c.providerAvailabilitySupported != nil {
+		supported, probeErr := c.providerAvailabilitySupported(context.Background())
+		if probeErr != nil {
+			return appwire.Unavailable("cannot check the selected Evener runtime; availability was not changed")
+		}
+		if !supported {
+			return appwire.Unavailable("the selected Evener runtime does not support provider availability; upgrade it first")
+		}
+	}
+	defer c.lockMutation(params.OriginClientId, &err)()
+	if !c.reg.Get().HasInstance(name) {
+		return instanceNotFound(name)
+	}
+	before, _, err := c.read()
+	if err != nil {
+		return err
+	}
+	l, _, err := c.read()
+	if err != nil {
+		return err
+	}
+	p, ok := l.Providers[name]
+	if !ok {
+		p = registry.Provider{ID: name}
+	}
+	disabled := params.Disabled
+	p.Disabled = &disabled
+	l.Providers[name] = p
+	return c.writeAndReload(before, l, name, "toggle")
 }
 
 // SetModelDisabled flips one model row's disabled flag, writing through

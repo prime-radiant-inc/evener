@@ -43,7 +43,7 @@ test("the props type rejects onHostSignIn on the interactive variant", () => {
   render(<ProviderInstanceGroups instances={[]} availableProviders={[]} onSelect={() => {}} onHostSignIn={() => {}} />);
 });
 
-test("group header pairs a distinct display name with the registry id", () => {
+test("group header uses the display name once", () => {
   render(
     <ProviderInstanceGroups
       instances={[
@@ -64,6 +64,7 @@ test("group header pairs a distinct display name with the registry id", () => {
     />,
   );
 
-  expect(screen.getByText("Kimi For Coding (kimi.ai) · kimi-code-plan-global")).toBeTruthy();
+  expect(screen.getByText("Kimi For Coding (kimi.ai)")).toBeTruthy();
+  expect(screen.queryByText(/kimi-code-plan-global/)).toBeNull();
   expect(screen.getByText("Anthropic")).toBeTruthy();
 });

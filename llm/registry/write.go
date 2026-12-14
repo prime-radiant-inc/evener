@@ -71,6 +71,9 @@ func providerTable(p Provider) map[string]any {
 	setStringMap(t, "credential_headers", p.CredentialHeaders)
 	setString(t, "default_model", p.DefaultModel)
 	setString(t, "cheap_model", p.CheapModel)
+	if p.Disabled != nil {
+		t["disabled"] = *p.Disabled
+	}
 	transportInto(t, p.Transport)
 	capsInto(t, p.Caps)
 	if len(p.Models) > 0 {

@@ -1750,15 +1750,28 @@ func (r *Registry) buildHeaders(layers ...map[string]string) map[string]string {
 	return out
 }
 
+// ServesModel reports whether one known instance has an enabled row for id.
+// Hub availability is separate: explicit session routing may use a hub-off row.
+func (r *Registry) ServesModel(instance, id string) bool {
+	inst, ok := r.instances[instance]
+	return ok && r.servesModel(inst, id)
+}
+
+func (r *Registry) servesModel(inst *instance, id string) bool {
+	hit := r.lookupRow(inst.rec, id)
+	if hit.synthesized {
+		return false
+	}
+	ref := Ref{Instance: inst.name, Model: id}
+	return !r.recordMayDisable(inst.rec) || !r.modelDisabled(inst.rec, ref, hit)
+}
+
 // FindModel lists the instances that serve a model id, in default ranking
 // (spec §7.5). It never performs network I/O.
 func (r *Registry) FindModel(id string) []Ref {
 	var out []Ref
 	for _, inst := range r.rankedInstances() {
-		if hit := r.lookupRow(inst.rec, id); !hit.synthesized {
-			if r.recordMayDisable(inst.rec) && r.modelDisabled(inst.rec, Ref{Instance: inst.name, Model: id}, hit) {
-				continue
-			}
+		if !BoolValue(inst.rec.head.Disabled) && r.servesModel(inst, id) {
 			out = append(out, Ref{Instance: inst.name, Model: id})
 		}
 	}
