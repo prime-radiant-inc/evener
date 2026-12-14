@@ -26,7 +26,10 @@ func ProvidersConfigPath() (path string, noUserLayer bool) {
 	case ok:
 		return v, false
 	}
-	return filepath.Join(DefaultConfigRoot(), "providers.toml"), false
+	if root := userdirs.DefaultConfigRoot(); root != "" {
+		return filepath.Join(root, "providers.toml"), false
+	}
+	return "", true
 }
 
 // CredentialsPath is credentials.toml's location: EVENER_CREDENTIALS_CONFIG
@@ -36,7 +39,7 @@ func CredentialsPath() string {
 	if v, ok := envvars.EVENERCredentialsConfig.LookupEnv(); ok && strings.TrimSpace(v) != "" {
 		return v
 	}
-	if path, none := ProvidersConfigPath(); !none {
+	if path, none := ProvidersConfigPath(); !none && path != "" {
 		return filepath.Join(filepath.Dir(path), "credentials.toml")
 	}
 	return filepath.Join(DefaultConfigRoot(), "credentials.toml")

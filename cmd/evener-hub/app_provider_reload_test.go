@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/auth/githubcopilot"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -346,6 +347,30 @@ func TestCopilotRecordWatcherObservesExternalLoginWithoutUserLayer(t *testing.T)
 	}
 	if reg.Get().HasInstance("github-copilot") {
 		t.Fatal("the external logout left the Copilot instance listed")
+	}
+}
+
+func TestHubWithoutConfigRootLeavesInstanceHandlersUnregistered(t *testing.T) {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	path, noUserLayer := cmdutil.ProvidersConfigPath()
+	stateDir := t.TempDir()
+	store := newTestCredentialsStore(t)
+	reg := newTestRegistry(t, stateDir, "", store, nil)
+	hub, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Registry: reg, HubStateRoot: stateDir, CredsStore: store,
+		ProvidersConfigPath: path, NoUserLayer: noUserLayer,
+	})
+	defer hub.Close()
+	if _, ok := reg.Get().Provider("openai"); !ok {
+		t.Fatal("built-in providers must remain available without a user config root")
+	}
+	client := dialHubRPCInitialized(t, hub)
+	for _, method := range []string{appwire.MethodEvenerInstanceList, appwire.MethodEvenerInstanceCreate} {
+		err := client.Request(context.Background(), method, appwire.EmptyParams{}, nil)
+		requireWireError(t, err, appwire.CodeMethodNotFound)
 	}
 }
 
