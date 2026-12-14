@@ -687,18 +687,20 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 // searchPrompts so they never wait for the search writer.
 func (i *PastIndex) updateMeta(updates map[string]PastEntry, searchPrompts map[string]string) bool {
 	changed := make([]PastEntry, 0, len(updates))
+	// Check membership without copying a whole PastEntry for every old row.
+	replaced := make(map[string]bool, len(updates))
 	i.mu.Lock()
 	for id, entry := range updates {
 		// A concurrent rebuild or fold can remove, relocate or advance a row
 		// while the roster reads the other files. Keep its newer facts.
 		old, ok := i.byID[id]
 		if !ok || (entry.StateDir != "" && entry.StateDir != old.StateDir) || metaNewer(old.row.Meta(), entry.row.Meta()) {
-			delete(updates, id)
 			continue
 		}
 		entry.StateDir = old.StateDir
 		i.byID[id] = entry
 		i.idGen[id]++
+		replaced[id] = true
 		changed = append(changed, entry)
 	}
 	if len(changed) == 0 {
@@ -712,11 +714,14 @@ func (i *PastIndex) updateMeta(updates map[string]PastEntry, searchPrompts map[s
 	rest := i.all
 	fresh := make([]PastEntry, 0, len(i.all))
 	copyUnchanged := func(n int) {
-		for _, e := range rest[:n] {
-			if _, replaced := updates[e.row.ID]; !replaced {
-				fresh = append(fresh, e)
+		start := 0
+		for j := range n {
+			if replaced[rest[j].row.ID] {
+				fresh = append(fresh, rest[start:j]...)
+				start = j + 1
 			}
 		}
+		fresh = append(fresh, rest[start:n]...)
 		rest = rest[n:]
 	}
 	for _, entry := range changed {
