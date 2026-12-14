@@ -89,21 +89,19 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	nonce := r.URL.Query().Get(endpointidentity.NonceParam)
 	writeAPIJSON(w, http.StatusOK, healthResponseWithProof{
-		HealthResponse: hubapi.HealthResponse{
-			Version:          buildinfo.Version(),
-			BootID:           s.cfg.HubBootID,
-			MobileAPIVersion: hubapi.MobileAPIVersion,
-			StartedAt:        s.startedAt,
-			HubAddr:          s.cfg.HubAddr,
-			RunDir:           s.cfg.RunDir,
-			StateGlob:        s.apiStateGlob(),
-			BackendGitSha:    buildinfo.GitSHA,
-			FrontendHash:     s.frontendHash,
-			WebAppBuilt:      webAppBuilt(distFS()),
-			Capabilities: hubapi.HealthCapabilities{
-				TranscriptFollow: true,
-				Fork:             true,
-			},
+		Version:          buildinfo.Version(),
+		BootID:           s.cfg.HubBootID,
+		MobileAPIVersion: hubapi.MobileAPIVersion,
+		StartedAt:        s.startedAt,
+		HubAddr:          s.cfg.HubAddr,
+		RunDir:           s.cfg.RunDir,
+		StateGlob:        s.apiStateGlob(),
+		BackendGitSha:    buildinfo.GitSHA,
+		FrontendHash:     s.frontendHash,
+		WebAppBuilt:      webAppBuilt(distFS()),
+		Capabilities: hubapi.HealthCapabilities{
+			TranscriptFollow: true,
+			Fork:             true,
 		},
 		IdentityProof: endpointidentity.Proof(s.cfg.AuthToken, endpointidentity.HubHealthDomain, nonce),
 	})

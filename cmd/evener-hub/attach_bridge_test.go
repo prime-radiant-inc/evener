@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
@@ -371,8 +370,11 @@ func attachTestHealth(record *hubendpoint.Record, token string, next http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			_ = json.NewEncoder(w).Encode(healthResponseWithProof{
-				HealthResponse: hubapi.HealthResponse{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt, Version: "test"},
-				IdentityProof:  endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
+				BootID:        record.BootID,
+				HubAddr:       record.BoundAddr,
+				StartedAt:     record.StartedAt,
+				Version:       "test",
+				IdentityProof: endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
 			})
 			return
 		}

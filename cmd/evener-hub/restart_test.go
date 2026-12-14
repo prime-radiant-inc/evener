@@ -22,7 +22,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
@@ -972,7 +971,7 @@ func TestHubRestartControlRefusesReplayedIdentityBeforeSendingToken(t *testing.T
 		if r.URL.Path != "/api/health" {
 			t.Error("replayed identity received a control request")
 		}
-		_ = json.NewEncoder(w).Encode(healthResponseWithProof{HealthResponse: hubapi.HealthResponse{BootID: "restart-fixture", HubAddr: r.Host, StartedAt: started}})
+		_ = json.NewEncoder(w).Encode(healthResponseWithProof{BootID: "restart-fixture", HubAddr: r.Host, StartedAt: started})
 	}))
 	defer srv.Close()
 	publishRestartFixture(t, root, strings.TrimPrefix(srv.URL, "http://"), started)
@@ -1029,8 +1028,10 @@ func restartFixtureHealthBoot(t *testing.T, w http.ResponseWriter, r *http.Reque
 		t.Error("health probe sent a credential")
 	}
 	_ = json.NewEncoder(w).Encode(healthResponseWithProof{
-		HealthResponse: hubapi.HealthResponse{BootID: bootID, HubAddr: r.Host, StartedAt: started},
-		IdentityProof:  endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
+		BootID:        bootID,
+		HubAddr:       r.Host,
+		StartedAt:     started,
+		IdentityProof: endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
 	})
 }
 

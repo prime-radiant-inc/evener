@@ -157,7 +157,7 @@ func verifiedLocalHealth(ctx context.Context, origin hubendpoint.Origin, record 
 	if err != nil {
 		return hubendpoint.VerifiedHealth{}, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	return hubendpoint.VerifiedLocalHealth(ctx, conn, origin, record, token)
 }
 

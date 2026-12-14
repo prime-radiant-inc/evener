@@ -16,7 +16,6 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
@@ -93,7 +92,7 @@ func TestLoginURLRefusesReplayedEndpointIdentity(t *testing.T) {
 	const token = "fixture-token"
 	var requests atomic.Int32
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		health := healthResponseWithProof{HealthResponse: hubapi.HealthResponse{BootID: "boot-1", HubAddr: ln.Addr().String(), StartedAt: started}}
+		health := healthResponseWithProof{BootID: "boot-1", HubAddr: ln.Addr().String(), StartedAt: started}
 		if requests.Add(1) == 1 {
 			health.IdentityProof = endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam))
 		}
