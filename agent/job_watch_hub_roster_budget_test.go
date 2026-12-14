@@ -211,7 +211,7 @@ func TestHubRosterSegmentMeasuresCompositeEncodings(t *testing.T) {
 				if len(delivered) != 1 {
 					t.Fatalf("model-visible deliveries=%d", len(delivered))
 				}
-				modelFrame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, false)
+				modelFrame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
 				if rosterSegmentForTest(modelFrame) != segment {
 					t.Fatal("notification formatting changed the bounded roster segment")
 				}

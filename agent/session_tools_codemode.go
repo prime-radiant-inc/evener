@@ -338,12 +338,20 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 		if canonical == "shell" && params != nil {
 			params = withCodeModeShellTimeoutParam(params)
 		}
+		summary := regTool.Definition.Description
+		if canonical == "shell" {
+			// The registry's shell seed carries the direct read_transcript
+			// recipe, which run_code's bridge does not serve; the catalog
+			// describes shell as a cell calls it, so it routes the reader
+			// through the bridge (or states the bare fact with no reader).
+			summary = tool.DefShellNestedReader(detachSupportedBy(s.env), s.canInstructTool("read_transcript")).Description
+		}
 		entries = append(entries, codemode.CatalogEntry{
 			CanonicalName:  canonical,
 			WireName:       wireName,
 			NormalizedName: codemode.NormalizeToolName(wireName),
 			Namespace:      mcpNamespaces[canonical],
-			Summary:        regTool.Definition.Description,
+			Summary:        summary,
 			ReadOnly:       regTool.ReadOnly,
 			Parameters:     params,
 		})

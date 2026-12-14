@@ -852,12 +852,20 @@ func (s *Session) steerCompactionTranscriptReminderForFold(publishedRevision int
 		return
 	}
 	// The reminder is a read_transcript call recipe end to end; a session
-	// without that tool is told nothing rather than told to call it.
-	if !s.canInstructTool("read_transcript") {
+	// without that tool is told nothing rather than told to call it. A
+	// code_mode_only session reads through run_code's tools.read_transcript,
+	// so its recipe words the bridge call instead of a plain call the
+	// direct interface rejects.
+	reader := s.transcriptReader()
+	if reader == transcriptReaderAbsent {
 		return
 	}
 	ref := encodeRef("", s.id)
-	if err := s.steerKindForFold("<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript tool instead of reading raw transcript files directly. Default read: read_transcript({\"transcript_ref\": \""+ref+"\", \"format\": \"markdown\"}). For long sessions, first get a turn map with read_transcript({\"transcript_ref\": \""+ref+"\", \"format\": \"outline\"}), then read a focused range with read_transcript({\"transcript_ref\": \""+ref+"\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>", events.SteeringKindTranscriptPointer, publishedRevision); err != nil {
+	recipe := "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript tool instead of reading raw transcript files directly. Default read: read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"
+	if reader == transcriptReaderNested {
+		recipe = "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript reader inside run_code instead of reading raw transcript files directly. Default read: tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"
+	}
+	if err := s.steerKindForFold(recipe, events.SteeringKindTranscriptPointer, publishedRevision); err != nil {
 		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("steering admission failed: %v", err)})
 	}
 }
