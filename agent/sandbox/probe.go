@@ -172,8 +172,9 @@ type HostFacts struct {
 	EvenerHubStateRoot string
 
 	// EvenerStateRoot is Evener's state root ($XDG_STATE_HOME/evener, else
-	// ~/.local/state/evener). Resolve masks it wherever it lives, since that is
-	// where the hub auth token, provider OAuth records and run/ tokens are kept.
+	// ~/.local/state/evener). Resolve masks its credential-bearing paths
+	// wherever it lives, since that is where the hub auth token, provider OAuth
+	// records and run/ tokens are kept.
 	EvenerStateRoot string
 
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
@@ -1157,8 +1158,8 @@ func probeEvenerConfigRoot(system probeSystem) string {
 // probeEvenerStateRoot returns Evener's state root as Evener resolves it:
 // $XDG_STATE_HOME/evener, else ~/.local/state/evener. A relative
 // XDG_STATE_HOME is resolved against the working directory, as Evener's own
-// process does, so the mask covers the directory it really uses. "" when it
-// cannot be resolved.
+// process does, so the mask covers the credentials under the directory it
+// really uses. "" when it cannot be resolved.
 func probeEvenerStateRoot(system probeSystem) string {
 	root, err := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
 	if err != nil || root == "" {

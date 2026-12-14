@@ -1249,16 +1249,35 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 	return append(slices.Clone(masked), cr), append(configMasks, cr)
 }
 
-// withEvenerStateMask returns the masked set with Evener's own state root in
-// it. Unlike the config root, the state root has no default denylist entry to
-// follow, so it is masked whenever it resolves: it holds the hub auth token,
-// provider OAuth records and run/ tokens.
+// evenerStateCredentialPaths returns the credential-bearing paths under an
+// Evener state root: the hub auth token, the provider OAuth records, and the
+// run/ tokens. They are masked individually rather than as the whole root,
+// because the root also holds managed delegate worktrees the session must use.
+func evenerStateCredentialPaths(stateRoot string) []string {
+	return []string{
+		filepath.Join(stateRoot, "auth-token"),
+		filepath.Join(stateRoot, "auth"),
+		filepath.Join(stateRoot, "run"),
+	}
+}
+
+// withEvenerStateMask returns the masked set with the credential-bearing paths
+// under Evener's own state root in it. Unlike the config root, the state root
+// has no default denylist entry to follow, so they are masked whenever the root
+// resolves. The rest of the state root stays readable and writable, since
+// managed delegate worktrees live under it.
 func withEvenerStateMask(masked []string, host HostFacts) []string {
-	sr := filepath.Clean(host.EvenerStateRoot)
-	if !filepath.IsAbs(host.EvenerStateRoot) || slices.Contains(masked, sr) {
+	if !filepath.IsAbs(host.EvenerStateRoot) {
 		return masked
 	}
-	return append(slices.Clone(masked), sr)
+	root := filepath.Clean(host.EvenerStateRoot)
+	out := slices.Clone(masked)
+	for _, p := range evenerStateCredentialPaths(root) {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // sameDir reports whether a and b name the same directory: by file identity,

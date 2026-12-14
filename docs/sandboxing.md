@@ -429,14 +429,16 @@ file tool nor a spawned process can read them:
   (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`,
   `/run/containerd/containerd.sock`, `/run/dbus/system_bus_socket`).
 
-**Evener's state root is masked wherever it lives.** The state root
-(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's `auth-token`,
-OAuth records under `auth/`, and secrets in `run/`, so every sandboxed mode
-masks it in both layers, resolved the way Evener resolves it. A state root
-reached through a symlink is masked at its real location too, so neither
-spelling reads it. A hub configured with a `hub_state_root` outside the Evener
-state root is not covered by this mask; check the effective policy for that
-path.
+**Evener's state-root credentials are masked wherever the root lives.** The
+state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
+`auth-token`, OAuth records under `auth/`, and secrets in `run/`. Every
+sandboxed mode masks those three paths in both layers, resolved the way Evener
+resolves the root, and a credential path reached through a symlink is masked at
+its real location too. The rest of the state root stays accessible, because
+managed delegate worktrees live under `projects/`. Two settings relocate
+credentials outside this mask: `hub_state_root` moves the hub token and OAuth
+records, and `run_dir` moves the rendezvous tokens; check the effective policy
+for those paths.
 
 A session the hub spawns also masks the hub-owned credential and runtime
 paths under its configured `hub_state_root`: `auth-token`, `auth/`, and `run/`.

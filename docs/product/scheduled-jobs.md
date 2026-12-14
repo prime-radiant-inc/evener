@@ -247,10 +247,12 @@ launching any daemon:
 
 ## Security boundary and explicit scope limits
 
-- **Hub state root visibility:** every sandboxed mode masks Evener's resolved
-  state root (`$XDG_STATE_HOME/evener`, or `~/.local/state/evener`), which is
-  the default `<hub_state_root>`. A `hub_state_root` override outside that root
-  is not covered by the mask; scheduled jobs do not change either boundary.
+- **Hub state root visibility:** every sandboxed mode masks the
+  credential-bearing paths (`auth-token`, `auth/`, `run/`) under Evener's
+  resolved state root (`$XDG_STATE_HOME/evener`, or
+  `~/.local/state/evener`), which is the default `<hub_state_root>`. A
+  `hub_state_root` or `run_dir` override outside that root is not covered by
+  the mask; scheduled jobs do not change either boundary.
 - **Explicit non-goals in v1:** no shell-command targets, no standalone CLI
   CRUD subcommand, no global dispatch concurrency cap, no per-run spend cap, no
   forced killing of an already-executing run outside `max_run`/delete
