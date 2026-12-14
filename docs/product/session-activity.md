@@ -1650,6 +1650,10 @@ keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
 
+While the React Native Board is visible, it retries failed reads of the mixed
+catalog until they succeed or the hub reports it empty. Each chip shows the
+section’s ordinary total plus the mixed rows already assigned to that section.
+
 An older hub can give two unrelated folders the same `no-project` key. Keep
 their rows and expansion state separate. Use the original key and catalog for
 scoped project reads and archived sessions. A location without a catalog uses

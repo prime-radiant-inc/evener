@@ -37,6 +37,7 @@ import { expect, it, vi } from "vitest";
 import { alertRequests, settleMicrotasks, until } from "../renderNative.testkit";
 import { markers } from "../markerTestUtils";
 import { ACTIVITY_POLL_MS, STALE_AFTER_MS } from "./activityPoll";
+import { Chips } from "./BoardLeaves";
 import { BoardRow } from "./BoardRow";
 import { ProjectTreeRow } from "./ProjectTreeRow";
 import { SearchResults } from "./SearchResults";
@@ -1054,10 +1055,10 @@ it("lists no projects in search that the Board hasn't loaded", async () => {
 	act(() => tree.unmount());
 });
 
-it("shows a legacy hub's test-run projects under Projects and Archived, reading pages from its catalog", async () => {
+it("recovers a legacy hub's first page while idle and shows its projects under Projects and Archived", async () => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
-	const fake = hub({
+	const shape = {
 		...fleet,
 		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(0, 0, 2) }),
 		catalogs: {
@@ -1076,11 +1077,21 @@ it("shows a legacy hub's test-run projects under Projects and Archived, reading 
 				}),
 			],
 		},
-	});
+	};
+	let failLegacy = true;
+	const fake = hub(
+		shape,
+		undefined,
+		(read) => failLegacy && read.resource === "catalog" && read.catalog === "test_runs",
+	);
 	connect(id, fake.client, "ready");
 	const tree = await mount(navigation());
+	expect(catalogReads(fake)).toEqual(["test_runs"]);
+	expect(sectionHeaders(tree)).toEqual([]);
+	failLegacy = false;
+	await advance(1_000);
 	expect(sectionHeaders(tree)).toEqual(["projects", "archived"]);
-	expect(catalogReads(fake)).toContain("test_runs");
+	expect(catalogReads(fake).filter((catalog) => catalog === "test_runs")).toHaveLength(2);
 	expect(projectsByKey(tree, "hub-test-env")).toHaveLength(1);
 	expect(projectsByKey(tree, "old-site")).toHaveLength(0);
 	foldProjectSection(tree, "archived");
@@ -1298,11 +1309,17 @@ it("pages an older hub's healthy catalog after an ordinary continuation fails", 
 	const ordinaryProjects = Array.from({ length: 70 }, (_, index) =>
 		evenerProject({ key: `ordinary-${index}`, name: `ordinary-${index}`, session_count: 0 }),
 	);
+	const legacy = legacyProjectRows(51);
+	legacy[0].is_archived = true;
 	const fake = hub(
 		{
 			...fleet,
-			manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(70, 0, 51) }),
-			catalogs: { projects: ordinaryProjects, test_runs: legacyProjectRows(51) },
+			manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(70, 1, 51) }),
+			catalogs: {
+				projects: ordinaryProjects,
+				archived_projects: [evenerProject({ is_archived: true })],
+				test_runs: legacy,
+			},
 		},
 		undefined,
 		(read) => failContinuation && read.resource === "catalog" && read.catalog === "projects" && (read.offset ?? 0) > 0,
@@ -1311,6 +1328,9 @@ it("pages an older hub's healthy catalog after an ordinary continuation fails", 
 	const tree = await mount(navigation());
 	expect(projectsByKey(tree, "ordinary-49")).toHaveLength(1);
 	expect(projectsByKey(tree, "legacy-49")).toHaveLength(1);
+	const chips = () => tree.root.findByType(Chips).props.chips;
+	expect.soft(chips()).toContainEqual(expect.objectContaining({ key: "projects", count: 70 + 49 }));
+	expect.soft(chips()).toContainEqual(expect.objectContaining({ key: "archived", count: 1 + 1 }));
 	// The ordinary catalog has another page; its first continuation fails.
 	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
 	await settleMicrotasks();
@@ -1321,6 +1341,7 @@ it("pages an older hub's healthy catalog after an ordinary continuation fails", 
 	await settleMicrotasks();
 	expect(catalogPages(fake)).toContain("test_runs@50");
 	expect(projectsByKey(tree, "legacy-50")).toHaveLength(1);
+	expect(chips()).toContainEqual(expect.objectContaining({ key: "projects", count: 70 + 50 }));
 	// The ordinary catalog's retry still works when the Board returns.
 	failContinuation = false;
 	setFocused(false);
@@ -1410,6 +1431,8 @@ it.each([0, 51])("keeps project rows through reconnect until fresh reads replace
 	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
 	expect(projectsByKey(tree, "legacy-1")).toHaveLength(0);
 	expect(more()).toHaveLength(0);
+	await advance(1_000);
+	expect(catalogReads(next).filter((catalog) => catalog === "test_runs")).toHaveLength(count ? 1 : 0);
 	act(() => tree.unmount());
 });
 

@@ -361,8 +361,7 @@ function Board({
 			void replay.organize(organizationNow.current, liveOn(clientNow.current));
 	}, [replay, focused, organization.ready, held]);
 	const categoryMenu = pinnedCategoryMenu(organization, () => board.getSnapshot().pins.rows);
-	const legacyCount = snapshot.manifest?.catalogs.test_runs.count;
-	const projectSections = useProjectSections(hubId, legacyCount);
+	const projectSections = useProjectSections(hubId, snapshot.manifest?.catalogs);
 	const [organizeBy, setOrganizeBy] = useState(() => organizeByPreference(hubId).get());
 	// Every fold inside the project sections, by its ProjectTreeItem fold.
 	const { isFolded, setFolded } = useBoardFolds(hubId);
@@ -541,15 +540,11 @@ function Board({
 	const liveTotal = liveRows(bands).length;
 	// Every category keeps its section; only the chips hide empty ones.
 	const pins = snapshot.pins.rows;
-	const projects = manifest?.catalogs.projects.count ?? 0;
-	const archived = manifest?.catalogs.archived_projects.count ?? 0;
-	const projectsView = projectSections.projects.view;
-	const projectsCount = Math.max(projects, projectsView.projects.length);
-	const archivedCount = Math.max(archived, projectSections.archived.view.projects.length);
+	const { view: projectsView, count: projectsCount } = projectSections.projects;
+	const archivedCount = projectSections.archived.count;
 	// Projects shows while the manifest counts projects, until its catalog
 	// loads empty; the chip follows the section.
-	const projectsShown =
-		(projects > 0 || projectsView.projects.length > 0) && !(projectsView.loaded && projectsView.projects.length === 0);
+	const projectsShown = projectsCount > 0 && !(projectsView.loaded && projectsView.projects.length === 0);
 	const chips: ChipProps[] = [];
 	const liveChipCount = manifest?.sections.live.count ?? liveTotal;
 	if (liveChipCount > 0)
@@ -882,7 +877,7 @@ function Board({
 	useProvideSheetHost(rowMenuHosts, sheetKey(hubId), rowMenuHost);
 	const itemsOf = (section: ProjectSection) => shownSections.find((shown) => shown.section === section)?.items ?? [];
 	// A section's catalog is read when it's first shown unfolded, so a folded
-	// Archived costs no read; an older hub's catalog is read when it counts projects.
+	// Archived costs no read.
 	const opening = focused ? shownSections.filter((shown) => !shown.folded).map((shown) => shown.section) : [];
 	const openingKey = opening.join(" ");
 	// The sections' controllers change together, with the connection.
@@ -890,8 +885,7 @@ function Board({
 	const legacyController = projectSections.legacy.controller;
 	useEffect(() => {
 		for (const section of opening) projectSections[section].open();
-		if (focused && legacyCount) projectSections.legacy.open();
-	}, [openingKey, projectsController, legacyController, focused, legacyCount]);
+	}, [openingKey, projectsController]);
 	// After each render, the browsers read exactly the projects on screen.
 	useEffect(() => {
 		if (!focused) return;

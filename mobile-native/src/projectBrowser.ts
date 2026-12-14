@@ -64,6 +64,8 @@ export function createProjectBrowserController(
 		"projects",
 		projectKey,
 		50,
+		// The older hub's catalog has no section to reopen after a failed first read.
+		{ readRetry: catalogName === "test_runs" },
 	);
 	const groups = new Map<string, Group>();
 	let disposed = false;

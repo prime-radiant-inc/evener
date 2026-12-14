@@ -1,5 +1,6 @@
 // The reads behind the Board's Projects and Archived sections (spec 7.1). An
 // older hub's test-run catalog has its own browser; its rows show by archive status.
+import type { NavigationCatalogs } from "@evener/appwire-client";
 import { projectAddress, projectDisplayKey } from "@evener/appwire-client/state/navigation";
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -26,6 +27,7 @@ const noSubscription = () => () => {};
 
 export interface ProjectSectionData {
 	view: ProjectsView;
+	count: number;
 	/** Null while the connection isn't ready. */
 	controller: ProjectBrowserController | null;
 	/** Reads the section's catalog, unless it has loaded or is loading. */
@@ -35,7 +37,7 @@ export interface ProjectSectionData {
 	loadMoreProjects(): void;
 }
 
-export function useProjectSections(hubId: string, legacyCount: number | undefined) {
+export function useProjectSections(hubId: string, catalogs: NavigationCatalogs | undefined) {
 	const { client, activeProfile, state } = useConnection();
 	const focused = useIsFocused();
 	// A client rejects every request until it is ready, so only a ready one
@@ -58,16 +60,21 @@ export function useProjectSections(hubId: string, legacyCount: number | undefine
 		},
 		[controllers],
 	);
-	// Out of view, the browsers pause. Nothing asks you to refresh: back in
-	// view on a ready connection, they resume and read again whatever never
-	// landed.
+	// The older catalog has no fold of its own. Read it while the Board is
+	// visible and cancel its retries when the hub confirms it is empty.
+	const legacyCount = catalogs?.test_runs.count;
+	const hasLegacy = !!legacyCount;
 	useEffect(() => {
-		const browsers = Object.values(controllers ?? {});
-		for (const controller of browsers)
-			if (focused) controller.resume();
-			else controller.pause();
-		if (focused) for (const controller of browsers) readWhatNeverLanded(controller);
-	}, [controllers, focused]);
+		if (!controllers) return;
+		for (const controller of Object.values(controllers)) {
+			if (!focused || (controller === controllers.legacy && !hasLegacy)) controller.pause();
+			else {
+				controller.resume();
+				readWhatNeverLanded(controller);
+				if (controller === controllers.legacy) void controller.initialLoad();
+			}
+		}
+	}, [controllers, focused, hasLegacy]);
 
 	const views: Record<ProjectSection, ProjectsView> = {
 		projects: useSectionView(hubId, controllers?.projects ?? null),
@@ -84,8 +91,12 @@ export function useProjectSections(hubId: string, legacyCount: number | undefine
 	);
 	const section = (name: ProjectSection): ProjectSectionData => {
 		const controller = controllers?.[name] ?? null;
+		const loaded = views[name].projects.length;
+		// Only the rows already read from the mixed catalog have a known section.
+		const legacyRows = merged[name].projects.length - loaded;
 		return {
 			view: merged[name],
+			count: Math.max(catalogs?.[CATALOGS[name]].count ?? 0, loaded) + legacyRows,
 			controller,
 			open: () => void controller?.initialLoad(),
 			loadMoreProjects: () => {
@@ -101,7 +112,6 @@ export function useProjectSections(hubId: string, legacyCount: number | undefine
 		legacy: {
 			view: legacy,
 			controller: controllers?.legacy ?? null,
-			open: () => void controllers?.legacy?.initialLoad(),
 		},
 	};
 }
