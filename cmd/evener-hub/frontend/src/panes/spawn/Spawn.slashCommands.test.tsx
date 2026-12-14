@@ -290,7 +290,7 @@ test("a /reasoning-effort value from the previous cwd does not validate after sw
   await act(async () => otherCatalog.resolve());
 });
 
-test("a model picked after a failed background load validates for /model", async () => {
+test("a model picked after a failed background load certifies the full picker catalog", async () => {
   const user = setupUser();
   let listCalls = 0;
   const fake = readyClient((f) => {
@@ -299,7 +299,12 @@ test("a model picked after a failed background load validates for /model", async
       // The pane's background load fails; the picker's on-demand load (a
       // cache-cleared retry) succeeds.
       if (listCalls === 1) throw new Error("list down");
-      return { data: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }] };
+      return {
+        data: [
+          { provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" },
+          { provider: "openai", model: "gpt-5-mini", displayName: "openai/gpt-5-mini" },
+        ],
+      };
     });
   });
   connectionStore.getState().connect(fake);
@@ -307,12 +312,11 @@ test("a model picked after a failed background load validates for /model", async
   await settled();
 
   await user.click(modelTrigger());
-  await user.click(await screen.findByRole("option", { name: /gpt-5/ }));
+  await user.click(await screen.findByRole("option", { name: "openai/gpt-5" }));
 
-  // The pick stamps the merged entry as a current-scope snapshot, so a typed
-  // /model for the just-picked model validates instead of fail-closing
-  // against the never-loaded background stamp.
-  await user.type(promptField(), "/model openai/gpt-5");
+  // The successful picker response certifies its full current-scope catalog,
+  // including a row other than the one picked.
+  await user.type(promptField(), "/model openai/gpt-5-mini");
   await user.keyboard("{Escape}");
   await user.click(screen.getByTestId("spawn-submit"));
 
@@ -321,7 +325,7 @@ test("a model picked after a failed background load validates for /model", async
   expect(start?.params).toMatchObject({
     input: [],
     modelProvider: "openai",
-    model: "gpt-5",
+    model: "gpt-5-mini",
   });
 });
 

@@ -5,6 +5,7 @@ import type { ModelCatalog } from "../../widgets";
 import {
   filterSessionModels,
   resolveSessionLaunchModel,
+  sessionHasDraftExclusions,
   sessionInstanceEnabled,
   sessionInstanceUsable,
   sessionProviderEnabled,
@@ -172,6 +173,22 @@ describe("session instance availability", () => {
     const models = [model("off", true), model("on")];
     expect(filterSessionModels(models, instances, selection, "local", true)).toEqual([models[0]]);
     expect(filterSessionModels(models, instances, selection, "local", false)).toEqual([models[1]]);
+  });
+
+  test("fresh hub-off markers override stale enabled listings without a draft opt-in", () => {
+    const marked = { ...model("on"), instanceDisabled: true };
+    expect(filterSessionModels([marked], [instance("on")], null, "local", true)).toEqual([]);
+    const optedIn = updateSessionInstance(null, "local", "on", true);
+    expect(filterSessionModels([marked], [instance("on")], optedIn, "local", true)).toEqual([marked]);
+  });
+
+  test("only an explicit hub-on exclusion counts as a draft exclusion", () => {
+    const instances = [instance("on"), instance("off", { disabled: true })];
+    expect(sessionHasDraftExclusions(instances, updateSessionInstance(null, "local", "on", true), "local")).toBe(false);
+    expect(sessionHasDraftExclusions(instances, updateSessionInstance(null, "local", "off", false), "local")).toBe(
+      false,
+    );
+    expect(sessionHasDraftExclusions(instances, updateSessionInstance(null, "local", "on", false), "local")).toBe(true);
   });
 
   test("submission checks qualified providers only after instances settle", () => {

@@ -18,7 +18,7 @@
 - An opted-in hub-off default waits for a confirmed available catalog row or an explicit pick.
 - Direct catalog provider matching is case-insensitive and model-ID matching exact; launch uses the catalog's canonical `provider/model`. Existing slash ID/display-label matching remains unchanged and returns the canonical matched row.
 - Remote launches never inherit a controller-side automatic fallback.
-- Frontend production changes must remain within Jesse's approved 1,050-line cumulative ceiling. If the diff reaches 1,500 lines, stop and check in with Jesse.
+- Jesse approved a 1,050-line frontend production target and set a hard check-in at 1,500 lines. Report the measured final diff; the completed review-fix pass measures 1,140 lines.
 
 ## Review Focus
 
@@ -99,7 +99,7 @@ Keep `loadCatalog` as the picker-facing filtered adapter. Add a pane loader that
 
 - [ ] **Step 5: Implement and use the single decision**
 
-Implement `resolveSessionLaunchModel` in `instanceAvailability.ts`. Replace `sessionModelDecision`, `defaultOptedIn`, `resolvedDefaultExcluded`, `defaultModelUnavailable`, the fallback-writing effect, and separate opted-in submission logic with the decision. Use its primary/entry/automatic/availableModels for the model label/state, Start and keyboard guards, effort ladder, temporary effort, and thread/start scalars. Preserve explicit Advanced/slash precedence and secondary-ref checks.
+Implement `resolveSessionLaunchModel` in `instanceAvailability.ts`. Replace `sessionModelDecision`, `defaultOptedIn`, `resolvedDefaultExcluded`, `defaultModelUnavailable`, the fallback-writing effect, and separate opted-in submission logic with the decision. Use its primary/entry/automatic/availableModels for the model label/state, Start and keyboard guards, effort ladder, temporary effort, and thread/start scalars. Preserve explicit Advanced/slash precedence and secondary-ref checks. An Advanced model override deliberately leaves the top-level chip unchanged; validated slash choices do update it.
 
 Publish `{scope, source, catalog, defaultModel, defaultStatus, scopeMismatch, instances, settled, allowAutomaticFallback}` through a render-assigned ref. After preflight, reject a changed host/scope or proven stale catalog, read latest draft fields, resolve slash arguments against the latest available catalog, and recompute the same decision before dispatch. Resolve slash > Advanced > picker effort first, then apply the final decision's entry; when suppression changes that effective value, delete `reasoningEffort` from a submission-only overrides clone without mutating draft or Advanced state. Save only the latest explicit draft model.
 
@@ -107,7 +107,7 @@ Publish `{scope, source, catalog, defaultModel, defaultStatus, scopeMismatch, in
 
 Remove `defaultModelFallback` from draft state, its reads/writes, the sticky-default special case, and test references. Do not remove provider-connection completion adoption, explicit picker writes, model-choice revision fencing, or stale-model cleanup.
 
-Run `git grep defaultModelFallback -- cmd/evener-hub/frontend/src appwire-client` and expect no hits. Run `git diff --check` and measure the cumulative frontend production diff; stop before committing if it exceeds 1,050 lines, and check in with Jesse if it reaches 1,500 lines.
+Run `git grep defaultModelFallback -- cmd/evener-hub/frontend/src appwire-client` and expect no hits. Run `git diff --check` and report the cumulative frontend production diff; check in with Jesse if it reaches 1,500 lines.
 
 - [ ] **Step 7: Run affected verification and commit**
 

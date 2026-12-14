@@ -47,7 +47,17 @@ export function filterSessionModels<T extends { provider: string; instanceDisabl
       sessionInstanceEnabled(instance, selection, source),
     ]),
   );
-  return models.filter((descriptor) => enabled.get(descriptor.provider.trim().toLowerCase()) !== false);
+  const draftEnabled = new Map(
+    instances.map((instance) => [
+      instance.name.trim().toLowerCase(),
+      selection?.source === source && selection.enabled[instance.name] === true,
+    ]),
+  );
+  return models.filter((descriptor) => {
+    const provider = descriptor.provider.trim().toLowerCase();
+    if (descriptor.instanceDisabled && !draftEnabled.get(provider)) return false;
+    return enabled.get(provider) !== false;
+  });
 }
 
 export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
@@ -92,6 +102,17 @@ export function sessionDefaultOptedIn(
       instance.name.trim().toLowerCase() === provider &&
       selection?.source === source &&
       selection.enabled[instance.name] === true,
+  );
+}
+
+export function sessionHasDraftExclusions(
+  instances: InstanceEntry[],
+  selection: SessionInstanceSelection | null,
+  source: string,
+): boolean {
+  return (
+    selection?.source === source &&
+    instances.some((instance) => !instance.disabled && selection.enabled[instance.name] === false)
   );
 }
 
@@ -140,8 +161,8 @@ export function resolveSessionLaunchModel(input: {
   );
   const advanced = typeof input.overrides.model === "string" ? input.overrides.model.trim() : "";
   const explicit = input.slashModel?.trim() || advanced || input.model.trim();
-  let primary = explicit;
   let entry = sessionCatalogEntry(input.catalog, explicit);
+  let primary = entry ? qualifiedModel(entry) : explicit;
   let automatic = false;
   let fallback = false;
   let submit = explicit !== "";

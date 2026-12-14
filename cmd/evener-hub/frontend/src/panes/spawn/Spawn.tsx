@@ -18,7 +18,6 @@ import {
   collectAdvancedOverrides,
   errorText,
   FALLBACK_EFFORT_LEVELS,
-  findBuiltinArgument,
   friendlyLaunchErrorMessage,
   harnessSupportsPluginSelection,
   harnessUsesEvenerModels,
@@ -46,7 +45,6 @@ import { useStore } from "zustand";
 import { useClient } from "../../shell/clientContext";
 import { resolveHeadBranch } from "../../shell/gitLocation";
 import { tellIPhoneHost, useIPhoneShare } from "../../shell/iPhoneHost";
-import { splitModelId } from "../../shell/palette/commands";
 import { CHORD_HINTS } from "../../shell/palette/helpRows";
 import { usePaneDocument } from "../../shell/paneDocument";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -124,6 +122,7 @@ import {
   filterSessionModels,
   resolveSessionLaunchModel,
   sessionDefaultOptedIn,
+  sessionHasDraftExclusions,
   sessionProviderEnabled,
   updateSessionInstance,
 } from "./instanceAvailability";
@@ -161,12 +160,7 @@ import {
   type SpawnLaunchScalars,
   spawnBuiltinBlockMessage,
 } from "./spawnLaunch";
-import {
-  PRE_SESSION_BUILTIN_IDS,
-  resolveSpawnModelItems,
-  runSpawnBuiltinAfterStart,
-  spawnBuiltinCommands,
-} from "./spawnSlashMenu";
+import { PRE_SESSION_BUILTIN_IDS, runSpawnBuiltinAfterStart, spawnBuiltinCommands } from "./spawnSlashMenu";
 import {
   classifyStartFailure,
   formatStartFailureToast,
@@ -1427,6 +1421,12 @@ function SpawnForm({
   // Every model-valued control in the spawn pane consumes this one scoped
   // response, including default-model adoption, so opening a picker and
   // resolving the working directory share one model/list request.
+  // The pane retains the complete scoped response. Availability is derived
+  // without refetching; loadCatalog remains the picker-facing filtered adapter.
+  const loadCompleteCatalog = useCallback(
+    (refresh?: boolean) => loadModelList(refresh).then((response) => modelListToCatalog(response)),
+    [loadModelList],
+  );
   const loadCatalog = useCallback(
     (refresh?: boolean) => {
       // ModelSwitchTrigger's contract: refresh:true must bypass the caller's
@@ -1434,15 +1434,14 @@ function SpawnForm({
       // post-connection refresh with the listing it fetched before connecting,
       // and only providerConnected's own entries.clear() would be holding that
       // apart - an invisible coupling the loader itself should own.
-      return loadModelList(refresh).then((response) => modelListToCatalog(filterCatalog(response)));
+      return loadModelList(refresh).then((response) => {
+        const complete = modelListToCatalog(response);
+        setModelCatalog((previous) => mergeCatalogSnapshot(previous, complete));
+        setModelCatalogStamp({ scope: `${harness}\0${cwd}`, loader: loadCompleteCatalog });
+        return modelListToCatalog(filterCatalog(response));
+      });
     },
-    [loadModelList, filterCatalog],
-  );
-  // The pane retains the complete scoped response. Availability is derived
-  // without refetching; loadCatalog remains the picker-facing filtered adapter.
-  const loadCompleteCatalog = useCallback(
-    (refresh?: boolean) => loadModelList(refresh).then((response) => modelListToCatalog(response)),
-    [loadModelList],
+    [loadModelList, filterCatalog, harness, cwd, loadCompleteCatalog],
   );
   // A successful access check returns to the draft that opened setup. The
   // connector has already retired its own operation; here we close the dialog
@@ -2140,8 +2139,39 @@ function SpawnForm({
     (modelCatalogStamp.scope !== `${harness}\0${cwd}` || modelCatalogStamp.loader !== loadCompleteCatalog);
 
   const allowAutomaticFallback = !remoteLaunch && usesEvenerModels && !providerConnectionScopeMatches;
+  const slashModelMatch =
+    pluginSelectionSupported && attachments.items.length === 0 && skillNames.length === 0 && commandNames.length === 0
+      ? matchBuiltinInvocation(prompt, spawnBuiltinCommands())
+      : null;
+  const availableSlashCatalog =
+    scopedModelCatalog === null
+      ? null
+      : {
+          ...scopedModelCatalog,
+          models: filterSessionModels(
+            scopedModelCatalog.models,
+            providerSetup.instances,
+            sessionInstances,
+            submittedSource,
+            providerInstancesSettled,
+          ),
+        };
+  const slashPreview = slashModelMatch
+    ? resolveSpawnBuiltinLaunch({
+        match: slashModelMatch,
+        remoteLaunch,
+        scopedModelCatalog: availableSlashCatalog,
+        modelCatalogScopeMismatch,
+        effortModel: advancedModel || model || resolvedDefaultModel,
+        reasoningEffort,
+      })
+    : null;
+  const slashPreviewModel =
+    slashPreview?.kind === "scalars" && slashPreview.scalars.modelProvider && slashPreview.scalars.model
+      ? `${slashPreview.scalars.modelProvider}/${slashPreview.scalars.model}`
+      : null;
   const decisionInput = {
-    slashModel: null,
+    slashModel: slashPreviewModel,
     overrides: advancedOverrides,
     model,
     defaultModel: resolvedDefaultModel,
@@ -2154,39 +2184,47 @@ function SpawnForm({
     allowAutomaticFallback,
   };
   const modelDecision = resolveSessionLaunchModel(decisionInput);
-  const availableModelCatalog =
-    scopedModelCatalog === null ? null : { ...scopedModelCatalog, models: modelDecision.availableModels ?? [] };
   const noSessionModels =
     resolvedDefaults !== null &&
     modelDecision.availableModels?.length === 0 &&
     (sessionInstances?.source === submittedSource || resolvedDefaultModel === "");
+  const explicitModel = modelDecision.primary !== "" && !modelDecision.automatic;
   const modelRequired =
     usesEvenerModels &&
-    model === "" &&
-    advancedModel === "" &&
     (modelDecision.pending ||
       modelDecision.excluded ||
-      (!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
-      noSessionModels);
+      (!explicitModel && !remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
+      (!explicitModel && noSessionModels));
+  const advancedOverrideOwnsModel = advancedModel !== "" && model === "" && slashPreviewModel === null;
   const modelTriggerState = modelRequired
     ? "required"
-    : model || modelDecision.fallback
-      ? "chosen"
-      : resolvedDefaultModel !== ""
+    : advancedOverrideOwnsModel
+      ? resolvedDefaultModel !== ""
         ? "resolved-default"
-        : "default";
+        : "default"
+      : explicitModel || modelDecision.fallback
+        ? "chosen"
+        : resolvedDefaultModel !== ""
+          ? "resolved-default"
+          : "default";
   const modelTriggerLabel = modelRequired
     ? MODEL_CHOOSE_LABEL
-    : model !== ""
-      ? model
-      : modelDecision.fallback
-        ? modelDecision.primary
-        : modelDecision.automatic && modelDecision.primary !== ""
+    : advancedOverrideOwnsModel
+      ? resolvedDefaultModel !== ""
+        ? `${resolvedDefaultModel} (default)`
+        : "(default)"
+      : modelDecision.primary === ""
+        ? "(default)"
+        : modelDecision.automatic && !modelDecision.fallback
           ? `${modelDecision.primary} (default)`
-          : resolvedDefaultModel !== ""
-            ? `${resolvedDefaultModel} (default)`
-            : "(default)";
-  const currentLaunch = { scope: `${harness}\0${cwd}`, scopeMismatch: modelCatalogScopeMismatch, ...decisionInput };
+          : modelDecision.primary;
+  const currentLaunch = {
+    scope: `${harness}\0${cwd}`,
+    scopeMismatch: modelCatalogScopeMismatch,
+    fastCheapModel: resolvedDefaults?.fastCheapModel,
+    modelFallbacks: resolvedDefaults?.modelFallbacks,
+    ...decisionInput,
+  };
   const launchDecisionRef = useRef(currentLaunch);
   launchDecisionRef.current = currentLaunch;
 
@@ -2262,19 +2300,26 @@ function SpawnForm({
   const effortLevels = knownEffortLevels ?? FALLBACK_EFFORT_LEVELS;
   const effortDisabled = !usesEvenerModels || (knownEffortLevels !== null && knownEffortLevels.length === 0);
   const automaticFallback = modelDecision.automatic;
+  const advancedEffort =
+    typeof advancedOverrides.reasoningEffort === "string" ? advancedOverrides.reasoningEffort.trim() : "";
+  const winningReasoningEffort =
+    (slashPreview?.kind === "scalars" ? slashPreview.scalars.reasoningEffort : undefined) ??
+    (advancedEffort || reasoningEffort);
   const activeReasoningEffort =
     automaticFallback &&
-    reasoningEffort !== "" &&
-    reasoningEffort !== "none" &&
+    winningReasoningEffort !== "" &&
+    winningReasoningEffort !== "none" &&
     knownEffortLevels !== null &&
-    !knownEffortLevels.includes(reasoningEffort)
+    !knownEffortLevels.includes(winningReasoningEffort)
       ? ""
-      : reasoningEffort;
+      : winningReasoningEffort;
   // The effort a session started now would inherit, once launch/resolve has
   // landed with one: the open list names it on the empty option's
   // "(default)", and the closed readout shows it as the effort itself.
   const resolvedEffortDefault =
     typeof resolvedDefaults?.reasoningEffort === "string" ? resolvedDefaults.reasoningEffort.trim() : "";
+  const effortDefault =
+    winningReasoningEffort !== "" && activeReasoningEffort === "" ? undefined : resolvedEffortDefault;
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.
   const sandboxOverride = mergeAccessModeSandbox(advancedOverrides, accessMode)?.sandbox?.trim();
@@ -2490,12 +2535,8 @@ function SpawnForm({
       }
       return { models: [...models, entry], recent, diagnostics };
     });
-    // The picker and pane share the same raw response cache, so a successful
-    // pick is a current-scope validation snapshot even
-    // when the background load failed (or hasn't landed): stamp it, or a
-    // typed /model for the just-picked model stays refused against the stale
-    // (usually null) stamp.
-    setModelCatalogStamp({ scope: `${harness}\0${cwd}`, loader: loadCompleteCatalog });
+    // The successful picker load already stamped its complete raw response;
+    // this merge contributes only the picked entry's richer metadata.
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
@@ -2524,45 +2565,10 @@ function SpawnForm({
     if (files.length > 0) attachments.ingestFiles(files, (message) => toasts.push("error", message));
   }
 
-  // A valid /model invocation supplies the missing model itself, so it
-  // bootstraps past the required-model guard: the value rides thread/start
-  // (doSpawn's launch-scalar path below), and neither the button nor
-  // handleSpawn may refuse a submit that CAN succeed.
-  //
-  // A catalog that never committed for this scope (stamp null and no scope
-  // mismatch) cannot vouch for the value, so - parallel to doSpawn - a
-  // shape-valid `provider/model` still bootstraps and thread/start judges it;
-  // withholding Start here would dead-end the ~250ms settle window (or a
-  // failed refresh) for a value that would succeed. A scope-matched catalog
-  // still has to list the value, and proven staleness (another scope/loader's
-  // stamp) still withholds Start.
-  const slashModelBootstrap =
-    modelRequired &&
-    pluginSelectionSupported &&
-    attachments.items.length === 0 &&
-    skillNames.length === 0 &&
-    commandNames.length === 0
-      ? (() => {
-          const match = matchBuiltinInvocation(prompt, spawnBuiltinCommands());
-          if (match?.command.id !== "model" || match.argsText.trim() === "") return null;
-          const value = match.argsText.trim();
-          if (scopedModelCatalog === null && !modelCatalogScopeMismatch) {
-            const { provider, model: modelId } = splitModelId(value);
-            return provider !== "" && modelId !== "" ? value : null;
-          }
-          return findBuiltinArgument(resolveSpawnModelItems(availableModelCatalog), value) !== undefined ? value : null;
-        })()
-      : null;
-  const slashModelMatch =
-    pluginSelectionSupported && attachments.items.length === 0 && skillNames.length === 0 && commandNames.length === 0
-      ? matchBuiltinInvocation(prompt, spawnBuiltinCommands())
-      : null;
-  const slashModelDecision = resolveSessionLaunchModel({
-    ...decisionInput,
-    slashModel: slashModelMatch?.command.id === "model" ? slashModelMatch.argsText : null,
-  });
+  const unresolvedDraftExclusions =
+    resolveStatus !== "ready" && sessionHasDraftExclusions(providerSetup.instances, sessionInstances, submittedSource);
   const sessionModelExcluded =
-    usesEvenerModels && (slashModelDecision.excluded || slashModelDecision.secondaryExcluded);
+    usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded || unresolvedDraftExclusions);
 
   function captureLaunchPrompt() {
     const { promptRevision, pendingShares } = draft.fields.getState();
@@ -2697,10 +2703,13 @@ function SpawnForm({
     let overrides = pluginSelectionSupported
       ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
       : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
-    if (latestAdvancedOverrides.modelFallbacks === undefined && resolvedDefaults?.modelFallbacks !== undefined) {
+    // The decision already carries Advanced model precedence and canonical identity.
+    overrides = { ...overrides };
+    delete overrides.model;
+    if (latestAdvancedOverrides.modelFallbacks === undefined && latestLaunch.modelFallbacks !== undefined) {
       overrides = {
         ...overrides,
-        modelFallbacks: resolvedDefaults.modelFallbacks.filter(providerAllowed),
+        modelFallbacks: latestLaunch.modelFallbacks.filter(providerAllowed),
       };
     }
     const resolved = resolveScalars(
@@ -2730,13 +2739,12 @@ function SpawnForm({
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: launchEffort,
     };
+    const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
+    const unresolvedExclusions = latestLaunch.defaultStatus !== "ready" && draftExclusions;
     const defaultSubmit =
-      !scalars.modelProvider &&
-      !scalars.model &&
-      latestLaunch.defaultModel === "" &&
-      (latestSessionInstances !== null || latestSessionInstances !== sessionInstances);
-    if (!latestAdvancedOverrides.fastCheapModel && resolvedDefaults?.fastCheapModel) {
-      const inherited = resolvedDefaults.fastCheapModel;
+      !scalars.modelProvider && !scalars.model && latestLaunch.defaultModel === "" && draftExclusions;
+    if (!latestAdvancedOverrides.fastCheapModel && latestLaunch.fastCheapModel) {
+      const inherited = latestLaunch.fastCheapModel;
       if (
         sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
         providerAllowed(inherited)
@@ -2748,7 +2756,11 @@ function SpawnForm({
     }
     if (
       usesEvenerModels &&
-      (submittedDecision.pending || submittedDecision.excluded || submittedDecision.secondaryExcluded || defaultSubmit)
+      (submittedDecision.pending ||
+        submittedDecision.excluded ||
+        submittedDecision.secondaryExcluded ||
+        unresolvedExclusions ||
+        defaultSubmit)
     ) {
       finishBusy();
       return;
@@ -2893,13 +2905,7 @@ function SpawnForm({
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
     // The field's own inline note already says why, so no toast here.
-    if (
-      (modelRequired && slashModelBootstrap === null) ||
-      sessionModelExcluded ||
-      providerRequired ||
-      providerInstancesPending
-    )
-      return;
+    if (modelRequired || sessionModelExcluded || providerRequired || providerInstancesPending) return;
     if (pluginSelectionBlocked) return;
     // The selected host's harness/schema answers are still in flight, so the
     // draft's launch config has not been reconciled against them yet - a submit
@@ -3045,7 +3051,7 @@ function SpawnForm({
   const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
-    (modelRequired && slashModelBootstrap === null) ||
+    modelRequired ||
     sessionModelExcluded ||
     providerRequired ||
     providerInstancesPending ||
@@ -3062,7 +3068,7 @@ function SpawnForm({
         ? `This host hasn't offered ${harness}. Choose an available harness to start.`
         : providerRequired
           ? "Connect a provider to start."
-          : (modelRequired || sessionModelExcluded) && slashModelBootstrap === null
+          : modelRequired || sessionModelExcluded
             ? "Choose a model to start."
             : explicitSelectionLoading
               ? "Waiting for the host to answer; Start is available when it does."
@@ -3316,7 +3322,7 @@ function SpawnForm({
                     <ReasoningEffortControl
                       levels={effortLevels}
                       current={activeReasoningEffort}
-                      defaultLevel={resolvedEffortDefault}
+                      defaultLevel={effortDefault}
                       onChange={handleEffortChange}
                       testId="spawn-effort"
                       id="spawn-reasoning-effort"
