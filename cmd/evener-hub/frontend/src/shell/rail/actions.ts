@@ -326,8 +326,9 @@ export async function setSessionArchived(
     if (navigation.targets.length) return true;
     // A broadcast can start refreshing the row before an empty receipt arrives.
     // Join only its visible owners, without refetching or waiting on unrelated locations.
-    const owners = [...state.visibleResourceKeys].filter((id) => {
-      const page = state.resources.get(id);
+    const latest = navigationStore.getState();
+    const owners = [...latest.visibleResourceKeys].filter((id) => {
+      const page = latest.resources.get(id);
       if (!page?.normalized || page.key.kind === "location" || !(page.loading || page.stale || page.error))
         return false;
       return [...page.normalized.graph.entities.values()].some(

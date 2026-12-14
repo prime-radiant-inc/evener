@@ -2760,7 +2760,8 @@ describe("resource-backed Rail", () => {
     if (!trigger) throw new Error(`Missing action trigger for ${row.ref}`);
     fireEvent.click(trigger);
   }
-  test.each(["failed target", "broadcast-first", "unheld location", "missing placement", "slow Live", "failed Live"])(
+  const archiveReceipts = ["failed target", "broadcast-first", "unheld location", "missing placement"];
+  test.each([...archiveReceipts, "slow Live", "failed Live", "late broadcast"])(
     "session archive releases its hide after %s",
     async (scenario) => {
       const client = new FakeClient("ready");
@@ -2779,7 +2780,8 @@ describe("resource-backed Rail", () => {
       const row = summary();
       const port = new ArchiveRecordingPort();
       setTranscriptCachePortForTests(port);
-      const slowLive = scenario === "slow Live" || scenario === "failed Live";
+      const late = scenario === "late broadcast" ? deferred<void>() : undefined;
+      const slowLive = scenario === "slow Live" || scenario === "failed Live" || !!late;
       const broadcast = scenario === "broadcast-first" || slowLive;
       const held = scenario === "failed target" || broadcast;
       let reads = 0;
@@ -2788,6 +2790,7 @@ describe("resource-backed Rail", () => {
           return wireSnapshot(params, manifest({ catalogs: emptyManifest().catalogs }), '"m"', 1, "g1");
         if (params.resource === "location") {
           reads++;
+          if (saved && late) await late.promise;
           if (saved && !slowLive) await gate.promise;
           if (scenario === "missing placement") return wireSnapshot(params, {}, '"incomplete"', 2, "g1");
           return wireSnapshot(params, { session: { ...row, archived: saved } }, `"${saved}"`, saved ? 2 : 1, "g1");
@@ -2803,7 +2806,7 @@ describe("resource-backed Rail", () => {
       });
       client.on("evener/archive/set", () => {
         saved = true;
-        if (broadcast) invalidate(1);
+        if (broadcast && !late) invalidate(1);
         return {
           ok: true,
           navigation: { generation_id: "g1", targets: broadcast ? [] : [target] },
@@ -2821,6 +2824,13 @@ describe("resource-backed Rail", () => {
       await act(async () => undefined);
       const live = () =>
         [...navigationStore.getState().resources.values()].find((entry) => entry.key.kind === "section");
+      if (late) {
+        expect(reads).toBe(2);
+        expect(live()).toMatchObject({ loading: false, stale: false });
+        await act(async () => invalidate(1));
+        await act(async () => late.resolve());
+        expect(reads).toBe(3);
+      }
       if (slowLive) {
         const placement = navigationStore.getState().resources.get(keyID({ kind: "location", ref: row.ref }));
         expect(placement).toMatchObject({ loading: false, stale: false, data: { session: { archived: true } } });
@@ -2831,7 +2841,7 @@ describe("resource-backed Rail", () => {
       else expect.soft(screen.queryByText(row.title)).toBeTruthy();
       expect.soft(port.calls).toEqual([]);
       await act(async () => gate.resolve());
-      if (scenario === "slow Live") expect.soft(screen.queryByText(row.title)).toBeNull();
+      if (scenario === "slow Live" || late) expect.soft(screen.queryByText(row.title)).toBeNull();
       else expect.soft(screen.queryByText(row.title)).toBeTruthy();
       const pending = scenario === "failed target" || scenario === "missing placement" || scenario === "failed Live";
       expect.soft(toastKinds()).toEqual(pending ? ["info"] : []);
