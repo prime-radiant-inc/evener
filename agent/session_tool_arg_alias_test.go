@@ -129,6 +129,52 @@ func TestPrepareToolCall_JobWatchCanonicalSourceWins(t *testing.T) {
 	}
 }
 
+// job_watch refuses send and the receiver_* keys loudly at the handler —
+// they name a receiver the watch derives itself. That refusal must fire
+// BEFORE generic repair drops the keys: healing target→source would otherwise
+// turn the refused call into a watch that silently delivers to the caller
+// instead of the intended observer (the documented sidecar shape).
+func TestPrepareToolCall_JobWatchRefusedKeysSurviveHealing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{
+			name: "target plus send",
+			args: `{"operation":"create","target":"job_1","send":{"to":"dlg_obs"}}`,
+			want: "send is not a public argument",
+		},
+		{
+			name: "job_id plus receiver_session_id",
+			args: `{"operation":"create","job_id":"job_1","receiver_session_id":"s_1"}`,
+			want: "derives its receiver from the watcher session",
+		},
+		{
+			name: "source plus receiver_delegate_id",
+			args: `{"operation":"create","source":"job_1","receiver_delegate_id":"dlg_obs"}`,
+			want: "derives its receiver from the watcher session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "refused-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			if res.PrevalErr == "" {
+				t.Fatalf("call healed into a watch instead of being refused: %+v", res.Changes)
+			}
+			if !strings.Contains(res.PrevalErr, tc.want) {
+				t.Fatalf("refusal does not teach %q: %s", tc.want, res.PrevalErr)
+			}
+		})
+	}
+}
+
 // Array-valued arguments can never be healed by a key rename — the renamed
 // value still fails the string schema — so the alias table deliberately has
 // no entries for the plural names below. Those calls must stay refused with

@@ -118,6 +118,13 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 	if t.Definition.Name == "read_transcript" {
 		args, retainedReadChanges = normalizeRetainedReadArgs(args)
 	}
+	if t.Definition.Name == "job_watch" {
+		if err := refuseJobWatchReceiverArgs(args); err != nil {
+			res.PrevalErr = err.Error()
+			res.Err = err
+			return res
+		}
+	}
 
 	// Bound only to the session's unbound result tool with the canonical
 	// default output schema: repairs malformed legacy shapes (output:null,
