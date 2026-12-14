@@ -349,6 +349,7 @@ type goalHandoff struct {
 	boundary  goalBoundary
 	delivered uint64
 	inline    bool
+	goalDrive bool
 }
 
 func (s *Session) resetGoalHandoff() {
@@ -378,6 +379,7 @@ func (s *Session) takeGoalHandoff() goalHandoff {
 	s.mu.Lock()
 	h := s.goalHandoff
 	s.goalHandoff.inline = false
+	s.goalHandoff.goalDrive = false
 	s.goalHandoff.boundary = noDecision
 	s.mu.Unlock()
 	return h
@@ -461,7 +463,7 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 // live (so Stop cancels it promptly, prior turn replies are already settled,
 // and user input / job notifications always run ahead of continuations).
 //
-// Returns (renderedInput, true, nil) to proceed into acceptContinuationInput,
+// Returns (input, true, nil) to proceed into acceptContinuationInput,
 // ("", false, nil) to stand down cleanly (blocked, cleared, parked on
 // dependents, or higher-priority user input / notification arrived during the
 // check), or ("", false, ctx.Err()) when canceled so the turn unwinds through
@@ -469,6 +471,10 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string) (string, bool, error) {
 	store := s.getOrCreateGoalStore()
 	evalState, due := store.DueEvaluation()
+	// A recognized full goal drive re-renders at the admission; other input is kept verbatim.
+	s.mu.Lock()
+	s.goalHandoff.goalDrive = due && fallbackInput == goal.Render(evalState.Objective)
+	s.mu.Unlock()
 	if !due {
 		return fallbackInput, true, nil
 	}
@@ -500,12 +506,13 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	}
 	if curEval.Generation != evalState.Generation {
 		// The live generation owns the verdict: the goal was replaced while
-		// evaluation ran, so drop the stale one and render the replacement.
+		// evaluation ran, so drop the stale one; the admission renders the
+		// live goal for a recognized drive and keeps any supplied input.
 		s.goalUpdateMu.Unlock()
 		if s.hasRunnableUserInput() {
 			return "", false, nil
 		}
-		return goal.Render(curEval.Objective), true, nil
+		return fallbackInput, true, nil
 	}
 
 	snap, outcome := store.ApplyProgressAssessment(verdict, s.sclock().Now())
@@ -533,7 +540,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 				if s.hasRunnableUserInput() {
 					return "", false, nil
 				}
-				return assessmentContinuationInput(fallbackInput, evalState.Objective, waitEval.Objective), true, nil
+				return fallbackInput, true, nil
 			}
 			return "", false, nil
 		}
@@ -567,16 +574,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if s.hasRunnableUserInput() {
 		return "", false, nil
 	}
-	return assessmentContinuationInput(fallbackInput, evalState.Objective, snap.Objective), true, nil
-}
-
-// assessmentContinuationInput re-renders a goal continuation from the outcome
-// objective; a caller-supplied continuation keeps its own text.
-func assessmentContinuationInput(input, assessedObjective, outcomeObjective string) string {
-	if input != goal.Render(assessedObjective) {
-		return input
-	}
-	return goal.Render(outcomeObjective)
+	return fallbackInput, true, nil
 }
 
 // armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after

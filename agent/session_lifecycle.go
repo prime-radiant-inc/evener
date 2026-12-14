@@ -2775,14 +2775,14 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	s.goalUpdateMu.Lock()
 	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
 	handoff := s.takeGoalHandoff()
-	if handoff.inline && !active {
+	if (handoff.inline || handoff.goalDrive) && !active {
 		s.goalUpdateMu.Unlock()
 		return false
 	}
 	silent := handoff.inline && handoff.boundary == moreWork && handoff.delivered == eval.Generation
-	if handoff.inline && !silent {
-		// Re-render from the final snapshot: the gate-time render predates the
-		// due evaluation, which may have retargeted the goal.
+	if (handoff.inline || handoff.goalDrive) && !silent {
+		// Re-render from the final snapshot: the drive's render predates the
+		// due evaluation and any concurrent SetGoal. Only inline may suppress.
 		input = goal.Render(eval.Objective)
 	}
 	if active {

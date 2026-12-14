@@ -789,9 +789,18 @@ func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
 	if got := len(evaluator.Requests()); got != 1 {
 		t.Fatalf("progress evaluations = %d, want 1", got)
 	}
+	if len(requests) == 0 {
+		t.Fatal("no worker requests captured")
+	}
+	if !requestTextContains(requests[0], goal.Render(replacement)) {
+		t.Fatal("the first request did not carry the replacement goal's prompt after the retarget won the serializer")
+	}
 	for _, req := range requests {
 		if requestTextContains(req, evidence) {
 			t.Fatal("the stale verdict's intervention reached the model after the retarget won the serializer")
+		}
+		if requestTextContains(req, goal.Render(objective)) {
+			t.Fatal("the old objective's prompt reached the model after the retarget won the serializer")
 		}
 	}
 	snap := goalSnapshot(t, sess)
