@@ -519,7 +519,7 @@ func TestGoalRoundCapHonorsSmallerLimit(t *testing.T) {
 // TestGoalRoundCapWithoutActiveGoalStillReportsLimit pins that the silent
 // round-cap cut belongs to a real goal scheduling cut: a supervision-style
 // continuation with no active goal keeps the ordinary round-limit diagnostics
-// — one notice, one event — with the pre-branch nil-error exit.
+// — one notice, one event — and returns without a typed exhaustion error.
 func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
 	t.Parallel()
 	configured := goal.GoalTurnMaxRounds
