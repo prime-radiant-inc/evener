@@ -1010,18 +1010,24 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		return res
 	}
 	// Outcome checks execute code the model wrote in the work dir, so they run
-	// under the probe's own sandbox and a scrubbed environment. Set the runner
-	// up before the probe so a host that cannot confine the checks fails closed
-	// here instead of after the probe has already run.
-	checks, cerr := newCheckRunner(cfg, probe, workDir)
-	if cerr != nil {
-		res.Status = "blocked_infra"
-		res.Error = cerr.Error()
-		res.Findings = append(res.Findings, finding{Category: "infra", Title: "check sandbox setup failed", Detail: cerr.Error()})
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+	// under the probe's own sandbox and a scrubbed environment. Only a probe
+	// with checks needs that runner: a checkless probe must not require an
+	// enforcing backend. Set the runner up before the probe so a host that
+	// cannot confine the checks fails closed here instead of after the probe
+	// has already run.
+	var checks *checkRunner
+	if len(probe.Expect.Checks) > 0 {
+		runner, cerr := newCheckRunner(cfg, probe, workDir)
+		if cerr != nil {
+			res.Status = "blocked_infra"
+			res.Error = cerr.Error()
+			res.Findings = append(res.Findings, finding{Category: "infra", Title: "check sandbox setup failed", Detail: cerr.Error()})
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		checks = runner
+		defer checks.Close()
 	}
-	defer checks.Close()
 	// timeout <= 0 means no per-probe deadline: deterministic offline tests
 	// run under go test's own -timeout as the hang backstop instead of a
 	// wall-clock budget that load spikes can breach (supersedes the

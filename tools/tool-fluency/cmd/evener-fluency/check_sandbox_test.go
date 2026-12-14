@@ -71,3 +71,46 @@ func TestCheckRunsUnderProbeSandbox(t *testing.T) {
 		t.Fatalf("check read a host file outside the probe sandbox: %s", detail)
 	}
 }
+
+// TestCheckRunnerOnlyProbesWithChecksNeedTheSandbox: a checkless probe must
+// not require an enforcing sandbox backend, while a probe whose check executes
+// agent-authored code still fails closed without one. Both probes run against
+// the same host facts, which have no usable backend.
+func TestCheckRunnerOnlyProbesWithChecksNeedTheSandbox(t *testing.T) {
+	origHost := runnerProbeSandboxHost
+	runnerProbeSandboxHost = func() sandbox.HostFacts {
+		return sandbox.HostFacts{OS: "linux", Home: t.TempDir()}
+	}
+	t.Cleanup(func() { runnerProbeSandboxHost = origHost })
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "worker-ran")
+	bin := filepath.Join(dir, "fake-evener")
+	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok\\n'\ntouch '"+marker+"'\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{
+		model: "openai/m", harness: "cli", sandbox: "workspace-write", sandboxNet: "on",
+		outDir: filepath.Join(dir, "out"), evenerBin: bin, reasoningEffort: "low",
+	}
+
+	checked := probeFile{
+		ID: "checked", Prompt: "hello",
+		Expect: expectSpec{Checks: []checkSpec{{Name: "outcome", Run: "true"}}},
+	}
+	if res := runProbe(cfg, checked, 1, map[string]bool{}, nil); res.Status != "blocked_infra" {
+		t.Fatalf("checked probe status = %q, want blocked_infra (findings=%+v)", res.Status, res.Findings)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("checked probe ran its worker despite no sandbox backend")
+	}
+
+	checkless := probeFile{ID: "checkless", Prompt: "hello"}
+	if res := runProbe(cfg, checkless, 1, map[string]bool{}, nil); res.Status != "passed" {
+		t.Fatalf("checkless probe status = %q, want passed (findings=%+v)", res.Status, res.Findings)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("checkless probe did not run its worker: %v", err)
+	}
+}
