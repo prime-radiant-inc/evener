@@ -1,46 +1,57 @@
-import type {
-  NavigationProjectResource,
-  NavigationSectionResource,
-  NavigationSessionLocation,
-  NavigationSessionSummary,
-} from "@evener/appwire-client";
+import type { NavigationSessionLocation, NavigationSessionSummary } from "@evener/appwire-client";
 import {
   isNavigationUnavailable,
+  keyID,
   type NavigationStore,
   type NavigationStoreState,
 } from "@evener/appwire-client/state/navigation";
-import { selectSessionArchived } from "./navigation/selectors";
 import { syncOutlineCacheArchivedValue } from "./outlineTranscriptSync";
 
-function collectRowRefs(rows: readonly NavigationSessionSummary[], out: Set<string>): void {
-  for (const row of rows) {
-    out.add(row.ref);
-    collectRowRefs(row.children, out);
-  }
-}
+function collectEffectiveArchiveFlags(state: NavigationStoreState): Map<string, boolean> {
+  const effective = new Map<string, boolean>();
+  const priority = new Map<string, number>();
+  const setFlag = (ref: string, tier: number, archived: boolean): void => {
+    const prev = priority.get(ref) ?? 0;
+    if (tier > prev) {
+      priority.set(ref, tier);
+      effective.set(ref, archived);
+    }
+  };
 
-function collectResourceSessionRefs(state: NavigationStoreState): Set<string> {
-  const refs = new Set<string>();
-  for (const { key, data, error } of state.resources.values()) {
+  for (const { key, data, error, normalized } of state.resources.values()) {
     if (isNavigationUnavailable(error) || !data) continue;
-    if (key.kind === "project") {
-      const project = data as NavigationProjectResource;
-      collectRowRefs(project.current.sessions, refs);
-      collectRowRefs(project.recent.sessions, refs);
-      collectRowRefs(project.archived.sessions, refs);
-    } else if (key.kind === "project_page") {
-      const page = data as { sessions?: NavigationSessionSummary[] };
-      if (page.sessions) collectRowRefs(page.sessions, refs);
-    } else if (key.kind === "section" || key.kind === "pin_section") {
-      const section = data as NavigationSectionResource;
-      collectRowRefs(section.sessions, refs);
-    } else if (key.kind === "location") {
+    if (key.kind === "location") {
       const location = data as NavigationSessionLocation;
-      refs.add(location.ref);
-      if (location.session) collectRowRefs(location.session.children, refs);
+      if (location.session !== undefined) {
+        setFlag(
+          location.ref,
+          4,
+          location.top_level && location.tier === "archived" ? true : location.session.archived === true,
+        );
+      } else if (location.top_level && location.tier !== undefined) {
+        setFlag(location.ref, 4, location.tier === "archived");
+      }
+      continue;
+    }
+    if (!normalized) continue;
+    const tier =
+      key.kind === "section"
+        ? state.visibleResourceKeys.has(keyID(key))
+          ? 3
+          : 0
+        : key.kind === "pin_section"
+          ? state.visibleResourceKeys.has(keyID(key))
+            ? 2
+            : 0
+          : 1;
+    if (tier === 0) continue;
+    for (const entity of normalized.graph.entities.values()) {
+      if (entity.kind !== "session") continue;
+      const session = entity.value as NavigationSessionSummary;
+      setFlag(session.ref, tier, session.archived === true);
     }
   }
-  return refs;
+  return effective;
 }
 
 /** Reconciles cached transcript archive flags in the background when settled
@@ -50,9 +61,8 @@ export function startNavigationArchiveSync(navigation: NavigationStore): () => v
   const seenSessionArchived = new Map<string, boolean>();
 
   const reconcile = (state: NavigationStoreState): void => {
-    for (const ref of collectResourceSessionRefs(state)) {
-      const archived = selectSessionArchived(ref, state);
-      if (archived === undefined || seenSessionArchived.get(ref) === archived) continue;
+    for (const [ref, archived] of collectEffectiveArchiveFlags(state)) {
+      if (seenSessionArchived.get(ref) === archived) continue;
       seenSessionArchived.set(ref, archived);
       void syncOutlineCacheArchivedValue(ref, archived);
     }
