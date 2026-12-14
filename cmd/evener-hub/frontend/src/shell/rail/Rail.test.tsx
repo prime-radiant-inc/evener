@@ -1162,7 +1162,7 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog, loadProject });
     render(<Rail revealTarget="local:target" />);
     await act(async () => undefined);
-    expect(sectionDisclosure("Projects").getAttribute("aria-expanded")).toBe("true");
+    expect(navigationStore.getState().expanded.get(PROJECTS_SECTION_KEY)).toBe(true);
     expect(loadCatalog).toHaveBeenCalledWith("test_runs");
     expect(loadProject).toHaveBeenCalledWith("tr");
   });
@@ -1226,8 +1226,8 @@ describe("resource-backed Rail", () => {
     const first = render(<Rail />);
     // The Projects fold owns the active row while the Archived fold keeps the
     // archived one: no third fold hides either.
-    expect(screen.queryByText("Legacy active")).toBeNull();
-    expect(screen.getByText("Legacy archived")).toBeTruthy();
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeNull();
+    expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeTruthy();
     first.unmount();
 
     localStorage.setItem(
@@ -1236,8 +1236,8 @@ describe("resource-backed Rail", () => {
     );
     installState([legacy()]);
     render(<Rail />);
-    expect(screen.getByText("Legacy active")).toBeTruthy();
-    expect(screen.queryByText("Legacy archived")).toBeNull();
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeTruthy();
+    expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeNull();
   });
 
   // A location names the catalog that holds its project, so a deep link can
