@@ -374,7 +374,12 @@ func lockWorkspaceGCWithCreate(wsRoot string, exclusive, create bool) (func(), e
 	}
 	defer func() { _ = unix.Close(dirFd) }()
 
-	lockFd, err := unix.Openat(dirFd, ".gc.lock", unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	const flags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	lockFd, err := unix.Openat(dirFd, ".gc.lock", flags|unix.O_CREAT, 0o600)
+	if errors.Is(err, unix.ENOENT) {
+		// On Darwin, O_CREAT can report ENOENT when another caller creates the lock first.
+		lockFd, err = unix.Openat(dirFd, ".gc.lock", flags, 0)
+	}
 	if err != nil {
 		return nil, mapOpenErr(err)
 	}
