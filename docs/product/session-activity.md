@@ -1644,8 +1644,10 @@ require the `test_runs` descriptor, so the hub keeps its count at zero and
 returns an empty page for that catalog until the next protocol break.
 
 Older hubs can send both active and archived projects in `test_runs`. Clients
-place those rows by `is_archived`, keeping the original catalog for paging,
-project reads and archived sessions. A project key alone can be ambiguous.
+place those rows by `is_archived` and use the original catalog for catalog
+pages, scoped project reads and archived sessions. A project key alone can be
+ambiguous. Hubs that omit the catalog from a location require unscoped
+project reads.
 Keep this reader until the minimum supported hub no longer sends those rows.
 
 Navigation carries own-session running-job and watch counts plus bounded running
