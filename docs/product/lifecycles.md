@@ -168,6 +168,20 @@ ACP harness and its parent cannot interleave a read-modify-write.
 States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 `SetTerminal` only moves an `active` goal.
 
+### Goal admission
+
+An eligible goal admission sends the full `goal.Render` reminder as a real
+continuation record: a would-be stop with an eligible goal, a fresh drive,
+or an objective whose delivered generation has changed. The one suppression
+is narrow. At a scheduling cut in the same drain, a 30-round cap, an
+observer yield or a pending notification, the worker labels the boundary as
+more work, and an objective whose reminder is already delivered resumes
+without a new copy: the next turn opens with the ordinary turn-start signal
+and no second goal record, while the server re-samples the goal, queue, ask
+and frontier facets so the live view stays current. The suppression expires
+with its drain, and a due admission can also stand down without running, for
+a cleared or blocked goal, parked dependents, or higher-priority input.
+
 ### Host operation
 
 States: `pending`, `running`, `complete`, `failed`, `interrupted`,

@@ -1401,8 +1401,10 @@ type Session struct {
 	goalHoldEpoch          uint64
 	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
 	// per-continuation turn state from admission to armGoalContinuation.
-	// Guarded by s.mu.
+	// goalHandoff carries the drain-local stop-versus-cut decision to the next
+	// admission attempt (see session_goal.go). Guarded by s.mu.
 	contGoalIdentity goalIdentity
+	goalHandoff      goalHandoff
 	contLoopBefore   int
 	contLoopTracked  bool
 	contStoodDown    bool
