@@ -2196,28 +2196,32 @@ function SpawnForm({
       (!explicitModel && !remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
       (!explicitModel && noSessionModels));
   const advancedOverrideOwnsModel = advancedModel !== "" && model === "" && slashPreviewModel === null;
-  const modelTriggerState = modelRequired
-    ? "required"
-    : advancedOverrideOwnsModel
-      ? resolvedDefaultModel !== ""
-        ? "resolved-default"
-        : "default"
-      : explicitModel || modelDecision.fallback
-        ? "chosen"
-        : resolvedDefaultModel !== ""
+  const providerChoiceRequired =
+    !remoteLaunch && providerConnectionScopeMatches && model === "" && advancedModel === "";
+  const modelTriggerState =
+    providerChoiceRequired || modelRequired
+      ? "required"
+      : advancedOverrideOwnsModel
+        ? resolvedDefaultModel !== ""
           ? "resolved-default"
-          : "default";
-  const modelTriggerLabel = modelRequired
-    ? MODEL_CHOOSE_LABEL
-    : advancedOverrideOwnsModel
-      ? resolvedDefaultModel !== ""
-        ? `${resolvedDefaultModel} (default)`
-        : "(default)"
-      : modelDecision.primary === ""
-        ? "(default)"
-        : modelDecision.automatic && !modelDecision.fallback
-          ? `${modelDecision.primary} (default)`
-          : modelDecision.primary;
+          : "default"
+        : explicitModel || modelDecision.fallback
+          ? "chosen"
+          : resolvedDefaultModel !== ""
+            ? "resolved-default"
+            : "default";
+  const modelTriggerLabel =
+    modelTriggerState === "required"
+      ? MODEL_CHOOSE_LABEL
+      : advancedOverrideOwnsModel
+        ? resolvedDefaultModel !== ""
+          ? `${resolvedDefaultModel} (default)`
+          : "(default)"
+        : modelDecision.primary === ""
+          ? "(default)"
+          : modelDecision.automatic && !modelDecision.fallback
+            ? `${modelDecision.primary} (default)`
+            : modelDecision.primary;
   const currentLaunch = {
     scope: `${harness}\0${cwd}`,
     scopeMismatch: modelCatalogScopeMismatch,
