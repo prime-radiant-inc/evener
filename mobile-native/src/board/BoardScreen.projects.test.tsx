@@ -1179,7 +1179,7 @@ it("pages the archived unresolved folder separately from the active one", async 
 	const id = hubId();
 	adoptedAnHourAgo(id);
 	const key = "no-project";
-	const rows = Array.from({ length: 21 }, (_, index) =>
+	const rows = Array.from({ length: 51 }, (_, index) =>
 		session(`local:archived-${index}`, { project: key, live: false, updated_at: minutesAgo(20 + index) }),
 	);
 	const fake = hub({
@@ -1193,7 +1193,8 @@ it("pages the archived unresolved folder separately from the active one", async 
 		},
 		projectPages: {
 			"no-project:current": [session("local:active", { project: key, live: false })],
-			"archived_projects:no-project:current": rows,
+			"archived_projects:no-project:current": [],
+			"archived_projects:no-project:archived": rows,
 		},
 	});
 	connect(id, fake.client, "ready");
@@ -1204,14 +1205,24 @@ it("pages the archived unresolved folder separately from the active one", async 
 	await settleMicrotasks();
 	expect(shownSessions(tree)).not.toContain("local:active");
 	expect(shownSessions(tree)).toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[50].ref);
 	expect(sessionPageReads(fake)).toContain("archived_projects recent@0");
-	pressMoreRow(tree, "archived", (item) => item.kind === "more" && item.projectKey === key);
+	pressMoreRow(tree, "archived", (item) => item.kind === "more" && item.projectKey === key && item.tier === "archived");
 	await settleMicrotasks();
-	expect(shownSessions(tree)).toContain(rows[20].ref);
+	expect(fake.archivedReads).toEqual([
+		{ catalog: "archived_projects", projectKey: key },
+		{ catalog: "archived_projects", projectKey: key, cursor: "50" },
+	]);
+	expect(shownSessions(tree)).toContain(rows[50].ref);
 	pressProjectRow(tree, "projects", key);
 	await settleMicrotasks();
 	expect(shownSessions(tree)).toContain("local:active");
-	expect(shownSessions(tree)).toContain(rows[20].ref);
+	expect(shownSessions(tree)).toContain(rows[50].ref);
+	pressProjectRow(tree, "archived", key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:active");
+	expect(shownSessions(tree)).not.toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[50].ref);
 	act(() => tree.unmount());
 });
 
