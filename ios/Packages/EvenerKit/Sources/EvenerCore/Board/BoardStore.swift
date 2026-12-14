@@ -89,6 +89,9 @@ public final class BoardStore {
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var projectsShown = false
+    /// The catalog each shown project was read from, so a legacy test-run
+    /// project's sessions and archive list use that catalog.
+    @ObservationIgnored private var projectSources: [String: NavigationCatalog] = [:]
     @ObservationIgnored private var expansions: [NavigationCatalog: [String]] = [:]
     private var expanded: [String] {
         get { expansions[visibleCatalog] ?? [] }
@@ -280,6 +283,7 @@ public final class BoardStore {
         }
         readers.manifest.resume()
         readers.catalog?.resume()
+        readers.legacyCatalog?.resume()
         for group in readers.groups.values { group.resume() }
         retryProjectReads()
         fillAll()
@@ -294,7 +298,8 @@ public final class BoardStore {
     /// back into view.
     public func retryProjectReads() {
         guard !paused, let readers else { return }
-        if let catalog = readers.catalog, !catalog.state.loading, catalog.state.failed || !catalog.state.loaded {
+        for catalog in [readers.catalog, readers.legacyCatalog].compactMap({ $0 }) {
+            guard !catalog.state.loading, catalog.state.failed || !catalog.state.loaded else { continue }
             if catalog.state.loaded, !catalog.state.rows.isEmpty {
                 Task { await catalog.more() }
             } else {
@@ -335,21 +340,33 @@ public final class BoardStore {
     public func showProjects() {
         projectsShown = true
         guard let readers, readers.catalog == nil else { return }
-        attachCatalog(readers)
+        attachCatalog()
         publish()
     }
 
     public func loadMoreProjects() async {
-        guard let catalog = readers?.catalog else { return }
-        let state = catalog.state
-        guard !state.loading, !state.failed, state.loaded, state.remaining > 0 else { return }
-        await catalog.more()
+        guard let readers else { return }
+        for catalog in [readers.catalog, readers.legacyCatalog].compactMap({ $0 }) {
+            let state = catalog.state
+            guard !state.loading, !state.failed, state.loaded, state.remaining > 0 else { continue }
+            await catalog.more()
+            return
+        }
     }
 
     public func selectCatalog(_ next: NavigationCatalog) {
         guard catalog != next else { return }
         catalog = next
         updateProjectCatalog()
+    }
+
+    /// The catalog a shown project was read from.
+    public func sourceCatalog(for project: NavigationProjectSummary) -> NavigationCatalog {
+        projectSource(project.key)
+    }
+
+    private func projectSource(_ key: String) -> NavigationCatalog {
+        projectSources[key] ?? visibleCatalog
     }
 
     public var supportsProjectOrder: Bool { session.features.navigationProjectSort }
@@ -587,11 +604,16 @@ public final class BoardStore {
         let manifest: ManifestReader
         var categories: [String: NavigationPageReader<NavigationSessionSummary>] = [:]
         var catalog: NavigationPageReader<NavigationProjectSummary>?
+        /// An older hub's test-run catalog, read alongside the chosen one.
+        var legacyCatalog: NavigationPageReader<NavigationProjectSummary>?
         var groups: [String: ProjectGroupReaders] = [:]
 
         /// Every paged reader the Board itself keeps current.
         var pages: [any BoardPagedReader] {
-            boardPages + (catalog.map { [$0] } ?? [])
+            var pages = boardPages
+            if let catalog { pages.append(catalog) }
+            if let legacyCatalog { pages.append(legacyCatalog) }
+            return pages
         }
 
         /// The paged readers whose failure the Board retries by rebinding:
@@ -609,12 +631,13 @@ public final class BoardStore {
         var pins: NavigationPageState<NavigationPinSectionDescriptor>?
         var categories: [String: NavigationPageState<NavigationSessionSummary>] = [:]
         var catalog: NavigationPageState<NavigationProjectSummary>?
+        var legacyCatalog: NavigationPageState<NavigationProjectSummary>?
         var groups: [String: (current: NavigationPageState<NavigationSessionSummary>?, recent: NavigationPageState<NavigationSessionSummary>?)] = [:]
         var manifest: NavigationManifest?
 
         var isEmpty: Bool {
-            live == nil && needsYou == nil && pins == nil && categories.isEmpty && catalog == nil && groups.isEmpty
-                && manifest == nil
+            live == nil && needsYou == nil && pins == nil && categories.isEmpty && catalog == nil
+                && legacyCatalog == nil && groups.isEmpty && manifest == nil
         }
     }
 
@@ -659,7 +682,7 @@ public final class BoardStore {
             })
         )
         self.readers = readers
-        if projectsShown { attachCatalog(readers) }
+        if projectsShown { attachCatalog() }
         for key in expanded { readGroup(key, readers) }
         if paused {
             for page in self.readers?.pages ?? [] { page.cancel() }
@@ -709,6 +732,7 @@ public final class BoardStore {
             next.categories[id] = kept(reader, self.kept.categories[id])
         }
         if let catalog = readers.catalog { next.catalog = kept(catalog, self.kept.catalog) }
+        if let catalog = readers.legacyCatalog { next.legacyCatalog = kept(catalog, self.kept.legacyCatalog) }
         // Only an expanded project is read again by the next connection; a
         // collapsed one's rows would never be replaced, so they are not kept.
         for (key, group) in readers.groups where expanded.contains(key) {
@@ -731,9 +755,23 @@ public final class BoardStore {
         )
     }
 
-    private func attachCatalog(_ readers: Readers) {
-        let catalog = NavigationPageReader<NavigationProjectSummary>(
-            key: .catalog(visibleCatalog, offset: 0, limit: Self.projectCatalogLimit),
+    private func attachCatalog() {
+        self.readers?.catalog = projectReader(visibleCatalog)
+        if advertisesLegacyRows, self.readers?.legacyCatalog == nil {
+            self.readers?.legacyCatalog = projectReader(.testRuns)
+        }
+        if paused {
+            self.readers?.catalog?.cancel()
+            self.readers?.legacyCatalog?.cancel()
+        } else {
+            if let catalog = self.readers?.catalog { Task { await catalog.refresh() } }
+            if let legacy = self.readers?.legacyCatalog { Task { await legacy.refresh() } }
+        }
+    }
+
+    private func projectReader(_ catalog: NavigationCatalog) -> NavigationPageReader<NavigationProjectSummary> {
+        NavigationPageReader(
+            key: .catalog(catalog, offset: 0, limit: Self.projectCatalogLimit),
             read: { [weak self] params in
                 guard let self else { throw CancellationError() }
                 return try await session.call(.evenerNavigationRead, params)
@@ -742,24 +780,47 @@ public final class BoardStore {
             identity: \.key,
             onChange: { [weak self] in self?.publish() }
         )
-        self.readers?.catalog = catalog
-        if paused { catalog.cancel() } else { Task { await catalog.refresh() } }
+    }
+
+    /// An older hub still lists projects in the retired test-run catalog;
+    /// none on a hub that groups projects by archive status alone.
+    private var advertisesLegacyRows: Bool { (manifest?.catalogs.testRuns.count ?? 0) > 0 }
+
+    /// Attaches or retires the legacy test-run reader as the manifest says.
+    /// Retiring it is the whole compatibility cost once the supported hub
+    /// floor excludes hubs that serve those rows.
+    private func followLegacyCatalog(_ manifest: NavigationManifest?) {
+        guard projectsShown, (manifest?.catalogs.testRuns.count ?? 0) > 0 else {
+            guard let legacy = readers?.legacyCatalog else { return }
+            readers?.legacyCatalog = nil
+            kept.legacyCatalog = nil
+            legacy.cancel()
+            return
+        }
+        guard readers?.legacyCatalog == nil else { return }
+        let legacy = projectReader(.testRuns)
+        readers?.legacyCatalog = legacy
+        if paused { legacy.cancel() } else { Task { await legacy.refresh() } }
     }
 
     private func readGroup(_ projectKey: String, _ readers: Readers) {
         if let group = readers.groups[projectKey] {
-            if !paused { group.refreshUnloaded() }
-            return
+            guard group.sourceCatalog != projectSource(projectKey) else {
+                if !paused { group.refreshUnloaded() }
+                return
+            }
+            group.cancel()
         }
         let read: NavigationRead = { [weak self] params in
             guard let self else { throw CancellationError() }
             return try await session.call(.evenerNavigationRead, params)
         }
+        let source = projectSource(projectKey)
         let group = ProjectGroupReaders(
             current: sessionReader(
-                .projectPage(projectKey: projectKey, tier: .current, offset: 0, limit: Self.projectPageLimit, catalog: visibleCatalog, order: effectiveProjectOrder), read),
+                .projectPage(projectKey: projectKey, tier: .current, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read),
             recent: sessionReader(
-                .projectPage(projectKey: projectKey, tier: .recent, offset: 0, limit: Self.projectPageLimit, catalog: visibleCatalog, order: effectiveProjectOrder), read)
+                .projectPage(projectKey: projectKey, tier: .recent, offset: 0, limit: Self.projectPageLimit, catalog: source, order: effectiveProjectOrder), read)
         )
         self.readers?.groups[projectKey] = group
         if paused { group.cancel() } else { group.refreshUnloaded() }
@@ -802,7 +863,10 @@ public final class BoardStore {
         fill(readers.needsYou)
         fill(readers.pins)
         for page in readers.categories.values { fill(page) }
-        if !search.query.isEmpty, let catalog = readers.catalog { fill(catalog) }
+        if !search.query.isEmpty {
+            if let catalog = readers.catalog { fill(catalog) }
+            if let legacy = readers.legacyCatalog { fill(legacy) }
+        }
     }
 
     private func publish() {
@@ -825,6 +889,7 @@ public final class BoardStore {
             if readers.pins.state.loaded { kept.pins = nil }
             if readers.manifest.state.loaded { kept.manifest = nil }
             if let catalog = readers.catalog, catalog.state.loaded { kept.catalog = nil }
+            if let legacy = readers.legacyCatalog, legacy.state.loaded { kept.legacyCatalog = nil }
             for (key, group) in readers.groups {
                 if group.current.state.loaded { kept.groups[key]?.current = nil }
                 if group.recent.state.loaded { kept.groups[key]?.recent = nil }
@@ -836,6 +901,12 @@ public final class BoardStore {
             saveSnapshot(readers)
         }
         derive()
+        if let readers {
+            for key in expanded
+            where projectSources[key] != nil && readers.groups[key]?.sourceCatalog != projectSources[key] {
+                readGroup(key, readers)
+            }
+        }
         scheduleRetry()
     }
 
@@ -927,9 +998,10 @@ public final class BoardStore {
             retained = !kept.isEmpty
             return
         }
+        let manifest = readers.manifest.state.loaded ? readers.manifest.state.manifest : kept.manifest
+        followLegacyCatalog(manifest)
         let classifier = deriveLists(
-            live: shown(readers.live, kept.live), needsYou: shown(readers.needsYou, kept.needsYou),
-            manifest: readers.manifest.state.loaded ? readers.manifest.state.manifest : kept.manifest)
+            live: shown(readers.live, kept.live), needsYou: shown(readers.needsYou, kept.needsYou), manifest: manifest)
 
         let pins = shown(readers.pins, kept.pins)
         let nextPins = pins.rows.map { descriptor in
@@ -941,8 +1013,11 @@ public final class BoardStore {
         }
         if pinSections != nextPins { pinSections = nextPins }
 
-        let catalog = readers.catalog.map { shown($0, kept.catalog) } ?? kept.catalog ?? NavigationPageState()
+        let selectedCatalog = readers.catalog.map { shown($0, kept.catalog) } ?? kept.catalog ?? NavigationPageState()
+        let legacyCatalog = readers.legacyCatalog.map { shown($0, kept.legacyCatalog) } ?? kept.legacyCatalog
+        let (catalog, nextSources) = showProjectsPage(selectedCatalog, legacyCatalog)
         if projects != catalog { projects = catalog }
+        if projectSources != nextSources { projectSources = nextSources }
         let nextGroups = catalog.rows.compactMap { project -> BoardProjectGroup? in
             let group = readers.groups[project.key]
             let previous = kept.groups[project.key]
@@ -977,6 +1052,30 @@ public final class BoardStore {
             seenMarks.prune(loadedRows)
         }
         for visit in visits { visit.boardChanged() }
+    }
+
+    /// The chosen catalog's page and, on an older hub, its test-run projects
+    /// placed by their own archive status. Each source keeps its own pages,
+    /// retries, and reconnects; a failed read adds nothing and blanks nothing.
+    private func showProjectsPage(
+        _ selected: NavigationPageState<NavigationProjectSummary>,
+        _ legacy: NavigationPageState<NavigationProjectSummary>?
+    ) -> (page: NavigationPageState<NavigationProjectSummary>, sources: [String: NavigationCatalog]) {
+        var sources = Dictionary(uniqueKeysWithValues: selected.rows.map { ($0.key, visibleCatalog) })
+        guard let legacy else { return (selected, sources) }
+        var page = selected
+        let archived = visibleCatalog == .archivedProjects
+        var keys = Set(page.rows.map(\.key))
+        for row in legacy.rows where row.isArchived == archived && keys.insert(row.key).inserted {
+            page.rows.append(row)
+            sources[row.key] = .testRuns
+        }
+        page.loaded = selected.loaded && legacy.loaded
+        page.remaining += legacy.remaining
+        page.loading = selected.loading || legacy.loading
+        page.failed = selected.failed || legacy.failed
+        page.stale = selected.stale || legacy.stale
+        return (page, sources)
     }
 
     /// While a read has failed on a ready connection, rebind after a backoff
@@ -1083,6 +1182,11 @@ final class ProjectGroupReaders {
     }
 
     var statuses: [NavigationPageStatus] { [current.pageStatus, recent.pageStatus] }
+
+    var sourceCatalog: NavigationCatalog? {
+        guard case .projectPage(_, _, _, _, let catalog, _) = current.resourceKey else { return nil }
+        return catalog
+    }
 
     /// Reads each tier that has neither loaded nor a read out.
     func refreshUnloaded() {
