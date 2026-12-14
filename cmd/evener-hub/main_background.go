@@ -41,7 +41,7 @@ var (
 )
 
 func refreshPastOnStatus(past *hubcore.PastIndex) func(string) {
-	return func(sessionID string) { past.RefreshOne(sessionID) }
+	return past.RefreshStatus
 }
 
 func watchHubRoster(ctx context.Context, roster *hubcore.Roster) {

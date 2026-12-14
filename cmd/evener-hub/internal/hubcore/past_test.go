@@ -36,7 +36,7 @@ func foldNow(t *testing.T, idx *PastIndex, entry PastEntry) {
 	rebuildGen := idx.rebuildGen
 	idGen := idx.idGen[entry.Row().ID]
 	idx.mu.RUnlock()
-	if !idx.foldOne(entry, "", rebuildGen, idGen) {
+	if !idx.foldOne(entry, "", rebuildGen, idGen, true) {
 		t.Fatalf("foldOne declined for %s with no racing Rebuild", entry.Row().ID)
 	}
 }
@@ -182,12 +182,12 @@ func fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	probeIDGen := idx.idGen[id]
 	idx.mu.RUnlock()
 
-	if !idx.evict(id, probeRebuildGen, probeIDGen) { // another Find confirmed the disk no longer holds it
+	if !idx.evict(id, probeRebuildGen, probeIDGen, true) { // another Find confirmed the disk no longer holds it
 		t.Fatal("evict declined despite current generations")
 	}
 
 	// The in-flight probe's entry (read before the eviction) must not be folded.
-	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}, ""), "", probeRebuildGen, probeIDGen) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}, ""), "", probeRebuildGen, probeIDGen, true) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 	if _, ok := idx.findCached(id); ok {
@@ -412,7 +412,7 @@ func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T
 	rebuildGen := idx.rebuildGen
 	idx.mu.RUnlock()
 
-	if !idx.evict(id, rebuildGen, before) { // the id is not indexed; a cache-miss Find reaches here
+	if !idx.evict(id, rebuildGen, before, true) { // the id is not indexed; a cache-miss Find reaches here
 		t.Fatal("evict declined despite current generations")
 	}
 
@@ -422,7 +422,7 @@ func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T
 	if after == before {
 		t.Fatal("evicting an absent id did not bump its id generation")
 	}
-	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id}, ""), "", 0, before) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id}, ""), "", 0, before, true) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 }
@@ -440,10 +440,10 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
 	idGen := idx.idGen[id]
 	idx.mu.RUnlock()
 
-	if !idx.evict(id, rebuildGen, idGen) {
+	if !idx.evict(id, rebuildGen, idGen, true) {
 		t.Fatal("evict declined with the current generations")
 	}
-	if idx.evict(id, rebuildGen, idGen) {
+	if idx.evict(id, rebuildGen, idGen, true) {
 		t.Fatal("evict proceeded with generations a later eviction had superseded")
 	}
 }
@@ -463,12 +463,12 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 
 	// A concurrent fold indexes the session between the miss's probe and its
 	// eviction.
-	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "folded"}, ""), "", rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "folded"}, ""), "", rebuildGen, probeIDGen, true) {
 		t.Fatal("foldOne declined with the current generations")
 	}
 	// The stale miss's eviction must re-validate the per-id generation and
 	// decline instead of deleting the just-folded row.
-	if idx.evict(id, rebuildGen, probeIDGen) {
+	if idx.evict(id, rebuildGen, probeIDGen, true) {
 		t.Fatal("evict deleted a row a racing fold had published")
 	}
 	if _, ok := idx.findCached(id); !ok {
@@ -492,11 +492,11 @@ func fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T
 	idx.mu.RUnlock()
 
 	// An unrelated id's confirmed-absence eviction...
-	if !idx.evict(other, rebuildGen, otherIDGen) {
+	if !idx.evict(other, rebuildGen, otherIDGen, true) {
 		t.Fatal("evict of the unrelated id declined")
 	}
 	// ...must leave an in-flight fold of the first id able to proceed.
-	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "in-flight"}, ""), "", rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "in-flight"}, ""), "", rebuildGen, probeIDGen, true) {
 		t.Fatal("evicting an unrelated id invalidated a fold for another session")
 	}
 	if _, ok := idx.findCached(id); !ok {
