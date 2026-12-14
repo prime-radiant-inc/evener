@@ -46,6 +46,7 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 
 - Every production symbol needs a production caller. A test-only seam needs a behavior test that cannot reach the failure any other way.
 - Before writing a path, fsync, truncate, or clone helper, grep for the shared one and use it.
+- Extract a shared abstraction only when it deletes more production lines than it adds across at least three real callers with the same lifecycle; never wrap two callers in a policy-bag generic.
 - Comments state the invariant. History, review rounds, issue IDs, and spec section numbers belong in the commit message.
 - No test file or test name carries a sprint, round, pass, or coverage-percentage label.
 - New compatibility code names its removal condition in the PR description.
@@ -68,4 +69,5 @@ Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developin
 
 - Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
 - Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
+- The issue-filing bar applies to every review source (`par`, `/simplify-code`, and RoboRev). Never open a public GitHub issue for a defect in code not yet merged to `main`; record deferred branch findings in the PR body and file post-merge only if still live on `main`.
 - Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.

@@ -17,9 +17,12 @@ batches against the full open set, not one-at-a-time as issues arrive.
 The `gh` CLI is the only required tool:
 
 ```
-gh issue list --repo prime-radiant-inc/evener --state open --limit 200 \
+gh issue list --repo prime-radiant-inc/evener --state open --limit 500 \
   --json number,title,labels,createdAt,body
 ```
+
+`gh issue list` truncates at the limit. If the open count exceeds 500, page
+through the API instead of assuming the list is complete.
 
 Export the full set to JSON, read the bodies, and apply labels with:
 
@@ -62,6 +65,20 @@ carry several. These are the categories in use:
 | `flake` | Load-sensitive or intermittent test failure. |
 | `dev-tooling` | CI, fuzz infrastructure, coverage tooling, build scripts, and GitHub Actions. |
 | `cleanup` | Dead code, doc drift, tidying. |
+| `harness` | Test harnesses: browser guards, e2e drivers, fixtures, scenario runners. |
+| `web` | Browser frontend and web consumer work. |
+| `native` | Mobile and native client work. |
+| `plugins` | Marketplace, plugin store, and plugin lifecycle. |
+| `server` | Go server and hub work. |
+| `tui` | Terminal UI work. |
+| `sdk` | Shared AppWire SDK package work. |
+| `docs` | SDK migration documentation and handoff work. |
+| `sandbox` | Process, filesystem, and scratch confinement (sandbox, execenv). |
+| `schema` | JSON-schema error attribution and repair. |
+| `performance` | Resource budgets, scaling and unnecessary work. |
+| `security` | Trust boundaries, confinement and integrity. |
+| `durability` | Persistence, acknowledgment, replay and crash recovery. |
+| `architecture` | Component boundaries, responsibility and state ownership. |
 
 `flake` is always paired with `testing`. A flake is a testing issue first
 and a flake second.
