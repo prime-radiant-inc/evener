@@ -10,7 +10,7 @@ import {
 } from "../../stores/archivedList";
 import { navigationStore } from "../../stores/navigation/store";
 import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
 import { pinSectionDisclosureID, type RailGroupingMode, revealExpansionIds } from "./railNodes";
 import type { RailResources } from "./railPending";
 import { allRailProjects, projectRootKey, resourceData, resourceState } from "./railResources";
@@ -20,8 +20,14 @@ interface RevealRequestGuard {
   token: symbol;
 }
 
-// Only the primary project list falls back to Live: the other catalogs'
-// rows never render there.
+/** The catalog a location names as its project's source, when it names one. */
+function sourceCatalog(location: { catalog?: string }): "projects" | "archived_projects" | "test_runs" | undefined {
+  const catalog = location.catalog;
+  return catalog === "projects" || catalog === "archived_projects" || catalog === "test_runs" ? catalog : undefined;
+}
+
+// Only the primary project list falls back to Live: archived rows never
+// render there.
 const noLiveFold = () => undefined;
 
 interface RailRevealInputs {
@@ -111,21 +117,25 @@ export function useRailReveal({
     [isExpanded, setRowExpanded],
   );
   // Where a revealed project's row lives: the fold it is rendered in, whether
-  // that fold starts open, and the catalog that carries it. Archived is the
-  // tier that folds under "Archived sessions" and starts closed; a test-run
-  // project folds - and is catalogued - under "Test runs".
+  // that fold starts open, and the catalog that carries its page. Placement
+  // follows archive status; an older hub's test_runs summary keeps that
+  // source catalog for its reads.
   const projectPlacement = useCallback(
-    (location: { project_key?: string; tier?: string }) => {
-      // A whole-archived project's sessions keep their own tier, so the
-      // catalog is the reliable membership test there and the tier is not.
+    (location: { project_key?: string; tier?: string; catalog?: string }) => {
+      const source = sourceCatalog(location);
       const archived =
         location.tier === "archived" ||
+        source === "archived_projects" ||
         resources.archivedProjects.some((project) => project.key === location.project_key);
-      if (archived)
-        return { sectionKey: ARCHIVED_SECTION_KEY, defaultOpen: false, catalog: "archived_projects" as const };
-      if (resources.testRuns.some((project) => project.key === location.project_key))
-        return { sectionKey: TEST_RUNS_SECTION_KEY, defaultOpen: true, catalog: "test_runs" as const };
-      return { sectionKey: PROJECTS_SECTION_KEY, defaultOpen: true, catalog: "projects" as const };
+      const catalog =
+        source ?? allRailProjects(resources).find((project) => project.key === location.project_key)?.catalog;
+      return archived
+        ? {
+            sectionKey: ARCHIVED_SECTION_KEY,
+            defaultOpen: false,
+            catalog: catalog ?? ("archived_projects" as const),
+          }
+        : { sectionKey: PROJECTS_SECTION_KEY, defaultOpen: true, catalog: catalog ?? ("projects" as const) };
     },
     [resources],
   );
@@ -140,15 +150,15 @@ export function useRailReveal({
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-project-key]") ?? []).find(
         (element) => element.dataset.projectKey === key,
       );
-    // The chain must name folds that actually render: only the Projects
-    // section honors the grouping, so grouped ids apply to it alone while
-    // the always-flat tiers keep flat ids whatever the mode. A test run's
-    // archived rows still route to the archived-group fold; a whole-archived
-    // project renders every row under its own node instead.
+    // The chain must name folds that actually render: only the project tier
+    // honors the grouping, so grouped ids apply to it alone while the
+    // always-flat archived tier keeps flat ids whatever the mode. A legacy
+    // test_runs project now renders in the project tier, so its rows take the
+    // same chain. A whole-archived project renders every row under its own
+    // node instead.
     const liveFoldOf = (ref: string) => liveBandFoldOf(liveBands, ref);
     const revealChainFor = (ref: string) => [
       ...revealExpansionIds(resources.projects, liveFoldOf, ref, groupingMode),
-      ...revealExpansionIds(resources.testRuns, noLiveFold, ref, "flat"),
       ...revealExpansionIds(resources.archivedProjects, noLiveFold, ref, "flat", {
         rowsUnderProjectNode: true,
       }),
@@ -176,6 +186,7 @@ export function useRailReveal({
     const location = resourceData<{
       project_key?: string;
       tier?: string;
+      catalog?: string;
       pin_section_id?: string;
       session?: NavigationSessionSummary;
       top_level?: boolean;
@@ -254,8 +265,9 @@ export function useRailReveal({
       // navigation resource: page the list until the row loads, then the fold
       // chain above opens it. A list that ends without the row cannot reveal it.
       if (location.tier === "archived") {
+        const source = sourceCatalog(location);
         const project = allRailProjects(resources).find((candidate) => candidate.key === location.project_key);
-        const catalog = project?.catalog;
+        const catalog = source ?? project?.catalog;
         const list = catalog ? archivedLists[archivedListKey(catalog, location.project_key)] : undefined;
         // A nested row (a fork original) is found through the row that carries
         // it, the location's top_level_ref.

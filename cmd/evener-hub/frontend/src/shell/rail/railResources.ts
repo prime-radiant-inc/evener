@@ -421,19 +421,23 @@ function withArchivedList(project: RailProject, catalog: CatalogKind, list: Arch
   return result;
 }
 export function allRailProjects(resources: RailResources): RailProject[] {
-  return [...resources.projects, ...resources.archivedProjects, ...resources.testRuns];
+  return [...resources.projects, ...resources.archivedProjects];
 }
 export function withArchivedLists(
   resources: RailResources,
   lists: Readonly<Record<string, ArchivedList>>,
 ): RailResources {
   const apply = (projects: readonly RailProject[], catalog: CatalogKind) =>
-    projects.map((project) => withArchivedList(project, catalog, lists[archivedListKey(catalog, project.key)]));
+    projects.map((project) => {
+      // A project merged out of the legacy test_runs catalog keeps that
+      // source catalog for its archived-list reads.
+      const source = project.catalog ?? catalog;
+      return withArchivedList(project, source, lists[archivedListKey(source, project.key)]);
+    });
   return {
     ...resources,
     projects: apply(resources.projects, "projects"),
     archivedProjects: apply(resources.archivedProjects, "archived_projects"),
-    testRuns: apply(resources.testRuns, "test_runs"),
   };
 }
 /** The root resource a project is read under: the default key, or the
@@ -609,15 +613,23 @@ export function railResources(
       };
     })
     .filter((section) => section.sessions.length > 0);
+  const projects = projectsFor(state, "projects", order, wireSortKey);
+  const archivedProjects = projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject);
+  // An older hub can list active and archived projects together in the
+  // test_runs catalog. Placement follows each summary's is_archived; the
+  // project keeps test_runs as its catalog so its pages and archived list are
+  // still read from the catalog that served it.
+  for (const project of projectsFor(state, "test_runs", order, wireSortKey)) {
+    (project.is_archived === true ? archivedProjects : projects).push({ ...project, catalog: "test_runs" });
+  }
   return {
     live: live.sessions,
     needsYou: needsYou.sessions,
     liveOverflow: { remaining: live.remaining, offset: live.offset, limit: live.limit },
     needsYouOverflow: { remaining: needsYou.remaining, offset: needsYou.offset, limit: needsYou.limit },
     pinSections,
-    projects: projectsFor(state, "projects", order, wireSortKey),
-    archivedProjects: projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject),
-    testRuns: projectsFor(state, "test_runs", order, wireSortKey),
+    projects,
+    archivedProjects,
     catalogOverflow: {
       projects: catalogOverflowFor(state, "projects"),
       archived_projects: catalogOverflowFor(state, "archived_projects"),
@@ -635,7 +647,6 @@ export function nonEmpty(resources: RailResources): boolean {
     resources.needsYou.length > 0 ||
     resources.pinSections.length > 0 ||
     resources.projects.length > 0 ||
-    resources.archivedProjects.length > 0 ||
-    resources.testRuns.length > 0
+    resources.archivedProjects.length > 0
   );
 }
