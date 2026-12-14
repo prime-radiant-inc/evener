@@ -27,7 +27,7 @@ import { navigationInvalidatedNotification } from "@evener/appwire-client/testin
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { lazy } from "react";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import {
@@ -1240,17 +1240,49 @@ describe("resource-backed Rail", () => {
     expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeNull();
   });
 
-  test.each([false, true])(
-    "same-key folders on an older hub expand and page independently, reveal: %s",
-    async (reveal) => {
+  test.each([
+    ["test_runs", false],
+    ["test_runs", true],
+    ["archived_projects", false],
+    ["archived_projects", true],
+  ] as const)(
+    "same-key folders in projects and %s expand and page independently, reveal: %s",
+    async (catalog, reveal) => {
+      if (reveal) onTestFinished(stubScrollIntoView());
+      resetArchivedListStoreForTests();
       const client = new FakeClient("ready");
       const key = "no-project";
-      const catalogs = { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 1 } };
+      const first = `local:${catalog}-0`;
+      const second = `local:${catalog}-1`;
+      const archived = catalog === "archived_projects";
+      const target = archived ? second : first;
+      const archivedReads: unknown[] = [];
+      client.on("evener/archived/list", (params) => {
+        archivedReads.push(params);
+        if (params.catalog !== "archived_projects") return { sessions: [], total: 0 };
+        return params.cursor === "cursor-1"
+          ? { sessions: [summary({ ref: second, live: false })], total: 2 }
+          : { sessions: [summary({ ref: first, live: false })], total: 2, nextCursor: "cursor-1" };
+      });
+      const manifest = emptyManifest();
+      manifest.catalogs.projects.count = 1;
+      manifest.catalogs[catalog].count = 1;
       client.on("evener/navigation/read", (params) => {
         const reply = (body: unknown) => wireSnapshot(params, body, '"one"', 1, "g1");
-        if (params.resource === "manifest") return reply({ ...emptyManifest(), catalogs });
+        if (params.resource === "manifest") return reply(manifest);
         if (params.resource === "catalog") {
-          return reply({ projects: [{ key, name: params.catalog, session_count: 2, default_expanded: false }] });
+          return reply({
+            projects: [
+              {
+                key,
+                name: params.catalog,
+                is_archived: params.catalog === "archived_projects",
+                more_archived: params.catalog === "archived_projects" ? 2 : 0,
+                session_count: 2,
+                default_expanded: false,
+              },
+            ],
+          });
         }
         if (params.resource === "location") {
           const response = reply({ session: summary({ ref: params.ref, live: false }) });
@@ -1258,12 +1290,13 @@ describe("resource-backed Rail", () => {
           const metadata = {
             ...(snapshot.metadata as Record<string, unknown>),
             project_key: key,
-            catalog: "test_runs",
-            tier: "current",
+            catalog,
+            tier: archived ? "archived" : "current",
           };
           return { ...response, data: { ...snapshot, metadata } };
         }
         if (params.projectKey === key) {
+          if (params.catalog === "archived_projects") return reply({});
           const source = params.catalog ?? "projects";
           const row = summary({ ref: `local:${source}-${params.offset ?? 0}`, live: false });
           if (params.resource === "project_page") return reply({ sessions: [row], remaining: 0 });
@@ -1278,20 +1311,32 @@ describe("resource-backed Rail", () => {
       navigationStore.init(client, { version: 1, generationId: "g1", sequence: 1, readVersions: [3] });
       await Promise.all([
         navigationStore.getState().loadCatalog("projects"),
-        navigationStore.getState().loadCatalog("test_runs"),
+        navigationStore.getState().loadCatalog(catalog),
       ]);
-      render(<Rail revealTarget={reveal ? "local:test_runs-0" : undefined} />, client);
+      const consumed = vi.fn();
+      render(<Rail revealTarget={reveal ? target : undefined} onRevealConsumed={consumed} />, client);
+      if (!reveal && archived) act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
       const folders = () => document.querySelectorAll<HTMLElement>('[data-project-key] [data-testid="rail-chevron"]');
       const refs = () =>
         Array.from(document.querySelectorAll<HTMLElement>("[data-session-ref]"), (row) => row.dataset.sessionRef);
-      expect(folders()).toHaveLength(2);
-      if (!reveal) fireEvent.click(folders()[1]!);
-      await waitFor(() => expect(refs()).toEqual(["local:test_runs-0"]));
+      await waitFor(() => expect(folders()).toHaveLength(2));
+      if (reveal) {
+        await waitFor(() => expect(consumed).toHaveBeenCalledTimes(1));
+      } else {
+        fireEvent.click(folders()[1]!);
+        await waitFor(() => expect(refs()).toEqual([first]));
+        fireEvent.click(screen.getByTestId("rail-row-overflow"));
+      }
+      await waitFor(() => expect(refs()).toEqual(reveal && !archived ? [first] : [first, second]));
+      if (archived) {
+        expect(archivedReads).toEqual([
+          { catalog, projectKey: key },
+          { catalog, projectKey: key, cursor: "cursor-1" },
+        ]);
+      }
       if (reveal) return;
-      fireEvent.click(screen.getByTestId("rail-row-overflow"));
-      await waitFor(() => expect(refs()).toEqual(["local:test_runs-0", "local:test_runs-1"]));
       fireEvent.click(folders()[0]!);
-      await waitFor(() => expect(refs()).toEqual(["local:projects-0", "local:test_runs-0", "local:test_runs-1"]));
+      await waitFor(() => expect(refs()).toEqual(["local:projects-0", first, second]));
       fireEvent.click(folders()[1]!);
       expect(refs()).toEqual(["local:projects-0"]);
     },

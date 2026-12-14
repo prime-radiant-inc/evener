@@ -24,13 +24,17 @@ export function isNavigationUnavailable(error: unknown): boolean {
 
 export type NavigationCatalog = "projects" | "archived_projects" | "test_runs";
 
-// Only unresolved folders can occur in two catalogs. Keep their folds separate
-// on older hubs, without changing the wire key or scoping ordinary reads.
+// Unresolved folders can share a wire key across catalogs. The hub reads
+// Projects first, so the other folders need distinct folds and scoped reads.
+const archivedFolder = "archived_projects:no-project";
 const legacyFolder = "test_runs:no-project";
 export function projectDisplayKey(key: string, catalog?: NavigationCatalog): string {
-  return key === "no-project" && catalog === "test_runs" ? legacyFolder : key;
+  if (key !== "no-project") return key;
+  if (catalog === "archived_projects") return archivedFolder;
+  return catalog === "test_runs" ? legacyFolder : key;
 }
 export function projectAddress(key: string): { projectKey: string; catalog?: NavigationCatalog } {
+  if (key === archivedFolder) return { projectKey: "no-project", catalog: "archived_projects" };
   return key === legacyFolder ? { projectKey: "no-project", catalog: "test_runs" } : { projectKey: key };
 }
 

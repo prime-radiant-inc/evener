@@ -1652,11 +1652,12 @@ While the React Native Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the
 section’s ordinary total plus the mixed rows already assigned to that section.
 
-An older hub can give two unrelated folders the same `no-project` key. Keep
-their rows and expansion state separate. Use the original key and catalog for
-scoped project reads and archived sessions. A location without a catalog uses
-an unscoped project read. Keep this reader until the minimum supported hub no
-longer sends projects in `test_runs`.
+Unrelated folders in Projects and Archived can share the `no-project` key
+when their working directories are missing. Keep their rows, expansion state
+and pages separate. An unscoped read finds Projects first, so use the original
+key and source catalog for an archived folder’s root and pages. The same rule
+applies to `test_runs` until the minimum supported hub no longer sends projects
+there. A location without a catalog uses an unscoped project read.
 
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no

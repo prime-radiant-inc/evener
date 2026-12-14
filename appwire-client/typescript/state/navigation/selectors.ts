@@ -267,18 +267,22 @@ export function selectPinSections(state: NavigationStoreState): LoadedPinSection
  * order. */
 export function selectProjectSummaries(state: NavigationStoreState): NavigationProjectSummary[] {
   const catalogOrder = { projects: 0, archived_projects: 1, test_runs: 2 } as const;
-  return [...state.resources.values()]
+  const pages = [...state.resources.values()]
     .filter((resource) => resource.key.kind === "catalog" && resource.data !== null)
     .sort((a, b) => {
       if (a.key.kind !== "catalog" || b.key.kind !== "catalog") return 0;
       return catalogOrder[a.key.catalog] - catalogOrder[b.key.catalog] || a.key.offset - b.key.offset;
-    })
-    .flatMap((resource) => {
-      const data = resource.data as { projects?: NavigationProjectSummary[] } | null;
-      const projects = data?.projects ?? [];
-      if (resource.key.kind !== "catalog" || resource.key.catalog !== "test_runs") return projects;
-      return projects.map((p) => ({ ...p, key: projectDisplayKey(p.key, "test_runs") }));
     });
+  const projects: NavigationProjectSummary[] = [];
+  for (const page of pages) {
+    if (page.key.kind !== "catalog") continue;
+    const data = page.data as { projects?: NavigationProjectSummary[] } | null;
+    for (const project of data?.projects ?? []) {
+      const key = projectDisplayKey(project.key, page.key.catalog);
+      projects.push(key === project.key ? project : { ...project, key });
+    }
+  }
+  return projects;
 }
 export const selectExpanded = (projectKey: string) => (s: NavigationStoreState) =>
   s.expanded.get(projectKey) ?? selectProjectSummaries(s).find((p) => p.key === projectKey)?.default_expanded ?? false;

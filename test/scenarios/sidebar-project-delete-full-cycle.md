@@ -8,26 +8,13 @@ deleted project is not silently archived (delete scrubs the archive/favorite
 decision rows for that working dir, so a fresh session at the same path comes
 back as a normal active project rather than stuck under Archived).
 
-**Surface**: see `docs/developing-evener/agentic-testing.md`, "Driving the web UI" — the selector
-map there is the single place these hooks are maintained. `onDeletedRedirect`
-and the rest of `sidebar.js` died with the vanilla frontend (`660376f78`); the
-delete path is now `Rail.tsx`'s `confirmDelete` (`:399-432`) over
-`actions.ts`'s `deleteProject` (`:67-73`).
+**Surface**: see `docs/developing-evener/agentic-testing.md`, "Driving the web UI",
+for the selector map. In `shell/rail/Rail.tsx`, `confirmDelete` handles the
+dialog (`:1077-1096`). It calls `shell/rail/actions.ts`'s `deleteProject`
+(`:302-318`), which sends `evener/project/delete` and marks deleted sessions
+in the browser cache.
 
 **Navigation resource request counts are bounded** (`docs/superpowers/specs/2026-08-25-tree-transport-optimization-design.md`): a project delete triggers at most one AppWire read per affected loaded navigation representation (manifest, catalog page, project root); the idle rail issues zero navigation reads after hydration, and the mutation plus its AppWire notification do not duplicate a resource read.
-
-**Step 5 changed verdict: there is no redirect.** This card used to assert that
-deleting the project of the session you are looking at navigates the browser to
-`/new`. No such code path exists. `confirmDelete` deletes, refetches the tree,
-and reconciles the store (`Rail.tsx:399-432`) — it never touches
-`workspaceStore` or any pane. The *single-session* delete path does close
-affected panes (`confirmDeleteSession`, `Rail.tsx:438-469`, the `closePane`
-loop at `:454-458`), and nothing analogous was ever written for the whole-
-project case. Even the generic "main slot went empty" fallback opens the
-`welcome` pane, whose URL is `/`, never `/new`
-(`shell/DockHost.tsx:153-160`, `shell/routing.ts:88-90`). Step 5 below asserts
-what the code actually does; the gap is written up under Sharp edges rather
-than dropped.
 
 ## Pre-state
 
@@ -61,16 +48,19 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
 5. **(d) Open pane, then delete its project.** In `$W2`, spawn and let finish a
    session. Send `thread/shutdown` with `{"ref":"local:$SID2"}` and confirm
    the daemon has stopped. Navigate to `/auth/$TOKEN?next=/s/local:$SID2`
-   and confirm the session pane is up. Then delete that project, either from
-   the row menu (`⋯` → **Delete project…** → the `Delete project?` dialog's
-   **Delete** button; see Sharp edges) or with the same AppWire request from a
-   separate client. Snapshot the page immediately and again ~3s later:
+   and confirm the session pane is up. Expand the project so the session row
+   is visible. Record the path, then delete the project using one of these paths:
+   - **Rail:** choose `⋯` → **Delete project…** and confirm **Delete** in the dialog.
+   - **Separate client:** send step 3's AppWire request with `$W2`'s key and
+     canonical working directory. Confirm `deleted` includes `$SID2`.
+
+   Check the pane, path and rail row once navigation settles. To exercise the
+   other path, repeat this step with a fresh session in `$W2`.
    ```javascript
    ({
      port: location.port,
      path: location.pathname,
      railRow: !!document.querySelector('[data-session-ref="local:<SID2>"]'),
-     paneText: document.body.innerText.slice(0, 400),
    })
    ```
 6. **(f) Re-creation is not silent-archive.** Spawn a brand-new session at
@@ -102,21 +92,14 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
   state root from the Setup checklist) returns nothing. Falsify: `deleted`
   empty on a genuine delete, or files surviving a successful response.
 - **Step 4 (exact)**: `<key>` absent from both catalog pages.
-- **Step 5**: `location.pathname` is **still** `/s/local:<SID2>` — unchanged,
-  in both snapshots. The rail row for that session is gone (the tree refetched
-  and the session no longer exists). The pane itself stays mounted with no
-  model, which renders the `Loading transcript…` empty state
-  (`panes/session/Session.tsx:169-174`) — `ensureThread` cannot resolve a
-  thread that no longer exists, and the pane has no teardown of its own; its
-  own comment says a rejection here "leaves the pane on its loading state"
-  (`:123-129`). Record the actual `paneText` you observe, since the store keeps
-  retrying and a toast may accompany it. Falsify **against the old
-  expectation**:
-  if `location.pathname` becomes `/new`, someone has *added* a redirect and
-  this card's Sharp-edges gap is closed — update the card rather than reporting
-  a failure. Falsify for real: the rail row survives a completed delete (the
-  refetch/reconcile didn't run), or the whole app errors out rather than
-  leaving one stranded pane.
+- **Step 5**: the deleted session disappears from the rail in both cases.
+  - **Rail:** the session pane closes, Welcome appears and `location.pathname`
+    becomes `/`. `shell/deletedSessionPanes.ts` closes panes for the returned
+    IDs (`:32-39`) and changes the URL only if it names one of them (`:54-60`).
+  - **Separate client:** the browser keeps the session URL. When the hub
+    reports the routed session's location as `gone`, Welcome replaces the
+    session pane. `shell/AppShell.tsx` tracks the location (`:551-566`) and
+    replaces the pane without rewriting the URL (`:411-415`).
 - **Step 6 (exact)**: `$W2`'s key is back in `projects` with only the new
   session; `archived_projects` has no matching entry. This is the
   decision-scrubbing half: on a whole-project delete with nothing skipped, the
@@ -137,16 +120,6 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
 
 ## Sharp edges
 
-- **A whole-project delete strands an open session pane.** This is the
-  discrepancy step 5 documents, kept visible rather than silently dropped:
-  `confirmDeleteSession` closes every pane whose `params.ref` matches
-  (`Rail.tsx:454-458`) and `confirmDelete` has no equivalent — a session pane
-  is left routed at `/s/local:<SID>` for a session that no longer exists.
-  `Session.tsx`/`SessionChrome.tsx` don't subscribe to the tree store, so
-  nothing else notices either. Whether that should be fixed (close the panes,
-  the way the single-session path does) is a product call, not a test failure;
-  file it rather than asserting the old `/new` behaviour, which no version of
-  this code performs.
 - **`mktemp -d` gives `/var/folders/…` on macOS; the catalog's `working_dir` is
   symlink-resolved to `/private/var/folders/…`.** Always read `working_dir`
   back from the catalog before putting it in a delete request. A raw shell
@@ -167,16 +140,16 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
   (`hubcore.ShortID`, `project_delete.go`), not full session ids.
   Don't match on the full id.
 - **Confirmation is a real in-app dialog, not `window.confirm`.** The row
-  menu's `Delete project…` item (`RailRow.tsx:433-437`) opens
+  menu's `Delete project…` item (`RailRow.tsx:404-405`) opens
   `<Dialog title="Delete project?">` with `Cancel` / `Delete` footer buttons
-  (`Rail.tsx:655-676`, `role="dialog" aria-modal="true"` from
-  `widgets/dialog/OverlayPanel.tsx:92-94`). Stubbing `window.confirm` does
+  (`Rail.tsx:1428-1435`, `role="dialog" aria-modal="true"` from
+  `widgets/dialog/OverlayPanel.tsx:294-297`). Stubbing `window.confirm` does
   nothing at all here — there is no native dialog, and a card that stubs it
   will believe it answered a prompt that never appeared.
 - **A partially-refused delete is a successful response, not an error.** When a session races
   back to live mid-pass it lands in `skipped` (`{"id":…,"reason":…}`,
   `project_delete.go`) and the rail toasts
-  `Deleted N session(s); M could not be removed` (`Rail.tsx:421-426`). Read
+  `Deleted N session(s); M could not be removed` (`Rail.tsx:1088-1093`). Read
   both arrays, not just the status code.
 - Use a dedicated Chrome profile; the auth cookie is not port-scoped. Keep the
   `location.port` assertion inside every `eval`.
