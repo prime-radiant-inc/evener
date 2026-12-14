@@ -51,6 +51,20 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 			canonical:  "target",
 			wantDetail: "job_id→target",
 		},
+		{
+			name:       "job_watch job_id to source",
+			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
+			args:       `{"operation":"create","job_id":"job_1","note":"n"}`,
+			canonical:  "source",
+			wantDetail: "job_id→source",
+		},
+		{
+			name:       "job_watch target to source",
+			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
+			args:       `{"operation":"create","target":"job_1"}`,
+			canonical:  "source",
+			wantDetail: "target→source",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := tool.NewRegistry()
@@ -77,6 +91,113 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 			}
 			if !found {
 				t.Fatalf("no ChangeAlias %q (%q) in %+v", tc.canonical, tc.wantDetail, res.Changes)
+			}
+		})
+	}
+}
+
+// job_watch declares `source`, and the job_id/target aliases must heal to it
+// without overwriting a canonical value the caller already sent: the safe-apply
+// rule skips the rename when source is present, and the unknown job_id key
+// drops with an unknown-property change instead.
+func TestPrepareToolCall_JobWatchCanonicalSourceWins(t *testing.T) {
+	t.Parallel()
+	def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
+	reg := tool.NewRegistry()
+	if err := reg.Register(regTool(def)); err != nil {
+		t.Fatal(err)
+	}
+	call := llm.ToolCallData{ID: "alias-jw-canonical", Name: def.Name, Arguments: json.RawMessage(`{"operation":"create","source":"job_1","job_id":"job_2"}`)}
+	res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("call refused: %s", res.PrevalErr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(res.Call.Arguments, &got); err != nil {
+		t.Fatalf("unmarshal healed args: %v", err)
+	}
+	if got["source"] != "job_1" {
+		t.Fatalf("canonical source overwritten: %v", got)
+	}
+	if _, ok := got["job_id"]; ok {
+		t.Fatalf("unknown job_id key survived: %v", got)
+	}
+	for _, c := range res.Changes {
+		if c.Kind == repair.ChangeAlias && c.Field == "source" {
+			t.Fatalf("canonical source renamed anyway: %+v", res.Changes)
+		}
+	}
+}
+
+// job_watch refuses send and the receiver_* keys loudly at the handler —
+// they name a receiver the watch derives itself. That refusal must fire
+// BEFORE generic repair drops the keys: healing target→source would otherwise
+// turn the refused call into a watch that silently delivers to the caller
+// instead of the intended observer (the documented sidecar shape).
+func TestPrepareToolCall_JobWatchRefusedKeysSurviveHealing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{
+			name: "target plus send",
+			args: `{"operation":"create","target":"job_1","send":{"to":"dlg_obs"}}`,
+			want: "send is not a public argument",
+		},
+		{
+			name: "job_id plus receiver_session_id",
+			args: `{"operation":"create","job_id":"job_1","receiver_session_id":"s_1"}`,
+			want: "derives its receiver from the watcher session",
+		},
+		{
+			name: "source plus receiver_delegate_id",
+			args: `{"operation":"create","source":"job_1","receiver_delegate_id":"dlg_obs"}`,
+			want: "derives its receiver from the watcher session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "refused-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			if res.PrevalErr == "" {
+				t.Fatalf("call healed into a watch instead of being refused: %+v", res.Changes)
+			}
+			if !strings.Contains(res.PrevalErr, tc.want) {
+				t.Fatalf("refusal does not teach %q: %s", tc.want, res.PrevalErr)
+			}
+		})
+	}
+}
+
+// A neutral receiver value is treated as omitted, matching the hub handler's
+// reading of send:null and blank receiver_* — the pre-repair refusal must not
+// turn those into failures a manager watch create used to accept.
+func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "null send", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"send":null}`},
+		{name: "blank receiver session", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"receiver_session_id":""}`},
+		{name: "null receiver delegate", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"receiver_delegate_id":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := managerWatchDefinition(tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"))
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "neutral-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			if res.PrevalErr != "" {
+				t.Fatalf("neutral receiver value refused: %s", res.PrevalErr)
 			}
 		})
 	}

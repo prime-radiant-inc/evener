@@ -118,6 +118,13 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 	if t.Definition.Name == "read_transcript" {
 		args, retainedReadChanges = normalizeRetainedReadArgs(args)
 	}
+	if t.Definition.Name == "job_watch" {
+		if err := refuseJobWatchReceiverArgs(args); err != nil {
+			res.PrevalErr = err.Error()
+			res.Err = err
+			return res
+		}
+	}
 
 	// Bound only to the session's unbound result tool with the canonical
 	// default output schema: repairs malformed legacy shapes (output:null,
@@ -174,7 +181,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 			// optional placeholder and turn the call into a quiet yield.
 			keep = append(keep, "output")
 		}
-		healed, c := repair.RepairArgs(t.Definition.Parameters, args, keep...)
+		healed, c := repair.RepairArgs(t.Definition.Name, t.Definition.Parameters, args, keep...)
 		finalErrorArgs := args
 		// Scalar repair can turn provider-materialized strings such as
 		// expand_turn="0" into their neutral numeric forms. Normalize those
