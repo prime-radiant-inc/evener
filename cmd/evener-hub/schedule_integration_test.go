@@ -33,6 +33,15 @@ func (c *scheduleIntegrationClock) Set(t time.Time) {
 	c.mu.Unlock()
 }
 
+// newScheduleIntegrationFixture builds the shared hub fixture and installs a
+// controllable clock on its adapter.
+func newScheduleIntegrationFixture(t *testing.T, prov *scheduleScriptedProvider, now time.Time) (*scheduleRPCWebFixture, *scheduleIntegrationClock) {
+	f := newScheduleRPCWebFixture(t, prov)
+	clock := &scheduleIntegrationClock{now: now}
+	f.adapter.now = clock.Now
+	return f, clock
+}
+
 func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -62,10 +71,8 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	keepRuns := 2
 	created, err := f.service.Create(ctx, schedule.JobInput{
@@ -222,10 +229,8 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Restart Reconcile", Cron: "0 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,
@@ -302,14 +307,14 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	peerLocks := hubcore.NewResumeLocks()
 	peer.web.cfg.ResumeLocks = peerLocks
 	peer.web.schedules.operations.cfg = peer.web.cfg
-	peerDaemon := newScheduleTestDaemon(t, peer.spawner.stateDir, peer.workDir, false, peerProv)
-	peer.spawner.addExistingDaemon(peerDaemon)
+	peerDaemon := peer.addDaemon(t, false, peerProv)
 	peerSessID := peerDaemon.entry.SessionID
 	peerClient := peer.dial()
 	defer func() { _ = peerClient.Close() }()
 
 	// Controller hub connects to peer hub over a real RemoteHubSource.
-	ctrl := newScheduleRPCWebFixture(t, nil)
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ctrl, clock := newScheduleIntegrationFixture(t, nil, t0)
 	remoteSrc := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
 	})
@@ -317,10 +322,6 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	ctrl.web.sources.Add(remoteSrc)
 	ctrl.web.schedules.operations.sources = ctrl.web.sources
 	ctrl.adapter.sources = ctrl.web.sources
-
-	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	ctrl.adapter.now = clock.Now
 
 	remoteRef := "peer:" + peerSessID
 	created, err := ctrl.service.Create(ctx, schedule.JobInput{
@@ -430,10 +431,8 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Sticky Timeout Recovery", Cron: "*/5 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,

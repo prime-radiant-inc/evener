@@ -606,6 +606,15 @@ func (f *scheduleRPCWebFixture) startCompletedTurn(ctx context.Context, t *testi
 	return res
 }
 
+// addDaemon starts a real scripted daemon under the fixture's local source and
+// registers it with the spawner so the hub sees it as a live entry.
+func (f *scheduleRPCWebFixture) addDaemon(t *testing.T, nonInteractive bool, prov *scheduleScriptedProvider) *scheduleTestDaemon {
+	t.Helper()
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, nonInteractive, prov)
+	f.spawner.addExistingDaemon(daemon)
+	return daemon
+}
+
 func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-chan struct{}, func()) {
 	entered := make(chan struct{})
 	releaseCh := make(chan struct{})
@@ -790,8 +799,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
 	}}
 	f := newScheduleRPCWebFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, prov)
-	f.spawner.addExistingDaemon(daemon)
+	daemon := f.addDaemon(t, true, prov)
 
 	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref: daemon.ref, ExpectedInstanceID: "   ", ClientMutationID: "mut-blank", Input: "MUST-NOT-REACH-DAEMON",
@@ -861,8 +869,7 @@ func TestScheduleAdapter_PollTurnMidRunClearReportsDaemonDead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	f := newScheduleRPCWebFixture(t, nil)
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, f.spawner.provider)
-	f.spawner.addExistingDaemon(daemon)
+	daemon := f.addDaemon(t, true, f.spawner.provider)
 	origSessionID := daemon.entry.SessionID
 	res := f.startCompletedTurn(ctx, t, daemon, "mut-before-clear", "BEFORE-CLEAR-TURN")
 
@@ -901,8 +908,7 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 	prov, turn2Entered, releaseTurn2 := newBlockingTurnProvider(1)
 	defer releaseTurn2()
 	f := newScheduleRPCWebFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, prov)
-	f.spawner.addExistingDaemon(daemon)
+	daemon := f.addDaemon(t, true, prov)
 	faultSrc := &faultReadSource{LocalDaemonSource: f.localSource}
 	f.web.sources.Add(faultSrc)
 
@@ -997,8 +1003,7 @@ func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	f := newScheduleRPCWebFixture(t, nil)
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, nil)
-	f.spawner.addExistingDaemon(daemon)
+	daemon := f.addDaemon(t, true, nil)
 	for i := range 2 {
 		if err := f.adapter.Interrupt(ctx, daemon.ref, daemon.entry.InstanceID, "mut-idle-cancel"); !errors.Is(err, schedule.ErrInterruptConflict) {
 			t.Fatalf("Interrupt(idle call %d) = %v, want ErrInterruptConflict", i+1, err)
@@ -1123,12 +1128,8 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	prov := &scheduleScriptedProvider{handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
-		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
-	}}
-	f := newScheduleRPCWebFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
+	f := newScheduleRPCWebFixture(t, nil)
+	daemon := f.addDaemon(t, false, f.spawner.provider)
 
 	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
 		t.Fatalf("initial daemon SubscriberCount(%q) = %d, want 0", daemon.ref, got)
