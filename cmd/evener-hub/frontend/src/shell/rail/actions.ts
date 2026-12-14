@@ -7,6 +7,7 @@ import type {
   FavoriteSetResponse,
   NavigationMutation,
   NavigationSessionLocation,
+  NavigationSessionSummary,
   PinSectionDeleteResponse,
   PinSectionRenameResponse,
   ProjectDeleteResponse,
@@ -15,11 +16,13 @@ import type {
   SessionPinUnpinResponse,
 } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
+import { NAVIGATION_INVALIDATION_TIMEOUT_MS, type NavigationStoreState } from "@evener/appwire-client/state/navigation";
 import { refreshLoadedArchivedLists } from "../../stores/archivedList";
 import { connectionStore } from "../../stores/connection";
 import { type NavigationPinSectionSummary, selectLocation } from "../../stores/navigation/selectors";
 import { navigationStore } from "../../stores/navigation/store";
 import { syncOutlineCacheArchived } from "../../stores/outlineTranscriptSync";
+import { withDeadline } from "../../stores/withDeadline";
 import { markDeletedSessionCaches } from "../deletedSessionPanes";
 
 export type PinSectionSummary = NavigationPinSectionSummary;
@@ -310,15 +313,39 @@ export async function setSessionArchived(
   if (!current()) return;
   const state = navigationStore.getState();
   const release = state.retainLocation(ref);
-  try {
+  const location = selectLocation(ref);
+  let expired = false;
+  let unsubscribe: (() => void) | undefined;
+  const confirm = async () => {
     await state.applyNavigationMutation(navigation);
-    if (!current()) return;
-    // An earlier broadcast can leave the receipt empty while placement is still loading.
     // A deferred receipt predates the rebuild, so even a settled location may be old.
-    if (!navigation.deferred) {
-      const location = selectLocation(ref);
-      const existing = location(navigationStore.getState());
-      if (!existing || existing.loading) await state.lookupLocation(ref, "retained");
+    if (expired || !current() || navigation.deferred) return false;
+    const existing = location(navigationStore.getState());
+    if (!existing || existing.loading) await state.lookupLocation(ref, "retained");
+    if (expired || !current()) return false;
+    if (navigation.targets.length) return true;
+    // A broadcast can start refreshing the row before an empty receipt arrives.
+    // Join only its visible owners, without refetching or waiting on unrelated locations.
+    const owners = [...state.visibleResourceKeys].filter((id) => {
+      const page = state.resources.get(id);
+      if (!page?.normalized || page.key.kind === "location" || !(page.loading || page.stale || page.error))
+        return false;
+      return [...page.normalized.graph.entities.values()].some(
+        (entity) => entity.kind === "session" && (entity.value as NavigationSessionSummary).ref === ref,
+      );
+    });
+    if (!owners.length) return true;
+    return new Promise<boolean>((resolve) => {
+      const check = ({ resources, visibleResourceKeys }: NavigationStoreState) => {
+        const pages = owners.filter((id) => visibleResourceKeys.has(id)).map((id) => resources.get(id));
+        if (!pages.some((page) => page?.loading)) resolve(pages.every((page) => !page?.error && !page?.stale));
+      };
+      unsubscribe = navigationStore.subscribe(check);
+      check(navigationStore.getState());
+    });
+  };
+  try {
+    if (await withDeadline(confirm(), NAVIGATION_INVALIDATION_TIMEOUT_MS)) {
       const settled = location(navigationStore.getState());
       const placement = settled?.data as NavigationSessionLocation | undefined;
       const known = placement?.session || (placement?.top_level && placement.tier !== undefined);
@@ -330,6 +357,8 @@ export async function setSessionArchived(
   } catch {
     // The archive decision is already durable. Never replay it to repair a read.
   } finally {
+    expired = true;
+    unsubscribe?.();
     release();
   }
   if (current()) notify("info", "Archive change saved. The sidebar is still updating.");

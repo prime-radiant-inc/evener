@@ -71,11 +71,13 @@ retries stale and failed resources.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
 session archive reply confirms the write. Its targets can be empty because
-the broadcast arrived first. The browser waits for the session's location
-before updating the cached archive flag: a project archive can still
-override a session restore. If the hub defers the refresh or a read fails,
-the rail releases its temporary hide and leaves the cache alone. The next
-invalidation or reconnect refreshes the sidebar without repeating the write.
+the broadcast arrived first. Before updating the cached archive flag, the
+browser waits for the session's location and any visible rows still refreshing
+for that session. A project archive can override a session restore. One
+deadline covers confirmation, even if new broadcasts restart individual
+reads. A deferred, failed or timed-out refresh releases the temporary hide
+and leaves the cache alone. The sidebar can catch up on a later invalidation
+or reconnect without repeating the write.
 
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
