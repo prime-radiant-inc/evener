@@ -220,9 +220,7 @@ type SessionMeta struct {
 	// before the field existed; a delegate or disabled session is still
 	// identified by IsSubagent and Config.DisableMemory.
 	MemorySaveUnavailable bool `json:"memory_save_unavailable,omitempty"`
-	// Origin marks how the session was launched: "test" for agentic-testing
-	// runs (set via EVENER_SESSION_ORIGIN), empty for normal sessions. The hub
-	// classifies an all-"test" project into the "Test runs" group.
+	// Origin is saved legacy launch metadata, kept readable; it no longer classifies projects.
 	Origin string `json:"origin,omitempty"`
 	// Goal holds the persisted goal state so the objective survives daemon
 	// restart and evener resume. It is nil when no goal is active or has been set.

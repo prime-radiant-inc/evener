@@ -2169,27 +2169,28 @@ func TestTreeSnapshotClonesAuthoritativeTierRows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAllTestSessionsClassifyAsTestRun(t *testing.T) {
+func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	mk := func(id, origin string) schema.SessionMeta {
-		return schema.SessionMeta{ID: id, Origin: origin, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w/tp"}}
-	}
-	tree := buildTreeAtResolved([]schema.SessionMeta{mk("01A", "test"), mk("01B", "test")}, nil, map[ArchiveKey]bool{}, now)
-	var testRun *TreeProject
-	for i := range tree.Projects {
-		if tree.Projects[i].IsTestRun {
-			testRun = &tree.Projects[i]
+	root := t.TempDir()
+	dir := func(name string) string {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
 		}
+		return path
 	}
-	if testRun == nil {
-		t.Fatalf("all-test project should be flagged IsTestRun; projects=%+v", tree.Projects)
+	mk := func(id, workingDir string, updatedAgo time.Duration) schema.SessionMeta {
+		return schema.SessionMeta{ID: id, Name: id, Origin: "test", CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo), EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}
 	}
-	// One unmarked session reclassifies the project (hiding real work is worse).
-	tree = buildTreeAtResolved([]schema.SessionMeta{mk("01A", "test"), mk("01B", "")}, nil, map[ArchiveKey]bool{}, now)
-	for _, p := range tree.Projects {
-		if p.IsTestRun {
-			t.Fatalf("a mixed project must not be IsTestRun")
-		}
+	tree := buildTreeAtResolved([]schema.SessionMeta{
+		mk("01A", dir("active"), time.Hour),
+		mk("01B", dir("archived"), 30*24*time.Hour),
+	}, nil, map[ArchiveKey]bool{}, now)
+	if len(tree.Projects) != 1 || tree.Projects[0].IsArchived {
+		t.Fatalf("active all-test sessions should form one active project; projects=%+v", tree.Projects)
+	}
+	if len(tree.ArchivedProjects) != 1 || !tree.ArchivedProjects[0].IsArchived {
+		t.Fatalf("inactive all-test sessions should form one archived project; archived=%+v", tree.ArchivedProjects)
 	}
 }
 
