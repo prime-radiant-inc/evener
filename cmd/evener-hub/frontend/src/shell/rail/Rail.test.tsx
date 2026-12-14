@@ -2753,6 +2753,78 @@ describe("resource-backed Rail", () => {
     fireEvent.click(screen.getByText("Proj"));
     expect(localStorage.getItem(EXPANSION_STORAGE_KEY)).toContain("projectnode:p");
   });
+  test.each(["failed target", "broadcast-first", "unheld location", "missing placement"])(
+    "session archive releases its hide after %s",
+    async (scenario) => {
+      const client = new FakeClient("ready");
+      const gate = deferred<void>();
+      const target = { kind: "section" as const, section: "live" as const, revision: 2 };
+      const invalidate = (sequence: number) =>
+        client.emitNotification(
+          navigationInvalidatedNotification({
+            generationId: "g1",
+            sequence,
+            targets: [target],
+          }),
+        );
+      let saved = false;
+      let recovered = false;
+      const row = summary();
+      const port = new ArchiveRecordingPort();
+      setTranscriptCachePortForTests(port);
+      const held = scenario === "failed target" || scenario === "broadcast-first";
+      let reads = 0;
+      client.on("evener/navigation/read", async (params) => {
+        if (params.resource === "manifest")
+          return wireSnapshot(params, manifest({ catalogs: emptyManifest().catalogs }), '"m"', 1, "g1");
+        if (params.resource === "location") {
+          reads++;
+          if (saved) await gate.promise;
+          if (scenario === "missing placement") return wireSnapshot(params, {}, '"incomplete"', 2, "g1");
+          return wireSnapshot(params, { session: { ...row, archived: saved } }, `"${saved}"`, saved ? 2 : 1, "g1");
+        }
+        if (params.resource !== "section") throw new Error(params.resource);
+        if (saved && !recovered && scenario === "failed target") throw new Error("transport unavailable");
+        return wireSnapshot(params, { sessions: recovered ? [] : [row] }, `"${saved}"`, saved ? 2 : 1, "g1");
+      });
+      client.on("evener/archive/set", () => {
+        saved = true;
+        if (scenario === "broadcast-first") invalidate(1);
+        return {
+          ok: true,
+          navigation: { generation_id: "g1", targets: scenario === "broadcast-first" ? [] : [target] },
+        };
+      });
+      connectionStore.getState().connect(client);
+      const dispose = initNavigation(client, capability("g1"));
+      onTestFinished(dispose);
+      const release = held ? navigationStore.getState().retainLocation(row.ref) : undefined;
+      if (held) await navigationStore.getState().lookupLocation(row.ref, "retained");
+      render(<Rail />);
+      fireEvent.click(await screen.findByRole("button", { name: /actions for session a/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      await act(async () => undefined);
+      if (scenario !== "failed target") expect.soft(screen.queryByText(row.title)).toBeNull();
+      else expect.soft(screen.queryByText(row.title)).toBeTruthy();
+      expect(port.calls).toEqual([]);
+      await act(async () => gate.resolve());
+      expect.soft(screen.queryByText(row.title)).toBeTruthy();
+      const pending = scenario === "failed target" || scenario === "missing placement";
+      expect.soft(toastKinds()).toEqual(pending ? ["info"] : []);
+      expect.soft(port.calls).toEqual(pending ? [] : [{ refs: [row.ref, "a"], archived: true }]);
+      if (!held) expect(reads).toBe(1);
+      const live = () =>
+        [...navigationStore.getState().resources.values()].find((entry) => entry.key.kind === "section");
+      if (scenario === "failed target") expect(live()?.error).toBeInstanceOf(Error);
+      recovered = true;
+      await act(async () => invalidate(scenario === "broadcast-first" ? 2 : 1));
+      expect(live()?.error).toBeNull();
+      expect(screen.queryByText(row.title)).toBeNull();
+      expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
+      if (release) act(release);
+      expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: row.ref }))).toBe(false);
+    },
+  );
   test("retains an archive overlay through AppWire response and removes it at target convergence", async () => {
     let resolveConvergence!: () => void;
     const convergence = new Promise<void>((resolve) => {
@@ -2838,7 +2910,8 @@ describe("resource-backed Rail", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     await act(async () => undefined);
     expect(screen.getByText("Rejectable")).toBeTruthy();
-    expect(getToasts().some((toast) => /Couldn't update archive state/i.test(toast.text))).toBe(true);
+    expect(toastKinds()).toEqual(["error"]);
+    expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
   });
 
   test("the rail session menu omits Tasks and Notes", () => {

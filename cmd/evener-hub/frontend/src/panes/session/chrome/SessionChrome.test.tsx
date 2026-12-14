@@ -4,8 +4,13 @@ import { fileURLToPath } from "node:url";
 import type { NavigationSessionLocation, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
+import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
+import {
+  activityChangedNotification,
+  navigationInvalidatedNotification,
+} from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactElement } from "react";
@@ -38,6 +43,8 @@ import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { escapeRegExp } from "../../../styles/cssBlock";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
+import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import type { SessionZoomParams } from "../../zoom/intent";
 import { resetFindRequestsForTests, useFindRequest } from "../find/findRequest";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
@@ -134,13 +141,6 @@ function installLocation(data: NavigationSessionLocation): void {
 function setLocation(ref: string, tasks?: NonNullable<NavigationSessionLocation["session"]>["tasks"]): void {
   const data = locationWithSession(ref);
   if (data.session && tasks) data.session.tasks = tasks;
-  installLocation(data);
-}
-
-function setArchivedLocation(ref: string, tier: string, archived: boolean): void {
-  const data = locationWithSession(ref);
-  data.tier = tier;
-  if (data.session) data.session.archived = archived;
   installLocation(data);
 }
 
@@ -867,49 +867,79 @@ test("session-menu archive addresses the canonical ref so a remote row's decisio
   });
 });
 
-test("unarchiving inside an archived project keeps the cached decision archived", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  const ref = "local:ref_archived_project";
-  fake.on("thread/read", () => readResponse(ref));
-  await threadsStore.getState().ensureThread(ref);
-  setArchivedLocation(ref, "archived", true);
-  const port = new ArchiveRecordingPort();
-  setTranscriptCachePortForTests(port);
-  installSettledArchiveReader();
-  navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
-  fake.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "generation_test", targets: [] } }));
-
-  render(<SessionChrome ref={ref} />);
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Unarchive" }));
-
-  await waitFor(() => expect(port.calls).toEqual([{ refs: [ref, ref.slice(6)], archived: true }]));
-});
-
-test("an unarchive confirmed by settled navigation clears the cached decision", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  const ref = "local:ref_left_archive";
-  fake.on("thread/read", () => readResponse(ref));
-  await threadsStore.getState().ensureThread(ref);
-  setArchivedLocation(ref, "archived", true);
-  const port = new ArchiveRecordingPort();
-  setTranscriptCachePortForTests(port);
-  installSettledArchiveReader();
-  navigationStore.setState({
-    applyNavigationMutation: vi.fn(async () => {
-      setArchivedLocation(ref, "recent", false);
-    }),
-  });
-  fake.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "generation_test", targets: [] } }));
-
-  render(<SessionChrome ref={ref} />);
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Unarchive" }));
-
-  await waitFor(() => expect(port.calls).toEqual([{ refs: [ref, ref.slice(6)], archived: false }]));
-});
+test.each(["failed", "broadcast-first", "deferred", "archived project"])(
+  "session unarchive confirms placement: %s",
+  async (scenario) => {
+    const user = userEvent.setup();
+    const fake = connectFakeClient();
+    const ref = "local:ref_left_archive";
+    const gate = deferred<void>();
+    const target = { kind: "section" as const, section: "live" as const, revision: 2 };
+    const invalidate = (sequence: number) =>
+      fake.emitNotification(
+        navigationInvalidatedNotification({
+          generationId: "generation_test",
+          sequence,
+          targets: [target],
+        }),
+      );
+    let saved = false;
+    let recovered = false;
+    fake.on("thread/read", () => readResponse(ref));
+    await threadsStore.getState().ensureThread(ref);
+    fake.on("evener/navigation/read", async (params) => {
+      if (params.resource === "manifest") return wireSnapshot(params, manifest());
+      if (params.resource !== "location") throw new Error(params.resource);
+      if (saved) await gate.promise;
+      if (saved && scenario === "failed" && !recovered) throw new Error("transport unavailable");
+      const archived = !saved || scenario === "archived project" || (scenario === "deferred" && !recovered);
+      const data = locationWithSession(ref);
+      const result = wireSnapshot(
+        params,
+        { session: { ...data.session, archived } },
+        `"${archived}"`,
+        archived ? 1 : 2,
+      );
+      Object.assign((result.data as { metadata: object }).metadata, { tier: archived ? "archived" : "recent" });
+      return result;
+    });
+    navigationStore.init(fake, capability());
+    const release = navigationStore.getState().retainLocation(ref);
+    await navigationStore.getState().lookupLocation(ref, "retained");
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    installSettledArchiveReader();
+    resetToastStoreForTests();
+    fake.on("evener/archive/set", () => {
+      saved = true;
+      if (scenario === "broadcast-first") invalidate(1);
+      const targets = scenario === "broadcast-first" || scenario === "deferred" ? [] : [target];
+      return { ok: true, navigation: { generation_id: "generation_test", targets, deferred: scenario === "deferred" } };
+    });
+    render(<SessionChrome ref={ref} />);
+    await user.click(screen.getByRole("button", { name: /session actions/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+    const location = () => navigationStore.getState().resources.get(keyID({ kind: "location", ref }));
+    expect(location()?.loading).toBe(true);
+    expect.soft(port.calls).toEqual([]);
+    await act(async () => gate.resolve());
+    expect(location()?.loading).toBe(false);
+    if (scenario === "failed" || scenario === "deferred") {
+      if (scenario === "failed") expect(location()?.error).toBeInstanceOf(Error);
+      expect.soft(toastKinds()).toEqual(["info"]);
+      expect.soft(port.calls).toEqual([]);
+      recovered = true;
+      await act(async () => invalidate(1));
+      expect(location()?.error).toBeNull();
+      expect(selectSessionArchived(ref, navigationStore.getState())).toBe(false);
+    } else {
+      expect(toastKinds()).toEqual([]);
+      expect(port.calls).toEqual([{ refs: [ref, ref.slice(6)], archived: scenario === "archived project" }]);
+    }
+    expect(fake.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
+    act(release);
+  },
+);
 
 test("session-menu pin assignment uses typed AppWire and converges its navigation receipt", async () => {
   const user = userEvent.setup();
