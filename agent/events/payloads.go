@@ -57,6 +57,11 @@ type SessionStartData struct {
 	// reports them as its access (S15).
 	Sandbox    string `json:"sandbox,omitempty"`
 	SandboxNet *bool  `json:"sandbox_net,omitempty"`
+	// Tools is a subagent's registered tool inventory at session start. Root
+	// sessions read their inventory from the envelope, so only subagents carry
+	// it here; the descendant's event-shaped thread projection has no other
+	// source. Empty for sessions whose event predates the field.
+	Tools []appwire.EvenerToolInfo `json:"tools,omitempty"`
 	// TaskPublicationEpoch identifies the process-local TaskStore incarnation;
 	// TaskPublicationRevision orders its snapshots. Both are in-process routing
 	// metadata and never enter event JSON.

@@ -237,6 +237,37 @@ type DetailedStatus struct {
 
 const detailedStatusTerminalJobsLimit = 50
 
+func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
+	if s.mcpMgr == nil {
+		return nil
+	}
+	return detailedStatusMCPServers(s)
+}
+
+// registeredToolInfos returns every registered tool and its source: core for
+// the session's built-in set, mcp:<server> for an MCP-provided tool, and custom
+// for anything else. Both DetailedStatus and a subagent's session-start event
+// read the same inventory.
+func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo {
+	mcpToolServer := map[string]string{}
+	for _, srv := range servers {
+		for _, toolName := range srv.Tools {
+			mcpToolServer[toolName] = srv.Name
+		}
+	}
+	var out []ToolInfo
+	for _, name := range s.reg.Names() {
+		source := "custom"
+		if s.coreToolNames[name] {
+			source = "core"
+		} else if srv, ok := mcpToolServer[name]; ok {
+			source = "mcp:" + srv
+		}
+		out = append(out, ToolInfo{Name: name, Source: source})
+	}
+	return out
+}
+
 // DetailedStatus builds a snapshot of the session's loaded tools, MCP servers,
 // skills, plugins, hooks, jobs, and public agent names.
 func (s *Session) DetailedStatus() DetailedStatus {
@@ -253,28 +284,8 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		})
 	}
 
-	// Build MCP tool → server name map for tool categorization.
-	mcpToolServer := map[string]string{}
-	if s.mcpMgr != nil {
-		servers := detailedStatusMCPServers(s)
-		ds.MCP = servers
-		for _, srv := range servers {
-			for _, toolName := range srv.Tools {
-				mcpToolServer[toolName] = srv.Name
-			}
-		}
-	}
-
-	// Categorize registered tools.
-	for _, name := range s.reg.Names() {
-		source := "custom"
-		if s.coreToolNames[name] {
-			source = "core"
-		} else if srv, ok := mcpToolServer[name]; ok {
-			source = "mcp:" + srv
-		}
-		ds.Tools = append(ds.Tools, ToolInfo{Name: name, Source: source})
-	}
+	ds.MCP = s.mcpServerInfos()
+	ds.Tools = s.registeredToolInfos(ds.MCP)
 
 	// Inspection retains every winner; completion uses only the user view, and
 	// only for skills this session can actually load (a session without the

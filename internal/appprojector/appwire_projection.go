@@ -119,6 +119,10 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 		if data.ACPHarness != "" {
 			profile = ""
 		}
+		var diagnostics *appwire.EvenerDiagnostics
+		if data.Tools != nil {
+			diagnostics = &appwire.EvenerDiagnostics{Tools: slices.Clone(data.Tools)}
+		}
 		out := []AppNotification{
 			p.notification(appwire.NotifyThreadStarted, appwire.ThreadStartedParams{
 				ThreadID: p.threadID,
@@ -137,6 +141,7 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 						Tasks:                 tasks,
 						Goal:                  goal,
 						LatestExecutionTurnID: data.LatestExecutionTurnID,
+						Diagnostics:           diagnostics,
 					},
 				},
 			}),

@@ -1284,6 +1284,7 @@ func slimOutlineDiagnostics(diag *appwire.EvenerDiagnostics) *appwire.EvenerDiag
 	}
 	out := &appwire.EvenerDiagnostics{
 		Commands:  diag.Commands,
+		Tools:     diag.Tools,
 		Plugins:   diag.Plugins,
 		Skills:    diag.Skills,
 		TurnSlots: diag.TurnSlots,

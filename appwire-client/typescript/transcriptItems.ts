@@ -625,6 +625,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
           diagnostics: {
             commands: thread.evener.diagnostics.commands?.map((command) => ({ ...command })),
             plugins: thread.evener.diagnostics.plugins?.map((plugin) => ({ name: plugin.name })),
+            tools: thread.evener.diagnostics.tools?.map((tool) => ({ name: tool.name, source: tool.source })),
           },
         }
       : {}),

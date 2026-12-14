@@ -47,6 +47,15 @@ export function loadedPluginNames(session: Pick<ThreadModel, "diagnostics">): st
   return names ? [...names].sort((a, b) => a.localeCompare(b)) : null;
 }
 
+/** The tools a session can call, by name, in the order a reader scans them.
+ * Null when the inventory is unknown, which is not the same as empty. MCP
+ * tools appear under their namespaced names (`server__tool`). */
+export function sessionToolNames(session: Pick<ThreadModel, "diagnostics">): string[] | null {
+  const tools = session.diagnostics?.tools;
+  if (!tools) return null;
+  return tools.map((tool) => tool.name).sort((a, b) => a.localeCompare(b));
+}
+
 const ACCESS_MODES: Record<string, string> = {
   off: "Full access",
   "workspace-write": "Workspace write",

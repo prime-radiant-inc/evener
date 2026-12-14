@@ -1090,7 +1090,10 @@ func TestHubSlimsLiveOutlineDiagnosticsFromOlderDaemon(t *testing.T) {
 			if len(diag.Skills) != 1 || diag.Skills[0].Name != "kept-skill" || diag.TurnSlots == nil || diag.TurnSlots.Cap != 4 {
 				t.Fatalf("outline lost kept fields: %+v", diag)
 			}
-			if len(diag.Tools) != 0 || len(diag.MCP) != 0 || len(diag.Jobs) != 0 || len(diag.Watches) != 0 ||
+			if len(diag.Tools) != 1 || diag.Tools[0].Name != "shell" {
+				t.Fatalf("outline tools = %+v, want the session's tool inventory", diag.Tools)
+			}
+			if len(diag.MCP) != 0 || len(diag.Jobs) != 0 || len(diag.Watches) != 0 ||
 				len(diag.HookEvents) != 0 || len(diag.Agents) != 0 || len(diag.SkillDiagnostics) != 0 {
 				t.Fatalf("outline retained heavy diagnostics: %+v", diag)
 			}

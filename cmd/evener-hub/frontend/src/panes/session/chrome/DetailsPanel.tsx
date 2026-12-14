@@ -13,6 +13,7 @@ import {
   loadedPluginNames,
   sessionActionError,
   sessionEffortLevels,
+  sessionToolNames,
 } from "@evener/appwire-client";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -280,6 +281,7 @@ export function DetailsPanelBody({
   const projectPath = distinctProjectPath(model);
   const access = accessFacts(model);
   const plugins = loadedPluginNames(model);
+  const tools = sessionToolNames(model);
   const host = useSessionHost(model.ref);
   const effortLevels = sessionEffortLevels(model.reasoningEffortLevels, model.supportsReasoning);
   const effort =
@@ -335,6 +337,15 @@ export function DetailsPanelBody({
           plugins.length > 0 ? plugins.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
           {
             testId: "session-details-plugins",
+          },
+        )
+      : null,
+    tools
+      ? sessionDetailRow(
+          "Tools",
+          tools.length > 0 ? tools.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
+          {
+            testId: "session-details-tools",
           },
         )
       : null,
