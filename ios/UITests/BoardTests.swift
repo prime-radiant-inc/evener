@@ -245,13 +245,19 @@ final class BoardTests: EvenerUITestCase {
     }
 
     func testAProjectOpensToItsSessions() {
-        launch("-demo", "idle")
-        let project = first("board.project.")
-        for _ in 0..<12 where !project.isHittable { app.swipeUp() }
-        waitFor(project).tap()
-        // Sessions read on demand land under the project.
-        waitFor(first("board.row.", in: element("board.section.projects")))
+        openDemoProjects()
+        waitFor(first("board.project.")).tap()
+        _ = firstProjectSession()
         shot("board-project-open")
+    }
+
+    /// A project can open at the bottom edge before its lazy rows are onscreen.
+    private func firstProjectSession() -> XCUIElement {
+        let row = first("board.row.", in: waitFor("board.section.projects"))
+        row.scrollIntoView(in: app)
+        waitFor(row)
+        wait(for: row, toBe: "isHittable == true")
+        return row
     }
 
     func testProjectLaunchOpensNewSessionWithItsProject() {
@@ -268,9 +274,7 @@ final class BoardTests: EvenerUITestCase {
         let project = element("board.project.proj-7f3a91c2e0")
         project.scrollIntoView(in: app)
         waitFor(project).tap()
-        let row = first("board.row.", in: waitFor("board.section.projects"))
-        row.scrollIntoView(in: app)
-        waitFor(row)
+        let row = firstProjectSession()
         let ref = String(row.identifier.dropFirst("board.row.".count))
         row.press(forDuration: 1.2)
         tap("board.rowAction.archive")
@@ -338,20 +342,34 @@ final class BoardTests: EvenerUITestCase {
         waitFor(first("board.search.row.", in: element("board.search.results")))
     }
 
-    func testProjectSearchAfterBrowsingArchivedProjects() {
+    private func openDemoProjects() {
         launch("-demo", "idle")
-        let options = element("board.projects.options")
-        for _ in 0..<12 where !options.isHittable { app.swipeUp() }
-        waitFor(options).tap()
-        // UIKit exposes the menu as one collection whose first three cells
+        waitFor("board.title")
+        let jumps = element("board.jump.menu")
+        if jumps.isHittable { jumps.tap() }
+        tap("board.jump.projects")
+        waitUntilStill(waitFor("board.projects.options"), "the project section has stopped moving")
+    }
+
+    func testProjectSearchAfterBrowsingArchivedProjects() {
+        openDemoProjects()
+        tap("board.projects.options")
+        // UIKit exposes the menu as one collection whose first two cells
         // are the catalog picker's rows, in catalog order, ahead of the
         // session-order picker's. Menu picker rows carry no app identifiers.
         let menu = waitFor(app.collectionViews.firstMatch)
-        let catalog = (0..<3).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
-        XCTAssertEqual(catalog.map(\.isSelected), [true, false, false],
-                       "the menu's first three rows are not the catalog picker's, with Projects chosen")
-        catalog[2].tap()
+        shot("board-project-menu")
+        XCTAssertEqual(menu.cells.buttons.count, 4, "one host has two catalogs and two session orders")
+        let catalog = (0..<2).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
+        XCTAssertEqual(catalog.map(\.isSelected), [true, false],
+                       "the menu's first two rows are not the catalog picker's, with Projects chosen")
+        catalog[1].tap()
         waitFor("board.projects.empty")
+        rotate(to: .landscapeLeft)
+        let empty = element("board.projects.empty")
+        if !empty.exists || !empty.isHittable { app.scrollViews["board"].swipeUp() }
+        wait(for: empty, toBe: "isHittable == true")
+        shot("board-archived-turned")
 
         let field = openSearch()
         field.typeText("/Users/demo/src/harbor")

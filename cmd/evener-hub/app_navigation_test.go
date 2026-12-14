@@ -787,12 +787,16 @@ func TestHubNavigationLocatesAShadowedSessionInItsOwnCatalog(t *testing.T) {
 	node := func(id string) hubcore.TreeNode {
 		return hubcore.TreeNode{ID: id, Title: id, Kind: "session", State: "idle", UpdatedAt: now.Add(-time.Hour)}
 	}
-	const activeID, runID = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	const activeID, archivedID = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"
 	source := newTestNavigationSource(now)
-	source.inputs.Tree = hubcore.Tree{Projects: []hubcore.TreeProject{
-		{Key: "no-project", Name: "no-project", Current: []hubcore.TreeNode{node(activeID)}},
-		{Key: "no-project", Name: "no-project", IsTestRun: true, Current: []hubcore.TreeNode{node(runID)}},
-	}}
+	source.inputs.Tree = hubcore.Tree{
+		Projects: []hubcore.TreeProject{
+			{Key: "no-project", Name: "no-project", Current: []hubcore.TreeNode{node(activeID)}},
+		},
+		ArchivedProjects: []hubcore.TreeProject{
+			{Key: "no-project", Name: "no-project", IsArchived: true, Current: []hubcore.TreeNode{node(archivedID)}},
+		},
+	}
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})
 	registerNavigationReadHandler(server, newTestNavigationService(t, source))
 
@@ -807,7 +811,7 @@ func TestHubNavigationLocatesAShadowedSessionInItsOwnCatalog(t *testing.T) {
 		}
 		return snapshot.Metadata
 	}
-	for _, tc := range []struct{ id, other, catalog string }{{activeID, runID, "projects"}, {runID, activeID, "test_runs"}} {
+	for _, tc := range []struct{ id, other, catalog string }{{activeID, archivedID, "projects"}, {archivedID, activeID, "archived_projects"}} {
 		location := locate(tc.id)
 		if location["catalog"] != tc.catalog || location["project_key"] != "no-project" {
 			t.Fatalf("location of %s = %v, want project no-project in catalog %s", tc.id, location, tc.catalog)

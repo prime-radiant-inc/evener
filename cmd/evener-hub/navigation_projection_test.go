@@ -165,6 +165,75 @@ func TestNavigationProjectionCarriesManagerRole(t *testing.T) {
 	}
 }
 
+// TestNavigationProjectionIgnoresLegacyTestOrigin proves the retired launch
+// marker no longer moves a project out of its archive-status catalog: sessions
+// whose saved metadata still says origin "test" group by archive status alone.
+// The wire test_runs catalog stays present and empty for older clients.
+func TestNavigationProjectionIgnoresLegacyTestOrigin(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	root := t.TempDir()
+	activeDir, archivedDir := filepath.Join(root, "active"), filepath.Join(root, "archived")
+	for _, dir := range []string{activeDir, archivedDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := func(id, dir string, updated time.Time) schema.SessionMeta {
+		return schema.SessionMeta{
+			ID:        id,
+			Name:      id,
+			Origin:    "test",
+			CreatedAt: updated,
+			UpdatedAt: updated,
+			EnvInfo:   schema.EnvironmentInfo{WorkingDir: dir},
+		}
+	}
+	tree := buildTreeAtResolved([]schema.SessionMeta{
+		meta("01ARZ3NDEKTSV4RRFFQ69G5FAV", activeDir, now.Add(-time.Hour)),
+		meta("01ARZ3NDEKTSV4RRFFQ69G5FAW", archivedDir, now.Add(-30*24*time.Hour)),
+	}, nil, map[hubcore.ArchiveKey]bool{}, now)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Revision:     1,
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := projection.Manifest()
+	if got := manifest.Catalogs.TestRuns.Count; got != 0 {
+		t.Errorf("test_runs catalog count = %d, want the retired catalog empty", got)
+	}
+	if got := manifest.Catalogs.Projects.Count; got != 1 {
+		t.Errorf("projects catalog count = %d, want the active all-test project", got)
+	}
+	if got := manifest.Catalogs.ArchivedProjects.Count; got != 1 {
+		t.Errorf("archived_projects catalog count = %d, want the archived all-test project", got)
+	}
+	for _, testCase := range []struct {
+		id      string
+		catalog navigationResourceKind
+	}{
+		{"01ARZ3NDEKTSV4RRFFQ69G5FAV", navigationResourceProjects},
+		{"01ARZ3NDEKTSV4RRFFQ69G5FAW", navigationResourceArchivedProjects},
+	} {
+		location, ok := projection.Location("local:" + testCase.id)
+		if !ok || location.Session == nil {
+			t.Fatalf("%s: location missing", testCase.id)
+		}
+		if got := navigationResourceKind(location.Catalog); got != testCase.catalog {
+			t.Errorf("%s: location catalog = %q, want %q from archive status alone", testCase.id, got, testCase.catalog)
+		}
+	}
+	page, err := projection.CatalogPage(navigationResourceTestRuns, 0, maxNavigationCatalogRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Projects) != 0 || page.Remaining != 0 {
+		t.Fatalf("test_runs page = %d projects, %d remaining; want an empty page", len(page.Projects), page.Remaining)
+	}
+}
+
 func TestNavigationSectionFlattensDeepTrees(t *testing.T) {
 	// A 40-deep subagent chain no longer costs the list anything: the row is
 	// flat, and the tree arrives through the per-session location instead.
@@ -1091,7 +1160,6 @@ func navigationMergeProjectPairwiseReference(first, next hubcore.TreeProject) hu
 		Recent:       recent,
 		Archived:     archived,
 		IsArchived:   first.IsArchived,
-		IsTestRun:    first.IsTestRun,
 		LastActivity: lastActivity,
 		RollupState:  rollupState,
 		RollupLive:   first.RollupLive + next.RollupLive,
@@ -1176,9 +1244,6 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 			{Key: "dupe", Name: "one", IsArchived: true, Current: []hubcore.TreeNode{row("z-0", time.Hour)}},
 			{Key: "dupe", Name: "two", IsArchived: true, Current: []hubcore.TreeNode{row("z-1", 30*time.Minute), row("z-2", 45*time.Minute)}},
 		},
-		testRuns: []hubcore.TreeProject{
-			{Key: "test", Name: "only", IsTestRun: true, Current: []hubcore.TreeNode{row("t-0", time.Minute)}},
-		},
 	}
 
 	merged, err := navigationMergeProjectBucketsContext(context.Background(), buckets)
@@ -1188,8 +1253,8 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 
 	// The fixture is not vacuous: colliding Keys actually collapsed, the recent
 	// tier overflowed the cap, and the tied rows kept group order.
-	if len(merged.active) != 2 || len(merged.archived) != 1 || len(merged.testRuns) != 1 {
-		t.Fatalf("bucket sizes = %d/%d/%d, want 2/1/1", len(merged.active), len(merged.archived), len(merged.testRuns))
+	if len(merged.active) != 2 || len(merged.archived) != 1 {
+		t.Fatalf("bucket sizes = %d/%d, want 2/1", len(merged.active), len(merged.archived))
 	}
 	collapsed := merged.active[0]
 	if collapsed.Key != "no-project" || collapsed.MoreRecent == 0 {
@@ -1211,7 +1276,6 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	reference := navigationProjectBucket{
 		active:   navigationMergeProjectGroupsPairwiseReference(buckets.active),
 		archived: navigationMergeProjectGroupsPairwiseReference(buckets.archived),
-		testRuns: navigationMergeProjectGroupsPairwiseReference(buckets.testRuns),
 	}
 	for _, bucket := range []struct {
 		name   string
@@ -1220,7 +1284,6 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	}{
 		{"active", merged.active, reference.active},
 		{"archived", merged.archived, reference.archived},
-		{"testRuns", merged.testRuns, reference.testRuns},
 	} {
 		if len(bucket.merged) != len(bucket.want) {
 			t.Fatalf("%s bucket = %d rows, reference fold = %d", bucket.name, len(bucket.merged), len(bucket.want))
@@ -1257,49 +1320,80 @@ func TestTreeNodeOrderBreaksTiesByCreatedThenRawTitleThenID(t *testing.T) {
 	}
 }
 
-// A merged row must sit where its name says it belongs. The test-runs bucket
-// concatenates the active and archived test-run projects, each ordered on its
-// own, so the bucket is not globally ordered. Re-sorting the bucket by name
-// restores hubcore's own project order and keeps a merged row at its name's
-// position, independent of activity.
-func TestNavigationMergeProjectBucketsOrdersMergedRowByName(t *testing.T) {
+// Each catalog's rows sit where their names say they belong, and a Key in both
+// catalogs stays two independent rows: sorting a bucket by name restores
+// hubcore's own project order without merging across catalogs.
+func TestNavigationMergeProjectBucketsOrdersEachCatalogByName(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	session := func(id string) hubcore.TreeNode {
 		return hubcore.TreeNode{ID: id, Title: id, Project: "x", Kind: "session", State: "idle"}
 	}
 	tree := hubcore.Tree{
+		// Deliberately out of name order: the bucket merge re-sorts it.
 		Projects: []hubcore.TreeProject{
-			{Key: "zulu", Name: "zulu", IsTestRun: true, LastActivity: now,
+			{Key: "zulu", Name: "zulu", LastActivity: now,
 				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAV")}},
-			{Key: "mike", Name: "mike", IsTestRun: true, LastActivity: now.Add(-time.Hour),
+			{Key: "mike", Name: "mike", LastActivity: now.Add(-time.Hour),
 				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAW")}},
-			{Key: "shared", Name: "shared", IsTestRun: true, LastActivity: now.Add(-2 * time.Hour),
+			{Key: "shared", Name: "shared", LastActivity: now.Add(-2 * time.Hour),
 				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAY")}},
 		},
 		ArchivedProjects: []hubcore.TreeProject{
-			{Key: "alpha", Name: "alpha", IsTestRun: true, IsArchived: true, LastActivity: now.Add(-3 * time.Hour),
-				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAX")}},
-			{Key: "shared", Name: "shared", IsTestRun: true, IsArchived: true, LastActivity: now.Add(-4 * time.Hour),
+			{Key: "shared", Name: "shared", IsArchived: true, LastActivity: now.Add(-4 * time.Hour),
 				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAZ")}},
+			{Key: "alpha", Name: "alpha", IsArchived: true, LastActivity: now.Add(-3 * time.Hour),
+				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAX")}},
 		},
 	}
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "00112233445566778899aabbccddeeff", Revision: 1, Tree: tree})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, err := projection.CatalogPage(navigationResourceTestRuns, 0, 100)
-	if err != nil {
-		t.Fatal(err)
+	for _, testCase := range []struct {
+		catalog navigationResourceKind
+		want    []string
+	}{
+		{navigationResourceProjects, []string{"mike", "shared", "zulu"}},
+		{navigationResourceArchivedProjects, []string{"alpha", "shared"}},
+	} {
+		resource, err := projection.CatalogPage(testCase.catalog, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, project := range resource.Projects {
+			got = append(got, project.Key)
+		}
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Fatalf("%s catalog order = %v, want %v by name", testCase.catalog, got, testCase.want)
+		}
 	}
-	var got []string
-	for _, project := range resource.Projects {
-		got = append(got, project.Key)
-	}
-	// The archived alpha run was appended after every active one and would sit
-	// last without the name sort. The shared key was merged from both lists and
-	// keeps its name's position.
-	if want := []string{"alpha", "mike", "shared", "zulu"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("test-runs catalog order = %v, want %v (rows and the merged row must follow their names)", got, want)
+	// The two "shared" rows are independent: each catalog's project read holds
+	// only its own session.
+	for _, testCase := range []struct {
+		catalog navigationResourceKind
+		held    string
+		absent  string
+	}{
+		{navigationResourceProjects, "01ARZ3NDEKTSV4RRFFQ69G5FAY", "01ARZ3NDEKTSV4RRFFQ69G5FAZ"},
+		{navigationResourceArchivedProjects, "01ARZ3NDEKTSV4RRFFQ69G5FAZ", "01ARZ3NDEKTSV4RRFFQ69G5FAY"},
+	} {
+		project, ok := projection.Project(testCase.catalog, "shared", "")
+		if !ok {
+			t.Fatalf("%s: shared project missing", testCase.catalog)
+		}
+		held := false
+		for _, row := range project.Current.Sessions {
+			if row.SessionID == testCase.held {
+				held = true
+			}
+			if row.SessionID == testCase.absent {
+				t.Fatalf("%s: project read crossed catalogs into %s", testCase.catalog, testCase.absent)
+			}
+		}
+		if !held {
+			t.Fatalf("%s: project read does not hold its own session %s", testCase.catalog, testCase.held)
+		}
 	}
 }
 
@@ -1337,47 +1431,34 @@ func TestNavigationMergeProjectGroupsKeepsProjectSessionsInCreationOrder(t *test
 	}
 }
 
-// A merged test-run row keeps the first group's IsArchived flag. IsTestRun is
-// uniform inside every bucket (navigationProjectBuckets routes on it), but
-// IsArchived is not uniform in the test-runs bucket, which holds both archived
-// and unarchived test runs. The merge's first group owns the row's identity,
-// flags included, so the flag is the first group's and does not depend on
-// which other groups folded in. This pins that deliberate rule.
-func TestNavigationMergeProjectKeepsFirstGroupArchivedFlag(t *testing.T) {
+// The merge's first group owns the row's rendered identity and flags, so a
+// merged row keeps one stable name and its first group's IsArchived flag
+// regardless of which groups folded in.
+func TestNavigationMergeProjectKeepsFirstGroupIdentity(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	session := func(id string) hubcore.TreeNode {
 		return hubcore.TreeNode{ID: id, Title: id, Project: "x", Kind: "session", State: "idle"}
 	}
-	tree := hubcore.Tree{
-		Projects: []hubcore.TreeProject{
-			{Key: "dup", Name: "active run", IsTestRun: true, LastActivity: now.Add(-time.Hour),
-				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAV")}},
-		},
-		ArchivedProjects: []hubcore.TreeProject{
-			{Key: "dup", Name: "archived run", IsTestRun: true, IsArchived: true, LastActivity: now.Add(-2 * time.Hour),
-				Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAW")}},
-		},
+	first := hubcore.TreeProject{
+		Key: "dup", Name: "first", LastActivity: now.Add(-time.Hour),
+		Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAV")},
 	}
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "00112233445566778899aabbccddeeff", Revision: 1, Tree: tree})
+	next := hubcore.TreeProject{
+		Key: "dup", Name: "next", IsArchived: true, LastActivity: now.Add(-2 * time.Hour),
+		Current: []hubcore.TreeNode{session("01ARZ3NDEKTSV4RRFFQ69G5FAW")},
+	}
+	merged, err := navigationMergeProjectContext(t.Context(), first, []hubcore.TreeProject{next})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource, err := projection.CatalogPage(navigationResourceTestRuns, 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resource.Projects) != 1 {
-		t.Fatalf("test-runs catalog rows = %d, want the merged dup row alone", len(resource.Projects))
-	}
-	merged, ok := projection.projects["dup"]
-	if !ok {
-		t.Fatal("merged dup row has no project entry")
-	}
-	if !merged.IsTestRun {
-		t.Errorf("merged test-run row IsTestRun = false, want true (uniform inside the bucket)")
+	if merged.Name != first.Name || merged.Key != first.Key {
+		t.Errorf("merged identity = %q/%q, want the first group's %q/%q", merged.Key, merged.Name, first.Key, first.Name)
 	}
 	if merged.IsArchived {
-		t.Errorf("merged test-run row IsArchived = true, want the first group's false flag")
+		t.Errorf("merged row IsArchived = true, want the first group's false flag")
+	}
+	if len(merged.Current) != 2 {
+		t.Fatalf("merged rows = %d, want both groups' sessions", len(merged.Current))
 	}
 }
 

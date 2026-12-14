@@ -1636,6 +1636,28 @@ Navigation uses representation version 3 independently of connection protocol
 `evener-appwire-v7`. Clients request version 3 and the hub advertises that
 representation. There is no version 2 emission or fallback path.
 
+The hub lists each project in `projects` or `archived_projects` according to
+its archive status. Saved session origins do not affect placement. Older clients
+require the `test_runs` descriptor, so the hub keeps its count at zero and
+returns an empty page for that catalog until the next protocol break.
+
+Older hubs can mix active and archived projects in `test_runs` in any order.
+Clients place rows by `is_archived`. Both Projects and Archived can fetch the
+next page, even if every row so far belongs to the other list. Switching lists
+keeps the pages already loaded. A failed page stays retryable while the other
+catalog can still advance. On reconnect, the Board keeps the older hub’s rows
+until fresh data replaces them or the manifest confirms the catalog is empty.
+
+While the React Native Board is visible, it retries failed reads of the mixed
+catalog until they succeed or the hub reports it empty. Each chip shows the
+section’s ordinary total plus the mixed rows already assigned to that section.
+
+An older hub can give two unrelated folders the same `no-project` key. Keep
+their rows and expansion state separate. Use the original key and catalog for
+scoped project reads and archived sessions. A location without a catalog uses
+an unscoped project read. Keep this reader until the minimum supported hub no
+longer sends projects in `test_runs`.
+
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.

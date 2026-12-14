@@ -113,7 +113,7 @@ const headerOptions = (nav: Navigation) => nav.setOptions.mock.calls.at(-1)?.[0]
 const liveReads = (fake: ReturnType<typeof hub>) =>
 	fake.requests.filter((read) => read.section === "live").map((read) => read.offset ?? 0);
 
-// Projects, Test runs and Archived (spec 7.1).
+// Projects and Archived (spec 7.1).
 const laptopSource = { id: "local", label: "Laptop", kind: "local", online: true };
 
 const parkSource = { id: "paradise-park", label: "paradise-park", kind: "appwire", online: false };

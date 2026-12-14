@@ -8,7 +8,7 @@ import "testing"
 func FuzzHubcoreScenarios(f *testing.F) {
 	scenarios := []func(*testing.T){
 		fuzzScenarioAgeString,
-		fuzzScenarioAllTestSessionsClassifyAsTestRun,
+		fuzzScenarioAllTestSessionsFollowArchiveStatus,
 		fuzzScenarioAppwireThreadLess,
 		fuzzScenarioAppwireThreadOrderKeyTitleFallback,
 		fuzzScenarioArchiveStoreDelete,

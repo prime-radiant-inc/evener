@@ -577,13 +577,12 @@ func archivedTitle(prefix string) func(int) string {
 	return func(i int) string { return fmt.Sprintf("%s %d", prefix, i) }
 }
 
-// archivedCatalogFixture is one project key in each of the three catalogs,
-// each with its own archived rows: 5 archived, 2 active, 3 test runs.
-func archivedCatalogFixture() (whole, active, runs hubcore.TreeProject) {
+// archivedCatalogFixture is one project key in both archive-status catalogs,
+// each with its own archived rows: 5 archived, 2 active.
+func archivedCatalogFixture() (whole, active hubcore.TreeProject) {
 	active = hubcore.TreeProject{Key: "moving", Name: "moving", Archived: archivedRows("active", 2, archivedAt(10), archivedTitle("active"))}
 	whole = hubcore.TreeProject{Key: "moving", Name: "moving", IsArchived: true, Archived: archivedRows("whole", 5, archivedAt(20), archivedTitle("whole"))}
-	runs = hubcore.TreeProject{Key: "moving", Name: "moving", IsTestRun: true, Archived: archivedRows("run", 3, archivedAt(30), archivedTitle("run"))}
-	return whole, active, runs
+	return whole, active
 }
 
 // The catalog a client names is a hint. The same key can be in several
@@ -591,12 +590,12 @@ func archivedCatalogFixture() (whole, active, runs hubcore.TreeProject) {
 // projects as its sessions are archived and unarchived, so the hub reads the
 // catalog that holds the key now and says which one it read.
 func TestArchivedListReadsTheHintedCatalogWhenItHoldsTheKey(t *testing.T) {
-	whole, active, runs := archivedCatalogFixture()
-	p := archivedProjection(t, active, whole, runs)
+	whole, active := archivedCatalogFixture()
+	p := archivedProjection(t, active, whole)
 	for _, tc := range []struct {
 		catalog navigationResourceKind
 		total   int
-	}{{navigationResourceProjects, 2}, {navigationResourceArchivedProjects, 5}, {navigationResourceTestRuns, 3}} {
+	}{{navigationResourceProjects, 2}, {navigationResourceArchivedProjects, 5}} {
 		page, err := p.ArchivedList(t.Context(), navigationArchivedListRequest{Hint: tc.catalog, ProjectKey: "moving"})
 		if err != nil || page.Catalog != tc.catalog || page.Total != tc.total {
 			t.Fatalf("hint %s: read %q total %d, err %v; want total %d", tc.catalog, page.Catalog, page.Total, err, tc.total)
@@ -605,7 +604,7 @@ func TestArchivedListReadsTheHintedCatalogWhenItHoldsTheKey(t *testing.T) {
 }
 
 func TestArchivedListFollowsAProjectToTheOtherMemberOfThePair(t *testing.T) {
-	whole, active, _ := archivedCatalogFixture()
+	whole, active := archivedCatalogFixture()
 	for _, tc := range []struct {
 		held    hubcore.TreeProject
 		hint    navigationResourceKind
@@ -622,35 +621,26 @@ func TestArchivedListFollowsAProjectToTheOtherMemberOfThePair(t *testing.T) {
 	}
 }
 
-// A test run is no member of the pair: a hint to it reads no other catalog,
-// and a hint to the pair never reads test runs.
-func TestArchivedListTestRunsAreNoMemberOfThePair(t *testing.T) {
-	whole, active, runs := archivedCatalogFixture()
-	for _, tc := range []struct {
-		held hubcore.TreeProject
-		hint navigationResourceKind
-	}{
-		{active, navigationResourceTestRuns},
-		{whole, navigationResourceTestRuns},
-		{runs, navigationResourceProjects},
-		{runs, navigationResourceArchivedProjects},
-	} {
-		page, err := archivedProjection(t, tc.held).ArchivedList(t.Context(), navigationArchivedListRequest{Hint: tc.hint, ProjectKey: "moving"})
+// The retired test-runs catalog is a hint to an empty catalog: it reads no
+// project, and no pair member falls back to it.
+func TestArchivedListTestRunsHintIsIsolated(t *testing.T) {
+	whole, active := archivedCatalogFixture()
+	for _, held := range []hubcore.TreeProject{active, whole} {
+		page, err := archivedProjection(t, held).ArchivedList(t.Context(), navigationArchivedListRequest{Hint: navigationResourceTestRuns, ProjectKey: "moving"})
 		if err != nil || page.Catalog != "" || page.Total != 0 {
-			t.Fatalf("hint %s: read %q total %d, err %v", tc.hint, page.Catalog, page.Total, err)
+			t.Fatalf("test_runs hint: read %q total %d, err %v; want the empty retired catalog", page.Catalog, page.Total, err)
 		}
 	}
 }
 
 func TestArchivedListWithoutAHintReadsTheFirstCatalogHoldingTheKey(t *testing.T) {
-	whole, active, runs := archivedCatalogFixture()
+	whole, active := archivedCatalogFixture()
 	for _, tc := range []struct {
 		projects []hubcore.TreeProject
 		want     navigationResourceKind
 	}{
-		{[]hubcore.TreeProject{active, whole, runs}, navigationResourceProjects},
-		{[]hubcore.TreeProject{whole, runs}, navigationResourceArchivedProjects},
-		{[]hubcore.TreeProject{runs}, navigationResourceTestRuns},
+		{[]hubcore.TreeProject{active, whole}, navigationResourceProjects},
+		{[]hubcore.TreeProject{whole}, navigationResourceArchivedProjects},
 	} {
 		page, err := archivedProjection(t, tc.projects...).ArchivedList(t.Context(), navigationArchivedListRequest{ProjectKey: "moving"})
 		if err != nil || page.Catalog != tc.want {
@@ -663,7 +653,7 @@ func TestArchivedListWithoutAHintReadsTheFirstCatalogHoldingTheKey(t *testing.T)
 // read, so a list keeps paging when the two differ: with no hint, and with a
 // hint to the pair member that no longer holds the project.
 func TestArchivedListCursorIsBoundToTheHint(t *testing.T) {
-	whole, _, _ := archivedCatalogFixture()
+	whole, _ := archivedCatalogFixture()
 	p := archivedProjection(t, whole)
 	want := make([]string, len(whole.Archived))
 	for i, row := range whole.Archived {
@@ -865,11 +855,10 @@ func TestArchivedListRevisionCacheKeepsListsApart(t *testing.T) {
 	}
 }
 
-// A key in several catalogs resolves to one of them for every read: the first
-// of projects, archived projects and test runs holding it, as an archived list
-// with no hint reads. So every session that catalog's project holds is located
-// in the project a read of its key returns. Only an unresolved directory's
-// "no-project" key can be in several catalogs.
+// A key in both archive-status catalogs resolves per catalog for every read:
+// each session is located with the catalog whose project holds it, and a read
+// naming that catalog returns the project holding it. Only an unresolved
+// directory's "no-project" key can be in both.
 func TestAKeyInSeveralCatalogsResolvesToOneForEveryRead(t *testing.T) {
 	at := func(base int) func(int) time.Time {
 		return func(i int) time.Time { return time.Unix(int64(base+i), 0).UTC() }
@@ -879,31 +868,45 @@ func TestAKeyInSeveralCatalogsResolvesToOneForEveryRead(t *testing.T) {
 	}
 	const key = "no-project"
 	active := hubcore.TreeProject{Key: key, Name: key, Recent: archivedRows("active", 2, at(10), named("active")), Archived: archivedRows("active-old", 1, at(1), named("active old"))}
-	runs := hubcore.TreeProject{Key: key, Name: key, IsTestRun: true, Recent: archivedRows("run", 2, at(30), named("run")), Archived: archivedRows("run-old", 1, at(2), named("run old"))}
-	p := archivedProjection(t, active, runs)
+	archived := hubcore.TreeProject{Key: key, Name: key, IsArchived: true, Recent: archivedRows("archived", 2, at(30), named("archived")), Archived: archivedRows("archived-old", 1, at(2), named("archived old"))}
+	p := archivedProjection(t, active, archived)
 
-	for _, row := range active.Recent {
-		location, ok := p.Location("local:" + row.ID)
-		if !ok {
-			t.Fatalf("%s has no location", row.ID)
+	for _, testCase := range []struct {
+		project hubcore.TreeProject
+		catalog navigationResourceKind
+	}{
+		{active, navigationResourceProjects},
+		{archived, navigationResourceArchivedProjects},
+	} {
+		for _, row := range testCase.project.Recent {
+			location, ok := p.Location("local:" + row.ID)
+			if !ok {
+				t.Fatalf("%s has no location", row.ID)
+			}
+			if got := navigationResourceKind(location.Catalog); got != testCase.catalog {
+				t.Fatalf("%s location catalog = %q, want %q", row.ID, got, testCase.catalog)
+			}
+			project, ok := p.Project(testCase.catalog, location.ProjectKey, "")
+			if !ok || !slices.ContainsFunc(project.Recent.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
+				t.Fatalf("%s is located in project %q, whose read does not hold it: %+v", row.ID, location.ProjectKey, project.Recent.Sessions)
+			}
+			page, err := p.ProjectPage(testCase.catalog, location.ProjectKey, location.Tier, 0, 10, "")
+			if err != nil || !slices.ContainsFunc(page.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
+				t.Fatalf("%s is located in %s/%s, whose page does not hold it: %+v (%v)", row.ID, location.ProjectKey, location.Tier, page.Sessions, err)
+			}
 		}
-		project, ok := p.Project("", location.ProjectKey, "")
-		if !ok || !slices.ContainsFunc(project.Recent.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
-			t.Fatalf("%s is located in project %q, whose read does not hold it: %+v", row.ID, location.ProjectKey, project.Recent.Sessions)
-		}
-		page, err := p.ProjectPage("", location.ProjectKey, location.Tier, 0, 10, "")
-		if err != nil || !slices.ContainsFunc(page.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
-			t.Fatalf("%s is located in %s/%s, whose page does not hold it: %+v (%v)", row.ID, location.ProjectKey, location.Tier, page.Sessions, err)
-		}
-	}
-	for _, row := range active.Archived {
-		location, ok := p.Location("local:" + row.ID)
-		if !ok {
-			t.Fatalf("%s has no location", row.ID)
-		}
-		archived, err := p.ArchivedList(t.Context(), navigationArchivedListRequest{ProjectKey: location.ProjectKey})
-		if err != nil || !slices.ContainsFunc(archived.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
-			t.Fatalf("%s is located in project %q, whose archived list does not hold it: %+v (%v)", row.ID, location.ProjectKey, archived.Sessions, err)
+		for _, row := range testCase.project.Archived {
+			location, ok := p.Location("local:" + row.ID)
+			if !ok {
+				t.Fatalf("%s has no location", row.ID)
+			}
+			if got := navigationResourceKind(location.Catalog); got != testCase.catalog {
+				t.Fatalf("%s location catalog = %q, want %q", row.ID, got, testCase.catalog)
+			}
+			archivedList, err := p.ArchivedList(t.Context(), navigationArchivedListRequest{Hint: testCase.catalog, ProjectKey: location.ProjectKey})
+			if err != nil || !slices.ContainsFunc(archivedList.Sessions, func(s hubapi.NavigationSessionSummary) bool { return s.SessionID == row.ID }) {
+				t.Fatalf("%s is located in project %q, whose archived list does not hold it: %+v (%v)", row.ID, location.ProjectKey, archivedList.Sessions, err)
+			}
 		}
 	}
 }

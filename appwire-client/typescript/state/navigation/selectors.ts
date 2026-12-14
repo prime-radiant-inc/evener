@@ -17,6 +17,8 @@ import {
   navigationRootContainerKey,
   nextNavigationOffset,
   type ProjectSortKey,
+  projectAddress,
+  projectDisplayKey,
   type ResourceKey,
   type ResourceState,
 } from "./types";
@@ -86,14 +88,14 @@ const selectResource = (key: ResourceKey) => {
   return (s: NavigationStoreState) => s.resources.get(keyID(resourceKey));
 };
 export const selectProjectResource = (projectKey: string, sortKey?: ProjectSortKey) => (s: NavigationStoreState) =>
-  s.resources.get(keyID({ kind: "project", projectKey, ...(sortKey === "lastActivity" ? { sortKey } : {}) }));
+  s.resources.get(keyID({ kind: "project", ...projectAddress(projectKey), sortKey }));
 export const selectProjectPage =
   (projectKey: string, tier: "current" | "recent" | "archived", offset = 0, limit = 50, sortKey?: ProjectSortKey) =>
   (s: NavigationStoreState) =>
     s.resources.get(
       keyID({
         kind: "project_page",
-        projectKey,
+        ...projectAddress(projectKey),
         tier,
         offset,
         limit,
@@ -273,7 +275,9 @@ export function selectProjectSummaries(state: NavigationStoreState): NavigationP
     })
     .flatMap((resource) => {
       const data = resource.data as { projects?: NavigationProjectSummary[] } | null;
-      return data?.projects ?? [];
+      const projects = data?.projects ?? [];
+      if (resource.key.kind !== "catalog" || resource.key.catalog !== "test_runs") return projects;
+      return projects.map((p) => ({ ...p, key: projectDisplayKey(p.key, "test_runs") }));
     });
 }
 export const selectExpanded = (projectKey: string) => (s: NavigationStoreState) =>

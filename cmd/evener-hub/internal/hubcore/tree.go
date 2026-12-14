@@ -195,12 +195,6 @@ type TreeProject struct {
 	// IsArchived is true when the project lives in the bottom Archived-projects
 	// group: manually archived, or no non-archived (Current/Recent) sessions.
 	IsArchived bool
-	// IsTestRun is true when the project has at least one session and every
-	// session in it carries Origin=="test" (EVENER_SESSION_ORIGIN=test): the
-	// whole project is agentic-testing output rather than real work. The hub
-	// routes such projects into a dedicated "Test runs" group, taking
-	// precedence over IsArchived.
-	IsTestRun bool
 	// LastActivity is the most recent last-touched moment (max last-activity,
 	// i.e. OrderUpdatedAt) across the project's top-level sessions. It drives
 	// the project's age; the project list is ordered by name.
@@ -981,8 +975,6 @@ type projectAccum struct {
 	topLevel   []schema.SessionMeta
 	workingDir string          // the full grouping path ("" for no-project)
 	worktrees  map[string]bool // distinct WorktreePath set
-	count      int             // number of sessions seen for this project
-	anyNonTest bool            // true once any session's Origin != "test"
 	project    identifier.Project
 	path       string
 	// sources is the set of owning sources of this project's sessions, used
@@ -1093,11 +1085,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		acc.count++
 		acc.sources[sessionSourceFromID(m.ID)] = true
-		if m.Origin != "test" {
-			acc.anyNonTest = true
-		}
 		switch {
 		case m.ForkLabel != "":
 			// This meta is the snapshotted original of a fork. The active
@@ -1300,7 +1288,6 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 		Recent:       recent,
 		Archived:     archived,
 		IsArchived:   isArchived,
-		IsTestRun:    acc.count > 0 && !acc.anyNonTest,
 		LastActivity: lastActivity,
 		RollupState:  rollup,
 		RollupLive:   rollupLive,
