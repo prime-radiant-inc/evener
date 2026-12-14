@@ -780,6 +780,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
         await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
       ).toBe("applied");
       now = NOW + 5_000;
+      expect(await cache.count(HUB)).toBe(1);
       const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
       expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe(
         "applied",
