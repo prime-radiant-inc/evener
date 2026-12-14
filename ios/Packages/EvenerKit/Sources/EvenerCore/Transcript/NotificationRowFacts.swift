@@ -53,12 +53,8 @@ public struct NotificationRowFacts: Equatable, Sendable {
             }
         case .job:
             name = notification.description ?? notification.intent ?? notification.jobId
-            // A delegate's job frame carries its words; a shell job's, its
-            // output — and a failed gate's first diagnostic leads the
-            // excerpt, so the row shows the news rather than whatever the
-            // log's last line happened to be.
+            // A delegate's job frame carries its words; a shell job's, its output.
             evidence = notification.message?.nonBlank.map { .report($0.trimmed) }
-                ?? excerpt.flatMap(firstFailureLine).map(Evidence.output)
                 ?? excerpt.flatMap(lastLine).map(Evidence.output)
         case .watch, .watchSend, .observerCallback:
             var watchedJob: String?
@@ -86,10 +82,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case .prose:
             if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
         case nil:
-            // A job's completion delivered to a watch: its first diagnostic
-            // when a failed gate leads the excerpt, else its output, else
-            // what the frame says.
-            if let line = excerpt.flatMap(firstFailureLine) ?? excerpt.flatMap(lastLine) { return .output(line) }
+            // A job's completion delivered to a watch: its output, else what
+            // the frame says.
+            if let line = excerpt.flatMap(lastLine) { return .output(line) }
             if let words = (notification.error ?? notification.prose)?.nonBlank { return .words(words.trimmed) }
         case .eventTriggered, .progressTick:
             break
@@ -117,19 +112,6 @@ private func plainOutput(_ raw: String) -> String? {
 
 private func lastLine(_ text: String) -> String? {
     text.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
-        .map { $0.trimmingCharacters(in: .whitespaces) }
-}
-
-/// A failed gate's first diagnostic, when the excerpt leads with the failure
-/// block the producer closes with its own excerpt label (agent/job_notify.go);
-/// nil for every other excerpt shape.
-private func firstFailureLine(_ text: String) -> String? {
-    let label = "first failure lines:\n"
-    guard text.hasPrefix(label) else { return nil }
-    let after = text.index(text.startIndex, offsetBy: label.count)
-    guard let close = text.range(of: "\nexcerpt:\n", range: after..<text.endIndex) else { return nil }
-    let block = text[after..<close.lowerBound]
-    return block.split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) }
         .map { $0.trimmingCharacters(in: .whitespaces) }
 }
 

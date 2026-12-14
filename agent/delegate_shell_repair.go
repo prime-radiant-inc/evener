@@ -161,9 +161,7 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 			return notificationExcerpt{}
 		}
 		n := jobNotificationFromRecord(record)
-		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
-		attachFailedShellEvidence(&excerpt, path, n, record, parts.retainedStart)
-		return excerpt
+		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
 	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)
 	if err != nil || excerpt == "" {

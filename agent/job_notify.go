@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -33,41 +32,21 @@ const (
 	terminalShellTailBytes      = 4096
 )
 
-// Bounds for the failure-marker block a failed shell job's notification
-// carries alongside its excerpt: the first terminalShellFailureHits marker
-// lines (each with terminalShellFailureContext lines of assertion detail
-// under it), line- and block-capped so a failed gate's evidence stays a
-// bounded digest of the full retained output.
-const (
-	terminalShellFailureBytes     = 2048
-	terminalShellFailureHits      = 6
-	terminalShellFailureContext   = 2
-	terminalShellFailureLineChars = 300
-)
-
 // failureMarkerRe matches the line shapes gate and test runners print when a
 // run fails: go test's "--- FAIL:" blocks, unindented compiler and lint
 // findings ("file.go:42:"), pytest/cargo error lines, and the shell-level
 // diagnostics a failed command leaves in the log. A location line is a
 // marker only at the start of an unindented line: go test indents a passing
 // test's t.Log locations ("    file_test.go:42:"), and that progress noise
-// must not spend the block's hit budget before the real failure appears. The
-// broad alternatives ("error", "FAILED", "fatal") match whole words only, so
-// a passing test whose name carries one of them (TestApplyError,
-// TestFailedRetry) is routine progress and cannot spend the block's hit
-// budget either. It is recall-biased: a stray line like "0 errors" costs one
-// of the block's capped hits, while a missed true failure costs the
-// diagnosis the block exists to deliver. The failed-job instruction
-// interpolates this same pattern, so the evidence block and the search it
-// points the model at recognize the same diagnostics.
+// must not crowd out the real failure in a search hit list. The broad
+// alternatives ("error", "FAILED", "fatal") match whole words only, so a
+// passing test whose name carries one of them (TestApplyError,
+// TestFailedRetry) is routine progress and cannot crowd out the real failure
+// either. It is recall-biased: a stray line like "0 errors" costs one
+// search hit, while a missed true failure costs the diagnosis the search
+// exists to deliver. The failed-job instruction interpolates this same
+// pattern, so the search it teaches recognizes these same diagnostics.
 var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
-
-// assertionContextRe matches the indented location-diagnostic shape go test
-// prints for a test's own t.Log and assertion output. An indented location
-// line is progress noise as a standalone hit, but in a verbose run the
-// failing test's assertion prints immediately before its "--- FAIL:" line,
-// so the evidence block keeps such a line from a match's Before context.
-var assertionContextRe = regexp.MustCompile(`^[ \t]+\S+\.go:[0-9]+:`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -155,10 +134,6 @@ func jobFinishedEventIdentity(n jobNotification, data events.JobFinishedData) jo
 type notificationExcerpt struct {
 	text     string
 	complete bool
-	// failureLines carries the first failure-marker lines from a failed
-	// shell job's full retained output — the mid-log evidence the head+tail
-	// excerpt elides — rendered as its own body section.
-	failureLines string
 }
 
 // terminalNotificationExcerpt resolves the bounded result excerpt for a
@@ -184,9 +159,7 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		excerpt := formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.transcriptReader())
-		attachFailedShellEvidence(&excerpt, jm.outputPathForJob(rec, n.JobID), n, rec, parts.retainedStart)
-		return excerpt
+		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.transcriptReader())
 	}
 	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, terminalExcerptBytes)
 	if err != nil || excerpt == "" {
@@ -254,133 +227,6 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 		)
 	}
 	return fmt.Sprintf("[... %d bytes elided%s ...]", elidedBytes, retention)
-}
-
-// attachFailedShellEvidence fills a failed shell job's excerpt with the
-// first failure-marker lines from its retained output. A failed command
-// prints its findings mid-run, in exactly the bytes the head+tail excerpt
-// elides, so the notice must carry them separately; a complete excerpt
-// already shows the whole output inline. Both live delivery and daemon-restart
-// replay route through this, so a pending notification keeps its evidence
-// across a restart.
-func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) {
-	// Only a genuinely failed command carries failure evidence. The exit code
-	// alone cannot tell failures from stops: job_stop and run timeouts record
-	// exit -1 exactly like a crash signal does, and an administratively
-	// stopped job's log is not failure evidence. Status draws the line the
-	// notification body and the iOS card already draw: a nonzero exit and a
-	// crash-signal kill are failures; a stop is not.
-	failed := rec.Status == jobstore.StatusCommandExitedNonzero || rec.Status == jobstore.StatusCommandKilled
-	if !failed || excerpt.complete {
-		return
-	}
-	excerpt.failureLines = failedJobFailureLines(path, n, rec, visibleStart)
-}
-
-// failedJobFailureLines returns the first failure-marker lines from a failed
-// job's retained output, searched from the reader's visible start so the
-// notice never shows bytes the model cannot retrieve. The visible window is
-// read and validated once — the per-window reader re-validates the whole file
-// for every 16 KiB page a search touches, and a synchronous completion notice
-// must not hash the log once per page — then searched in place under the same
-// limits read_transcript's output_match uses, so the block and the search it
-// teaches surface the same matches. The partial first line is skipped exactly
-// as every reader skips it. Each match leads with its marker line so row
-// previews name the failure, keeps a verbose run's assertion printed ahead of
-// the marker from its Before context, and then its terminalShellFailureContext
-// lines of what printed under it; a line already emitted under an earlier
-// match's context is not repeated, so the block never spends its byte budget
-// on duplicates. Emitted lines are clipped to the block's per-line cap with
-// a marker-aware window, so a marker deep inside a huge line stays visible
-// in one slot. Lines and the whole block are capped. A marker-free log or
-// unreadable output returns "".
-func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) string {
-	target := localJobRetainedTarget{
-		JobID:      n.JobID,
-		Record:     rec,
-		OutputPath: path,
-	}
-	snapshot, err := readLocalJobOutputWindowSnapshot(path, visibleStart, int(rec.OutputBytes-visibleStart))
-	if err != nil {
-		return ""
-	}
-	if err := validateLocalJobRetainedTotal(target, snapshot.TotalBytes); err != nil {
-		return ""
-	}
-	envelope, err := searchRetainedOutput(
-		artifactSearchSource{reader: bytes.NewReader(snapshot.Content), total: int64(len(snapshot.Content))},
-		retainedSearchOptions{
-			Regexp:            failureMarkerRe,
-			SkipPartialPrefix: snapshot.RetainedStartPartial && visibleStart == snapshot.RetainedStart,
-			MaxMatches:        terminalShellFailureHits,
-			ContextLines:      terminalShellFailureContext,
-		},
-	)
-	if err != nil {
-		return ""
-	}
-	var b strings.Builder
-	emitted := make(map[int]bool, len(envelope.Matches))
-	for _, match := range envelope.Matches {
-		// The marker leads its group so row previews name the failure; a
-		// verbose run's assertion rides in from the match's Before context.
-		lines := make([]string, 0, 1+len(match.Before)+len(match.After))
-		offsets := make([]int, 0, cap(lines))
-		lines = append(lines, match.Line)
-		offsets = append(offsets, match.LineOffset)
-		for i, line := range match.Before {
-			if !assertionContextRe.MatchString(line) {
-				continue
-			}
-			lines = append(lines, line)
-			offsets = append(offsets, match.LineOffset-len(match.Before)+i)
-		}
-		lines = append(lines, match.After...)
-		for i := range match.After {
-			offsets = append(offsets, match.LineOffset+1+i)
-		}
-		for i, line := range lines {
-			// Adjacent matches sit inside each other's context window; a line
-			// already emitted under an earlier match is skipped by its offset.
-			if emitted[offsets[i]] {
-				continue
-			}
-			emitted[offsets[i]] = true
-			line = failureEvidenceLine(line, terminalShellFailureLineChars)
-			if b.Len()+len(line)+1 > terminalShellFailureBytes {
-				return b.String()
-			}
-			b.WriteString(line)
-			b.WriteByte('\n')
-		}
-	}
-	return b.String()
-}
-
-// failureEvidenceLine bounds one failure-block line to limit characters,
-// keeping the diagnostic visible: a plain head-truncate would show only the
-// prefix when the marker sits deep in a long line, so a line whose marker
-// starts past the limit windows around the marker instead. Every original
-// line stays exactly one line — a standalone truncation marker would take
-// a context slot from the details printed under the assertion.
-func failureEvidenceLine(line string, limit int) string {
-	if len(line) <= limit {
-		return line
-	}
-	loc := failureMarkerRe.FindStringIndex(line)
-	if len(loc) < 2 || loc[0] < limit {
-		// 3 bytes of room for the ellipsis, byte-wise like the window below,
-		// so the emit loop's cap never re-truncates the line
-		return line[:limit-3] + "…"
-	}
-	start := max(loc[0]-80, 0)
-	// leave room for the leading ellipsis byte-wise so the emit loop's cap
-	// never re-truncates the window
-	end := start + limit - 3
-	if end >= len(line) {
-		return "…" + line[start:]
-	}
-	return "…" + line[start:end]
 }
 
 func notificationTranscriptRef(n jobNotification) string {
@@ -568,8 +414,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 				// whatever it printed before the signal is not "failures".
 				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
 					// A failed job's retained output is searchable; point the model at
-					// the failure lines with the same pattern the evidence block
-					// matched, rather than paging the whole log into context. The
+					// its failure lines rather than paging the whole log into context. The
 					// pattern concatenates in raw, not quoted with %q, so its
 					// backslashes reach the model as the regex they are.
 					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, ", ref) +
@@ -581,7 +426,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 			// its reader is served inside run_code as tools.read_transcript.
 			// The pattern rides in a JavaScript string literal, where an
 			// unescaped \b is a backspace, so it is quoted for the bridge and
-			// the reader receives the same regex the evidence block matched.
+			// the reader receives the same regex.
 			instruction = "Output is available through run_code's tools.read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
@@ -596,17 +441,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
-	// The failure-lines block rides inside the excerpt section: the web and
-	// native cards parse the body from "excerpt:" onward, so evidence placed
-	// before it would reach the model but never the card. Its own excerpt
-	// label closes the block, so preview consumers can split the bounded
-	// diagnostic from the log excerpt that follows.
-	if excerpt.failureLines != "" {
-		body += "\nexcerpt:\nfirst failure lines:\n" + escapeNotificationBody(excerpt.failureLines)
-		if excerpt.text != "" {
-			body += "\nexcerpt:\n" + escapeNotificationBody(excerpt.text)
-		}
-	} else if excerpt.text != "" {
+	if excerpt.text != "" {
 		body += "\nexcerpt:\n" + escapeNotificationBody(excerpt.text)
 	}
 	return fmt.Sprintf(

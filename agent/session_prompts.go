@@ -265,19 +265,11 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 			delete(callable, name)
 		}
 	}
-	// Direct-call recipes need the subset the direct interface admits:
+	// Direct-call recipes need the one tool the direct interface admits:
 	// CallableTools keeps run_code-bridge tools for their nested routes, so
-	// sections gate direct recipes on this and route those tools through
-	// run_code instead.
-	directCallable := callable
-	if codeModeOnly {
-		directCallable = make(map[string]bool, len(callable))
-		for name := range callable {
-			if advertised[name] {
-				directCallable[name] = true
-			}
-		}
-	}
+	// the reader bullet gates its direct recipe on this flag and routes
+	// through run_code otherwise.
+	directReader := callable["read_transcript"] && (!codeModeOnly || advertised["read_transcript"])
 	if codeModeOnly {
 		data.UnavailableProfileToolNames = unavailableToolNamesWithCallable(profileDefs, actualDefs, callable, nameMap)
 	} else {
@@ -293,7 +285,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	data.ManagerStatus = s.hubEnabled && s.reg.Get("job_status") != nil
 	data.WorktreeDisposeOnly = s.worktreeDisposeOnlySurface()
 	data.CallableTools = callable
-	data.DirectCallableTools = directCallable
+	data.DirectReader = directReader
 
 	// ask_user's registration IS the interactive-root gate itself (spec §7
 	// point 1); reading it back from the registry avoids a second predicate

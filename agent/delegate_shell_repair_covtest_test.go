@@ -231,10 +231,9 @@ func TestStableShellAttentionContent(t *testing.T) {
 }
 
 // A failed gate's pending notification that survives a daemon restart replays
-// through this path; its evidence must survive the restart too, so the
-// replayed notice carries the same mid-log failure lines the live path
-// delivers.
-func TestStableShellAttentionContent_FailedJobCarriesFailureLines(t *testing.T) {
+// through this path; the replayed notice keeps the search cue the live path
+// delivers, pointing the model at the retained output instead of paging it.
+func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	outputPath := filepath.Join(dir, "failed.log")
@@ -270,9 +269,7 @@ func TestStableShellAttentionContent_FailedJobCarriesFailureLines(t *testing.T) 
 	}
 	got := stableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
 	for _, want := range []string{
-		"--- FAIL: TestWidget",
-		"widget_test.go:42: want 3, got 4",
-		"excerpt:\nfirst failure lines:",
+		`search failures with read_transcript(transcript_ref="job:jfail"`,
 		"HEAD_MARKER_",
 	} {
 		if !contains(got, want) {
