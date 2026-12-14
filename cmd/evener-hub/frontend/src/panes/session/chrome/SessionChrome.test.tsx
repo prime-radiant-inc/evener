@@ -26,6 +26,7 @@ import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
+import { setSessionArchived } from "../../../shell/rail/actions";
 import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -892,15 +893,16 @@ test.each(["failed", "broadcast-first", "deferred", "archived project"])(
       if (params.resource !== "location") throw new Error(params.resource);
       if (saved) await gate.promise;
       if (saved && scenario === "failed" && !recovered) throw new Error("transport unavailable");
-      const archived = !saved || scenario === "archived project" || (scenario === "deferred" && !recovered);
+      const archivedTier = !saved || (scenario === "deferred" && !recovered);
+      const archived = archivedTier || scenario === "archived project";
       const data = locationWithSession(ref);
       const result = wireSnapshot(
         params,
         { session: { ...data.session, archived } },
-        `"${archived}"`,
-        archived ? 1 : 2,
+        `"${archivedTier}"`,
+        archivedTier ? 1 : 2,
       );
-      Object.assign((result.data as { metadata: object }).metadata, { tier: archived ? "archived" : "recent" });
+      Object.assign((result.data as { metadata: object }).metadata, { tier: archivedTier ? "archived" : "recent" });
       return result;
     });
     navigationStore.init(fake, capability());
@@ -938,6 +940,45 @@ test.each(["failed", "broadcast-first", "deferred", "archived project"])(
     }
     expect(fake.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
     act(release);
+  },
+);
+
+test.each(["reconnected", "generation advanced", "client replaced"])(
+  "session archive respects navigation ownership: %s",
+  async (scenario) => {
+    const fake = connectFakeClient();
+    const ref = "local:archive_owner";
+    const initialize = await fake.connect();
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    installSettledArchiveReader();
+    let generation = "g1";
+    const reconnect = () => {
+      fake.emitStateChange("reconnecting");
+      generation = "g2";
+      fake.emitReady({ ...initialize, navigation: capability(generation) });
+    };
+    fake.on("evener/navigation/read", (params) => {
+      const data =
+        params.resource === "manifest"
+          ? manifest()
+          : { session: { ...locationWithSession(ref).session, archived: true } };
+      return wireSnapshot(params, data, `"${generation}"`, 1, generation);
+    });
+    navigationStore.init(fake, capability(generation));
+    if (scenario === "reconnected") reconnect();
+    fake.on("evener/archive/set", () => {
+      const receipt = generation;
+      if (scenario === "generation advanced") reconnect();
+      if (scenario === "client replaced") connectFakeClient();
+      return { ok: true, navigation: { generation_id: receipt, targets: [] } };
+    });
+    const notices: string[] = [];
+    await setSessionArchived(ref, true, (kind) => notices.push(kind));
+    expect(navigationStore.getState().clientGenerationID).toBe(generation);
+    expect(notices).toEqual([]);
+    expect(port.calls).toEqual(scenario === "reconnected" ? [{ refs: [ref, ref.slice(6)], archived: true }] : []);
+    expect(fake.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
   },
 );
 
