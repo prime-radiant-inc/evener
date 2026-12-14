@@ -200,7 +200,6 @@ func spawnScriptedWorker(buildID string, script func(epoch uint64, evalFrame cod
 		Stdin:  hostToWorkerW,
 		Stdout: workerToHostR,
 		Stderr: stderrR,
-		PID:    1001,
 		Wait: func() (int, error) {
 			<-exited
 			return 0, nil
