@@ -100,6 +100,7 @@ type PastIndex struct {
 	// the mirror is absent, unknown, or stale. Guarded by ftsMu; only touched
 	// inside publishFTS.
 	published []PastEntry
+	ftsRowIDs []int64                      // under ftsMu, SQLite rowids in published order
 	promptIDs map[string][sha256.Size]byte // under ftsMu, only prompts resolved differently from published
 	// ftsOwner is this PastIndex instance's random identity and ftsSeq counts
 	// its successful FTS writes; lastSeq is the seq of the most recent one.
@@ -657,13 +658,10 @@ func (i *PastIndex) reportSkips(skipped map[string]string) {
 
 // UpdateMeta targets one existing entry: it replaces the meta, re-inserts the
 // entry at its new sorted position (the title is a sort-key component), and
-// publishes the change to the FTS mirror incrementally — only the renamed row
-// is rewritten, while every other row keeps its stored sort_rank (search
-// re-sorts the FTS ∪ memory union from the in-memory index, so a shifted row's
-// stale rank is not observable). That keeps the rename response off the full
-// disk Rebuild it cannot afford (round-2 A5/B1, round-3 H3). StateDir is
-// preserved (rename never moves the files). No-op when the id is not already
-// indexed.
+// publishes just the changed row to the FTS mirror. Search takes its order
+// from the in-memory index, so shifted rows keep their stored sort_rank.
+// StateDir is preserved (rename never moves the files). No-op when the id
+// is not already indexed.
 //
 // The reordered index is built into a freshly-allocated slice and only then
 // swapped into i.all under the lock — mirroring Rebuild's own
@@ -1044,6 +1042,16 @@ func dropForeignFTSTokenizer(db *sql.DB) error {
 
 const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
 
+// FTS5's default columnsize setting stores one small docsize row per document.
+// SQLite can count that B-tree without walking the virtual table's prompts.
+const countPastSessionsFTS = `SELECT COUNT(*) FROM past_sessions_fts_docsize`
+const matchPastSessionsFTS = `SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ?`
+
+func deletePastSessionsFTS(n int) string {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+	return `DELETE FROM past_sessions_fts WHERE rowid IN (` + placeholders + `)`
+}
+
 // createPastSessionsFTSState is the FTS baseline-token table: exactly one row
 // carrying the (owner, seq) of the last successful FTS write. It is a dedicated
 // table, not PRAGMA user_version, because index.db's header is shared with the
@@ -1115,6 +1123,7 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 		// The table may now reflect neither snapshot, so drop the baseline and
 		// let the next publish (or Search's repair) do a full rewrite.
 		i.published = nil
+		i.ftsRowIDs = nil
 		return
 	}
 	i.published = all
@@ -1130,12 +1139,8 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 var pastBeforePublishFTS func()
 
 // ftsRowEqual reports whether two entries write identical content to
-// past_sessions_fts. sort_rank is deliberately not compared: a row whose only
-// change is its sorted position keeps its stored rank. The mirror's internal
-// ORDER BY (searchFTS) is not load-bearing — Search re-sorts the mirror's
-// matches by the in-memory index (pastEntriesInIndexOrder) — so leaving a
-// shifted row untouched is what keeps a front insert or a delete from
-// rewriting the tail.
+// past_sessions_fts. Search joins matches in resident order, so a change
+// to sort_rank alone never requires rewriting the shifted rows.
 func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 	ar, br := a.row, b.row
 	if id, ok := i.promptIDs[ar.ID]; ok {
@@ -1149,9 +1154,7 @@ func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 		a.StateDir == b.StateDir
 }
 
-// ftsDeleteChunk bounds how many ids a single IN (...) delete names, staying
-// well under SQLite's bound-parameter limit while collapsing many removals into
-// one table scan.
+// ftsDeleteChunk keeps IN lists below SQLite's bound-parameter limit.
 const ftsDeleteChunk = 500
 
 // errFTSBaselineStale signals that the mirror no longer matches the snapshot the
@@ -1180,31 +1183,26 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 	for k, e := range prev {
 		prevIdx[e.row.ID] = k
 	}
-	nextIDs := make(map[string]struct{}, len(next))
-	var removals []string
-	type insert struct {
-		entry PastEntry
-		rank  int
-	}
-	var inserts []insert
+	nextRowIDs := make([]int64, len(next))
+	var removals []any
+	var inserts []int
 	for rank, e := range next {
-		nextIDs[e.row.ID] = struct{}{}
 		if k, ok := prevIdx[e.row.ID]; ok {
+			delete(prevIdx, e.row.ID)
 			if i.ftsRowEqual(prev[k], e) {
+				nextRowIDs[rank] = i.ftsRowIDs[k]
 				continue
 			}
-			removals = append(removals, e.row.ID) // dropped and re-inserted with its new content
+			removals = append(removals, i.ftsRowIDs[k])
 		}
-		inserts = append(inserts, insert{entry: e, rank: rank})
+		inserts = append(inserts, rank)
 	}
-	for _, e := range prev {
-		if _, ok := nextIDs[e.row.ID]; !ok {
-			removals = append(removals, e.row.ID)
-		}
+	for _, k := range prevIdx {
+		removals = append(removals, i.ftsRowIDs[k])
 	}
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		var rows int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM past_sessions_fts`).Scan(&rows); err != nil { //nolint:noctx
+		if err := tx.QueryRow(countPastSessionsFTS).Scan(&rows); err != nil { //nolint:noctx
 			return err
 		}
 		if rows != len(prev) {
@@ -1222,19 +1220,10 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		if owner != i.ftsOwner || seq != i.lastSeq {
 			return errFTSBaselineStale
 		}
+		i.ftsRowIDs = nextRowIDs
 		i.promptIDs = make(map[string][sha256.Size]byte)
-		if len(removals) == 0 && len(inserts) == 0 {
-			return nil
-		}
-		for start := 0; start < len(removals); start += ftsDeleteChunk {
-			end := min(start+ftsDeleteChunk, len(removals))
-			chunk := removals[start:end]
-			args := make([]any, len(chunk))
-			for k, id := range chunk {
-				args[k] = id
-			}
-			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-			if _, err := tx.Exec(`DELETE FROM past_sessions_fts WHERE id IN (`+placeholders+`)`, args...); err != nil { //nolint:noctx
+		for chunk := range slices.Chunk(removals, ftsDeleteChunk) {
+			if _, err := tx.Exec(deletePastSessionsFTS(len(chunk)), chunk...); err != nil { //nolint:noctx
 				return err
 			}
 		}
@@ -1246,8 +1235,9 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 			return err
 		}
 		defer func() { _ = stmt.Close() }()
-		for _, in := range inserts {
-			if err := i.execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
+		for _, rank := range inserts {
+			entry := next[rank]
+			if err := i.execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 				return err
 			}
 		}
@@ -1344,6 +1334,7 @@ func (i *PastIndex) Close() error {
 }
 
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
+	i.ftsRowIDs = make([]int64, len(entries))
 	i.promptIDs = make(map[string][sha256.Size]byte)
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
@@ -1378,7 +1369,11 @@ func (i *PastIndex) execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, p
 	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
 		i.promptIDs[row.ID] = id
 	}
-	_, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
+	result, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
+	if err != nil {
+		return err
+	}
+	i.ftsRowIDs[rank], err = result.LastInsertId()
 	return err
 }
 
@@ -1436,7 +1431,7 @@ func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
-	rows, err := db.Query(`SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ? ORDER BY CAST(sort_rank AS INTEGER) ASC`, query) //nolint:noctx
+	rows, err := db.Query(matchPastSessionsFTS, query) //nolint:noctx
 	if err != nil {
 		return nil, false
 	}

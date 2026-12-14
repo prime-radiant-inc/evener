@@ -86,9 +86,19 @@ func (s edgeStmt) ExecContext(context.Context, []driver.NamedValue) (driver.Resu
 	if s.stage == "stmt-exec" {
 		return nil, errExternalEdge
 	}
-	return driver.RowsAffected(1), nil
+	return edgeInsertResult{stage: s.stage}, nil
 }
 func (edgeStmt) Query([]driver.Value) (driver.Rows, error) { return &edgeRows{}, nil }
+
+type edgeInsertResult struct{ stage string }
+
+func (edgeInsertResult) RowsAffected() (int64, error) { return 1, nil }
+func (r edgeInsertResult) LastInsertId() (int64, error) {
+	if r.stage == "last-insert-id" {
+		return 0, errExternalEdge
+	}
+	return 1, nil
+}
 
 type edgeRows struct {
 	stage string
@@ -183,7 +193,7 @@ func (s *FavoriteStore) openOnly() error {
 
 func fuzzScenarioPastIndexSQLLifecycleErrors(t *testing.T) {
 	entry := NewPastEntryFromMeta(schema.SessionMeta{ID: "id"}, "")
-	for _, stage := range []string{"open", "exec", "begin", "tx-exec", "prepare", "stmt-exec", "commit", "close"} {
+	for _, stage := range []string{"open", "exec", "begin", "tx-exec", "prepare", "stmt-exec", "last-insert-id", "commit", "close"} {
 		i := closeOnCleanup(t, NewPastIndexWithDB("", "x").SetFs(afero.NewMemMapFs()))
 		i.openDB = edgeOpen(stage)
 		if err := i.rebuildFTS([]PastEntry{entry}, map[string]string{"id": ""}); !errors.Is(err, errExternalEdge) {
