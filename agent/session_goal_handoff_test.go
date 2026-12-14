@@ -36,7 +36,7 @@ func scriptedSteps(responses ...llm.Response) []func(llm.Request) llm.Response {
 }
 
 // processHandoff drives one EntryContinuation and fails the test on error.
-func processHandoff(t *testing.T, ctx context.Context, sess *Session, input string) {
+func processHandoff(ctx context.Context, t *testing.T, sess *Session, input string) {
 	t.Helper()
 	if _, err := sess.ProcessInputKind(ctx, input, nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -170,7 +170,7 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 	if _, err := sess.SetGoal(ctx, objective); err != nil {
 		t.Fatal(err)
 	}
-	processHandoff(t, ctx, sess, goal.Render(objective))
+	processHandoff(ctx, t, sess, goal.Render(objective))
 	requests := adapter.Requests()
 	sess.Close()
 	evs := stop()
@@ -304,7 +304,7 @@ func runHandoffCase(t *testing.T, tc handoffCase) {
 		if tc.inputCtx != nil {
 			ctx = tc.inputCtx(t)
 		}
-		processHandoff(t, ctx, sess, goal.Render(tc.objective))
+		processHandoff(ctx, t, sess, goal.Render(tc.objective))
 		requests := adapter.Requests()
 		sess.Close()
 		evs := stop()
@@ -613,7 +613,7 @@ func runSuppliedHandoff(t *testing.T, objective, supplied string, dueAssessment 
 	if dueAssessment {
 		seedDueFolds(sess)
 	}
-	processHandoff(t, tripwireCtx(t), sess, supplied)
+	processHandoff(tripwireCtx(t), t, sess, supplied)
 	requests := adapter.Requests()
 	sess.Close()
 	evs := stop()
@@ -671,7 +671,7 @@ func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
 	}
 	setObjective(t, sess, objective)
 	seedDueFolds(sess)
-	processHandoff(t, tripwireCtx(t), sess, goal.Render(objective))
+	processHandoff(tripwireCtx(t), t, sess, goal.Render(objective))
 	requests := adapter.Requests()
 	sess.Close()
 	evs := stop()
@@ -734,7 +734,7 @@ func TestGoalHandoffUncommittedDeliveryDoesNotArmSilentResume(t *testing.T) {
 		// requests and events only, and ConsumeEventsLossless on a live-only
 		// session wedges the worker drive (reported, out of scope here).
 		stop := drainEvents(sess)
-		processHandoff(t, ctx, sess, goal.Render(objective))
+		processHandoff(ctx, t, sess, goal.Render(objective))
 		requests := adapter.Requests()
 		sess.Close()
 		return requests, stop()
@@ -847,7 +847,7 @@ func TestGoalHandoffSupervisionHookVetoResumes(t *testing.T) {
 	setObjective(t, sess, objective)
 	stop := drainEvents(sess)
 
-	processHandoff(t, tripwireCtx(t), sess, goal.Render(objective))
+	processHandoff(tripwireCtx(t), t, sess, goal.Render(objective))
 	wantEq(t, "model calls behind the hook veto", len(adapter.Requests()), 1)
 	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
 		t.Fatalf("goal behind the hook veto = %q, want active", snap.Status)
@@ -856,7 +856,7 @@ func TestGoalHandoffSupervisionHookVetoResumes(t *testing.T) {
 	if err := os.Remove(blockFlag); err != nil {
 		t.Fatalf("remove block flag: %v", err)
 	}
-	processHandoff(t, tripwireCtx(t), sess, goal.Render(objective))
+	processHandoff(tripwireCtx(t), t, sess, goal.Render(objective))
 	requests := adapter.Requests()
 	sess.Close()
 	evs := stop()
