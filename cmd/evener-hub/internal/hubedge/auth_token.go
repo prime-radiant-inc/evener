@@ -269,7 +269,6 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 				return
 			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
 		})
 	}
 }
