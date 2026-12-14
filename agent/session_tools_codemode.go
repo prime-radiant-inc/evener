@@ -339,10 +339,11 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 			params = withCodeModeShellTimeoutParam(params)
 		}
 		summary := regTool.Definition.Description
-		if canonical == "shell" && s.isCodeModeOnlySurface() {
+		if canonical == "shell" {
 			// The registry's shell seed carries the direct read_transcript
-			// recipe, which this surface rejects; the catalog serves the
-			// nested bridge route instead (or the bare fact with no reader).
+			// recipe, which run_code's bridge does not serve; the catalog
+			// describes shell as a cell calls it, so it routes the reader
+			// through the bridge (or states the bare fact with no reader).
 			summary = tool.DefShellNestedReader(detachSupportedBy(s.env), s.canInstructTool("read_transcript")).Description
 		}
 		entries = append(entries, codemode.CatalogEntry{

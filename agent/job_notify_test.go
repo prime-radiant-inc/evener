@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -1000,9 +1001,18 @@ func TestTerminalNotificationFailedShellJobInstructsOutputMatch(t *testing.T) {
 
 	text := deliveredNotificationText(t, adapter)
 	markerPattern := `(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`
+	// The cue shows the pattern in its JSON argument form, so a verbatim
+	// copy into the call's arguments decodes back to this regex; raw
+	// backslashes inside the displayed quotes would make that copy an
+	// invalid JSON string (\. is not a JSON escape).
+	quotedPattern := strconv.Quote(markerPattern)
+	var decoded string
+	if err := json.Unmarshal([]byte(quotedPattern), &decoded); err != nil || decoded != markerPattern {
+		t.Fatalf("the pinned quoted form must decode to the marker pattern (err=%v, decoded=%q)", err, decoded)
+	}
 	for _, want := range []string{
 		`The retained output is searchable; search failures with read_transcript(transcript_ref="job:job_fmatch", `,
-		`output_match="` + markerPattern + `", context_lines=5) instead of paging the whole log.`,
+		`output_match=` + quotedPattern + `, context_lines=5) instead of paging the whole log.`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("failed shell notification missing instruction %q:\n%s", want, text)

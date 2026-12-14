@@ -276,11 +276,11 @@ func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinit
 	return defShell(detachAvailable, retention)
 }
 
-// DefShellNestedReader is the shell description the run_code catalog serves
-// on the code_mode_only surface: the registry seed's recipe names the direct
-// read_transcript call that surface rejects, so the catalog words the
-// bridge route instead. readerInCatalog=false keeps the bare retention fact
-// for a session with no reader at all.
+// DefShellNestedReader is the shell description the run_code catalog serves:
+// the registry seed's recipe names the direct read_transcript call a cell
+// cannot make, so the catalog words the bridge route instead.
+// readerInCatalog=false keeps the bare retention fact for a session with no
+// reader at all.
 func DefShellNestedReader(detachAvailable, readerInCatalog bool) llm.ToolDefinition {
 	retention := "retaining the output on disk"
 	if readerInCatalog {

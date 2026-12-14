@@ -179,6 +179,28 @@ func TestCodeCatalogShellSummaryRoutesTheNestedReader(t *testing.T) {
 	}
 }
 
+// A hybrid session serves run_code beside the direct tools, and the catalog
+// is what a cell's tools.describe shows. Inside a cell the reader exists
+// only as tools.read_transcript, so the shell entry must word the bridge
+// route there too, not the direct recipe the cell cannot call.
+func TestCodeCatalogHybridShellSummaryRoutesTheNestedReader(t *testing.T) {
+	t.Parallel()
+	hybrid := newSession(t, withConfig(SessionConfig{
+		CodeMode:       true,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	entry, ok := hybrid.buildCodeCatalog().Resolve("shell")
+	if !ok {
+		t.Fatal("hybrid catalog must list shell")
+	}
+	if !strings.Contains(entry.Summary, "tools.read_transcript({") {
+		t.Errorf("run_code's catalog must route the reader through the bridge call: %q", entry.Summary)
+	}
+	if strings.Contains(entry.Summary, "read_transcript(transcript_ref=") {
+		t.Errorf("the catalog must not teach the direct call a cell cannot make: %q", entry.Summary)
+	}
+}
+
 func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

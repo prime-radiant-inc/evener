@@ -414,11 +414,12 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 				// whatever it printed before the signal is not "failures".
 				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
 					// A failed job's retained output is searchable; point the model at
-					// its failure lines rather than paging the whole log into context. The
-					// pattern concatenates in raw, not quoted with %q, so its
-					// backslashes reach the model as the regex they are.
-					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, ", ref) +
-						`output_match="` + failureMarkerRe.String() + `", context_lines=5) instead of paging the whole log.`
+					// its failure lines rather than paging the whole log into context.
+					// %q renders the pattern in its JSON argument form, so a verbatim
+					// copy into the call's arguments decodes to the same regex; raw
+					// backslashes inside displayed quotes would make that copy an
+					// invalid JSON string (\. is not a JSON escape).
+					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=%q, context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
 				}
 			}
 		case transcriptReaderNested:
