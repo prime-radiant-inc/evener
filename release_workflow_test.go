@@ -113,6 +113,70 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	}
 }
 
+const (
+	binariesDispatchGuard = "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'"
+	binariesSignGuard     = "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')"
+	tagRefGuard           = "github.ref_type == 'tag'"
+)
+
+func TestBinariesWorkflowReleaseVerifiesTagOnMain(t *testing.T) {
+	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
+
+	job, ok := workflow.Jobs["release"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the release job")
+	}
+	if !workflowRuns(job.Steps, "git fetch --no-tags origin main") {
+		t.Error("release does not fetch main to check the tag's ancestry")
+	}
+	if !workflowRuns(job.Steps, "git merge-base --is-ancestor") {
+		t.Error("release does not check that the release tag is on main")
+	}
+	if !workflowRuns(job.Steps, "git fetch --no-tags --unshallow origin main") {
+		t.Error("release does not deepen a shallow checkout before rejecting a tag")
+	}
+}
+
+func TestBinariesWorkflowSignMacOSVerifiesTagOnMain(t *testing.T) {
+	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
+
+	job, ok := workflow.Jobs["sign-macos"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the sign-macos job")
+	}
+	if !workflowRuns(job.Steps, "git fetch --no-tags origin main") {
+		t.Error("sign-macos does not fetch main to check the tag's ancestry")
+	}
+	if !workflowRuns(job.Steps, "git merge-base --is-ancestor") {
+		t.Error("sign-macos does not check that the release tag is on main")
+	}
+	if !workflowRuns(job.Steps, "git fetch --no-tags --unshallow origin main") {
+		t.Error("sign-macos does not deepen a shallow checkout before rejecting a tag")
+	}
+	if !workflowStepWithRunHasIf(job.Steps, "git merge-base --is-ancestor", tagRefGuard) {
+		t.Error("sign-macos ancestry check is not limited to tag refs")
+	}
+}
+
+func TestBinariesWorkflowDispatchIsRestrictedToMain(t *testing.T) {
+	workflow := readWorkflow(t, ".github/workflows/binaries.yml")
+
+	validate, ok := workflow.Jobs["validate-dispatch"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the validate-dispatch job")
+	}
+	if validate.If != binariesDispatchGuard {
+		t.Errorf("validate-dispatch condition = %q, want %q", validate.If, binariesDispatchGuard)
+	}
+	sign, ok := workflow.Jobs["sign-macos"]
+	if !ok {
+		t.Fatal("binaries workflow is missing the sign-macos job")
+	}
+	if sign.If != binariesSignGuard {
+		t.Errorf("sign-macos condition = %q, want %q", sign.If, binariesSignGuard)
+	}
+}
+
 type githubActionsWorkflow struct {
 	Env         map[string]string     `yaml:"env"`
 	On          githubActionsTriggers `yaml:"on"`
@@ -217,6 +281,15 @@ func workflowRuns(steps []githubActionStep, want string) bool {
 	for _, step := range steps {
 		if strings.Contains(step.Run, want) {
 			return true
+		}
+	}
+	return false
+}
+
+func workflowStepWithRunHasIf(steps []githubActionStep, run, want string) bool {
+	for _, step := range steps {
+		if strings.Contains(step.Run, run) {
+			return step.If == want
 		}
 	}
 	return false
