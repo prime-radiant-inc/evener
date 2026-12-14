@@ -96,6 +96,10 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 }
 
 func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string) (result error) {
+	configuredHubToken := envvars.EVENERHubToken.Getenv()
+	if err := checkServeTokenAddress(addr, configuredHubToken); err != nil {
+		return err
+	}
 	if err := validateLaunchConfigRoot(); err != nil {
 		return err
 	}
@@ -341,7 +345,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return err
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
-	token, err := resolveServeHubToken(listener, envvars.EVENERHubToken.Getenv())
+	token, err := resolveServeHubToken(listener, configuredHubToken)
 	if err != nil {
 		return err
 	}

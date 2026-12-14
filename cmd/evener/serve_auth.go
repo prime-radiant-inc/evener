@@ -7,6 +7,35 @@ import (
 	"strings"
 )
 
+var errServeTokenRequired = errors.New("evener serve: refusing to listen beyond loopback without EVENER_HUB_TOKEN")
+
+// checkServeTokenAddress refuses a tokenless non-loopback configured address
+// before startup creates or saves a session. The bound address is validated
+// again after listen, which also covers hostnames.
+func checkServeTokenAddress(addr, configured string) error {
+	if strings.TrimSpace(configured) != "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil
+	}
+	if serveHostExposed(host) {
+		return errServeTokenRequired
+	}
+	return nil
+}
+
+// serveHostExposed reports whether host is a wildcard or non-loopback IP
+// literal. A hostname is left to the bound-address check.
+func serveHostExposed(host string) bool {
+	if host == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && !ip.IsLoopback()
+}
+
 // resolveServeHubToken returns the bearer token a daemon requires on every
 // request. A configured token wins. Without one, a loopback listener gets a
 // fresh token that serve publishes in its rendezvous entry, while a listener
@@ -17,7 +46,7 @@ func resolveServeHubToken(listener net.Listener, configured string) (string, err
 		return token, nil
 	}
 	if serveListenerExposed(listener) {
-		return "", errors.New("evener serve: refusing to listen beyond loopback without EVENER_HUB_TOKEN")
+		return "", errServeTokenRequired
 	}
 	return rand.Text(), nil
 }
@@ -40,9 +69,5 @@ func serveListenerExposed(listener net.Listener) bool {
 	if err != nil {
 		return false
 	}
-	if host == "" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && !ip.IsLoopback()
+	return serveHostExposed(host)
 }

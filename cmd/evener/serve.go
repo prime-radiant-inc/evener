@@ -537,6 +537,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}
 		*acpHarness = profile
 	}
+	configuredHubToken := envvars.EVENERHubToken.Getenv()
+	if err := checkServeTokenAddress(*addr, configuredHubToken); err != nil {
+		return err
+	}
 	if *acpHarness != "" {
 		if err := validateACPLaunch(fs); err != nil {
 			return err
@@ -841,7 +845,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
 
-	hubToken, err := resolveServeHubToken(listener, envvars.EVENERHubToken.Getenv())
+	hubToken, err := resolveServeHubToken(listener, configuredHubToken)
 	if err != nil {
 		sess.Close()
 		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
@@ -1077,8 +1081,25 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
+	drain := func() {
+		<-inputLoopDone
+		// The idle-retirement loop is not part of the HTTP server or the input
+		// loop, so nothing above waits for it. Join it here: a serve that
+		// returned with Run still live would leave the loop racing whatever the
+		// caller does next, such as a test's TempDir removal or leak check.
+		if retirementLoopDone != nil {
+			<-retirementLoopDone
+		}
+		live.closeForShutdown()
+	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
+		if strings.TrimSpace(configuredHubToken) == "" {
+			cancel()
+			drain()
+			listener.Close() //nolint:errcheck // returning the publication failure; the close error is not actionable
+			return fmt.Errorf("publish rendezvous entry: %w", err)
+		}
 	} else {
 		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
 		defer func() {
@@ -1108,17 +1129,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}()
 	}
 
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, func() {
-		<-inputLoopDone
-		// The idle-retirement loop is not part of the HTTP server or the input
-		// loop, so nothing above waits for it. Join it here: a serve that
-		// returned with Run still live would leave the loop racing whatever the
-		// caller does next, such as a test's TempDir removal or leak check.
-		if retirementLoopDone != nil {
-			<-retirementLoopDone
-		}
-		live.closeForShutdown()
-	})
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, drain)
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,
