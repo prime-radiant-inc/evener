@@ -73,7 +73,7 @@ func TestBrowserPolicies(t *testing.T) {
 			serveVariant(w, r, func(header http.Header) {
 				header.Del("Connection-Allowlist")
 				if reportOnly {
-					header.Set("Connection-Allowlist-Report-Only", "()")
+					header.Set("Connection-Allowlist-Report-Only", "();report-to=evener-audit")
 				}
 			})
 		}

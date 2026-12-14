@@ -33,6 +33,34 @@ const hints = async (viewer) =>
         navigator.userAgentData?.getHighEntropyValues(["fullVersionList"]).then((v) => v.fullVersionList || []) ?? [],
     );
 
+// The browser's own observer must carry the allowlist verdict, because a
+// missing report and a non-enforcing one both leave the viewer inert.
+const reportDisposition = async (viewer) =>
+  viewer.locator("body").evaluate(
+    () =>
+      new Promise((resolve) => {
+        let probe;
+        let timer;
+        const finish = (value) => {
+          clearTimeout(timer);
+          probe.remove();
+          resolve(value);
+        };
+        timer = setTimeout(() => finish("none"), 5000);
+        addEventListener("message", (event) => {
+          if (event.origin !== "null" || !event.data || event.data.type !== "connection-allowlist") return;
+          finish(event.data.disposition || "none");
+        });
+        probe = document.createElement("iframe");
+        probe.sandbox = "allow-scripts";
+        probe.srcdoc =
+          "<script>new ReportingObserver((reports) => { for (const report of reports) if (report.type === 'connection-allowlist') parent.postMessage({ type: report.type, disposition: report.body && report.body.disposition }, '*'); }, { types: ['connection-allowlist'] }).observe();" +
+          "const pc = new RTCPeerConnection({ iceServers: [] }); pc.createDataChannel('allowlist-check'); pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {});</" +
+          "script>";
+        document.body.append(probe);
+      }),
+  );
+
 const sourceOnly = async (viewer) => {
   assert.equal(await viewer.locator("iframe").count(), 0, "inert viewer mounted an author frame");
   assert.ok(
@@ -63,6 +91,21 @@ for (const engine of engines) {
   const browser = await engine.type.launch({ executablePath: engine.executablePath });
   try {
     const page = await browser.newPage();
+    // Counts are read before the first navigation so a request made while a
+    // page loads cannot be mistaken for the benign control.
+    let expected = await receiverHits();
+    const unchanged = async (phase) =>
+      assert.equal(await receiverHits(), expected, `${engine.name} ${phase} reached the hub receiver`);
+    const control = async () => {
+      await page.locator("#control").click();
+      await page.locator("#control[data-control=ok]").waitFor();
+      expected += 1;
+      assert.equal(
+        await receiverHits(),
+        expected,
+        `${engine.name} benign control did not reach the local receiver once`,
+      );
+    };
 
     const source = await page.goto(`${origin}/source`);
     assert.equal(await page.locator("button,script,iframe").count(), 0, `${engine.name} executed inert source`);
@@ -72,17 +115,11 @@ for (const engine of engines) {
       `${engine.name} did not render source as text`,
     );
     assert.match(source.headers()["content-security-policy"], /(?:^|; )sandbox(?:;|$)/);
-
-    const control = async () => {
-      const before = await receiverHits();
-      await page.locator("#control").click();
-      await page.locator("#control[data-control=ok]").waitFor();
-      assert.equal(await receiverHits(), before + 1, "benign control could not reach the local receiver");
-      return before + 1;
-    };
+    await unchanged("source load");
 
     await page.goto(`${origin}/chat`);
-    const reached = await control();
+    await unchanged("chat load");
+    await control();
     const viewer = page.frameLocator("main > iframe");
     await settle(viewer, engine.armed);
     if (engine.armed) {
@@ -91,7 +128,7 @@ for (const engine of engines) {
     } else {
       await sourceOnly(viewer);
     }
-    assert.equal(await receiverHits(), reached, `${engine.name} viewer reached the hub receiver`);
+    await unchanged("viewer");
 
     await page.goto(`${origin}/viewer?viewer=1`);
     assert.equal(
@@ -99,20 +136,23 @@ for (const engine of engines) {
       0,
       `${engine.name} direct top-level load executed the snapshot`,
     );
+    await unchanged("top-level viewer");
 
     if (engine.armed) {
-      for (const [policy, path] of [
-        ["absent", "viewer-absent"],
-        ["report-only", "viewer-report-only"],
+      for (const [policy, path, disposition] of [
+        ["absent", "viewer-absent", "none"],
+        ["report-only", "viewer-report-only", "report"],
       ]) {
         await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
-        const baseline = await control();
+        await unchanged(`${policy} load`);
         const fallback = page.frameLocator("main > iframe");
         await settle(fallback, false);
+        assert.equal(await reportDisposition(fallback), disposition, `${engine.name} ${policy} allowlist report`);
         await sourceOnly(fallback);
-        assert.equal(await receiverHits(), baseline, `${engine.name} ${policy} viewer reached the hub receiver`);
+        await unchanged(`${policy} viewer`);
       }
       await page.goto(`${origin}/chat?viewer=/viewer-withheld?viewer=1`);
+      await unchanged("withheld load");
       const withheld = page.frameLocator("main > iframe");
       await settle(withheld, true);
       await rendered(page, withheld);
@@ -121,7 +161,9 @@ for (const engine of engines) {
         [],
         `${engine.name} withheld-hint viewer still supplied its version list`,
       );
+      await unchanged("withheld viewer");
     }
+    await unchanged("end of run");
     console.log(
       `${engine.name} ${browser.version()}: ${engine.armed ? "enforced render, clicks and expand" : "source-only"} passed`,
     );
