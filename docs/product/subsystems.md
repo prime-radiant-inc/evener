@@ -485,8 +485,9 @@ are untouched.
 S06 publishes [session archive changes](attention-navigation.md) from the
 navigation index. The [web client](browser-data-flows.md#finding-a-session)
 treats the saved decision and the sidebar refresh as separate outcomes.
-S06 updates session metadata for roster changes and saved history reads
-without waiting for full-text search. Search can reuse a committed index
+S06 publishes the indexed session changes from one roster scan together,
+so navigation sees all completed turns in that batch. Neither roster updates
+nor saved history reads wait for full-text search. Search can reuse a committed index
 to apply later changes but serves it only at the current metadata revision.
 
 S06's local session-deletion owner also removes the session's voice journal

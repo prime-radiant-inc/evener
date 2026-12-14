@@ -680,39 +680,56 @@ func (i *PastIndex) reportSkips(skipped map[string]string) {
 // untracked-id no-op, a no-op edit, or when SetOnRootChange was not
 // registered) — see Rebuild's return for why a caller needs this.
 func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
-	return i.updateMeta(id, meta, true)
+	return i.updateMeta(map[string]PastEntry{id: NewPastEntryFromMeta(meta, "")}, map[string]string{id: meta.OriginalPrompt})
 }
 
-func (i *PastIndex) updateMeta(id string, meta schema.SessionMeta, publishSearch bool) bool {
+// updateMeta installs all current replacements together. Roster refreshes omit
+// searchPrompts so they never wait for the search writer.
+func (i *PastIndex) updateMeta(updates map[string]PastEntry, searchPrompts map[string]string) bool {
+	changed := make([]PastEntry, 0, len(updates))
 	i.mu.Lock()
-	old, ok := i.byID[id]
-	if !ok {
-		i.mu.Unlock()
-		return false
-	}
-	if metaNewer(old.row.Meta(), meta) {
-		// The indexed row is strictly newer than this update — a concurrent
-		// Rebuild, fold, or refresh advanced it — so keep it rather than let a
-		// stale rename/refresh overwrite newer metadata.
-		i.mu.Unlock()
-		return false
-	}
-	pe := NewPastEntryFromMeta(meta, old.StateDir)
-	i.byID[id] = pe
-	fresh := make([]PastEntry, 0, len(i.all))
-	for _, e := range i.all {
-		if e.row.ID != id {
-			fresh = append(fresh, e)
+	for id, entry := range updates {
+		// A concurrent rebuild or fold can remove, relocate or advance a row
+		// while the roster reads the other files. Keep its newer facts.
+		old, ok := i.byID[id]
+		if !ok || (entry.StateDir != "" && entry.StateDir != old.StateDir) || metaNewer(old.row.Meta(), entry.row.Meta()) {
+			delete(updates, id)
+			continue
 		}
+		entry.StateDir = old.StateDir
+		i.byID[id] = entry
+		i.idGen[id]++
+		changed = append(changed, entry)
 	}
-	fresh = insertSorted(fresh, pe)
+	if len(changed) == 0 {
+		i.mu.Unlock()
+		return false
+	}
+
+	// Only the replacements need sorting. Binary search skips whole runs of
+	// unchanged rows without building an ordering title for each one.
+	sortPastEntries(changed)
+	rest := i.all
+	fresh := make([]PastEntry, 0, len(i.all))
+	copyUnchanged := func(n int) {
+		for _, e := range rest[:n] {
+			if _, replaced := updates[e.row.ID]; !replaced {
+				fresh = append(fresh, e)
+			}
+		}
+		rest = rest[n:]
+	}
+	for _, entry := range changed {
+		pos, _ := slices.BinarySearchFunc(rest, entry, sessionRowCompare)
+		copyUnchanged(pos)
+		fresh = append(fresh, entry)
+	}
+	copyUnchanged(len(rest))
 	i.all = fresh
-	all := i.all
-	i.idGen[id]++
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(all, map[string]string{id: meta.OriginalPrompt}, gen, publishSearch)
+	return i.publishAndSignal(fresh, searchPrompts, gen, searchPrompts != nil)
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -775,24 +792,36 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string,
 // id (e.g. racing session cleanup) — LoadSessionMeta's failure is logged and
 // swallowed, leaving the existing entry untouched, rather than panicking or
 // erroring the caller.
-func (i *PastIndex) RefreshOne(id string) { i.refreshOne(id, true) }
+func (i *PastIndex) RefreshOne(id string) { i.refreshMeta([]string{id}, true) }
 
-// RefreshStatus keeps roster completion independent of the search writer.
-func (i *PastIndex) RefreshStatus(id string) { i.refreshOne(id, false) }
+// RefreshStatus publishes one roster scan's completions together, independently
+// of the search writer.
+func (i *PastIndex) RefreshStatus(ids ...string) { i.refreshMeta(ids, false) }
 
-func (i *PastIndex) refreshOne(id string, publishSearch bool) {
-	i.mu.RLock()
-	entry, ok := i.byID[id]
-	i.mu.RUnlock()
-	if !ok {
-		return
+func (i *PastIndex) refreshMeta(ids []string, publishSearch bool) {
+	updates := make(map[string]PastEntry, len(ids))
+	var prompts map[string]string
+	if publishSearch {
+		prompts = make(map[string]string, len(ids))
 	}
-	meta, err := schema.LoadSessionMeta(entry.StateDir, id)
-	if err != nil {
-		componentlog.New("hub").Error("RefreshOne: load meta", "session", id, "err", err)
-		return
+	for _, id := range ids {
+		entry, ok := i.FindIndexed(id)
+		if !ok {
+			continue
+		}
+		meta, err := entry.MetaFor()
+		if err != nil {
+			componentlog.New("hub").Error("refresh past metadata", "session", id, "err", err)
+			continue
+		}
+		updates[id] = NewPastEntryFromMeta(meta, entry.StateDir)
+		if publishSearch {
+			prompts[id] = meta.OriginalPrompt
+		}
 	}
-	i.updateMeta(id, meta, publishSearch)
+	if len(updates) != 0 {
+		i.updateMeta(updates, prompts)
+	}
 }
 
 // All returns the full index sorted by the Hub session ordering contract.
