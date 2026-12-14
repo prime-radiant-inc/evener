@@ -94,6 +94,7 @@ type navigationChangeHint struct {
 	Sources           bool
 	Time              bool
 	AllLoadedProjects bool
+	SessionArchive    bool
 }
 
 type navigationServiceConfig struct {
@@ -295,6 +296,18 @@ func newNavigationGenerationID() (string, error) {
 		return "", fmt.Errorf("navigation generation: %w", err)
 	}
 	return hex.EncodeToString(raw[:]), nil
+}
+
+// An indexed location already names its project as a dependency, so a
+// changed placement targets that project without a wildcard or another read.
+func (s *NavigationService) hasSessionProject(decisionID string) bool {
+	if s == nil {
+		return false
+	}
+	ref := appRefFromRouteID(decisionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.core != nil && s.core.projection.locations[ref].ProjectKey != ""
 }
 
 // Invalidate marks source-side state dirty and immediately resets a scheduler
@@ -809,6 +822,7 @@ func mergeNavigationChangeHints(a, b navigationChangeHint) navigationChangeHint 
 	a.Sources = a.Sources || b.Sources
 	a.Time = a.Time || b.Time
 	a.AllLoadedProjects = a.AllLoadedProjects || b.AllLoadedProjects
+	a.SessionArchive = a.SessionArchive || b.SessionArchive
 	return a
 }
 
@@ -1492,7 +1506,9 @@ func (s *NavigationService) commitTargetsLocked(changes map[navigationResourceKe
 	slices.SortFunc(targets, func(a, b appwire.NavigationInvalidationTarget) int {
 		return cmp.Compare(navigationTargetIdentity(a), navigationTargetIdentity(b))
 	})
-	if hint.AllLoadedProjects {
+	// A session archive can publish an independent broad change before the
+	// scheduler runs. Its later no-op capture cannot publish the fallback.
+	if hint.AllLoadedProjects || (hint.SessionArchive && s.pendingHint.AllLoadedProjects) {
 		targets = append(targets, appwire.NavigationInvalidationTarget{Kind: appwire.NavigationTargetAllLoadedProjects})
 	}
 	if s.sequence >= maxNavigationSafeInteger {
