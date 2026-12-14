@@ -117,23 +117,31 @@ const PROJECT_TIERS = ["current", "recent"] as const;
 function canonicalSortKey(sortKey: ProjectSortKey | "" | undefined): ProjectSortKey | "" {
   return sortKey === "lastActivity" ? "lastActivity" : "";
 }
-function projectPageStates(
-  pages: ReadonlyMap<string, ResourceState>,
-  projectKey: string,
-  sortKey: ProjectSortKey | "",
-): Array<GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> }> {
+type ProjectPage = GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> };
+type ProjectPages = ReadonlyMap<string, readonly ProjectPage[]>;
+function isProjectPage(state: ResourceState): state is ProjectPage {
+  return (
+    state.key.kind === "project_page" &&
+    state.data !== null &&
+    isGraphResource(state) &&
+    state.normalized.presence !== "gone"
+  );
+}
+function projectPagesByKey(resources: ReadonlyMap<string, ResourceState>): ProjectPages {
+  const pages = new Map<string, ProjectPage[]>();
+  for (const state of resources.values()) {
+    if (!isProjectPage(state)) continue;
+    const key = projectDisplayKey(state.key.projectKey, state.key.catalog);
+    const group = pages.get(key);
+    if (group) group.push(state);
+    else pages.set(key, [state]);
+  }
+  return pages;
+}
+function projectPageStates(pages: readonly ProjectPage[], order: ProjectSortKey | ""): ProjectPage[] {
   const tierOrder = { current: 0, recent: 1, archived: 2 } as const;
-  const order = canonicalSortKey(sortKey);
-  return [...pages.values()]
-    .filter(
-      (state): state is GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> } =>
-        state.key.kind === "project_page" &&
-        projectDisplayKey(state.key.projectKey, state.key.catalog) === projectKey &&
-        (state.key.sortKey ?? "") === order &&
-        state.data !== null &&
-        isGraphResource(state) &&
-        state.normalized.presence !== "gone",
-    )
+  return pages
+    .filter((state) => (state.key.sortKey ?? "") === order)
     .sort(
       (a, b) =>
         tierOrder[a.key.tier] - tierOrder[b.key.tier] ||
@@ -335,13 +343,13 @@ function projectFromGraph(
   summary: NavigationProjectSummary,
   displayKey: string,
   resource: GraphResource,
-  pages: ReadonlyMap<string, ResourceState>,
+  pages: ProjectPages,
   order: ProjectSessionOrderPref,
 ): RailProject | null {
   const normalized = resource.normalized;
   if (normalized.presence === "gone") return null;
   const rootSortKey = resource.key.kind === "project" ? canonicalSortKey(resource.key.sortKey) : "";
-  const allPageStates = projectPageStates(pages, displayKey, rootSortKey);
+  const allPageStates = projectPageStates(pages.get(displayKey) ?? [], rootSortKey);
   const pageDependencies = projectPageDependencies(allPageStates);
   const cached = cachedProject(summary, normalized.graph as object, pageDependencies, order);
   if (cached) return cached;
@@ -490,6 +498,7 @@ export function projectContinuationOffset(
 function projectsFor(
   state: ReturnType<typeof navigationStore.getState>,
   catalog: CatalogKind,
+  pages: ProjectPages,
   order: ProjectSessionOrderPref,
   wireSortKey: ProjectSortKey | "",
 ): RailProject[] {
@@ -523,9 +532,7 @@ function projectsFor(
       // the rows, so switching the preference never blanks a project.
       const rootState = state.resources.get(projectRootKeyID(key, projectRootOrder(state, key, wireSortKey)));
       const graphProject =
-        rootState && isGraphResource(rootState)
-          ? projectFromGraph(summary, key, rootState, state.resources, order)
-          : null;
+        rootState && isGraphResource(rootState) ? projectFromGraph(summary, key, rootState, pages, order) : null;
       if (graphProject) {
         output.push(graphProject);
         continue;
@@ -623,13 +630,14 @@ export function railResources(
       };
     })
     .filter((section) => section.sessions.length > 0);
-  const projects = projectsFor(state, "projects", order, wireSortKey);
-  const archivedProjects = projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject);
+  const pages = projectPagesByKey(state.resources);
+  const projects = projectsFor(state, "projects", pages, order, wireSortKey);
+  const archivedProjects = projectsFor(state, "archived_projects", pages, order, wireSortKey).map(asArchivedProject);
   // An older hub can list active and archived projects together in the
   // test_runs catalog. Placement follows each summary's is_archived; the
   // project keeps test_runs as its catalog so its pages and archived list are
   // still read from the catalog that served it.
-  for (const project of projectsFor(state, "test_runs", order, wireSortKey)) {
+  for (const project of projectsFor(state, "test_runs", pages, order, wireSortKey)) {
     (project.is_archived === true ? archivedProjects : projects).push({
       ...project,
       catalog: "test_runs",
