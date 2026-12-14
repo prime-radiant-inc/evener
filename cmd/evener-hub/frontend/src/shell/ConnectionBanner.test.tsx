@@ -432,7 +432,12 @@ describe("clicking Retry", () => {
 
     await screen.findByText("Connection closed.");
     expect(screen.queryByText(SIGN_IN_PROMPT_MESSAGE)).toBeNull();
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/", "/", "/", "/"]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/debug/subscriptions",
+      "/",
+      "/api/debug/subscriptions",
+      "/",
+    ]);
   });
 });
 

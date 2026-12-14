@@ -55,11 +55,8 @@ func serveSPAIndex(w http.ResponseWriter, _ *http.Request, dist fs.FS) {
 const popoutShellHTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>evener</title></head><body></body></html>`
 
 // servePopoutShell serves popoutShellHTML at dockview's default /popout.html.
-// It is auth-gated like every other route (NOT in hubedge.isAuthExempt): a
-// same-origin window.open carries the SameSite=Lax session cookie, so an
-// authorized browser loads it and an anonymous client is refused. Registered
-// unconditionally (like /webassets/) — the document is inert and only the
-// rewritten SPA's dockview ever requests it.
+// It is public: the document is inert (no scripts, styles, or data) and only
+// the rewritten SPA's dockview ever requests it. Data routes stay auth-gated.
 func servePopoutShell(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
