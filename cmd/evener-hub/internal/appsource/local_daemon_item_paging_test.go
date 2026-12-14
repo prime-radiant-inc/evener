@@ -196,7 +196,7 @@ func newLocalItemReadConversionSource(t *testing.T, threadID string) *LocalDaemo
 	t.Helper()
 	entry := rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: threadID, SessionID: threadID,
-		WorkspaceRef: "local:" + threadID, InstanceID: "instance-1", Endpoint: "ws://unused.test",
+		WorkspaceRef: "local:" + threadID, InstanceID: "instance-1", Endpoint: "ws://127.0.0.1/unused.test",
 	}
 	return NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry}}

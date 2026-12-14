@@ -39,7 +39,7 @@ func newTestLocalDaemonSource(httpServer *httptest.Server) *LocalDaemonSource {
 func TestRelaySessionHealthyRejoinUsesCanonicalConnection(t *testing.T) {
 	entry := rendezvous.Entry{
 		Protocol:  appwire.ProtocolVersion,
-		Endpoint:  "ws://daemon",
+		Endpoint:  "ws://127.0.0.1/daemon",
 		SourceID:  "local",
 		ThreadID:  "thread-1",
 		SessionID: "thread-1",
@@ -1357,7 +1357,7 @@ func TestLocalDaemonResolveRelaySessionCanonicalizesAliasesWithoutAcquiring(t *t
 func TestLocalDaemonListPreservesRestartRequiredStatus(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{
-			Entry:  rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://daemon", SourceID: "local", ThreadID: "owner", SessionID: "owner"},
+			Entry:  rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "owner", SessionID: "owner"},
 			Status: appwire.ThreadStatusRestartRequired,
 		}}
 	}, nil)
@@ -1396,7 +1396,7 @@ func TestLocalDaemonListsSessionOnlyRestartRequiredEntry(t *testing.T) {
 	for _, observedID := range []string{"", "owner"} {
 		t.Run("observed="+observedID, func(t *testing.T) {
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-				return []LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://daemon", SourceID: "local", SessionID: "owner"}, SessionID: observedID, Status: appwire.ThreadStatusRestartRequired}}
+				return []LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", SessionID: "owner"}, SessionID: observedID, Status: appwire.ThreadStatusRestartRequired}}
 			}, nil)
 			response, err := source.ListThreads(t.Context(), appwire.ThreadListParams{})
 			if err != nil {

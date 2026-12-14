@@ -60,7 +60,7 @@ func TestRecoveryCancelsInitializedDaemonRPC(t *testing.T) {
 		}
 		t.Run(tc.method+"/"+boundary, func(t *testing.T) {
 			source := NewLocalDaemonSource("local", nil, nil)
-			entry := rendezvousEntry("ws://daemon")
+			entry := rendezvousEntry("ws://127.0.0.1/daemon")
 			accepted := 0
 			attempted := 0
 			var transport *scriptedAppwireTransport
@@ -144,7 +144,7 @@ func TestRecoveryAllowsReadOnlyRelayReplacementWithoutAdmittingDaemonActions(t *
 	defer release()
 	replacement := entry
 	replacement.PID++
-	replacement.Endpoint = "ws://replacement"
+	replacement.Endpoint = "ws://127.0.0.1/replacement"
 	// An externally present replacement is observation, not a hub daemon launch.
 	entries[0] = replacement
 	if err := initialCall.transport.Close(); err != nil {

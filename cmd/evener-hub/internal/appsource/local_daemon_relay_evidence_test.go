@@ -28,7 +28,7 @@ var legacyRelayReadParams = appwire.ThreadReadParams{
 func newLegacyRelaySource(t *testing.T, daemonRef string) *LocalDaemonSource {
 	t.Helper()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread-1", SessionID: "thread-1",
 	}
 	transport := respondingTransport(func(method string) (any, error) {
@@ -113,7 +113,7 @@ func TestLocalDaemonDirectThreadMutationsAreUnavailable(t *testing.T) {
 func TestLocalDaemonListThreadsStopsWhenContextCancelsDuringListing(t *testing.T) {
 	t.Parallel()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "t1", SessionID: "t1",
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -144,7 +144,7 @@ func TestLocalDaemonListThreadsWithoutEntryListing(t *testing.T) {
 func TestLocalDaemonMalformedIdentityBlocksRelayAdmission(t *testing.T) {
 	t.Parallel()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread one",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -194,7 +194,7 @@ func TestLocalDaemonAcquireRelaySessionRejectsForeignAndEmptyRefs(t *testing.T) 
 func TestLocalDaemonReadThreadSubscribeErrorClosesLease(t *testing.T) {
 	t.Parallel()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread-1", SessionID: "thread-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {

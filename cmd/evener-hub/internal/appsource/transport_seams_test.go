@@ -159,10 +159,10 @@ func fuzzScenarioLocalDaemonDialSeamPreservesCallerCancellation(t *testing.T) {
 
 	local := NewLocalDaemonSource("local", nil, nil)
 	local.dial = dial
-	if err := local.withClient(ctx, rendezvousEntry("ws://daemon"), func(context.Context, *appwire.Client) error { return nil }); !errors.Is(err, context.Canceled) {
+	if err := local.withClient(ctx, rendezvousEntry("ws://127.0.0.1/daemon"), func(context.Context, *appwire.Client) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("local withClient error = %v", err)
 	}
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local", ThreadID: "thread"}
+	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "thread"}
 	local = NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
 	local.dial = dial
 	if _, err := local.SubscribeThread(ctx, appwire.ThreadReadParams{Ref: "local:thread"}); !errors.Is(err, context.Canceled) {
@@ -179,7 +179,7 @@ func TestWithClientPreservesCallerCancellationAfterCall(t *testing.T) {
 	local := NewLocalDaemonSource("local", nil, nil)
 	local.dial = dialTransport(transport)
 
-	err := local.withClient(ctx, rendezvousEntry("ws://daemon"), func(context.Context, *appwire.Client) error {
+	err := local.withClient(ctx, rendezvousEntry("ws://127.0.0.1/daemon"), func(context.Context, *appwire.Client) error {
 		cancel()
 		return appwire.InternalError(context.Canceled.Error())
 	})
@@ -209,7 +209,7 @@ func assertSessionUnavailable(t *testing.T, err error, label string) {
 
 func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 	ctx := context.Background()
-	entry := rendezvousEntry("ws://daemon")
+	entry := rendezvousEntry("ws://127.0.0.1/daemon")
 	entry.ThreadID = "thread"
 	entry.SourceID = "local"
 	entry.Protocol = appwire.ProtocolVersion
@@ -900,7 +900,7 @@ func TestLocalDaemonNativeCursorStalesAfterSnapshotStateEviction(t *testing.T) {
 			threadID = fmt.Sprintf("evictor-%02d", i)
 		}
 		entries = append(entries, LocalDaemonEntry{Entry: rendezvous.Entry{
-			Protocol: appwire.ProtocolVersion, Endpoint: "ws://unused.test", SourceID: "local", ThreadID: threadID, SessionID: threadID,
+			Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/unused.test", SourceID: "local", ThreadID: threadID, SessionID: threadID,
 			WorkspaceRef: "local:" + threadID, InstanceID: "instance-1",
 		}})
 	}

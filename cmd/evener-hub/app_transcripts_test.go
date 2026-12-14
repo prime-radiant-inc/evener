@@ -64,7 +64,7 @@ func TestHubTranscriptTargetsIncludeRestartRequiredChildOfStableWorkspace(t *tes
 	root := t.TempDir()
 	stableID := buildRPCParentSession(t, filepath.Join(root, "projects", "project-repo-0000000000"))
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	entry := rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://unused.test/rpc", ThreadID: stableID, SessionID: "current", WorkspaceRef: "local:" + stableID}
+	entry := rendezvous.Entry{Protocol: "evener-appwire-v4", Endpoint: "ws://127.0.0.1/unused.test/rpc", ThreadID: stableID, SessionID: "current", WorkspaceRef: "local:" + stableID}
 	sources := appsource.NewRegistry()
 	sources.Add(appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{

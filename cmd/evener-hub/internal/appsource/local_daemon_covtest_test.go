@@ -12,7 +12,7 @@ func covMutationSource() *LocalDaemonSource {
 	return NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
-			Endpoint:  "ws://local-present",
+			Endpoint:  "ws://127.0.0.1/local-present",
 			SourceID:  "local",
 			ThreadID:  "present",
 			SessionID: "present",

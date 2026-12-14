@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -48,6 +49,11 @@ func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry) (*L
 		return out
 	}, nil)
 	source.dial = relayTestDial(daemon)
+	// Relay tests script the transport; the process behind a fake entry is
+	// not a real daemon, so identity verification is stubbed at the OS seam.
+	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
+		return daemonprocess.IdentityOwner
+	}
 	return source, daemon
 }
 
@@ -121,7 +127,7 @@ func (t *countedRelayTransport) Close() error {
 func relayEntry(threadID string) rendezvous.Entry {
 	return rendezvous.Entry{
 		Protocol:  appwire.ProtocolVersion,
-		Endpoint:  "ws://" + threadID,
+		Endpoint:  "ws://127.0.0.1/" + threadID,
 		SourceID:  "local",
 		ThreadID:  threadID,
 		SessionID: threadID,
@@ -2510,7 +2516,7 @@ func openCommittedRelay(t *testing.T, source *LocalDaemonSource, daemon *relayTe
 // relay session was keyed by it. The departure announcement must use that
 // resolved id, or it never finds the relay session to tell.
 func TestRelaySessionDaemonGoneReachesALegacyEntryThroughItsResolvedSession(t *testing.T) {
-	legacy := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://thread-1", SourceID: "local", ThreadID: "thread-1"}
+	legacy := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"}
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16)}
 	listing, leaveRoster := rosterListing([]LocalDaemonEntry{{Entry: legacy, SessionID: "resolved"}})
 	source := NewLocalDaemonSourceWithEntries("local", listing, nil)

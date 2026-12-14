@@ -30,7 +30,7 @@ func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 				ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 			}
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -148,7 +148,7 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 		{name: "upgraded daemon", supported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
+			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
 			source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) { return bindingTestOwner{}, nil }, func() (string, error) { return "hub-local", nil })
 			source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
@@ -214,7 +214,7 @@ func (bindingTestOwner) Watch(context.Context, appwire.SessionWatchRequest) (<-c
 }
 func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -410,7 +410,7 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 // binding under its own context instead of being refused outright.
 func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -555,7 +555,7 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 
 func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
@@ -761,7 +761,7 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 // relay plans nothing, never redials, and the binding is never renegotiated.
 func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {

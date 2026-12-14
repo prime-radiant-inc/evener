@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -29,6 +32,7 @@ type LocalDaemonSource struct {
 	entries                 func() []LocalDaemonEntry
 	client                  *http.Client
 	dial                    appwireDialFunc
+	identifyEntry           func(rendezvous.Entry) daemonprocess.Identity
 
 	itemPagingLocks keyedMutexRegistry
 	itemSnapshots   *itemSnapshotStateCache
@@ -218,6 +222,7 @@ func NewLocalDaemonSourceWithEntries(sourceID string, entries func() []LocalDaem
 		entries:       entries,
 		client:        client,
 		dial:          defaultAppwireDial,
+		identifyEntry: daemonprocess.IdentifyEntry,
 		itemSnapshots: newItemSnapshotStateCache(defaultItemSnapshotStateEntries),
 		relaySessions: map[string]*relaySession{},
 		legacyRelays:  map[string]legacyRelayRead{},
@@ -483,7 +488,7 @@ func (s *LocalDaemonSource) AcquireRelaySession(ref appwire.Ref) (RelaySessionRo
 				if resolveErr != nil {
 					return nil, nil, resolveErr
 				}
-				transport, dialErr := s.dial(ctx, currentEntry.Endpoint, s.client, daemonAuthHeader(currentEntry.HubToken))
+				transport, dialErr := s.dialDaemon(ctx, currentEntry)
 				if dialErr != nil {
 					if callerErr := ctx.Err(); callerErr != nil {
 						return nil, nil, callerErr
@@ -1822,7 +1827,7 @@ func (s *LocalDaemonSource) withClientCallMapper(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	transport, err := s.dial(ctx, entry.Endpoint, s.client, daemonAuthHeader(entry.HubToken))
+	transport, err := s.dialDaemon(ctx, entry)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -1938,6 +1943,79 @@ func localDaemonInitializeError(err error) error {
 		return DaemonInitializeError{Err: mapped}
 	}
 	return DaemonInitializeError{Err: localDaemonDialError(mapped)}
+}
+
+// dialDaemon is the only path that presents a roster credential to a local
+// daemon endpoint. It verifies the endpoint is loopback and, for an entry
+// that carries process identity, that the process the entry names still owns
+// it, before the credential leaves the hub.
+func (s *LocalDaemonSource) dialDaemon(ctx context.Context, entry rendezvous.Entry) (appwire.Transport, error) {
+	if err := s.verifyDaemonPeer(entry); err != nil {
+		return nil, err
+	}
+	return s.dial(ctx, entry.Endpoint, s.client, daemonAuthHeader(entry.HubToken))
+}
+
+func (s *LocalDaemonSource) verifyDaemonPeer(entry rendezvous.Entry) error {
+	if !loopbackDaemonEndpoint(entry.Endpoint) {
+		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not loopback")}
+	}
+	identityEntry := daemonProcessIdentityEntry(entry)
+	if !daemonEntryIdentityKnown(identityEntry) {
+		// A legacy entry carries no process identity to verify; the roster's
+		// liveness route is all there is.
+		return nil
+	}
+	identify := s.identifyEntry
+	if identify == nil {
+		identify = daemonprocess.IdentifyEntry
+	}
+	if identify(identityEntry) != daemonprocess.IdentityOwner {
+		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not owned by the roster entry's process")}
+	}
+	return nil
+}
+
+// loopbackDaemonEndpoint reports whether endpoint names this host's loopback
+// interface. A daemon writes its own listener address into the roster, so
+// anything else is not a local daemon.
+func loopbackDaemonEndpoint(endpoint string) bool {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// daemonProcessIdentityEntry resolves the session whose process and API log
+// the entry names. An in-process child alias carries the child's session ID
+// for routing, but the daemon process owns the root's log, so verification
+// uses the entry's instance identity.
+func daemonProcessIdentityEntry(entry rendezvous.Entry) rendezvous.Entry {
+	if instanceID := strings.TrimSpace(entry.InstanceID); instanceID != "" {
+		entry.SessionID = instanceID
+		entry.ThreadID = instanceID
+	}
+	return entry
+}
+
+// daemonEntryIdentityKnown reports whether entry carries the fields the
+// process verifier needs. Current daemons always write them; a legacy entry
+// without them keeps the roster's liveness-only behavior.
+func daemonEntryIdentityKnown(entry rendezvous.Entry) bool {
+	if entry.PID <= 0 || entry.StartedAt.IsZero() || strings.TrimSpace(entry.StateDir) == "" {
+		return false
+	}
+	sessionID := entry.SessionID
+	if sessionID == "" {
+		sessionID = entry.ThreadID
+	}
+	return sessionID != "" && sessionID != "." && sessionID != ".." && !strings.ContainsAny(sessionID, "/\\\x00")
 }
 
 // initializeDaemonClient runs the AppWire initialize handshake with a local
@@ -2278,6 +2356,11 @@ func localDaemonRendezvousEntry(item LocalDaemonEntry) rendezvous.Entry {
 	entry := item.Entry
 	if item.SessionID != "" {
 		entry.SessionID = item.SessionID
+	}
+	if item.ReadOnlyAlias && strings.TrimSpace(entry.InstanceID) == "" {
+		// A legacy root entry may predate instance identity; the alias still
+		// names its owner, which is the process the dial must verify.
+		entry.InstanceID = item.OwnerSessionID
 	}
 	return entry
 }

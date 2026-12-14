@@ -85,7 +85,7 @@ func failingWriteTransport(sendErr error) *scriptedAppwireTransport {
 }
 
 func newClosedWriteLocalSource(sendErr error) *LocalDaemonSource {
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local", ThreadID: "th_1", SessionID: "sess_1"}
+	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "th_1", SessionID: "sess_1"}
 	local := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
 	local.dial = dialTransport(failingWriteTransport(sendErr))
 	return local

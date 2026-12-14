@@ -400,7 +400,7 @@ func newOutlineDaemonSource(t *testing.T, fixture *outlineDaemonFixture) *LocalD
 	t.Helper()
 	entry := rendezvous.Entry{
 		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws://local-outline",
+		Endpoint:     "ws://127.0.0.1/local-outline",
 		SourceID:     "local",
 		ThreadID:     "thread-outline",
 		SessionID:    "thread-outline",
@@ -437,7 +437,7 @@ func TestLocalDaemonOutlineFeatureGate(t *testing.T) {
 		return nil, nil
 	}}
 	source := newOutlineDaemonSource(t, fixture)
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://local-outline", SourceID: "local", ThreadID: "thread-outline", SessionID: "thread-outline"}
+	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/local-outline", SourceID: "local", ThreadID: "thread-outline", SessionID: "thread-outline"}
 	outline := appwire.ThreadReadParams{Ref: "local:thread-outline", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
 	if _, err := source.ReadThreadAtEntry(t.Context(), entry, outline); !appwire.IsOutlineUnsupported(err) {
 		t.Fatalf("legacy outline read = %v, want outline unsupported", err)
