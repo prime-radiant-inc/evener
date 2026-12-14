@@ -225,7 +225,7 @@ func NewLocalDaemonSourceWithEntries(sourceID string, entries func() []LocalDaem
 		entries:       entries,
 		client:        client,
 		dial:          defaultAppwireDial,
-		identifyEntry: daemonprocess.IdentifyEntry,
+		identifyEntry: daemonprocess.IdentifyDial,
 		itemSnapshots: newItemSnapshotStateCache(defaultItemSnapshotStateEntries),
 		relaySessions: map[string]*relaySession{},
 		legacyRelays:  map[string]legacyRelayRead{},

@@ -45,7 +45,7 @@ func callPeerTestEntry(source *LocalDaemonSource, entry rendezvous.Entry) error 
 // the host's process table. Identity-specific tests below opt back into the
 // real daemonprocess.IdentifyEntry classifier.
 func useRealPeerIdentity(source *LocalDaemonSource) {
-	source.identifyEntry = daemonprocess.IdentifyEntry
+	source.identifyEntry = daemonprocess.IdentifyDial
 }
 
 // stubPeerIdentity replaces the OS process inspection at its test seam for
@@ -90,8 +90,7 @@ func TestLocalDaemonSourceRefusesNonLoopbackEndpointBeforeDial(t *testing.T) {
 	if dialed {
 		t.Fatal("non-loopback endpoint was dialed, delivering the roster credential")
 	}
-	var initErr DaemonInitializeError
-	if !errors.As(err, &initErr) {
+	if _, ok := errors.AsType[DaemonInitializeError](err); !ok {
 		t.Fatalf("error = %T (%v), want DaemonInitializeError", err, err)
 	}
 }
@@ -117,8 +116,7 @@ func TestLocalDaemonSourceRefusesPeerThatIsNotEntryProcess(t *testing.T) {
 	if dialed {
 		t.Fatal("unverified peer was dialed, delivering the roster credential")
 	}
-	var initErr DaemonInitializeError
-	if !errors.As(err, &initErr) {
+	if _, ok := errors.AsType[DaemonInitializeError](err); !ok {
 		t.Fatalf("error = %T (%v), want DaemonInitializeError", err, err)
 	}
 }
@@ -247,8 +245,7 @@ func TestLocalDaemonSourceRefusesUnverifiableProcessIdentity(t *testing.T) {
 	if dialed {
 		t.Fatal("unverifiable peer was dialed, delivering the roster credential")
 	}
-	var initErr DaemonInitializeError
-	if !errors.As(err, &initErr) {
+	if _, ok := errors.AsType[DaemonInitializeError](err); !ok {
 		t.Fatalf("error = %T (%v), want DaemonInitializeError", err, err)
 	}
 }
@@ -272,8 +269,7 @@ func TestLocalDaemonSourceRefusesMissingIdentityMetadata(t *testing.T) {
 	if dialed {
 		t.Fatal("unverifiable entry was dialed, delivering the roster credential")
 	}
-	var initErr DaemonInitializeError
-	if !errors.As(err, &initErr) {
+	if _, ok := errors.AsType[DaemonInitializeError](err); !ok {
 		t.Fatalf("error = %T (%v), want DaemonInitializeError", err, err)
 	}
 	var wire appwire.WireError

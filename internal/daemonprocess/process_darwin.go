@@ -163,7 +163,10 @@ func darwinArguments(data []byte) ([]string, error) {
 }
 
 func darwinOwnsLog(pid int, t Target) (bool, error) {
-	path := schema.SessionAPILogPath(t.StateDir, t.SessionID)
+	path := t.proofPath
+	if path == "" {
+		path = schema.SessionAPILogPath(t.StateDir, t.SessionID)
+	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return false, err

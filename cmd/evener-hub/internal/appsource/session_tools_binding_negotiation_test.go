@@ -29,10 +29,10 @@ func TestSessionToolsBindingRequiresNegotiatedBind(t *testing.T) {
 		{name: "negotiated binding", sessionTools: true, managerAllowed: true, wantHubID: "hub-local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := rendezvous.Entry{
+			entry := withTestPeerIdentity(rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 				ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-			}
+			})
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 				return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 			}, nil)
@@ -149,7 +149,7 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 		{name: "upgraded daemon", supported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
+			entry := withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"})
 			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
 			stubPeerIdentity(source)
 			source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) { return bindingTestOwner{}, nil }, func() (string, error) { return "hub-local", nil })
@@ -215,10 +215,10 @@ func (bindingTestOwner) Watch(context.Context, appwire.SessionWatchRequest) (<-c
 	return nil, nil
 }
 func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
@@ -412,10 +412,10 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 // mid-setup: the queue request must establish or await the canonical relay
 // binding under its own context instead of being refused outright.
 func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
@@ -558,10 +558,10 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 }
 
 func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
@@ -765,10 +765,10 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 // none of its own: it must still leave recovery that target, or the retained
 // relay plans nothing, never redials, and the binding is never renegotiated.
 func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)

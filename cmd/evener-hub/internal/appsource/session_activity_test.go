@@ -267,7 +267,7 @@ func TestSessionActivityLocalReadCancellation(t *testing.T) {
 	t.Cleanup(host.Close)
 	t.Cleanup(func() { close(release) })
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root"}}
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root"})}
 	}, host.Client())
 	stubPeerIdentity(source)
 	request, cancel := context.WithCancel(ctx)

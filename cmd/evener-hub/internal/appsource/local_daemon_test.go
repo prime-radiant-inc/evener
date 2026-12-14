@@ -274,13 +274,13 @@ func fuzzScenarioLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t 
 	}()
 
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws://" + listener.Addr().String(),
 			SourceID:  "local",
 			ThreadID:  "th_1",
 			SessionID: "sess_1",
-		}}
+		})}
 	}, nil)
 	stubPeerIdentity(source)
 
@@ -1160,14 +1160,14 @@ func fuzzScenarioLocalDaemonSourceSendsHubTokenBearer(t *testing.T) {
 	defer httpServer.Close()
 
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + httpServer.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  "th_1",
 			SessionID: "sess_1",
 			HubToken:  "secret-token",
-		}}
+		})}
 	}, httpServer.Client())
 	stubPeerIdentity(source)
 

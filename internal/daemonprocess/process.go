@@ -56,11 +56,33 @@ func Identify(t Target) (Identity, error) {
 	if err != nil {
 		return IdentityUnknown, err
 	}
+	if t.proofPath != "" {
+		return judgeDial(v, t)
+	}
 	return judge(v, t)
 }
 
 // judge applies the facts one inspection yields against the target.
 func judge(v identity, t Target) (Identity, error) {
+	if identity, err := judgeFacts(v, t); identity != IdentityOwner {
+		return identity, err
+	}
+	// A retiring daemon mid-exit has released the memory its command line is
+	// read from; generation, owner and start still bind it, and its handle
+	// only waits (#3339). Any handle that may signal needs the command.
+	exitingRetiree := t.Retiring && v.exiting
+	if !exitingRetiree && (len(v.argv) < 2 || v.argv[1] != "serve") {
+		return IdentityUnknown, errors.New("daemon process is not a serve command")
+	}
+	if !v.ownsLog && !t.Retiring {
+		return IdentityUnknown, errors.New("daemon process does not own the session API log")
+	}
+	return IdentityOwner, nil
+}
+
+// judgeFacts applies the transport-independent identity checks: generation,
+// uid and start-time bounds.
+func judgeFacts(v identity, t Target) (Identity, error) {
 	if v.generation == "" {
 		return IdentityUnknown, errors.New("daemon process generation unknown")
 	}
@@ -83,15 +105,17 @@ func judge(v identity, t Target) (Identity, error) {
 	if v.startedAt.After(t.StartedAt) {
 		return IdentityUnknown, errors.New("daemon process may have started after its rendezvous identity")
 	}
-	// A retiring daemon mid-exit has released the memory its command line is
-	// read from; generation, owner and start still bind it, and its handle
-	// only waits (#3339). Any handle that may signal needs the command.
-	exitingRetiree := t.Retiring && v.exiting
-	if !exitingRetiree && (len(v.argv) < 2 || v.argv[1] != "serve") {
-		return IdentityUnknown, errors.New("daemon process is not a serve command")
+	return IdentityOwner, nil
+}
+
+// judgeDial applies the dial-only livelock proof without the
+// serve-command requirement.
+func judgeDial(v identity, t Target) (Identity, error) {
+	if identity, err := judgeFacts(v, t); identity != IdentityOwner {
+		return identity, err
 	}
 	if !v.ownsLog && !t.Retiring {
-		return IdentityUnknown, errors.New("daemon process does not own the session API log")
+		return IdentityUnknown, errors.New("daemon process does not own the session livelock")
 	}
 	return IdentityOwner, nil
 }
@@ -108,6 +132,9 @@ type Target struct {
 	// owner, start time and command alone. That binding is enough to wait on
 	// the exit, never to signal it, so the handle refuses Kill.
 	Retiring bool
+	// proofPath is a dial-only alternate owner file, set only by
+	// IdentifyDial to the exact session livelock path.
+	proofPath string
 }
 
 // Process owns a generation-bound OS handle. Close releases that handle.

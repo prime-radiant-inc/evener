@@ -282,7 +282,10 @@ func (p *linuxProcess) inspectionError(err error) error {
 
 func linuxOwnsLog(root string, t Target) (bool, error) {
 	var expected unix.Stat_t
-	path := schema.SessionAPILogPath(t.StateDir, t.SessionID)
+	path := t.proofPath
+	if path == "" {
+		path = schema.SessionAPILogPath(t.StateDir, t.SessionID)
+	}
 	if err := unix.Lstat(path, &expected); err != nil {
 		return false, err
 	}

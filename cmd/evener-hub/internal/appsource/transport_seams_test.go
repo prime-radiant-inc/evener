@@ -340,10 +340,10 @@ func TestLocalDaemonItemPagingForwardsItemMode(t *testing.T) {
 	defer httpServer.Close()
 
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: rendezvous.Entry{
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(rendezvous.Entry{
 			Protocol: appwire.ProtocolVersion, Endpoint: "ws" + httpServer.URL[len("http"):],
 			SourceID: "local", ThreadID: "thread", SessionID: "thread",
-		}}}
+		})}}
 	}, httpServer.Client())
 	stubPeerIdentity(source)
 	ctx := context.Background()
