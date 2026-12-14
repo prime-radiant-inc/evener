@@ -4937,40 +4937,51 @@ describe("archived rows come from evener/archived/list", () => {
     expect(seen).toHaveLength(1);
   });
 
-  test("unarchiving an unpinned session beyond the loaded Recent page resolves location and clears cache archive flag", async () => {
+  test("unarchiving an unpinned session beyond the loaded Recent page clears the cached archive flag", async () => {
     const port = new ArchiveRecordingPort();
     setTranscriptCachePortForTests(port);
     setOutlineArchivedReader((r) =>
       selectSessionArchived(r, navigationStore.getState(), archivedListStore.getState().lists),
     );
     const ref = "local:deep_unarchived";
+    const settled = locationResource(ref, "p", "recent", false);
     const client = new FakeClient("ready");
+    // The real store's one-shot location read gives up its only owner as soon as
+    // it resolves; this test proves the rail keeps the answer long enough to
+    // reconcile the transcript cache and then drops the resource again.
+    client.on("evener/navigation/read", (params) => {
+      if (params.resource === "location" && params.ref === ref) {
+        return wireSnapshot(params, settled.data, '"settled"', 2, "g1");
+      }
+      return wireSnapshot(params, emptyManifest(), '"empty"', 1, "g1");
+    });
     client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
     connectionStore.getState().connect(client);
-    installState([archivedCatalog(1), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
-    installList([summary({ ref, session_id: "deep_unarchived", title: "Deep Run", archived: true })], 1);
-    const settled = locationResource(ref, "p", "recent", false);
-    const lookupLocation = vi.fn(async () => {
-      act(() => {
-        navigationStore.setState((state) => ({
-          resources: new Map([...state.resources, [keyID(settled.key), settled]]),
-        }));
-      });
-      return settled;
-    });
-    navigationStore.setState({
-      lookupLocation,
-      applyNavigationMutation: vi.fn(async () => {}),
-    });
-    render(<Rail />, client);
+    const dispose = initNavigation(client, capability("g1"));
+    try {
+      // Let boot settle its own manifest read before seeding: the seeded
+      // resources are what the rail renders, and a late boot write must not
+      // replace them mid-test.
+      await waitFor(() => expect(navigationStore.getState().manifest?.data ?? null).not.toBeNull());
+      const lookupLocation = navigationStore.getState().lookupLocation;
+      installState([archivedCatalog(1), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      navigationStore.setState({ lookupLocation });
+      installList([summary({ ref, session_id: "deep_unarchived", title: "Deep Run", archived: true })], 1);
+      render(<Rail />, client);
+      const baseline = navigationStore.getState().visibleResourceKeys;
 
-    const archived = sectionRoot(/Archived sessions/);
-    fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
-    fireEvent.click(within(archived).getByText("Proj"));
-    fireEvent.click(screen.getByRole("button", { name: /actions for deep run/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
-    await waitFor(() => expect(lookupLocation).toHaveBeenCalledWith(ref));
-    await waitFor(() => expect(port.calls).toContainEqual({ refs: [ref, "deep_unarchived"], archived: false }));
+      const archived = sectionRoot(/Archived sessions/);
+      fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
+      fireEvent.click(within(archived).getByText("Proj"));
+      fireEvent.click(screen.getByRole("button", { name: /actions for deep run/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+
+      await waitFor(() => expect(port.calls).toContainEqual({ refs: [ref, "deep_unarchived"], archived: false }));
+      expect(navigationStore.getState().visibleResourceKeys).toEqual(baseline);
+      expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref }))).toBe(false);
+    } finally {
+      act(dispose);
+    }
   });
 
   test("a list whose total still disagrees with the navigation count is not refetched again", async () => {
