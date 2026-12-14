@@ -62,6 +62,16 @@ func listedRootEvener(t *testing.T, srv *Server) appwire.EvenerThread {
 	return list.Data[0].Evener
 }
 
+// turnFrontierEnvelopeSource is the stub plus the one facet it cannot move:
+// the plain stub hardcodes an empty execution frontier, and the silent
+// goal-resume refresh has to re-sample the real turn id.
+type turnFrontierEnvelopeSource struct {
+	*stubThreadEnvelopeSource
+	frontierTurnID string
+}
+
+func (s *turnFrontierEnvelopeSource) LatestExecutionTurnID() string { return s.frontierTurnID }
+
 // TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem is the freshness
 // contract for facetsByEvent, asserted one producer at a time against the wire.
 //
@@ -79,6 +89,15 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 		move  func(*stubThreadEnvelopeSource)
 		event events.SessionEvent
 		want  func(*testing.T, appwire.Thread)
+		// source installs a custom envelope source instead of seeding the
+		// plain stub, for the facets the stub cannot move. move still mutates
+		// the stub the returned source embeds.
+		source func(*stubThreadEnvelopeSource) ThreadEnvelopeSource
+		// wantEnvelope asserts against the stored envelope itself, for the
+		// values the legacy thread/read row strips: the execution frontier
+		// rides the modern history reads, so the envelope is where that
+		// facet's freshness is visible to this table.
+		wantEnvelope func(*testing.T, *Server)
 	}{
 		{
 			// A turn opening moves ActiveTurnStartedAt, and nothing else
@@ -89,6 +108,11 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 			move: func(e *stubThreadEnvelopeSource) {
 				e.workMillis = 4200
 				e.turnStartedAt = 1750000000
+				// Values an over-broad refresh would publish: an ordinary
+				// turn start must leave them alone.
+				e.meta.Goal = &schema.GoalSnapshot{Objective: "queued goal", Status: "active", Iterations: 1}
+				e.queue = appwire.QueueState{Depth: 3, Revision: 4}
+				e.askPending = true
 			},
 			event: events.SessionEvent{Kind: events.EventTurnStarted, SessionID: "th_1", Data: events.TurnStartedData{TurnID: "turn_m4"}},
 			want: func(t *testing.T, thread appwire.Thread) {
@@ -101,6 +125,55 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 				}
 				if thread.Evener.WorkMillis != 4200 {
 					t.Fatalf("workMillis = %d, want the figure the session moved to", thread.Evener.WorkMillis)
+				}
+				if thread.Evener.Goal != nil || thread.Evener.Queue.Depth != 0 || thread.Evener.AskPending {
+					t.Fatalf("ordinary turn start refreshed goal=%+v queue=%+v askPending=%t; want facetWork alone",
+						thread.Evener.Goal, thread.Evener.Queue, thread.Evener.AskPending)
+				}
+			},
+		},
+		{
+			// A silent goal resume opens a turn with no GOAL_CONTINUATION
+			// behind it, so everything the continuation row moves would ride
+			// stale until some later event happened to sample it. The
+			// TURN_STARTED row itself has to move them, and only for the
+			// goal-resume flavor: the control above keeps an ordinary turn
+			// start at facetWork alone.
+			name: "goal queue ask and frontier on silent goal TURN_STARTED",
+			source: func(stub *stubThreadEnvelopeSource) ThreadEnvelopeSource {
+				return &turnFrontierEnvelopeSource{stubThreadEnvelopeSource: stub, frontierTurnID: "turn_goal_resume"}
+			},
+			move: func(e *stubThreadEnvelopeSource) {
+				e.meta.Goal = &schema.GoalSnapshot{Objective: "resume objective", Status: "active", Iterations: 2}
+				e.queue = appwire.QueueState{Depth: 1, Revision: 9}
+				e.askPending = true
+				e.workMillis = 5600
+				e.turnStartedAt = 1750000900
+			},
+			event: events.SessionEvent{
+				Kind: events.EventTurnStarted, SessionID: "th_1",
+				Data: events.TurnStartedData{TurnID: "turn_goal_resume", GoalResume: true},
+			},
+			want: func(t *testing.T, thread appwire.Thread) {
+				if thread.Evener.Goal == nil || thread.Evener.Goal.Objective != "resume objective" || thread.Evener.Goal.Status != "active" || thread.Evener.Goal.Iterations != 2 {
+					t.Fatalf("goal = %+v, want the values the session moved to", thread.Evener.Goal)
+				}
+				if thread.Evener.Queue.Depth != 1 || thread.Evener.Queue.Revision != 9 {
+					t.Fatalf("queue = %+v, want the depth/revision the session moved to", thread.Evener.Queue)
+				}
+				if !thread.Evener.AskPending {
+					t.Fatal("askPending = false, want true once the session is blocked on a question")
+				}
+				if thread.Evener.ActiveTurnStartedAt != 1750000900 || thread.Evener.WorkMillis != 5600 {
+					t.Fatalf("work = (%d, %d), want the figures the session moved to",
+						thread.Evener.ActiveTurnStartedAt, thread.Evener.WorkMillis)
+				}
+			},
+			wantEnvelope: func(t *testing.T, srv *Server) {
+				srv.mu.RLock()
+				defer srv.mu.RUnlock()
+				if srv.appEnvelope.LatestExecutionTurnID != "turn_goal_resume" {
+					t.Fatalf("stored execution frontier = %q, want the silent resume's real turn id", srv.appEnvelope.LatestExecutionTurnID)
 				}
 			},
 		},
@@ -385,7 +458,15 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(ServerConfig{})
 			setAppIdentity(t, srv, "local", "th_1")
-			src := publishEnvelope(srv, &stubThreadEnvelopeSource{})
+			var src *stubThreadEnvelopeSource
+			if tc.source != nil {
+				// Installed without the seed, so every value want reads has
+				// to come from this event's own refresh.
+				src = &stubThreadEnvelopeSource{}
+				srv.SetThreadEnvelopeSource(tc.source(src))
+			} else {
+				src = publishEnvelope(srv, &stubThreadEnvelopeSource{})
+			}
 
 			if len(tc.pre) > 0 {
 				feedBridge(srv, tc.pre...)
@@ -396,6 +477,9 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 			feedBridge(srv, tc.event)
 
 			tc.want(t, readThreadOverWire(t, srv, "local:th_1"))
+			if tc.wantEnvelope != nil {
+				tc.wantEnvelope(t, srv)
+			}
 		})
 	}
 }

@@ -18,9 +18,26 @@ func TestStoreSetGetClear(t *testing.T) {
 	if !ok || snap.Status != StatusActive || snap.Objective != "make tests pass" {
 		t.Fatalf("after Set: %+v ok=%v", snap, ok)
 	}
+	first, ok := s.EvaluationSnapshot()
+	if !ok || first.Generation == 0 {
+		t.Fatalf("after Set: EvaluationSnapshot = (%+v, %v), want a nonzero live generation", first, ok)
+	}
+	s.Set("make tests pass again", clock())
+	second, _ := s.EvaluationSnapshot()
+	if second.Generation == 0 || second.Generation == first.Generation {
+		t.Fatalf("generations across sets = %d then %d, want distinct and nonzero", first.Generation, second.Generation)
+	}
+	s.RestoreState(PersistedState{Objective: "restored objective", Status: string(StatusActive), CreatedAt: clock(), UpdatedAt: clock()})
+	restored, _ := s.EvaluationSnapshot()
+	if restored.Generation == 0 || restored.Generation == second.Generation {
+		t.Fatalf("generations across restore = %d after %d, want distinct and nonzero", restored.Generation, second.Generation)
+	}
 	s.Clear()
 	if _, ok := s.Snapshot(); ok {
 		t.Fatal("after Clear should report no goal")
+	}
+	if _, ok := s.EvaluationSnapshot(); ok {
+		t.Fatal("after Clear should report no active evaluation snapshot")
 	}
 }
 

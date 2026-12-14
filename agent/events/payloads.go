@@ -1178,6 +1178,9 @@ type TurnStartedData struct {
 	// nothing shown (kata 2f41): worse than the absent buttons an unnameable
 	// turn already gets.
 	TurnID string `json:"turn_id,omitempty"`
+	// GoalResume marks a silent goal resumption: this process's drain decision,
+	// not a turn property.
+	GoalResume bool `json:"-"`
 }
 
 // SubLMUsageData is the payload for an EventSubLMUsage event. It reports billed
