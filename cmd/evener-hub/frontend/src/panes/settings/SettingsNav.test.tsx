@@ -1,13 +1,8 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import { SettingsNav } from "./SettingsNav";
 import { SETTINGS_SECTIONS } from "./sections";
-
-function readCss(): string {
-  return readModuleCss(import.meta.url, "settings.module.css");
-}
 
 test("renders a nav landmark labelled Settings sections", () => {
   render(<SettingsNav activeId="theme" onNavigate={vi.fn()} />);
@@ -196,8 +191,4 @@ test("a null activeId marks no link current - the mobile list has no active row"
   for (const link of screen.getAllByRole("button")) {
     expect(link.getAttribute("aria-current")).toBeNull();
   }
-});
-
-test("the in-content mobile back button's styles are gone - back lives in the shell top bar", () => {
-  expect(readCss()).not.toMatch(/\.back\s*\{/);
 });

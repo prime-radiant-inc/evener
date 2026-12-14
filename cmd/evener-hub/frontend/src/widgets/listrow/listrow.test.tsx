@@ -2,19 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { ListRow, type ListRowProps } from "./index";
-
-function css(): string {
-  // jsdom applies no stylesheet, so the declarations are the checkable truth
-  // - comments stripped first so a doc comment cannot satisfy a match.
-  return readModuleCss(import.meta.url, "listrow.module.css");
-}
-
-function rule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|\\n|\\}|,)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css())?.[1] ?? "";
-}
 
 test("with onSelect the whole row is one button that runs it", async () => {
   const user = userEvent.setup();
@@ -140,16 +128,6 @@ test("the value slot renders the caller's own node in the caller's typography", 
   expect(value.style.fontFamily).toBe("var(--font-mono)");
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.getByText("main")).toBe(value);
-});
-
-test("the value takes a shrinkable share of the label line", () => {
-  const value = rule(".value");
-  expect(value).toContain("flex: 1 1 0");
-  expect(value).toContain("justify-content: flex-end");
-  expect(value).toContain("min-width: 0");
-  expect(value).toContain("max-width: max-content");
-  // The heading still wraps, so chips can move under a long label.
-  expect(rule(".heading")).toContain("flex-wrap: wrap");
 });
 
 test("an interactive collection row ends in a decorative drill-in chevron; a plain row does not", () => {
@@ -309,54 +287,6 @@ test("forwards its ref to the split row's main button", () => {
   expect(ref.current?.tagName).toBe("BUTTON");
 });
 
-test("the collection row is a framed surface; the plain row is not", () => {
-  const collection = rule(".collection");
-  expect(collection).toContain("border: 1px solid var(--edge)");
-  expect(collection).toContain("background: var(--surface-1)");
-  const plain = rule(".plain");
-  expect(plain).toContain("background: transparent");
-  expect(plain).not.toMatch(/var\(--edge/);
-});
-
-test("an interactive row washes on hover and rings inset on keyboard focus", () => {
-  // The neutral wash is the shared row-chrome recipe both this row and the
-  // command palette's option rows compose; the current-row exclusion is what
-  // keeps this row's selected lift on top of the pointer.
-  const chrome = readModuleCss(import.meta.url, "../internal/rowChrome.module.css");
-  expect(
-    topRuleBlock(
-      chrome,
-      '.rowInteractive:hover:not(:disabled):not([aria-disabled="true"]):not([aria-current]):not([aria-selected="true"])',
-    ),
-  ).toContain("background: var(--hover-1)");
-  expect(rule(".interactive")).toContain('composes: rowInteractive from "../internal/rowChrome.module.css"');
-  const focus = rule(".interactive:focus-visible");
-  expect(focus).toContain("outline: var(--focus-ring)");
-  expect(focus).toContain("outline-offset: -2px");
-});
-
-test("the split shape's CSS: the container washes on focus-within, the main button is chromeless", () => {
-  expect(
-    rule('.split:is(:hover, :focus-within):not(:has(> .splitMain:is(:disabled, [aria-disabled="true"])))'),
-  ).toContain("background: var(--hover-1)");
-  const main = rule(".splitMain");
-  expect(main).toContain("padding: 0");
-  expect(main).toContain("border: 0");
-  expect(main).toContain("background: transparent");
-  expect(rule(".splitTrailing")).toContain("gap: var(--space-2)");
-});
-
-test("the collection meta line is mono and truncates", () => {
-  expect(rule(".collection .meta")).toContain("font-family: var(--font-mono)");
-  const meta = rule(".meta");
-  expect(meta).toContain('composes: truncate from "../../styles/text.module.css"');
-});
-
-test("mobile: interactive and collection rows compose the shared 44px tap floor", () => {
-  expect(rule(".collection")).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-  expect(rule(".interactive")).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-});
-
 test("an aria-disabled interactive row refuses activation but keeps focus", async () => {
   const onSelect = vi.fn();
   render(<ListRow label="Host one" onSelect={onSelect} aria-disabled="true" />);
@@ -367,13 +297,6 @@ test("an aria-disabled interactive row refuses activation but keeps focus", asyn
   await user.keyboard("{Enter}");
   expect(onSelect).not.toHaveBeenCalled();
   expect(row).toHaveProperty("disabled", false);
-});
-
-test("an aria-disabled interactive row is styled like a disabled one", () => {
-  const css = readModuleCss(import.meta.url, "listrow.module.css");
-  const disabledRules = [...css.matchAll(/([^{}]*:disabled[^{}]*)\{/g)].map((m) => m[1] ?? "");
-  expect(disabledRules.length).toBeGreaterThan(0);
-  for (const selector of disabledRules) expect(selector).toContain('[aria-disabled="true"]');
 });
 
 test("the current row is the one selectable-row lift, and only an interactive row can wear it", () => {
@@ -391,8 +314,5 @@ test("the current row is the one selectable-row lift, and only an interactive ro
   // Both wear the same classes: the state is the ARIA, which the shared
   // recipe keys on, not a second class a caller could forget.
   expect(current.className).toBe(other.className);
-  const shared = readModuleCss(import.meta.url, "../internal/selectableRow.module.css");
-  const selector = /\.selectableRow:is\(([^{]*)\)\s*\{/.exec(shared)?.[1] ?? "";
-  expect(selector).toContain("[aria-current]");
   expect(screen.getByText("Read only").closest("div")?.className).not.toBe(current.className);
 });

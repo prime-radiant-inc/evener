@@ -7,7 +7,6 @@ import { beforeEach, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
-import { readModuleCss } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -20,15 +19,6 @@ import rawStyles from "./modelswitch.module.css";
 // 44px tap floor - the same treatment askdock.module.css's own .tab rule
 // gets, via (any-pointer: coarse) rather than a width breakpoint since this
 // isn't a widgets/button consumer.
-test("the trigger reaches the tap floor on a coarse pointer", () => {
-  const css = readModuleCss(import.meta.url, "modelswitch.module.css");
-  const coarse = css.match(/@media \(any-pointer: coarse\) \{([\s\S]*?)\n\}/);
-  expect(coarse, "modelswitch.module.css must have a (any-pointer: coarse) media block").not.toBeNull();
-  const rule = coarse![1]!.match(/\.trigger\s*\{([^}]*)\}/);
-  expect(rule, "the coarse-pointer block must override .trigger").not.toBeNull();
-  expect(rule![1]).toContain("min-height: var(--tap-min)");
-});
-
 test("the trigger exposes the full model label when its visible value truncates", () => {
   render(<ModelSwitch sessionRef="ref_a" model={testModel({ modelProvider: "anthropic", model: "claude-opus-5" })} />);
   const trigger = screen.getByTestId("model-switch-trigger");

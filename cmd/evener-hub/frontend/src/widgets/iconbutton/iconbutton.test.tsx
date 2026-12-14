@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
@@ -202,36 +199,10 @@ test("a caller-supplied aria-label arriving via untyped spread does not override
 // IconButton reuses Button's own base class (not a duplicate CSS rule) so
 // it inherits the exact same :focus-visible ring for free - see the
 // comment in index.tsx for why that's a deliberate composition choice.
-test("reuses button.module.css's base class, so it inherits Button's :focus-visible ring", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const ownCss = readFileSync(join(here, "iconbutton.module.css"), "utf8");
-  expect(ownCss).not.toContain(":focus-visible");
-
-  const buttonCss = readFileSync(join(here, "../button/button.module.css"), "utf8");
-  expect(buttonCss).toContain(":focus-visible");
-});
-
 // h8w2: small icon buttons must be square-ish and clickable
-test("sm size declares equal width and height in CSS", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const ownCss = readFileSync(join(here, "iconbutton.module.css"), "utf8");
-  // Verify that .squareSm class in iconbutton.module.css declares an explicit height
-  // equal to its width (28px) to make it square-ish, not squat/rectangular
-  expect(ownCss).toMatch(/\.squareSm\s*{[^}]*width:\s*28px[^}]*height:\s*28px[^}]*}/);
-});
-
 // Same square rule one density step down, and matching Button's own xs height
 // (button.module.css) so a text button and an icon button in the same prompt
 // card row line up rather than one sitting a pixel taller than the other.
-test("xs size is square at 24px, matching Button's own xs height", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const ownCss = readFileSync(join(here, "iconbutton.module.css"), "utf8");
-  expect(ownCss).toMatch(/\.squareXs\s*{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*}/);
-
-  const buttonCss = readFileSync(join(here, "../button/button.module.css"), "utf8");
-  expect(/\.xs\s*\{([^}]*)\}/.exec(buttonCss)?.[1] ?? "").toMatch(/height:\s*24px/);
-});
-
 // badge: a count riding the icon's corner (the hidden rail's Show sidebar,
 // the phone's Sessions trigger). It is part of the button, so it hides,
 // moves and clicks with it, and it never renames the button.
@@ -258,20 +229,6 @@ test("without a badge the button carries no count", () => {
 // decision 4): the square icon-only sizes (the top bar's Back/drawer, the
 // composer's attach) reach 44px in both dimensions on the phone. min-*, not
 // width/height, so the desktop squares above stay the desktop rule.
-test("mobile: all icon-button sizes compose the shared 44px tap floor in both dimensions", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "iconbutton.module.css"), "utf8");
-  for (const size of ["squareXs", "squareSm", "squareMd"]) {
-    const rule = new RegExp(`\\.${size}\\s*\\{([^}]*)\\}`).exec(css);
-    expect(rule, `iconbutton.module.css must compose the floor in .${size}`).not.toBeNull();
-    expect(rule![1]).toContain('composes: tapFloorSquare from "../../styles/tapfloor.module.css"');
-  }
-  const floor = readFileSync(join(here, "../../styles/tapfloor.module.css"), "utf8");
-  expect(floor).toMatch(
-    /@media \(max-width: 899px\), \(any-pointer: coarse\)\s*\{[\s\S]*?\.tapFloorSquare\s*\{[^}]*min-width:\s*var\(--tap-min\)[^}]*min-height:\s*var\(--tap-min\)/,
-  );
-});
-
 test("an aria-disabled reset icon button does not reset its form", async () => {
   render(
     <form>

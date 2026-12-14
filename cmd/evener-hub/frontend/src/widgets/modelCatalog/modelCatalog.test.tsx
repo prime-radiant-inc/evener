@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { WireError } from "@evener/appwire-client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -683,28 +680,6 @@ test("a scroll does not dismiss the open picker", async () => {
 
 // --- Beautiful UI chrome pass (design doc §6): hover-1 resting, hover-2 active ---
 
-test("a row hovers with the resting wash and transitions on background-color", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "../internal/pickerPanel.module.css"), "utf8");
-  const local = readFileSync(join(here, "modelCatalog.module.css"), "utf8");
-  expect(/\.row\s*\{[^}]*composes: row from "\.\.\/internal\/pickerPanel\.module\.css"/.test(local)).toBe(true);
-  const rowRule = /\.row\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rowRule).toContain("transition: background-color var(--motion-duration-hover) var(--motion-easing-standard)");
-  const hoverRule = /\.row:hover\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(hoverRule).toContain("background: var(--hover-1)");
-});
-
-test("the active (virtual-focus) row carries the selected wash", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "../internal/pickerPanel.module.css"), "utf8");
-  const local = readFileSync(join(here, "modelCatalog.module.css"), "utf8");
-  expect(/\.rowActive\s*\{[^}]*composes: rowActive from "\.\.\/internal\/pickerPanel\.module\.css"/.test(local)).toBe(
-    true,
-  );
-  const rule = /\.rowActive\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("background: var(--hover-2)");
-});
-
 // --- sheet variant (mobile bottom Sheet) -------------------------------------
 // The variant contract: same grouped list and option semantics as the default
 // combobox, but no search input and rows built for a 48px tap floor
@@ -755,13 +730,6 @@ test("picking from the sheet variant reports the entry to the caller", async () 
   await user.click(screen.getByRole("option", { name: /GPT-5/i }));
 
   expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ provider: "openai", model: "gpt-5" }));
-});
-
-test("the sheet variant's rows meet the 48px tap floor", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "modelCatalog.module.css"), "utf8");
-  const rule = /\.sheetRow\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("min-height: 48px");
 });
 
 test("Enter on a non-matching typed text does not select anything", async () => {

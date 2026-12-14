@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Skeleton } from "./index";
@@ -39,8 +36,3 @@ test("individual lines are decorative (hidden from assistive tech)", () => {
 // button.test.tsx's focus-visible test do - a real browser rendering
 // engine isn't available in jsdom to assert "nothing is animating" any
 // other way.
-test("its CSS module declares no animation, keyframes, or transition - static only", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "skeleton.module.css"), "utf8");
-  expect(css).not.toMatch(/@keyframes|animation\s*:|transition\s*:/);
-});

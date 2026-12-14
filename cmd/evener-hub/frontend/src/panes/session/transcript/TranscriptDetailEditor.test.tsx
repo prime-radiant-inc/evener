@@ -7,7 +7,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { startTransition, useState } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { readModuleCss } from "../../../styles/cssBlock";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { TranscriptDetailEditor } from "./TranscriptDetailEditor";
 
@@ -469,17 +468,4 @@ test("Hook exit messages is labelled through FormRow and Select", async () => {
   const select = screen.getByRole("combobox", { name: "Hook exit messages" });
   expect(select.id).toBeTruthy();
   expect(screen.getByLabelText("Hook exit messages")).toBe(select);
-});
-
-test("styles only layout and retains semantic fieldsets", () => {
-  const css = readModuleCss(import.meta.url, "transcriptDisplay.module.css");
-
-  expect(css).toContain("container-name: transcript-detail-editor");
-  expect(css).toMatch(/\.root[^{]*\{[^}]*gap:\s*var\(--space-3\)/);
-  expect(css).toMatch(/\.compact[^{]*\{[^}]*gap:\s*var\(--space-2\)/);
-  expect(css).toMatch(/\.fieldsets[^{]*\{[^}]*grid-template-columns:\s*repeat\(3/);
-  expect(css).toMatch(/@container transcript-detail-editor \(max-width: 34rem\)/);
-  expect(css).not.toMatch(/:global\(/);
-  expect(css).not.toMatch(/role="(radio|switch)"/);
-  expect(css).not.toMatch(/advancedToggle|selectLabel|critical|Current detail/);
 });

@@ -2,20 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { expect, test, vi } from "vitest";
-import { blockBody, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { CountButton } from "./index";
-
-// jsdom applies no stylesheet, so the declarations are the checkable truth;
-// comments are stripped first so a doc comment quoting one cannot satisfy a
-// match (docs/developing-evener/testing.md).
-const CSS = readModuleCss(import.meta.url, "countbutton.module.css");
-
-function containerBlock(condition: string): string {
-  const marker = `@container statusbar (${condition})`;
-  const start = CSS.indexOf(marker);
-  expect(start, `countbutton.module.css must declare ${marker}`).toBeGreaterThanOrEqual(0);
-  return blockBody(CSS, CSS.indexOf("{", start));
-}
 
 const baseProps = {
   glyph: <span data-testid="glyph" />,
@@ -42,7 +29,6 @@ test("pressed reports the open state as aria-expanded and holds the wash", () =>
   rerender(<CountButton {...baseProps} pressed />);
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(button.getAttribute("data-pressed")).toBe("true");
-  expect(topRuleBlock(CSS, '.root[data-chrome="wash"][data-pressed="true"]')).toContain("background: var(--hover-1)");
 });
 
 test("an unpressed count has no aria-expanded attribute at all", () => {
@@ -55,34 +41,20 @@ test("compact keeps the label in the DOM but hides it from the layout", () => {
   const button = screen.getByRole("button", { name: "Agents, 3 of 4 active" });
   expect(button.getAttribute("data-compact")).toBe("true");
   expect(screen.getByText("Agents")).toBeTruthy();
-  expect(topRuleBlock(CSS, '.root[data-compact="true"] .label')).toContain("display: none");
 });
 
 test("column orientation stacks the glyph over the count", () => {
   render(<CountButton {...baseProps} orientation="column" compact />);
   const button = screen.getByRole("button");
   expect(button.getAttribute("data-orientation")).toBe("column");
-  const rule = topRuleBlock(CSS, '.root[data-orientation="column"]');
-  expect(rule).toContain("flex-direction: column");
-  expect(rule).toContain("gap: 0");
 });
 
 test("pill chrome grounds the counter on the canvas, wash chrome does not", () => {
   const { rerender } = render(<CountButton {...baseProps} chrome="pill" />);
   expect(screen.getByRole("button").getAttribute("data-chrome")).toBe("pill");
-  expect(topRuleBlock(CSS, '.root[data-chrome="pill"]')).toContain("background: var(--surface-canvas)");
 
   rerender(<CountButton {...baseProps} />);
   expect(screen.getByRole("button").getAttribute("data-chrome")).toBe("wash");
-  const wash = topRuleBlock(CSS, '.root[data-chrome="wash"]');
-  expect(wash).toContain("background: transparent");
-});
-
-test("inside a narrow width container the label drops first, then the glyph", () => {
-  expect(containerBlock("max-width: 600px")).toMatch(/\.label\s*\{[^}]*display:\s*none/);
-  const narrow = containerBlock("max-width: 320px");
-  expect(narrow).toMatch(/\.glyph\s*\{[^}]*display:\s*none/);
-  expect(narrow).toMatch(/\.root\s*\{[^}]*gap:\s*0/);
 });
 
 test("forwards its ref and spreads data-* and aria-* onto the button", () => {

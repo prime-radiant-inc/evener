@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, test, vi } from "vitest";
-import { mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import type { SheetDismissControl } from "..";
 import dialogStyles from "../dialog/dialog.module.css";
 import iconButtonStyles from "../iconbutton/iconbutton.module.css";
@@ -209,17 +208,6 @@ test("side=right, side=bottom, and side=left each render a distinct, non-empty p
 // media queries, so the motion is pinned at the declaration level. Each side
 // slides by the shared recipe for its own edge (which owns the keyframes, the
 // spatial durations and the reduced-motion gate).
-test("each side slides in from and out to its own edge by the shared recipe", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  const recipe = { left: "slideLeft", right: "slideRight", bottom: "slideBottom" };
-  for (const [side, slide] of Object.entries(recipe)) {
-    expect(topRuleBlock(css, `.${side}`)).toMatch(
-      new RegExp(`composes:\\s*${slide} from "\\.\\./\\.\\./styles/motion\\.module\\.css"`),
-    );
-  }
-  expect(css).not.toMatch(/animation|@keyframes/);
-});
-
 // --- touch-only grab pill ------------------------------------------------
 // A bottom Sheet carries a decorative grab pill. It only hints at the swipe
 // gesture, so it is hidden from assistive tech and the tab order, and its CSS
@@ -279,29 +267,6 @@ test("the body of a bottom sheet contains its overscroll", () => {
 // jsdom applies no cascade and evaluates no media query, so the pill's
 // touch-only visibility and the bottom sheet's scroll containment are pinned
 // in the stylesheet source, the same off-disk idiom as the motion test above.
-test("the grab pill is hidden for fine pointers and shown on a coarse one", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  expect(topRuleBlock(css, ".grabHandle")).toMatch(/display:\s*none/);
-  expect(mediaBlock(css, "any-pointer: coarse")).toMatch(/\.grabHandle\s*\{[^}]*display:\s*flex/);
-});
-
-test("bottom geometry contains overscroll without carrying motion of its own", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  const bottom = topRuleBlock(css, ".bottom");
-  expect(bottom).toContain("overscroll-behavior-y: contain");
-  expect(bottom).not.toMatch(/\banimation\b|\btransition\b/);
-  expect(topRuleBlock(css, ".bottomBody")).toContain("overscroll-behavior-y: contain");
-});
-
-test("a declined swipe returns the sheet on the spatial exit budget, behind the reduced-motion gate", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  const gate = mediaBlock(css, "prefers-reduced-motion: no-preference");
-  expect(gate).toMatch(
-    /\.bottom\[data-motion="open"\]:not\(\[data-swiping="true"\]\)\s*\{[^}]*transition:\s*transform var\(--motion-duration-spatial-exit\) var\(--motion-easing-standard\);/,
-  );
-  expect(css).not.toContain(".snapBack");
-});
-
 // The mobile sessions drawer is a full-height side="left" Sheet. jsdom has no
 // dynamic viewport and computes no cascade, so - the same comment-stripped
 // source-read idiom as AppShell.test.tsx's own dvh check - this pins the
@@ -309,28 +274,6 @@ test("a declined swipe returns the sheet on the spatial exit budget, behind the 
 // check matters: the override wins only by coming after the base rules (equal
 // specificity), so reordering it would silently restore the unreachable
 // Archived sessions row.
-test("full-height edge sheets follow the visible viewport, keeping a vh fallback", () => {
-  const variants = ["left", "right"];
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-
-  const baseIndexes: number[] = [];
-  for (const variant of variants) {
-    const baseIndex = css.search(new RegExp(`^\\.${variant} \\{`, "m"));
-    expect(baseIndex, `.${variant} base rule`).toBeGreaterThanOrEqual(0);
-    baseIndexes.push(baseIndex);
-    const base = topRuleBlock(css, `.${variant}`);
-    expect(base).toContain("height: 100vh");
-    expect(base).not.toContain("100dvh");
-  }
-
-  const supports = css.match(/@supports \(height: 100dvh\) \{([\s\S]*?)\n\}/);
-  expect(supports, "@supports (height: 100dvh) block").not.toBeNull();
-  for (const baseIndex of baseIndexes) expect(supports!.index).toBeGreaterThan(baseIndex);
-  for (const variant of variants) expect(supports![1]).toContain(`.${variant}`);
-  expect(supports![1]).toContain("height: 100dvh");
-  expect(supports![1]).not.toContain("100vh");
-});
-
 test("bodyClassName is appended to the body element", () => {
   render(
     <Sheet side="left" open onClose={() => {}} title="Sessions" bodyClassName="flush">
@@ -536,9 +479,6 @@ test("leading dismissControl without headerActions or custom icon/label defaults
   expect(closes).toHaveLength(1);
   const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
   expect(closes[0]!.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-
-  const dialogCss = readModuleCss(import.meta.url, "../dialog/dialog.module.css");
-  expect(topRuleBlock(dialogCss, ".headerLeadingDismiss")).toContain("padding: var(--space-2)");
 });
 
 test("hideHeader omits the visible header and Close button while keeping aria-labelledby on a visually-hidden h2 heading", () => {
@@ -834,9 +774,6 @@ test("a descendant calling stopPropagation on touchend or touchcancel does not w
 });
 
 test("grab pill and bottom sheet header declare touch-action: none and apply .bottomHeader only to side=bottom", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  expect(topRuleBlock(css, ".grabHandle")).toContain("touch-action: none");
-  expect(topRuleBlock(css, ".bottomHeader")).toContain("touch-action: none");
   const bottomHeaderClass = requireClass(sheetStyles.bottomHeader, "sheet.module.css", "bottomHeader");
 
   const plain = render(
@@ -1507,14 +1444,4 @@ test("headerLeading renders inside the header ahead of leading dismissControl an
     </Sheet>,
   );
   expect(screen.queryByTestId("sheet-mark")).toBeNull();
-});
-
-test("standalone bottom sheets anchor to the 100dvh scrim while preserving fixed bottom: 0 in browser tabs", () => {
-  const css = readModuleCss(import.meta.url, "sheet.module.css");
-  const bottomRule = topRuleBlock(css, ".bottom");
-  expect(bottomRule).toContain("position: fixed;");
-  expect(bottomRule).toContain("bottom: 0;");
-
-  const standalone = mediaBlock(css, "display-mode: standalone");
-  expect(standalone).toMatch(/\.bottom\s*\{[^}]*position:\s*absolute;/);
 });

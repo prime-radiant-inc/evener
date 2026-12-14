@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
-import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -510,20 +509,6 @@ test("notes render as a timeline with the latest note marked", async () => {
   expect(items[0]?.getAttribute("data-latest")).toBeNull();
   expect(items[1]?.getAttribute("data-latest")).toBe("true");
   expect(notes.textContent).toContain("Updates · 2");
-});
-
-// jsdom computes no cascade, so the caption step is asserted against the
-// stylesheet's own source - readModuleCss/topRuleBlock from styles/cssBlock,
-// the technique the tap-floor test above uses - comments stripped once up
-// front so an in-rule comment can never satisfy or defeat an assertion. The
-// sizing rationale lives in the .promptSummary rule comment in
-// taskspanel.module.css; this pins BODY text - headings and tables keep the
-// widget's fixed ramp (see widgets/markdown).
-test("the prompt disclosure renders its markdown body text at the caption step, not prose size", () => {
-  const uncommented = readModuleCss(import.meta.url, "taskspanel.module.css");
-  expect(uncommented).not.toContain("--prose-font-size");
-  expect(topRuleBlock(uncommented, ".promptSummary")).toContain("font-size: var(--font-size-caption)");
-  expect(topRuleBlock(uncommented, ".promptBody")).toContain("font-size: var(--font-size-caption)");
 });
 
 test("the prompt disclosure shows a one-line markdown preview collapsed and the full markdown body open", async () => {

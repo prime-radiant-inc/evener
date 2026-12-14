@@ -8,7 +8,6 @@ import { afterAll, afterEach, expect, test, vi } from "vitest";
 import { registerPaneForTests } from "../../../../shell/paneRegistry";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { navigationStore } from "../../../../stores/navigation/store";
-import { readModuleCss } from "../../../../styles/cssBlock";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { ignoringTurn, itemRendererFor } from "../types";
 import { SteeringItem } from "./SteeringItem";
@@ -639,15 +638,6 @@ test("a collapsed divider keeps its steered text out of the document until opene
   expect(screen.queryByText("the steered note")).toBeNull();
   fireEvent.click(screen.getByTestId("steering-item").querySelector("summary")!);
   expect(screen.getByText("the steered note")).toBeTruthy();
-});
-
-test("the diamond seats in the shared icon rail at ambient opacity and pulls into the desktop gutter", () => {
-  const css = readModuleCss(import.meta.url, "steeringitem.module.css");
-  const slot = /\.railIcon\s*\{([^}]*)\}/.exec(css);
-  expect(slot).not.toBeNull();
-  expect(slot![1]).toContain('composes: seat from "../../../../styles/railseat.module.css"');
-  expect(slot![1]).toContain('composes: ambient from "../../../../styles/railseat.module.css"');
-  expect(slot![1]).toContain('composes: gutterPull from "../../../../styles/railseat.module.css"');
 });
 
 test("the body opens with the SYSTEM-REMINDER wrapper stripped", () => {

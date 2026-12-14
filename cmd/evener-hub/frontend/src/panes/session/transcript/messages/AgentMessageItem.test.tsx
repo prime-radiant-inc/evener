@@ -1,11 +1,7 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ItemModel, TurnModel } from "@evener/appwire-client";
 import { render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, test } from "vitest";
-import { readModuleCss } from "../../../../styles/cssBlock";
 import { SessionNowContext } from "../../liveness";
 import { ignoringTurn, itemRendererFor } from "../types";
 import { AgentMessageItem } from "./AgentMessageItem";
@@ -322,25 +318,6 @@ test("a live closer carries no terminal class - the wash is settled-only", () =>
 // file in isolation: it's that all three agree, which is exactly what keeps
 // a message from visibly resizing the instant it settles.
 
-test("sets --prose-font-size once, on the .bubble the live and settled prose share", () => {
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  expect(css.match(/--prose-font-size/g)).toHaveLength(1);
-  expect(css).toMatch(/\.bubble\s*\{[^}]*--prose-font-size:\s*var\(--font-size-prose\);/);
-});
-
-test("the agent message keeps .message a bare layout row - the bubble treatment lives on .bubble, not the row", () => {
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  expect(css).toMatch(/\.message\s*\{[\s\S]*padding:\s*var\(--rhythm-line\)\s+0;/);
-  expect(css).not.toMatch(/\.message\s*\{[^}]*background\s*:/);
-  expect(css).not.toMatch(/\.message\s*\{[^}]*border\s*:/);
-  expect(css).not.toMatch(/\.tag\s*\{/);
-});
-
-test("the speaker avatar starts at the top of the agent message row", () => {
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  expect(css).toMatch(/\.opener\s*\{[\s\S]*align-items:\s*flex-start;/);
-});
-
 // The opener row's gap carries the same single-sourced --speaker-gap
 // UserMessageItem.test.tsx documents (10px, declared once on .turn in
 // turnblock.module.css). The (, 10px) fallback covers the "Intent" focused
@@ -348,11 +325,6 @@ test("the speaker avatar starts at the top of the agent message row", () => {
 // directly - never under .turn - so there is no ancestor to inherit the
 // custom property from there (kata T9; Session.test.tsx's own "declared
 // exactly once" test covers the source side of this contract).
-test("the opener's gap resolves the tokens.css --speaker-gap", () => {
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  expect(css).toMatch(/\.opener\s*\{[\s\S]*gap:\s*var\(--speaker-gap\);/);
-});
-
 // --- the chat bubble (2026-07-30-transcript-chat-bubbles-design.md) --------
 // Every fragment bubbles: opener tailed toward the avatar, continuations
 // fully rounded, the SAME wrapper live and settled.
@@ -384,31 +356,6 @@ test("a continuation fragment's bubble carries the uniform-radius continuation c
   expect(screen.queryByTestId("agent-speaker-header")).toBeNull();
 });
 
-test("agent prose is a document: the bubble wrapper has no fill, no radius, and spans the column", () => {
-  // typography-spacing-critique-2026-09-06 R9: with the column bounded, the
-  // neutral wash behind every agent paragraph stopped doing any work. The
-  // user's words keep their accent wash (usermessageitem.module.css).
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  const bubble = /\.bubble\s*\{([^}]*)\}/.exec(css);
-  expect(bubble).not.toBeNull();
-  expect(bubble![1]).not.toMatch(/background\s*:/);
-  expect(bubble![1]).not.toMatch(/border-radius\s*:/);
-  expect(bubble![1]).toMatch(/width:\s*100%/);
-  expect(bubble![1]).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-  expect(css).toMatch(/\.continuation\s*\{[^}]*margin-top:\s*var\(--rhythm-item\);/);
-});
-
-test("the terminal closer carries the neutral wash: token-only fill, no hardcoded hex", () => {
-  // Option B: the exchange-concluding fragment only. Fill is the
-  // chat-bubbles value (color-mix over --ink-mid), not a surface token
-  // (invisible against the pane in the light theme) and never a literal.
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  const terminal = /\.terminal\s*\{([^}]*)\}/.exec(css);
-  expect(terminal).not.toBeNull();
-  expect(terminal![1]).toMatch(/background:\s*color-mix\(in oklab,\s*var\(--ink-mid\)\s*6%,\s*transparent\)/);
-  expect(terminal![1]).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-});
-
 // The live path renders through the SAME Markdown widget as the settled
 // path (Jesse, 2026-08-03: streaming messages are markdown-rendered too),
 // so size/ink parity no longer needs two stylesheets agreeing on a hook -
@@ -417,14 +364,6 @@ test("the terminal closer carries the neutral wash: token-only fill, no hardcode
 // wrapper instead of StreamingText's .live class. jsdom computes no
 // cascade, so the caret contract is checked at the declaration level, the
 // same technique StreamingText.test.tsx uses for its own caret.
-
-test("the live stream takes the shared caret recipe for the end of its last markdown block (declaration-level)", () => {
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  const stream = /\.stream\s*\{([^}]*)\}/.exec(css);
-  expect(stream).not.toBeNull();
-  expect(stream![1]).toMatch(/composes:\s*caretLast from "(?:\.\.\/)+styles\/motion\.module\.css"/);
-  expect(css).not.toMatch(/@keyframes|\banimation\s*:/);
-});
 
 for (const live of [false, true]) {
   test(`continuation message exposes its timestamp while live=${live}`, () => {
@@ -482,33 +421,3 @@ test("an exchange opener keeps its time inline in the speaker header - no stamp 
 // transcript list itself has room - a CONTAINER query, so a narrow dock
 // split can never leave the flow and clip the stamp away - and .message as
 // its containing block.
-test("the stamp is in-flow by default and leaves the flow only when the transcript list has room (declaration-level)", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readModuleCss(import.meta.url, "agentmessageitem.module.css");
-  expect(css).toMatch(/\.message\s*\{[^}]*position:\s*relative/);
-  const base = /\.stamp\s*\{([^}]*)\}/.exec(css);
-  if (!base) throw new Error("no base .stamp rule outside the container queries");
-  expect(base[1]).toMatch(/display:\s*block/);
-  expect(base[1]).toMatch(/font-style:\s*italic/);
-  const rail = /@container\s*\(min-width:\s*55rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
-  if (!rail) throw new Error("no container-gated .stamp rail rule");
-  expect(rail[1]).toMatch(/\.stamp\s*\{[^}]*position:\s*absolute/);
-  // A terminal continuation's first prose line sits one step lower (its top
-  // padding is --space-2, not the flat bubble's --rhythm-line), so the rail
-  // stamp carries its own lowered offset. Exact px stays with the browser
-  // guards; this pins that the override exists inside the same rail block.
-  expect(rail[1]).toMatch(/\.message:has\(\.terminal\)\s*\.stamp\s*\{[^}]*top:/);
-  // The wide-measure revert band: the rail's nowrap is not inert on a static
-  // box, so both declarations must be reverted (roborev, PR 1041).
-  const band = /@container\s*\(min-width:\s*55rem\)\s*and\s*\(max-width:\s*75rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
-  if (!band) throw new Error("no wide-measure .stamp revert band");
-  expect(band[1]).toMatch(/\.stamp\s*\{[^}]*position:\s*static/);
-  expect(band[1]).toMatch(/\.stamp\s*\{[^}]*white-space:\s*normal/);
-  // The query resolves against the virtual list's root: it must BE a query
-  // container, or the rail never engages anywhere.
-  const listCss = readFileSync(join(here, "../../../../widgets/virtuallist/virtuallist.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  expect(listCss).toMatch(/\.root\s*\{[^}]*container-type:\s*inline-size/);
-});

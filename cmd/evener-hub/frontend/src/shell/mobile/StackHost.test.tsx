@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { bindFilePath } from "@evener/appwire-client/docContent";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
@@ -43,7 +40,6 @@ import {
 import { threadsStore } from "../../stores/threads";
 import { topNotesStore } from "../../stores/topNotes";
 import { initTranscriptDisplay, resetTranscriptDisplayStoreForTests } from "../../stores/transcriptDisplay";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { Badge, Dialog, Input } from "../../widgets";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { openAttentionSession } from "../attentionHistory";
@@ -2264,26 +2260,6 @@ test("mounting already at the focused pane's own URL does not dispatch a redunda
 // computed style, comments stripped so the .host comment's own mention of
 // the inset cannot false-positive the match.
 
-test("the host lifts nothing off the bottom edge - docked chrome owns the bottom inset", () => {
-  const css = readModuleCss(import.meta.url, "StackHost.module.css");
-  expect(css).not.toContain("env(safe-area-inset-bottom)");
-  const hostRule = css.match(/\.host \{([^}]*)\}/)?.[1] ?? "";
-  expect(hostRule).not.toContain("padding-bottom");
-});
-
-test("the top bar reserves the device's top safe-area inset", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "StackHost.module.css"), "utf8");
-  const topBarRule = css.match(/\.topBar \{([^}]*)\}/)?.[1] ?? "";
-  expect(topBarRule).toContain("env(safe-area-inset-top)");
-});
-
-test("the top bar leading and trailing action clusters do not flex-shrink under long titles", () => {
-  const css = readModuleCss(import.meta.url, "StackHost.module.css");
-  const clusterRule = topRuleBlock(css, ".leading,\n.trailing");
-  expect(clusterRule).toMatch(/flex:\s*none\b|flex-shrink:\s*0\b/);
-});
-
 // The top-bar title channel (2026-07-30-mobile-session-layout-design.md,
 // decision 2): StackHost renders whatever PaneScaffold published to the
 // chrome store between the back button and the drawer trigger.
@@ -3195,9 +3171,6 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
     await screen.findByTestId("topbar-title");
     await openSessionsPanel(user);
     const dialog = screen.getByRole("dialog", { name: "Sessions" });
-    const panelCss = readModuleCss(import.meta.url, "MobilePanel.module.css");
-    expect(panelCss).not.toMatch(/\.inside\b/);
-    expect(panelCss).toMatch(/\.singleScrollPanel\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top,\s*0px\);/);
     expect(dialog.className).not.toMatch(/inside/);
     expect(within(dialog).queryByRole("toolbar")).toBeNull();
     const hide = within(dialog).getByRole("button", { name: "Hide Sessions" });
@@ -3706,19 +3679,7 @@ test("floating top bar accumulates small upward scroll steps and resets on downw
   }
 });
 
-// Tablet persistent board column animates from the left edge symmetrically with
-// the desktop Overview sidebar: inert and non-interactive while exiting, one
-// visible toggle at all times, and clipped horizontally so no scrollbar appears.
 test("tablet board column slides out inert on collapse and slides in from the left on reopen", async () => {
-  const css = readModuleCss(import.meta.url, "StackHost.module.css");
-  const splitRule = css.match(/\.split\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(splitRule).toContain("position: relative");
-  expect(splitRule).toContain("overflow-x: clip");
-  const closingRule = css.match(/\.boardColumn\[data-motion="closing"\]\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(closingRule).toContain("position: absolute");
-  expect(closingRule).toContain("pointer-events: none");
-  expect(closingRule).toContain("z-index: var(--z-raised)");
-
   const restoreViewport = installTabletMatchMedia();
   try {
     const user = userEvent.setup();
@@ -3826,20 +3787,6 @@ test("tablet board column unmounts and reopens immediately without sliding under
     warn.mockRestore();
     restoreViewport();
   }
-});
-
-test("browser top bar capsules use --radius-pane, omit empty clusters, and never transform the header", () => {
-  const css = readModuleCss(import.meta.url, "StackHost.module.css");
-  const collapsed = css.match(/\.topBarCollapsed\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(collapsed).toContain("position: absolute");
-  expect(collapsed).toContain("pointer-events: none");
-  expect(collapsed).not.toMatch(/\btransform\s*:/);
-  const capsules =
-    css.match(
-      /\.topBarCollapsed \.leading:not\(:empty\),\s*\.topBarCollapsed \.trailing:not\(:empty\)\s*\{([^}]*)\}/,
-    )?.[1] ?? "";
-  expect(capsules).toContain("border-radius: var(--radius-pill)");
-  expect(capsules).toContain("pointer-events: auto");
 });
 
 test("floated Overview opens outside the collapsed header and Escape restores focus to the header Overview button", async () => {

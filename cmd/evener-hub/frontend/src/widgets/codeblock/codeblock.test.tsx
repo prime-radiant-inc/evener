@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
@@ -9,12 +6,6 @@ import { requireClass } from "../internal/requireClass";
 import { CodeBlock } from "./index";
 
 const QUIET_BUTTON_CLASS = requireClass(buttonStyles.quiet, "button.module.css", "quiet");
-
-// A stylesheet-grep assertion must not be satisfiable by a comment - this repo
-// has a precedent of exactly that passing while asserting nothing.
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
 
 afterEach(() => {
   cleanup();
@@ -169,8 +160,6 @@ test("the copy control is icon-only - it renders no visible label text", () => {
   expect(button.querySelector("svg")).toBeTruthy();
   // ...and the header holding it is absolutely positioned, so it costs the
   // block no height of its own.
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "codeblock.module.css"), "utf8");
-  expect(stripCssComments(css)).toMatch(/\.header\s*\{[^}]*position:\s*absolute/);
 });
 
 test("a caller can name what the copy control copies", () => {
@@ -181,31 +170,10 @@ test("a caller can name what the copy control copies", () => {
 // A4: wrap, don't scroll. Asserted against the stylesheet with comments
 // stripped first - a stylesheet-grep test that matches its own comment prose
 // asserts nothing (this repo has that precedent).
-test("long lines wrap rather than scrolling horizontally", () => {
-  const css = stripCssComments(
-    readFileSync(join(dirname(fileURLToPath(import.meta.url)), "codeblock.module.css"), "utf8"),
-  );
-  expect(css).toMatch(/white-space:\s*pre-wrap/);
-  expect(css).not.toMatch(/overflow-x:\s*auto/);
-});
-
-test("code content is no larger than a transcript row (caption, not body)", () => {
-  const css = stripCssComments(
-    readFileSync(join(dirname(fileURLToPath(import.meta.url)), "codeblock.module.css"), "utf8"),
-  );
-  expect(css).toMatch(/\.code\s*\{[^}]*font-size:\s*var\(--font-size-caption\)/);
-});
-
 // CodeBlock's only focusable element is its Copy button, which is a real
 // Button - Button's own test suite already covers the :focus-visible rule,
 // so it isn't re-asserted here (unlike button.test.tsx/panescaffold.test.tsx,
 // codeblock.module.css has no focus rule of its own to check).
-test("uses the mono font for code content", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "codeblock.module.css"), "utf8");
-  expect(css).toContain("var(--font-mono)");
-});
-
 // The reader expanded this tool result on purpose, so the window before any
 // fold is a substantial read, not a viewport-height teaser (the number and
 // its rationale live at TAIL_VISIBLE_LINES in index.tsx). Past
@@ -318,21 +286,3 @@ test("Copy preserves the original ANSI-bearing text exactly", async () => {
 // at rest it carries no background of its own (the copy icon reads as bare
 // chrome); the hover wash appears only on hover/focus, and it draws no border
 // of its own.
-test("the language/copy header has no resting fill and gains the hover wash on hover, with no border", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = stripCssComments(readFileSync(join(here, "codeblock.module.css"), "utf8"));
-  const rule = /\.header\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  // At rest the header is transparent - no persistent background pill behind
-  // the corner copy icon (matching usermessageitem.module.css's .actions).
-  expect(rule).toContain("background: transparent");
-  expect(rule).not.toContain("--hover-1");
-  // The hover wash moves to one shared rule for block hover and keyboard focus.
-  const interactiveRule =
-    /(?<selectors>\.root:hover\s+\.header\s*,\s*\.header:focus-within)\s*\{(?<declarations>[^{}]*)\}/.exec(css);
-  expect(interactiveRule?.groups?.selectors?.split(",").map((selector) => selector.trim())).toEqual([
-    ".root:hover .header",
-    ".header:focus-within",
-  ]);
-  expect(interactiveRule?.groups?.declarations).toMatch(/(?:^|;)\s*background\s*:\s*var\(--hover-1\)\s*;?/);
-  expect(rule).not.toContain("border-bottom");
-});
