@@ -303,6 +303,7 @@ function loadedSection(
 // the failure to retry from.
 function projectFromSummary(
   summary: NavigationProjectSummary,
+  displayKey: string,
   loaded: boolean,
   rootError: string | undefined,
 ): RailProject {
@@ -310,6 +311,7 @@ function projectFromSummary(
   if (cached && cached.loaded === loaded && cached.error === rootError) return cached.result;
   const result = {
     ...summary,
+    key: displayKey,
     loaded,
     resourceError: rootError,
     nextOffsets: { current: 0, recent: 0 },
@@ -384,6 +386,7 @@ function projectFromGraph(
   all.sort((a, b) => compareProjectSessions(a, b, order));
   return cacheProject(summary, normalized.graph as object, pageDependencies, order, {
     ...summary,
+    key: displayKey,
     loaded: true,
     sessions: all,
     nextOffsets,
@@ -513,11 +516,11 @@ function projectsFor(
       return [entity.value as NavigationProjectSummary];
     });
     for (const summary of summaries) {
-      if (output.some((project) => project.key === summary.key)) continue;
+      const key = projectDisplayKey(summary.key, catalog);
+      if (output.some((project) => project.key === key)) continue;
       // A recent-activity order reads its own root resource. Until that read
       // answers, the default order's root (already on screen) still supplies
       // the rows, so switching the preference never blanks a project.
-      const key = projectDisplayKey(summary.key, catalog);
       const rootState = state.resources.get(projectRootKeyID(key, projectRootOrder(state, key, wireSortKey)));
       const graphProject =
         rootState && isGraphResource(rootState)
@@ -528,7 +531,9 @@ function projectsFor(
         continue;
       }
       const rootLoaded = !!rootState && rootState.data !== null && rootState.normalized?.presence !== "gone";
-      output.push(projectFromSummary(summary, rootLoaded, rootState?.error ? errorText(rootState.error) : undefined));
+      output.push(
+        projectFromSummary(summary, key, rootLoaded, rootState?.error ? errorText(rootState.error) : undefined),
+      );
     }
   }
   return output;
@@ -627,7 +632,6 @@ export function railResources(
   for (const project of projectsFor(state, "test_runs", order, wireSortKey)) {
     (project.is_archived === true ? archivedProjects : projects).push({
       ...project,
-      key: projectDisplayKey(project.key, "test_runs"),
       catalog: "test_runs",
     });
   }
