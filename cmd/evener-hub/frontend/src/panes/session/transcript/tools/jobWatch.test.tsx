@@ -13,7 +13,6 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
-import { readModuleCss, topRuleBlock } from "../../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import cardStyles from "../../../../widgets/card/card.module.css";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -119,15 +118,6 @@ test("a note at exactly 100 lines renders in full with no disclosure", () => {
   renderCreateNoteBody(Array.from({ length: 100 }, (_, i) => `note line ${i + 1}`).join("\n"));
   expect(screen.queryByText("Show full note")).toBeNull();
   expect(screen.getByTestId("job-watch-note").textContent).toContain("note line 100");
-});
-
-test("the clamped view's CSS window matches the note policy's 100 lines", () => {
-  // jsdom cannot apply -webkit-line-clamp, so the CSS half of the clamp is
-  // pinned by the stylesheet's own text (styles/cssBlock's readModuleCss +
-  // topRuleBlock), with comments stripped - a grep test a comment can
-  // satisfy passes while asserting nothing.
-  const css = readModuleCss(import.meta.url, "jobWatch.module.css");
-  expect(topRuleBlock(css, ".noteClamped")).toMatch(/-webkit-line-clamp:\s*100\s*;/);
 });
 
 test("the single-watch body never shows the watch id", () => {

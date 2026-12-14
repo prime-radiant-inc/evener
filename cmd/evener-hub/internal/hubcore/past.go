@@ -2,6 +2,7 @@ package hubcore
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -28,14 +29,15 @@ import (
 // metadata is never retained; PastEntry.MetaFor loads it per request.
 type PastEntry struct {
 	row      PastRow
-	StateDir string // the project's state-dir root (parent of `sessions/`)
+	StateDir string            // the project's state-dir root (parent of `sessions/`)
+	promptID [sha256.Size]byte // distinguish prompt tails even when a publisher skips its turn
 }
 
 // NewPastEntryFromMeta builds an entry from a session's full metadata. A caller
 // that already holds a meta the index has not folded (a session found by an
 // unindexed disk probe) needs the same entry shape the index serves.
 func NewPastEntryFromMeta(meta schema.SessionMeta, stateDir string) PastEntry {
-	return PastEntry{row: rowFromMeta(meta), StateDir: stateDir}
+	return PastEntry{row: rowFromMeta(meta), StateDir: stateDir, promptID: sha256.Sum256([]byte(meta.OriginalPrompt))}
 }
 
 // PastIndex globs `<projectsRoot>/<project-id>/sessions/*.meta.json` style paths
@@ -64,6 +66,8 @@ type PastIndex struct {
 	// write once a newer mutation has superseded it, so an older snapshot can
 	// never clobber a fresher one's mirror or lock the mirror into stale data.
 	gen uint64
+	// A committed mirror remains a delta baseline even after newer resident edits.
+	ftsGen uint64
 	// rebuildGen is bumped only by Rebuild's swap. Find captures it before
 	// probing so foldOne does not re-insert a probe when a Rebuild completed in
 	// the meantime and did not find the session — the deletion won, and folding
@@ -96,6 +100,7 @@ type PastIndex struct {
 	// the mirror is absent, unknown, or stale. Guarded by ftsMu; only touched
 	// inside publishFTS.
 	published []PastEntry
+	promptIDs map[string][sha256.Size]byte // under ftsMu, only prompts resolved differently from published
 	// ftsOwner is this PastIndex instance's random identity and ftsSeq counts
 	// its successful FTS writes; lastSeq is the seq of the most recent one.
 	// Together (owner, seq) is the baseline token stored in the dedicated
@@ -328,7 +333,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		// superseded attempt's stale view must not move the skip baseline or
 		// emit a diagnostic for a scan that was discarded.
 		i.reportSkips(skipped)
-		return i.publishAndSignal(all, prompts, gen), nil
+		return i.publishAndSignal(all, prompts, gen, true), nil
 	}
 	// Contended on every attempt: keep the newer in-memory snapshot rather than
 	// overwrite it with a scan already known to be stale.
@@ -675,35 +680,61 @@ func (i *PastIndex) reportSkips(skipped map[string]string) {
 // untracked-id no-op, a no-op edit, or when SetOnRootChange was not
 // registered) — see Rebuild's return for why a caller needs this.
 func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
+	return i.updateMeta(map[string]PastEntry{id: NewPastEntryFromMeta(meta, "")}, map[string]string{id: meta.OriginalPrompt})
+}
+
+// updateMeta installs all current replacements together. Roster refreshes omit
+// searchPrompts so they never wait for the search writer.
+func (i *PastIndex) updateMeta(updates map[string]PastEntry, searchPrompts map[string]string) bool {
+	changed := make([]PastEntry, 0, len(updates))
+	// Check membership without copying a whole PastEntry for every old row.
+	replaced := make(map[string]bool, len(updates))
 	i.mu.Lock()
-	old, ok := i.byID[id]
-	if !ok {
-		i.mu.Unlock()
-		return false
-	}
-	if metaNewer(old.row.Meta(), meta) {
-		// The indexed row is strictly newer than this update — a concurrent
-		// Rebuild, fold, or refresh advanced it — so keep it rather than let a
-		// stale rename/refresh overwrite newer metadata.
-		i.mu.Unlock()
-		return false
-	}
-	pe := NewPastEntryFromMeta(meta, old.StateDir)
-	i.byID[id] = pe
-	fresh := make([]PastEntry, 0, len(i.all))
-	for _, e := range i.all {
-		if e.row.ID != id {
-			fresh = append(fresh, e)
+	for id, entry := range updates {
+		// A concurrent rebuild or fold can remove, relocate or advance a row
+		// while the roster reads the other files. Keep its newer facts.
+		old, ok := i.byID[id]
+		if !ok || (entry.StateDir != "" && entry.StateDir != old.StateDir) || metaNewer(old.row.Meta(), entry.row.Meta()) {
+			continue
 		}
+		entry.StateDir = old.StateDir
+		i.byID[id] = entry
+		i.idGen[id]++
+		replaced[id] = true
+		changed = append(changed, entry)
 	}
-	fresh = insertSorted(fresh, pe)
+	if len(changed) == 0 {
+		i.mu.Unlock()
+		return false
+	}
+
+	// Only the replacements need sorting. Binary search skips whole runs of
+	// unchanged rows without building an ordering title for each one.
+	sortPastEntries(changed)
+	rest := i.all
+	fresh := make([]PastEntry, 0, len(i.all))
+	copyUnchanged := func(n int) {
+		start := 0
+		for j := range n {
+			if replaced[rest[j].row.ID] {
+				fresh = append(fresh, rest[start:j]...)
+				start = j + 1
+			}
+		}
+		fresh = append(fresh, rest[start:n]...)
+		rest = rest[n:]
+	}
+	for _, entry := range changed {
+		pos, _ := slices.BinarySearchFunc(rest, entry, sessionRowCompare)
+		copyUnchanged(pos)
+		fresh = append(fresh, entry)
+	}
+	copyUnchanged(len(rest))
 	i.all = fresh
-	all := i.all
-	i.idGen[id]++
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(all, map[string]string{id: meta.OriginalPrompt}, gen)
+	return i.publishAndSignal(fresh, searchPrompts, gen, searchPrompts != nil)
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -725,8 +756,8 @@ func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
 	return slices.Insert(entries, pos, pe)
 }
 
-// publishAndSignal mirrors a freshly-swapped index snapshot into the FTS
-// index and rootFingerprint, firing onRootChange when the root fingerprint
+// publishAndSignal optionally mirrors a freshly-swapped snapshot into the FTS
+// index and always checks rootFingerprint, firing onRootChange when the fingerprint
 // changed. all must be an immutable snapshot of i.all taken under the lock
 // (publishFTS and rootFingerprint run unlocked), and gen the generation that
 // snapshot belongs to (see PastIndex.gen). The bool is Rebuild/UpdateMeta's
@@ -737,8 +768,8 @@ func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
 // publisher owns both the FTS mirror and rootFingerprint, so writing this
 // stale snapshot would regress rootFingerprint (a spurious onRootChange on
 // unchanged disk) and could lock stale rows into the mirror.
-func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string, gen uint64) bool {
-	if i.dbPath != "" {
+func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string, gen uint64, publishSearch bool) bool {
+	if publishSearch && i.dbPath != "" {
 		i.publishFTS(all, prompts, gen)
 	}
 	rootFP := rootFingerprint(all)
@@ -766,19 +797,36 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string,
 // id (e.g. racing session cleanup) — LoadSessionMeta's failure is logged and
 // swallowed, leaving the existing entry untouched, rather than panicking or
 // erroring the caller.
-func (i *PastIndex) RefreshOne(id string) {
-	i.mu.RLock()
-	entry, ok := i.byID[id]
-	i.mu.RUnlock()
-	if !ok {
-		return
+func (i *PastIndex) RefreshOne(id string) { i.refreshMeta([]string{id}, true) }
+
+// RefreshStatus publishes one roster scan's completions together, independently
+// of the search writer.
+func (i *PastIndex) RefreshStatus(ids ...string) { i.refreshMeta(ids, false) }
+
+func (i *PastIndex) refreshMeta(ids []string, publishSearch bool) {
+	updates := make(map[string]PastEntry, len(ids))
+	var prompts map[string]string
+	if publishSearch {
+		prompts = make(map[string]string, len(ids))
 	}
-	meta, err := schema.LoadSessionMeta(entry.StateDir, id)
-	if err != nil {
-		componentlog.New("hub").Error("RefreshOne: load meta", "session", id, "err", err)
-		return
+	for _, id := range ids {
+		entry, ok := i.FindIndexed(id)
+		if !ok {
+			continue
+		}
+		meta, err := entry.MetaFor()
+		if err != nil {
+			componentlog.New("hub").Error("refresh past metadata", "session", id, "err", err)
+			continue
+		}
+		updates[id] = NewPastEntryFromMeta(meta, entry.StateDir)
+		if publishSearch {
+			prompts[id] = meta.OriginalPrompt
+		}
 	}
-	i.UpdateMeta(id, meta)
+	if len(updates) != 0 {
+		i.updateMeta(updates, prompts)
+	}
 }
 
 // All returns the full index sorted by the Hub session ordering contract.
@@ -828,7 +876,7 @@ func (i *PastIndex) Search(q string, limit, offset int) []PastEntry {
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
 		if fts, ok := i.searchFTS(q); ok {
-			return i.pastEntriesInIndexOrder(fts, limit, offset)
+			return paginatePastEntries(fts, limit, offset)
 		}
 	}
 	return i.searchMemory(q, limit, offset)
@@ -857,19 +905,12 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
 		if fts, ok := i.searchFTS(q); ok {
-			ftsIDs := make(map[string]struct{}, len(fts))
-			for _, e := range fts {
-				ftsIDs[e.row.ID] = struct{}{}
-			}
 			i.mu.RLock()
 			defer i.mu.RUnlock()
 			out := make([]PastEntry, 0, limit)
-			for _, e := range i.all {
+			for _, e := range fts {
 				if len(out) == limit {
 					break
-				}
-				if _, ok := ftsIDs[e.row.ID]; !ok {
-					continue
 				}
 				if admit(e) {
 					out = append(out, e)
@@ -909,21 +950,18 @@ func (i *PastIndex) residentProbeNotify() {
 	}
 }
 
-// ensureFTSFresh re-publishes the FTS mirror from the current snapshot when it
-// is stale (or was never published). The FTS path's readers (Search,
-// SearchAdmitted, MatchIDs) call this before querying it. A stale mirror (a
-// fold's or rebuild's rebuildFTS lost its SQLITE_BUSY race, or the db was
-// briefly unwritable) is repaired here so the FTS path serves every indexed id
-// again. While the mirror stays broken every caller re-attempts the full FTS
-// write; the first success flips i.fts and the repair stops. The rootFingerprint
-// gate keeps the redundant publish from firing onRootChange.
+func (i *PastIndex) ftsCurrentLocked() bool {
+	return i.fts && i.ftsGen == i.gen
+}
+
+// ensureFTSFresh catches up deferred edits and repairs failed publications.
 func (i *PastIndex) ensureFTSFresh() {
 	i.mu.RLock()
-	ftsStale := i.dbPath != "" && !i.fts
+	ftsStale := i.dbPath != "" && !i.ftsCurrentLocked()
 	i.mu.RUnlock()
 	if ftsStale {
 		all, gen := i.installedSnapshot()
-		i.publishAndSignal(all, nil, gen)
+		i.publishAndSignal(all, nil, gen, true)
 	}
 }
 
@@ -954,27 +992,19 @@ func paginatePastEntries(entries []PastEntry, limit, offset int) []PastEntry {
 	return entries[offset:end]
 }
 
-// pastEntriesInIndexOrder paginates mirror matches in the order the index
-// serves: the mirror's stored sort_rank is not load-bearing (a rank-only shift
-// leaves the row untouched), so every reader sees one ordering.
-func (i *PastIndex) pastEntriesInIndexOrder(matched []PastEntry, limit, offset int) []PastEntry {
-	ids := make(map[string]struct{}, len(matched))
-	for _, entry := range matched {
-		ids[entry.row.ID] = struct{}{}
-	}
+// Join under the index read lock: rank-only shifts leave SQLite's sort_rank stale.
+func (i *PastIndex) pastEntriesInIndexOrder(ids map[string]struct{}) []PastEntry {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	i.mu.RLock()
 	out := make([]PastEntry, 0, len(ids))
 	for _, entry := range i.all {
 		if _, ok := ids[entry.row.ID]; ok {
 			out = append(out, entry)
 		}
 	}
-	i.mu.RUnlock()
-	return paginatePastEntries(out, limit, offset)
+	return out
 }
 
 const createPastSessionsFTS = `CREATE VIRTUAL TABLE IF NOT EXISTS past_sessions_fts USING fts5(
@@ -1044,12 +1074,8 @@ seq INTEGER NOT NULL
 // table's actual current content: every delta transforms between adjacent
 // snapshots and the table can never end up a non-snapshot mix.
 //
-// ftsMu only orders writes; it does not decide which snapshot may win. Before
-// writing, and again before calling the mirror healthy, this checks that gen is
-// still the newest mutation (i.gen). A publisher whose snapshot a concurrent
-// fold or rename superseded abandons its write outright rather than rewriting
-// the mirror back to stale content; the newer publisher owns the mirror and
-// Search's repair gate. This is the fold-vs-Rebuild stale-publish race (#724).
+// Skip a superseded snapshot before writing. If superseded during the write,
+// retain the commit as a baseline; readers require ftsGen to match gen.
 func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen uint64) {
 	if pastBeforePublishFTS != nil {
 		pastBeforePublishFTS()
@@ -1061,6 +1087,12 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 	if i.gen != gen {
 		// A newer mutation superseded this snapshot before we could write; the
 		// newer publisher owns the mirror. Abandon without touching it.
+		i.mu.Unlock()
+		return
+	}
+	// A waiter can supply a full prompt or recover one that a racing search
+	// resolved only to its prefix. Reuse only an exact match.
+	if prompts == nil && i.ftsCurrentLocked() && len(i.promptIDs) == 0 {
 		i.mu.Unlock()
 		return
 	}
@@ -1087,10 +1119,7 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 	}
 	i.published = all
 	i.mu.Lock()
-	// Only call the mirror healthy while this snapshot is still the newest: a
-	// mutation that landed during the write leaves a newer snapshot unpublished,
-	// so flag the mirror stale for Search to repair.
-	i.fts = i.gen == gen
+	i.fts, i.ftsGen = true, gen
 	i.mu.Unlock()
 }
 
@@ -1107,11 +1136,15 @@ var pastBeforePublishFTS func()
 // matches by the in-memory index (pastEntriesInIndexOrder) — so leaving a
 // shifted row untouched is what keeps a front insert or a delete from
 // rewriting the tail.
-func ftsRowEqual(a, b PastEntry) bool {
+func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 	ar, br := a.row, b.row
+	if id, ok := i.promptIDs[ar.ID]; ok {
+		a.promptID = id
+	}
 	return ar.ID == br.ID &&
 		ar.Name == br.Name &&
 		ar.PromptPrefix == br.PromptPrefix &&
+		a.promptID == b.promptID &&
 		ar.WorkingDir == br.WorkingDir &&
 		a.StateDir == b.StateDir
 }
@@ -1157,7 +1190,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 	for rank, e := range next {
 		nextIDs[e.row.ID] = struct{}{}
 		if k, ok := prevIdx[e.row.ID]; ok {
-			if ftsRowEqual(prev[k], e) {
+			if i.ftsRowEqual(prev[k], e) {
 				continue
 			}
 			removals = append(removals, e.row.ID) // dropped and re-inserted with its new content
@@ -1189,33 +1222,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		if owner != i.ftsOwner || seq != i.lastSeq {
 			return errFTSBaselineStale
 		}
-		// The projection can be equal while the prompt changed: compaction
-		// rewrites OriginalPrompt, and its first 200 runes can stay identical.
-		// Treat a scan decode as the authority for its id. A row the scan did
-		// not decode keeps its mirrored text: its metadata did not move, so
-		// there is no newer text to find.
-		for rank, e := range next {
-			fresh, decoded := prompts[e.row.ID]
-			if !decoded {
-				continue
-			}
-			prevEntry, known := prevIdx[e.row.ID]
-			if !known || !ftsRowEqual(prev[prevEntry], e) {
-				continue // already re-inserted for its row projection
-			}
-			var stored string
-			err := tx.QueryRow(`SELECT original_prompt FROM past_sessions_fts WHERE id = ?`, e.row.ID).Scan(&stored) //nolint:noctx
-			if errors.Is(err, sql.ErrNoRows) {
-				return errFTSBaselineStale
-			}
-			if err != nil {
-				return err
-			}
-			if stored != searchFold(fresh) {
-				removals = append(removals, e.row.ID)
-				inserts = append(inserts, insert{entry: e, rank: rank})
-			}
-		}
+		i.promptIDs = make(map[string][sha256.Size]byte)
 		if len(removals) == 0 && len(inserts) == 0 {
 			return nil
 		}
@@ -1240,7 +1247,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			if err := execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
+			if err := i.execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
 				return err
 			}
 		}
@@ -1337,23 +1344,24 @@ func (i *PastIndex) Close() error {
 }
 
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
+	i.promptIDs = make(map[string][sha256.Size]byte)
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
 			return err
 		}
-		return insertFTSEntries(tx, entries, prompts)
+		return i.insertFTSEntries(tx, entries, prompts)
 	})
 }
 
 // insertFTSEntries writes every entry with the prompt prompts holds for it.
-func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
 	stmt, err := tx.Prepare(insertPastSessionsFTS) //nolint:noctx
 	if err != nil {
 		return err
 	}
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
-		if err := execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
+		if err := i.execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 			return err
 		}
 	}
@@ -1365,8 +1373,11 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 // carries searchFold's result, matching the query side. The id stays verbatim
 // because Search joins match ids back to the resident rows, and the state
 // directory stays verbatim because it is UNINDEXED.
-func execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
+func (i *PastIndex) execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
 	row := entry.row
+	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
+		i.promptIDs[row.ID] = id
+	}
 	_, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
 	return err
 }
@@ -1415,7 +1426,7 @@ func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	i.mu.RLock()
-	available := i.fts
+	gen, available := i.gen, i.ftsCurrentLocked()
 	i.mu.RUnlock()
 	if !available || i.dbPath == "" {
 		return nil, false
@@ -1430,26 +1441,23 @@ func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []string
+	ids := make(map[string]struct{})
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return nil, false
 		}
-		ids = append(ids, id)
+		ids[id] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false
 	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	out := make([]PastEntry, 0, len(ids))
-	for _, id := range ids {
-		if entry, ok := i.byID[id]; ok {
-			out = append(out, entry)
-		}
+	if i.gen != gen || !i.ftsCurrentLocked() {
+		return nil, false
 	}
-	return out, true
+	return i.pastEntriesInIndexOrder(ids), true
 }
 
 // IsIndexWordRune reports whether r is a word rune: a letter or a digit, the
@@ -1686,14 +1694,12 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		return out
 	}
 	lower := strings.ToLower(strings.TrimSpace(q))
-	candidates := make([]PastEntry, 0, len(ids))
 	candidateIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		e, ok := i.Find(id)
+		_, ok := i.Find(id)
 		if !ok {
 			continue
 		}
-		candidates = append(candidates, e)
 		candidateIDs = append(candidateIDs, id)
 	}
 	if ftsIDs, ok := i.ftsMatchIDs(lower, candidateIDs); ok {
@@ -1702,9 +1708,11 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		}
 		return out
 	}
-	for _, e := range candidates {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	for _, id := range candidateIDs {
 		i.residentProbeNotify()
-		if lower == "" || matches(e.row, lower) {
+		if e, ok := i.byID[id]; ok && (lower == "" || matches(e.row, lower)) {
 			out[e.row.ID] = true
 		}
 	}
@@ -1725,7 +1733,7 @@ func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
 	}
 	i.ensureFTSFresh()
 	i.mu.RLock()
-	available := i.fts
+	gen, available := i.gen, i.ftsCurrentLocked()
 	i.mu.RUnlock()
 	if !available || i.dbPath == "" {
 		return nil, false
@@ -1763,7 +1771,9 @@ func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
 			return nil, false
 		}
 	}
-	return out, true
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return out, i.gen == gen && i.ftsCurrentLocked()
 }
 
 // SeedForTest replaces the in-memory index with the given metas (StateDir left
@@ -1940,6 +1950,15 @@ func (i *PastIndex) ConfirmAbsent(sessionID string) bool {
 
 // Find returns the entry for a given session_id.
 func (i *PastIndex) Find(sessionID string) (PastEntry, bool) {
+	return i.find(sessionID, true)
+}
+
+// FindForRead folds a saved history miss without waiting for search to catch up.
+func (i *PastIndex) FindForRead(sessionID string) (PastEntry, bool) {
+	return i.find(sessionID, false)
+}
+
+func (i *PastIndex) find(sessionID string, publishSearch bool) (PastEntry, bool) {
 	if identifier.ValidateSessionID(sessionID) != nil {
 		return PastEntry{}, false
 	}
@@ -1980,7 +1999,7 @@ func (i *PastIndex) Find(sessionID string) (PastEntry, bool) {
 			// have published a row the probe never saw (a session deleted and
 			// recreated, or one a racing lookup just indexed), which deleting
 			// would drop. Re-probe instead.
-			if !i.evict(sessionID, probeRebuildGen, probeIDGen) {
+			if !i.evict(sessionID, probeRebuildGen, probeIDGen, publishSearch) {
 				continue
 			}
 			return PastEntry{}, false
@@ -1988,7 +2007,7 @@ func (i *PastIndex) Find(sessionID string) (PastEntry, bool) {
 		if i.afterFindProbe != nil {
 			i.afterFindProbe()
 		}
-		if !i.foldOne(entry, prompt, probeRebuildGen, probeIDGen) {
+		if !i.foldOne(entry, prompt, probeRebuildGen, probeIDGen, publishSearch) {
 			// A Rebuild swapped in a new index during the probe; its view is newer
 			// than ours, so re-probe against it rather than guess deletion vs
 			// creation.
@@ -2041,7 +2060,7 @@ func (i *PastIndex) unpinProbe(id string) {
 // other mutation of this id's row (a concurrent fold or update, or a prior
 // eviction) between the check and this call means the row may be one the probe
 // never saw, so it declines and the caller re-probes. Returns whether it acted.
-func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64) bool {
+func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64, publishSearch bool) bool {
 	i.mu.Lock()
 	if i.rebuildGen != expectedRebuildGen || i.idGen[id] != expectedIDGen {
 		i.mu.Unlock()
@@ -2067,7 +2086,7 @@ func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64) b
 	gen := i.gen
 	all := i.all
 	i.mu.Unlock()
-	i.publishAndSignal(all, nil, gen)
+	i.publishAndSignal(all, nil, gen, publishSearch)
 	return true
 }
 
@@ -2172,7 +2191,7 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, string, bool, bool) {
 // re-probes the disk. Checking both under this same lock keeps the decision
 // atomic with the insert. Returns true when the entry was folded or an
 // at-least-as-fresh indexed row was kept.
-func (i *PastIndex) foldOne(entry PastEntry, prompt string, probeRebuildGen, probeIDGen uint64) bool {
+func (i *PastIndex) foldOne(entry PastEntry, prompt string, probeRebuildGen, probeIDGen uint64, publishSearch bool) bool {
 	i.mu.Lock()
 	if i.rebuildGen != probeRebuildGen || i.idGen[entry.row.ID] != probeIDGen {
 		i.mu.Unlock()
@@ -2201,7 +2220,7 @@ func (i *PastIndex) foldOne(entry PastEntry, prompt string, probeRebuildGen, pro
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	i.publishAndSignal(all, map[string]string{entry.row.ID: prompt}, gen)
+	i.publishAndSignal(all, map[string]string{entry.row.ID: prompt}, gen, publishSearch)
 	return true
 }
 

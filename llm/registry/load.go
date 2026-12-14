@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -182,6 +183,8 @@ type record struct {
 	userVars   map[string]string
 	layers     []capLayer
 	notes      []string
+	// implicitShadow is a control-only override of a curated implicit provider.
+	implicitShadow bool
 
 	ownBaseURL   string   // a literal base_url set by the config layer (endpoint stop, spec §10)
 	ownAPIKeyEnv []string // api_key_env set by the config layer (survives the endpoint stop)
@@ -376,6 +379,7 @@ func Load(opts ...Option) (*Registry, error) {
 			if o.instances != nil {
 				_, rec.injected = o.instances[name]
 			}
+			rec.implicitShadow = r.retainsImplicitShadow(user.Providers[name])
 			r.explicit[name] = rec
 		}
 	}
@@ -388,6 +392,28 @@ func Load(opts ...Option) (*Registry, error) {
 	}
 	r.maybeStartRefresh(o)
 	return r, nil
+}
+
+// retainsImplicitShadow is deliberately narrower than "has a user entry":
+// only availability and model disabled flags preserve the curated implicit
+// lifecycle. Endpoint, credential, and model-fact overrides remain explicit.
+func (r *Registry) retainsImplicitShadow(p Provider) bool {
+	curated, ok := r.curated[p.ID]
+	if !ok || curated.head.Implicit == nil || !*curated.head.Implicit {
+		return false
+	}
+	if p.Base != "" || p.InheritModels != nil || len(p.InheritModelsMatching) > 0 ||
+		p.Implicit != nil || p.Name != "" || p.Doc != "" || p.Protocol != "" || p.Surface != "" || p.Family != "" ||
+		p.APIKey != "" || p.APIKeyEnv != nil || len(p.Headers) > 0 || len(p.CredentialHeaders) > 0 ||
+		p.DefaultModel != "" || p.CheapModel != "" || !reflect.DeepEqual(p.Transport, Transport{}) || !reflect.DeepEqual(p.Caps, Caps{}) {
+		return false
+	}
+	for _, row := range p.Models {
+		if !reflect.DeepEqual(row, Model{ID: row.ID, Disabled: row.Disabled}) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Registry) loadUserLayer(o *options) (*Layer, string, error) {
@@ -512,12 +538,14 @@ func (r *Registry) instanceRecord(p Provider) (*record, error) {
 	return rec, nil
 }
 
-// inherit copies the base record's merged form (spec §4.2). Implicit and
-// Hidden are never inherited; ID stays the record's own.
+// inherit copies the base record's merged form (spec §4.2). Implicit,
+// Hidden, and the instance-local availability choice are never inherited;
+// ID stays the record's own.
 func (rec *record) inherit(base *record) {
 	h := base.head
 	h.ID = rec.name
 	h.Implicit = nil
+	h.Disabled = nil
 	h.Hidden = false
 	h.Models = make(map[string]Model, len(base.head.Models))
 	for id, m := range base.head.Models {
@@ -582,6 +610,7 @@ func cloneProviderView(p Provider) Provider {
 	out.InheritModels = clonePointer(p.InheritModels)
 	out.InheritModelsMatching = slices.Clone(p.InheritModelsMatching)
 	out.Implicit = clonePointer(p.Implicit)
+	out.Disabled = clonePointer(p.Disabled)
 	out.Transport = cloneTransportView(p.Transport)
 	out.APIKeyEnv = slices.Clone(p.APIKeyEnv)
 	out.Headers = maps.Clone(p.Headers)
@@ -840,6 +869,9 @@ func (rec *record) fold(src Provider, tag string, presets map[string]Transport) 
 	setIfNonEmpty(&h.CheapModel, src.CheapModel)
 	if src.Implicit != nil {
 		h.Implicit = src.Implicit
+	}
+	if src.Disabled != nil {
+		h.Disabled = clonePointer(src.Disabled)
 	}
 	if src.InheritModels != nil {
 		h.InheritModels = src.InheritModels

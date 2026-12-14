@@ -559,6 +559,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
     /// Hidden marks a provider with no resolvable base URL in this
     /// environment (its *_BASE_URL variable is unset).
     public var hidden: Bool
+    public var disabled: Bool
+    public var baseUrlIsDefault: Bool
     public var isDefault: Bool
     public var authModes: [String]
     public var activeSource: String
@@ -623,6 +625,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
         codexClientVersion: String = "",
         implicit: Bool = false,
         hidden: Bool = false,
+        disabled: Bool = false,
+        baseUrlIsDefault: Bool = false,
         isDefault: Bool = false,
         authModes: [String] = [],
         activeSource: String = "",
@@ -652,6 +656,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
         self.codexClientVersion = codexClientVersion
         self.implicit = implicit
         self.hidden = hidden
+        self.disabled = disabled
+        self.baseUrlIsDefault = baseUrlIsDefault
         self.isDefault = isDefault
         self.authModes = authModes
         self.activeSource = activeSource
@@ -683,6 +689,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
         case codexClientVersion
         case implicit
         case hidden
+        case disabled
+        case baseUrlIsDefault
         case isDefault
         case authModes
         case activeSource
@@ -719,6 +727,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
         self.codexClientVersion = try container.decodeIfPresent(String.self, forKey: .codexClientVersion) ?? ""
         self.implicit = try container.decodeIfPresent(Bool.self, forKey: .implicit) ?? false
         self.hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        self.disabled = try container.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        self.baseUrlIsDefault = try container.decodeIfPresent(Bool.self, forKey: .baseUrlIsDefault) ?? false
         self.isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         self.authModes = try container.decodeIfPresent([String].self, forKey: .authModes) ?? []
         self.activeSource = try container.decodeIfPresent(String.self, forKey: .activeSource) ?? ""
@@ -768,6 +778,12 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
         try container.encode(self.implicit, forKey: .implicit)
         if self.hidden {
             try container.encode(self.hidden, forKey: .hidden)
+        }
+        if self.disabled {
+            try container.encode(self.disabled, forKey: .disabled)
+        }
+        if self.baseUrlIsDefault {
+            try container.encode(self.baseUrlIsDefault, forKey: .baseUrlIsDefault)
         }
         try container.encode(self.isDefault, forKey: .isDefault)
         if !self.authModes.isEmpty {
@@ -1752,6 +1768,48 @@ public struct InstanceSetDefaultParams: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.name, forKey: .name)
+        if !self.originClientId.isEmpty {
+            try container.encode(self.originClientId, forKey: .originClientId)
+        }
+    }
+}
+
+public struct InstanceSetDisabledParams: Codable, Hashable, Sendable {
+    public var name: String
+    public var disabled: Bool
+    public var originClientId: String
+
+    public init(
+        name: String = "",
+        disabled: Bool = false,
+        originClientId: String = ""
+    ) {
+        self.name = name
+        self.disabled = disabled
+        self.originClientId = originClientId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case disabled
+        case originClientId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = InstanceSetDisabledParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.disabled = try container.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        self.originClientId = try container.decodeIfPresent(String.self, forKey: .originClientId) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.disabled, forKey: .disabled)
         if !self.originClientId.isEmpty {
             try container.encode(self.originClientId, forKey: .originClientId)
         }

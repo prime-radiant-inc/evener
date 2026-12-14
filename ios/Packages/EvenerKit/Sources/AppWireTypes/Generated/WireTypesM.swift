@@ -628,6 +628,9 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
     /// and not proof of generation access; an absent marker authorizes no
     /// automatic selection.
     public var instanceDefault: Bool
+    /// InstanceDisabled marks a usable row whose instance is off at the hub.
+    /// Default model/list responses omit it; New Session opts into the full set.
+    public var instanceDisabled: Bool
 
     public init(
         provider: String = "",
@@ -645,7 +648,8 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         outputCostPerMillion: Double? = nil,
         reasoningEffortLevels: [String] = [],
         warnings: [String] = [],
-        instanceDefault: Bool = false
+        instanceDefault: Bool = false,
+        instanceDisabled: Bool = false
     ) {
         self.provider = provider
         self.model = model
@@ -663,6 +667,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         self.reasoningEffortLevels = reasoningEffortLevels
         self.warnings = warnings
         self.instanceDefault = instanceDefault
+        self.instanceDisabled = instanceDisabled
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -682,6 +687,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         case reasoningEffortLevels
         case warnings
         case instanceDefault
+        case instanceDisabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -706,6 +712,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         self.reasoningEffortLevels = try container.decodeIfPresent([String].self, forKey: .reasoningEffortLevels) ?? []
         self.warnings = try container.decodeIfPresent([String].self, forKey: .warnings) ?? []
         self.instanceDefault = try container.decodeIfPresent(Bool.self, forKey: .instanceDefault) ?? false
+        self.instanceDisabled = try container.decodeIfPresent(Bool.self, forKey: .instanceDisabled) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -733,6 +740,9 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         }
         if self.instanceDefault {
             try container.encode(self.instanceDefault, forKey: .instanceDefault)
+        }
+        if self.instanceDisabled {
+            try container.encode(self.instanceDisabled, forKey: .instanceDisabled)
         }
     }
 }
@@ -803,21 +813,27 @@ public struct ModelListParams: Codable, Hashable, Sendable {
     /// Refresh waits for a live listing instead of serving a cached catalogue.
     /// Concurrent live listings for the same scope may share the request.
     public var refresh: Bool
+    /// IncludeDisabled retains usable models from hub-off instances so a launch
+    /// draft can apply its own session-only availability selection.
+    public var includeDisabled: Bool
 
     public init(
         harness: String = "",
         cwd: String = "",
-        refresh: Bool = false
+        refresh: Bool = false,
+        includeDisabled: Bool = false
     ) {
         self.harness = harness
         self.cwd = cwd
         self.refresh = refresh
+        self.includeDisabled = includeDisabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case harness
         case cwd
         case refresh
+        case includeDisabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -829,6 +845,7 @@ public struct ModelListParams: Codable, Hashable, Sendable {
         self.harness = try container.decodeIfPresent(String.self, forKey: .harness) ?? ""
         self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         self.refresh = try container.decodeIfPresent(Bool.self, forKey: .refresh) ?? false
+        self.includeDisabled = try container.decodeIfPresent(Bool.self, forKey: .includeDisabled) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -841,6 +858,9 @@ public struct ModelListParams: Codable, Hashable, Sendable {
         }
         if self.refresh {
             try container.encode(self.refresh, forKey: .refresh)
+        }
+        if self.includeDisabled {
+            try container.encode(self.includeDisabled, forKey: .includeDisabled)
         }
     }
 }

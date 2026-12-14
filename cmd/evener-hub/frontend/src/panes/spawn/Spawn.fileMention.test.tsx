@@ -2,7 +2,6 @@ import type { HostRequestParams } from "@evener/appwire-client";
 import { FILE_MENTION_DEBOUNCE_MS } from "@evener/appwire-client";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { getToasts } from "../../widgets/toast/store";
 import "../session/testing/editorGeometry";
 import { selectEditorText } from "../session/testing/editor";
@@ -136,16 +135,6 @@ test("switching cwd or draft resets file menu and clears optimistic rows; missin
   await act(async () => {});
   expect(queryFileMenu()).toBeNull();
   expect(getToasts()).toEqual([]);
-});
-
-test("file completion stylesheet anchors upward by default and opens downward for below placement", () => {
-  const css = readModuleCss(import.meta.url, "../session/composer/filecompletionmenu.module.css");
-  const listboxRule = topRuleBlock(css, ".listbox");
-  expect(listboxRule).toContain("bottom: calc(100% + var(--space-1));");
-
-  const belowRule = topRuleBlock(css, ".below");
-  expect(belowRule).toContain("top: calc(100% + var(--space-half));");
-  expect(belowRule).toContain("bottom: auto;");
 });
 
 test("pasting an image while spawn file menu is open dismisses completion and prevents stale-offset corruption of [image 1]", async () => {

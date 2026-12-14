@@ -58,6 +58,10 @@ conditional replies. A known root opens while [location lookup](../evener-hub-we
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
 
+The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
+groups loaded project pages once per projection. Each catalog keeps the first
+entry for a project. A project can reuse its rows while its inputs stay the same.
+
 `evener/navigation/invalidated` refreshes matching resources. Because targets
 omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
 also refreshes every **active** location. A route, visible session pane,
@@ -68,16 +72,31 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
-[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) write
-pin, archive or delete work and reconcile affected views with hub replies
-and invalidations. Navigation rows carry status and tallies. Opening a
-project does not request its sessions' activity collections.
+[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
+pins, archives and deletions with hub replies and invalidations. A successful
+session archive reply confirms the write. An empty target list does not mean
+the sidebar is current. A broadcast can arrive before the reply or while the
+browser checks the session's location. Before updating the cached archive flag,
+the browser waits for that location and any visible rows still refreshing for
+the session. A project archive can override a session restore. One
+deadline covers confirmation, even if new broadcasts restart individual
+reads. A deferred, failed or timed-out refresh releases the temporary hide
+and leaves the cache alone. The sidebar can catch up on a later invalidation
+or reconnect without repeating the write.
+
+Navigation rows carry status and tallies. Opening a project does not request
+its sessions' activity collections.
 
 **Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
 filters local commands and can scan the current display, including resident
 bodies. Its debounced workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
 for live, past and indexed transcript matches. A query token rejects late
-results. Selecting a hit routes to its session. In-session [Find](history-content.md#two-phase-find)
+results. Selecting a hit routes to its session. Roster updates and reads of
+saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
+without waiting for the search database. A search catches up on deferred
+changes and uses the resident index if the database is still out of date.
+
+In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
 reads omitted bodies in order; stepping older can also page history. Changing
 the query or closing Find cancels the sweep and releases its match pin.
@@ -152,6 +171,10 @@ for the background queue.
    [snapshot of the occupied slots](../evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
+   stops at the first matching item for a single update. A second lookup in
+   the same turn builds an identity index for the rest of the merge. Display
+   order stays separate from identity.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for

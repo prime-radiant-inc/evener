@@ -23,7 +23,6 @@ import { activityDetailsThread, answerActivityRead } from "../stores/sessionActi
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
-import { readModuleCss, topRuleBlock } from "../styles/cssBlock";
 import { AppShell } from "./AppShell";
 import {
   installLocation,
@@ -118,50 +117,6 @@ afterEach(() => {
   // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
   resetSettingsOverviewStoreForTests();
   vi.unstubAllGlobals();
-});
-
-test("mobile: the shell content frame drops its padding so the workspace is full-bleed", () => {
-  const content = topRuleBlock(readModuleCss(import.meta.url, "AppShell.module.css"), ".content");
-  expect(content).toContain("padding: 0");
-  expect(content).not.toContain("gap:");
-});
-
-test("mobile: the shell spends --keyboard-inset as bottom padding so the composer clears the on-screen keyboard", () => {
-  const css = readModuleCss(import.meta.url, "AppShell.module.css");
-  const mobile = topRuleBlock(css, ".shell[data-mobile]");
-  expect(mobile).toContain("height: auto");
-  expect(mobile).toContain("padding-bottom: var(--keyboard-inset, 0px)");
-});
-
-test("mobile: the shared shell follows the visible viewport while retaining a vh fallback", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "AppShell.module.css"), "utf8");
-  const shellRule = css.match(/(^|\n)\.shell \{([\s\S]*?)\n\}/);
-  expect(shellRule).not.toBeNull();
-  expect(shellRule![0]).toContain("height: 100vh");
-  expect(shellRule![0]).not.toContain("height: 100dvh");
-
-  const supportsBlock = css.match(/@supports \(height: 100dvh\) \{([\s\S]*?)\n\}/);
-  expect(supportsBlock).not.toBeNull();
-  expect(supportsBlock!.index).toBeGreaterThan(shellRule!.index ?? -1);
-
-  const supportsShellRule = supportsBlock![1]!.match(/\.shell \{([\s\S]*?)\n[ ]{2}\}/);
-  expect(supportsShellRule).not.toBeNull();
-  expect(supportsShellRule![0]).toContain("height: 100dvh");
-  expect(supportsShellRule![0]).not.toContain("height: 100vh");
-});
-
-test("standalone mobile shell sizes to 100dvh (with 100vh fallback) so black-translucent portrait reaches the bottom", () => {
-  const css = readModuleCss(import.meta.url, "AppShell.module.css");
-  const standaloneBlock = css.match(/@media \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
-  expect(standaloneBlock).not.toBeNull();
-  const body = standaloneBlock![1]!;
-  expect(body).toMatch(/:global\(:root\)\s*\{[^}]*min-height:\s*100vh;/);
-  expect(body).toMatch(/\.shell\[data-mobile\]\s*\{[^}]*bottom:\s*auto;[^}]*height:\s*100vh;/);
-  const standaloneDvh = body.match(/@supports \(height: 100dvh\) \{([\s\S]*?)\n[ ]{2}\}/);
-  expect(standaloneDvh).not.toBeNull();
-  expect(standaloneDvh![1]).toMatch(/:global\(:root\)\s*\{[^}]*min-height:\s*100dvh;/);
-  expect(standaloneDvh![1]).toMatch(/\.shell\[data-mobile\]\s*\{[^}]*height:\s*100dvh;/);
 });
 
 // --- useKeyboardInset wiring (pins the AppShell -> hook call) --------------

@@ -24,12 +24,14 @@ import {
   frontierFromCursor,
   hydrateThread,
   issueLatestWindowRead,
+  mergeHistory,
   mergeOlderItemPage,
   mergeSavedViewPage,
   mergeTranscriptItemVersioned,
   mergeTranscriptTurnVersioned,
   olderFrontierOf,
   pruneBackgroundHistoryBodies,
+  splitWireTurns,
   withDisplay,
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
@@ -577,6 +579,83 @@ test("a model that never recorded a frontier is unknown, never source-named none
   expect(olderFrontierOf({ olderFrontier: "none" })).toBe("none");
   expect(frontierFromCursor({})).toBe("none");
   expect(frontierFromCursor({ olderCursor: "c9" })).toBe("c9");
+});
+
+test("bounds identity reads on hydration and replay", () => {
+  const n = 32;
+  const turn = versionedFragmentTurn(Array.from({ length: n }, (_, i) => i + 1));
+  const fragment = splitWireTurns([{ ...turn, version: n }], undefined);
+  let reads = 0;
+  for (const item of fragment.items) {
+    Object.defineProperty(item, "transcriptKey", {
+      get: () => {
+        reads++;
+        return item.id;
+      },
+    });
+  }
+  const held = mergeHistory([], fragment);
+  const freshReads = reads;
+  reads = 0;
+  const replay = mergeHistory(held, fragment);
+  expect(held[0]?.items).toHaveLength(n);
+  expect(replay).toBe(held);
+  expect.soft(freshReads).toBeLessThanOrEqual(4 * n);
+  expect.soft(reads).toBeLessThanOrEqual(4 * n);
+
+  reads = 0;
+  const firstOnly = mergeHistory(held, { turns: [], items: fragment.items.slice(0, 1) });
+  expect(firstOnly).toBe(held);
+  expect(reads).toBeLessThanOrEqual(2);
+});
+
+test("updates the first matching row in each turn without reordering it across inserts", () => {
+  const row = (id: string, entry?: number): ItemModel => ({
+    id,
+    turnId: "a",
+    type: "assistant",
+    text: "",
+    version: 1,
+    position: entry === undefined ? undefined : { entry, item: 0 },
+  });
+  const first = { ...row("original", 4), transcriptKey: "shared" };
+  const duplicate = { ...first, id: "duplicate" };
+  const held = [{ id: "a", status: "completed", items: [first, duplicate] }];
+  const items = [
+    row("tail"),
+    row("early", 2),
+    { ...row("shared", 1), turnId: "b" },
+    row("tie", 2),
+    { ...row("shared", 12), version: 2 },
+    row("shared", 10),
+    row("middle", 6),
+    row("last"),
+    { ...row("early", 2), version: 2 },
+  ];
+  const merged = mergeHistory(held, { turns: [], items });
+  expect(merged.map((turn) => turn.items.map((item) => item.id))).toEqual([
+    ["shared"],
+    ["early", "tie", "middle", "shared", "duplicate", "tail", "last"],
+  ]);
+  expect(merged[1]?.items[0]?.version).toBe(2);
+  expect(merged[1]?.items[3]?.position?.entry).toBe(12);
+  expect(merged[1]?.items[4]).toBe(duplicate);
+  const early = row("early", 2);
+  const updated = { ...early, version: 2 };
+  const tie = row("tie", 2);
+  const inserted = mergeHistory(held, { turns: [], items: [early, tie, updated] });
+  expect(inserted[0]?.items).toEqual([updated, tie, first, duplicate]);
+  expect(held[0]?.items).toEqual([first, duplicate]);
+});
+
+test("held-only updates fill a placeholder and its evidence without adding rows", () => {
+  const body: ItemModel = { id: "i", turnId: "a", type: "assistant", text: "body", version: 2 };
+  const placeholder = markItemIdentityOnly({ ...body, text: "" });
+  const held = [{ id: "a", status: "completed", items: [placeholder] }];
+  const items = [body, { ...body, id: "new" }, { ...body, turnId: "b" }, { ...body, resolvedAskLegacyCount: 1 }];
+  const merged = mergeHistory(held, { turns: [], items }, true);
+  expect(merged).toMatchObject([{ id: "a", items: [{ ...body, resolvedAskLegacyCount: 1 }] }]);
+  expect(itemIsIdentityOnly(placeholder)).toBe(true);
 });
 
 test("versioned entry merge rejects older input and preserves richer equal-version text", () => {

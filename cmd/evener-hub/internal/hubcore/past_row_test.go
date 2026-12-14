@@ -196,7 +196,7 @@ func TestFTSPublishBaselineSharesRows(t *testing.T) {
 			EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/" + name},
 		})
 	}
-	dbPath := filepath.Join(dir, "index.db")
+	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), dbPath))
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)

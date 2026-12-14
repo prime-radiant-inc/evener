@@ -38,7 +38,7 @@ import { useState } from "react";
 import { useActivitySidebarOpenFor } from "../../../shell/activitybar/activitySidebarStore";
 import { useClient } from "../../../shell/clientContext";
 import { closePanesForDeletedSessions } from "../../../shell/deletedSessionPanes";
-import { assignSessionPin, deleteSession, setArchived, unpinSession } from "../../../shell/rail/actions";
+import { assignSessionPin, deleteSession, setSessionArchived, unpinSession } from "../../../shell/rail/actions";
 import { isConfirmedCrashedSession, isTopLevelSession } from "../../../shell/rail/sessionKind";
 import { navigate, paneToURL, refParam } from "../../../shell/routing";
 import { SessionMenu, type SessionMenuProps, type SessionMenuTurnVerbs } from "../../../shell/sessionMenu/SessionMenu";
@@ -48,7 +48,6 @@ import { useWorkspaceStore } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../../stores/navigation/store";
-import { syncOutlineCacheArchived } from "../../../stores/outlineTranscriptSync";
 import { ownerRetainedRef } from "../../../stores/recoveryFence";
 import { useSessionActivity, useSubagentCounts } from "../../../stores/sessionActivity";
 import { threadsStore, useThreadsStore } from "../../../stores/threads";
@@ -247,9 +246,7 @@ export function SessionChrome({
       // host-qualified and is the identity its archive decision is read back
       // under, so the bare ID would store a local decision the row never
       // consults. "local:<id>" refs normalize server-side to the bare ID.
-      const result = await setArchived("session", menuSession.ref, menuSession.tier !== "archived");
-      if (result.navigation) await navigationStore.getState().applyNavigationMutation(result.navigation);
-      void syncOutlineCacheArchived(menuSession.ref, menuSession.tier !== "archived");
+      await setSessionArchived(menuSession.ref, menuSession.tier !== "archived", toasts.push);
     } catch (err) {
       toasts.push("error", sessionActionError("Couldn't update archive state", err));
       throw err;

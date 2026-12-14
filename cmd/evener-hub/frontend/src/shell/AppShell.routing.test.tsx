@@ -2471,7 +2471,9 @@ test("successful Spawn navigation replaces Spawn with the created session and cl
       kind: "text",
     });
   });
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
   await userEvent.setup().click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
 
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Acreated"));
   await waitFor(() => {

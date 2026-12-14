@@ -398,7 +398,7 @@ type Roster struct {
 	// A whole turn can run between idle probes, and a name can arrive
 	// after it ends. Both need a targeted past-index refresh before
 	// navigation publishes.
-	onStatusChange func(sessionID string)
+	onStatusChange func(sessionIDs ...string)
 	// onSessionGone, when set via SetOnSessionGone, is fired by Refresh for a
 	// session that left the listing for good: its daemon's process is gone
 	// (the crashed path) or its rendezvous file is (a clean exit). Never for
@@ -508,10 +508,10 @@ func NewRosterWithEntries(entries ...LiveEntry) *Roster {
 // the hook.
 func (r *Roster) SetOnChange(fn func()) { r.onChange = fn }
 
-// SetOnStatusChange registers a callback fired once per session id, by
-// Refresh, whenever that session's status or name changes or LastTurnEndedAt
-// advances between two consecutive snapshots. Nil disables the hook.
-func (r *Roster) SetOnStatusChange(fn func(sessionID string)) { r.onStatusChange = fn }
+// SetOnStatusChange reports the sorted IDs whose status or name changed or
+// whose LastTurnEndedAt advanced. Refresh reports all changes together before
+// the gone and listing-change hooks. Nil disables the hook.
+func (r *Roster) SetOnStatusChange(fn func(sessionIDs ...string)) { r.onStatusChange = fn }
 
 // SetOnSessionGone registers a callback fired by Refresh, once, for each
 // session whose daemon has left for good. The relay uses it to tell that
@@ -738,7 +738,7 @@ type listingPublication struct {
 	changed        bool
 	statusChanges  []string
 	gone           []LiveEntry
-	onStatusChange func(sessionID string)
+	onStatusChange func(sessionIDs ...string)
 	onSessionGone  func(gone LiveEntry)
 	onChange       func()
 }
@@ -776,10 +776,8 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 
 // fire runs the hooks a publication owes, outside the lock.
 func (p listingPublication) fire() {
-	if p.onStatusChange != nil {
-		for _, id := range p.statusChanges {
-			p.onStatusChange(id)
-		}
+	if p.onStatusChange != nil && len(p.statusChanges) != 0 {
+		p.onStatusChange(p.statusChanges...)
 	}
 	if p.onSessionGone != nil {
 		for _, entry := range p.gone {

@@ -792,6 +792,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		HubID:                     r.sessionToolsHubID,
 		MessageSearch:             r.messageSearch,
 		Spawner:                   r.spawner,
+		AvailabilityProbe:         r.spawner.ProviderAvailabilitySupported,
 		APILogDefault:             cfg.APILog,
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,
@@ -933,7 +934,10 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 		reconcileSessionTools(web.sources)
 		r.maintainLiveSessions()
 	})
-	r.archive.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
+	r.archive.SetOnChange(func(key hubcore.ArchiveKey) {
+		bump()
+		web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: key.Kind != "session" || !web.navigation.hasSessionProject(key.ID)})
+	})
 	r.favorite.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
 	r.remoteCache.SetOnChange(func() {
 		bump()

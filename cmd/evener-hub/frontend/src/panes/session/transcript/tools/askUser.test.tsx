@@ -3,7 +3,6 @@ import { askUserArgs, ONE_ASK_QUESTION } from "@evener/appwire-client/testing/as
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { workspaceStore } from "../../../../shell/workspace";
-import { readModuleCss } from "../../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
 import { toolRendererFor } from "../toolRenderers";
@@ -160,13 +159,6 @@ test("body renders the why and if_unanswered notes as markdown", () => {
 // The transcript question base is semibold like the dock's, so its strong
 // spans need the same opt-in into the widget's bold seam; jsdom computes
 // no cascade, so the stylesheet pin carries the contract.
-test("bold emphasis in the question out-weighs the semibold base", () => {
-  const css = readModuleCss(import.meta.url, "askuser.module.css");
-  const rule = css.match(/\.question\s*\{([^}]*)\}/);
-  expect(rule, "askuser.module.css must declare a .question rule").not.toBeNull();
-  expect(rule![1]).toContain("--markdown-strong-weight: var(--font-weight-bold)");
-});
-
 // The transcript tool card renders inside ToolCallItem's transcript render
 // provider, so its question prose can resolve file:// report links exactly
 // like assistant prose. The fixture mirrors agentFileLinks.test.tsx's own

@@ -81,9 +81,7 @@ type ArchiveStore struct {
 	// the surrounding dir/stat ops, not the database read/write itself.
 	fs afero.Fs
 
-	// onChange, when set via SetOnChange, is fired after a successful Set or
-	// Delete. Nil is a safe no-op (existing tests construct stores without it).
-	hook onChangeHook
+	hook CommitHook[ArchiveKey]
 
 	// cache holds the last successful Decisions read. Every Set and Delete
 	// through this store is the only writer of the table, so a write bumps
@@ -115,11 +113,7 @@ func (s *ArchiveStore) SetFs(fs afero.Fs) *ArchiveStore {
 
 // SetOnChange registers a callback fired after a successful Set or Delete.
 // Nil disables the hook.
-func (s *ArchiveStore) SetOnChange(fn func()) { s.hook.Set(fn) }
-
-func (s *ArchiveStore) fireChange() {
-	s.hook.Fire()
-}
+func (s *ArchiveStore) SetOnChange(fn func(ArchiveKey)) { s.hook.OnCommitted(fn) }
 
 const createArchiveTable = `
 CREATE TABLE IF NOT EXISTS archive (
@@ -188,8 +182,7 @@ func (s *ArchiveStore) Set(source, kind, id string, archived bool, now time.Time
 	if err != nil {
 		return err
 	}
-	s.invalidateCache()
-	s.fireChange()
+	s.fireChange(ArchiveKey{Source: source, Kind: kind, ID: id})
 	return nil
 }
 
@@ -217,17 +210,17 @@ func (s *ArchiveStore) SetIfArchived(source, kind, id string, now time.Time) (bo
 		return false, err
 	}
 	if changed > 0 {
-		s.invalidateCache()
-		s.fireChange()
+		s.fireChange(ArchiveKey{Source: source, Kind: kind, ID: id})
 	}
 	return changed > 0, nil
 }
 
-func (s *ArchiveStore) invalidateCache() {
+func (s *ArchiveStore) fireChange(key ArchiveKey) {
 	s.cacheMu.Lock()
 	s.writes++
 	s.cache = nil
 	s.cacheMu.Unlock()
+	s.hook.EmitCommitted(key)
 }
 
 // Decisions returns every explicit decision as a copy the caller may keep or
@@ -324,8 +317,7 @@ func (s *ArchiveStore) Delete(source, kind, id string) error {
 	if err != nil {
 		return err
 	}
-	s.invalidateCache()
-	s.fireChange()
+	s.fireChange(ArchiveKey{Source: source, Kind: kind, ID: id})
 	return nil
 }
 

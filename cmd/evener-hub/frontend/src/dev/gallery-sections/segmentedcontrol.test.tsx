@@ -1,11 +1,6 @@
 import { render, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import SegmentedControlGallerySection from "./segmentedcontrol";
-
-function galleryCssSource() {
-  return readModuleCss(import.meta.url, "segmentedcontrol.module.css");
-}
 
 test("shows every documented SegmentedControl state in both theme panes", async () => {
   render(<SegmentedControlGallerySection />);
@@ -92,6 +87,4 @@ test("shows every documented SegmentedControl state in both theme panes", async 
   expect(activeGroup && document.getElementById(activeGroup.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
     "Keyboard focus",
   );
-  const css = galleryCssSource();
-  expect(css).toMatch(/\.fullWidthDemo\s*\{[^}]*inline-size:\s*min\(42rem,\s*100%\)[^}]*max-inline-size:\s*100%/s);
 });

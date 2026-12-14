@@ -73,10 +73,13 @@ type WebConfig struct {
 	// builds exactly one, in the startup WebConfig; NewWebServer defaults a
 	// nil field to a fresh cache for literal-constructed servers.
 	ProjectMapCache *ProjectMapCache
-	Spawner         Spawner        // optional; nil disables spawn
-	ResumeLocks     *ResumeLocks   // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
-	DeletionStore   *DeletionStore // host-authoritative deletion fences; production persists this under HubStateRoot
-	PastPerPage     int            // results per page for /past; defaults to 50 when zero
+	Spawner         Spawner // optional; nil disables spawn
+	// AvailabilityProbe checks the selected runtime's launch-check capability
+	// before a hub availability write. Nil means no process runtime.
+	AvailabilityProbe func(context.Context) (bool, error)
+	ResumeLocks       *ResumeLocks   // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
+	DeletionStore     *DeletionStore // host-authoritative deletion fences; production persists this under HubStateRoot
+	PastPerPage       int            // results per page for /past; defaults to 50 when zero
 	// NavigationCacheBytes is the byte budget for the navigation delta
 	// history; zero uses the service default (64 MiB).
 	NavigationCacheBytes int64

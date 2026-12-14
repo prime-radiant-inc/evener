@@ -30,7 +30,7 @@ import {
 } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { syncOutlineCacheArchived, syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
+import { syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
   defaultSessionListStyle,
   type ProjectSessionOrderPref,
@@ -77,6 +77,7 @@ import {
   projectOwnership,
   setArchived,
   setFavorite,
+  setSessionArchived,
   unpinSession,
 } from "./actions";
 import { holdLiveBands, liveBandNodes, RAIL_BAND_ORDER, railLiveBands, railUnreadClassifier } from "./liveBands";
@@ -981,11 +982,10 @@ function NavigationRail({
           // spelling to that same key (app_archive.go runs the id through
           // hubcore.NormalizeDecisionSessionID), so this is the reader's own
           // identity being sent, not a workaround for an inert key.
-          () => setArchived("session", archiveSessionIdentity(session), archiving),
+          () => setSessionArchived(session.ref, archiving, toasts.push, archiveSessionIdentity(session)),
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
-          () => void syncOutlineCacheArchived(session.ref, archiving),
         );
       },
       onDeleteSession: async (session) => {

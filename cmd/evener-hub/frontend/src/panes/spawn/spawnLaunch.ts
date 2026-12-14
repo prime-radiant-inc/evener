@@ -56,8 +56,10 @@ export type SpawnBuiltinLaunch =
 export interface SpawnBuiltinLaunchInput {
   match: { command: { id: string }; argsText: string };
   remoteLaunch: boolean;
-  /** The catalog stamped for the current scope, or null when none committed for it. */
+  /** Availability-filtered catalog for model matching. */
   scopedModelCatalog: ModelCatalog | null;
+  /** Complete scoped catalog for effort validation; defaults to the model catalog. */
+  effortCatalog?: ModelCatalog | null;
   /** True only when a catalog stamped for ANOTHER scope or loader is on hand. */
   modelCatalogScopeMismatch: boolean;
   /** The model whose effort ladder the form is showing. */
@@ -76,10 +78,28 @@ export function spawnBuiltinBlockMessage(refusal: SpawnBuiltinBlock): string {
     : `/${refusal.commandId}: unknown value "${refusal.value}"`;
 }
 
+export function slashEffortValidationModel(input: {
+  requested: string;
+  originalModel: string;
+  selectedModel: string;
+  catalog: ModelCatalog | null;
+}): string {
+  if (input.requested === "") return input.selectedModel;
+  for (const modelRef of [input.originalModel, input.selectedModel]) {
+    const { provider, model } = splitModelId(modelRef);
+    const entry = input.catalog?.models.find(
+      (candidate) => candidate.provider.toLowerCase() === provider.toLowerCase() && candidate.model === model,
+    );
+    if ((catalogEffortLevels(entry) ?? FALLBACK_EFFORT_LEVELS).includes(input.requested)) return modelRef;
+  }
+  return input.selectedModel;
+}
+
 export function resolveSpawnBuiltinLaunch({
   match,
   remoteLaunch,
   scopedModelCatalog,
+  effortCatalog = scopedModelCatalog,
   modelCatalogScopeMismatch,
   effortModel,
   reasoningEffort,
@@ -133,7 +153,7 @@ export function resolveSpawnBuiltinLaunch({
   const scopedEffortEntry =
     effortModel === ""
       ? undefined
-      : scopedModelCatalog?.models.find((entry) => `${entry.provider}/${entry.model}` === effortModel);
+      : effortCatalog?.models.find((entry) => `${entry.provider}/${entry.model}` === effortModel);
   const scopedKnownEffortLevels = catalogEffortLevels(scopedEffortEntry);
   // Proven staleness fail-closes to no levels — and the chip value must
   // not re-authorize itself through `current`: effortOptionLevels

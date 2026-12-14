@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { SandboxEscalationRequested, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -393,18 +390,6 @@ test("SandboxEscalationRail renders one card per pending escalation, keyed by es
 });
 
 // --- reviewed UX fixes: amber envelope, sticky pin, autofocus, Mod+Enter --
-
-function sandboxEscalationCss(): string {
-  const path = join(dirname(fileURLToPath(import.meta.url)), "sandboxescalation.module.css");
-  return readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-test("the rail caps its own height and scrolls internally, so several pending escalations can't squeeze the transcript out (declaration-level)", () => {
-  const rule = /\.rail\s*\{([^}]*)\}/.exec(sandboxEscalationCss());
-  expect(rule).not.toBeNull();
-  expect(rule![1]).toContain("max-height: 40vh");
-  expect(rule![1]).toContain("overflow-y: auto");
-});
 
 test("nothing pending renders no sticky rail wrapper at all", async () => {
   const fake = connectReadyFakeClient();

@@ -1235,7 +1235,7 @@ func pastEntryForRead(cfg hubcore.WebConfig, params appwire.ThreadReadParams) (h
 	if !ok {
 		return hubcore.PastEntry{}, false
 	}
-	return cfg.Past.Find(threadID)
+	return cfg.Past.FindForRead(threadID)
 }
 
 // localPastThreadID names the session whose persisted journal answers a saved

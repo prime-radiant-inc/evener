@@ -130,7 +130,7 @@ func TestProducerAcceptancePinOneCallbackPerChangedPath(t *testing.T) {
 func TestProducerAcceptanceArchiveHintsAfterSuccessfulWrites(t *testing.T) {
 	store := closeOnCleanup(t, NewArchiveStore(filepath.Join(t.TempDir(), "index.db")))
 	var calls atomic.Int32
-	store.SetOnChange(func() {
+	store.SetOnChange(func(ArchiveKey) {
 		calls.Add(1)
 		_, _ = store.Decisions() // callback must run after the write transaction.
 	})

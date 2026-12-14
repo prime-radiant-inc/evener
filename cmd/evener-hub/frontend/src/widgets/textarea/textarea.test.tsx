@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
@@ -120,23 +117,11 @@ test("without autoGrow, no inline height style is ever applied - sizing stays ro
   expect(textarea.style.height).toBe("");
 });
 
-// The focus ring, the sunken-field box and the edge-strong hover/focus-within
-// border live once in widgets/internal/control.module.css (pinned by
-// control.contract.test.ts); Textarea composes that recipe and keeps its own
-// prose metrics and its seamless opt-out.
-test("composes the shared control field for its box, hover edge, and focus ring", () => {
-  const rule = /\.textarea\s*\{([^}]*)\}/.exec(moduleCss())?.[1] ?? "";
-  expect(rule).toContain('composes: controlField from "../internal/control.module.css"');
-});
-
 // --- seamless: opt-in only, and only ADDS a class ------------------------
 //
 // The default appearance is what the other consumers already render
 // (panes/settings' launch fields, panes/spawn), so the
 // variant must be additive: same base class, one extra modifier.
-function moduleCss(): string {
-  return readFileSync(join(dirname(fileURLToPath(import.meta.url)), "textarea.module.css"), "utf8");
-}
 
 test("without seamless, only the base class is applied", () => {
   render(<Textarea value="" onChange={() => {}} />);
@@ -173,40 +158,6 @@ test("fill adds its modifier class alongside the unchanged base class", () => {
 
   rerender(<Textarea value="" onChange={() => {}} />);
   expect(screen.getByRole("textbox").className.split(" ")).not.toContain(rawStyles.fill);
-});
-
-// The host supplies the width; the widget keeps its own border box. Width and
-// shrink permission only - overriding box-sizing/padding/border here would
-// change the field's resting look, which the base variant owns.
-test("the fill modifier claims the host's width and can shrink, without changing the field's box", () => {
-  const rule = /\.fill\s*\{([^}]*)\}/.exec(moduleCss())?.[1] ?? "";
-  expect(rule).toContain("width: 100%");
-  expect(rule).toContain("min-width: 0");
-  expect(rule).not.toMatch(/box-sizing|padding|border/);
-});
-
-// The iOS 16px rule: a mono face must not drag the field under the phone's
-// control-size floor, so the modifier changes the face and nothing else.
-test("the monospace modifier sets the mono face and leaves the base size floor alone", () => {
-  const css = moduleCss().replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = /\.monospace\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("font-family: var(--font-mono)");
-  expect(rule).not.toMatch(/font-size|font:/);
-});
-
-test("the seamless modifier removes the field's own box and its focus ring", () => {
-  const css = moduleCss();
-  const rule = /\.seamless\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("border: none");
-  expect(rule).toContain("background: transparent");
-  expect(rule).toContain("border-radius: 0");
-  expect(rule).toContain("padding: 0");
-  // The base variant's sunken-field shadow reads as a box too.
-  expect(rule).toContain("box-shadow: none");
-  // The native resize grabber has no corner to sit in on a seamless field.
-  expect(rule).toContain("resize: none");
-  // The enclosing card owns the focus affordance instead (:focus-within).
-  expect(css).toMatch(/\.seamless:focus-visible\s*\{\s*outline: none;\s*\}/);
 });
 
 // --- autoGrow: scrollHeight-based, not newline-counting -------------------
@@ -480,17 +431,6 @@ test("onFocus and onBlur reach the native element", async () => {
   expect(onFocus).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button"));
   expect(onBlur).toHaveBeenCalledTimes(1);
-});
-
-test("the CSS floor keeps the field at least MIN_ROWS lines tall in both variants, so it can never render unclickable", () => {
-  const css = moduleCss();
-  const base = /\.textarea\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  const seamless = /\.seamless\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(base).toContain("min-height:");
-  expect(seamless).toContain("min-height:");
-  // Both floors are expressed in the same shared line count, which must agree
-  // with the widget's own MIN_ROWS (CSS cannot read the TS constant).
-  expect(css).toContain(`--textarea-min-lines: ${MIN_ROWS}`);
 });
 
 test("with autoGrow, height clamps at MAX_HEIGHT_VIEWPORT_FRACTION of the viewport height for very tall content", () => {

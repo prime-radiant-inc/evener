@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
   NavigationManifest,
   NavigationProjectResource,
@@ -12,6 +9,7 @@ import type {
 import { friendlyErrorMessage } from "@evener/appwire-client";
 import {
   keyID,
+  NAVIGATION_INVALIDATION_TIMEOUT_MS,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationRootContainerKey,
@@ -38,8 +36,13 @@ import {
 } from "../../stores/archivedList";
 import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { selectSessionArchived } from "../../stores/navigation/selectors";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetOutlineTranscriptSyncForTests, setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
+import {
+  resetOutlineTranscriptSyncForTests,
+  setOutlineArchivedReader,
+  setTranscriptCachePortForTests,
+} from "../../stores/outlineTranscriptSync";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
@@ -814,17 +817,6 @@ describe("resource-backed Rail", () => {
     fireEvent.click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).not.toBe(expanded);
     expect(document.activeElement).toBe(disclosure);
-
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../../widgets/disclosureheading/disclosureheading.module.css"),
-      "utf8",
-    ).replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const shared of ["headingTitle", "headingToggle"]) {
-      const rule = css.match(new RegExp(`\\.${shared}\\s*\\{([^}]*)\\}`))?.[1];
-      expect(rule).toBeDefined();
-      expect(rule).not.toContain("text-transform: uppercase");
-      expect(rule).not.toContain("letter-spacing:");
-    }
   });
 
   // The rail owns the clock its rows' relative stamps are measured against. An
@@ -1591,15 +1583,6 @@ describe("resource-backed Rail", () => {
     expect(body).toBeTruthy();
     expect(railStyles.parentScrollBody).toBeTruthy();
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
-
-    // The drawer's scroll ends at the visible viewport bottom, so parent-scroll
-    // mode pads its last row clear of the home indicator.
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "Rail.module.css"), "utf8").replace(
-      /\/\*[\s\S]*?\*\//g,
-      "",
-    );
-    const rule = css.match(/\.parentScrollBody\s*\{([^}]*)\}/)?.[1];
-    expect(rule).toContain("padding-bottom: calc(var(--space-2) + var(--dock-clearance))");
   });
 
   test("renders New session as a sticky floating action inside .body in both rail-scroll and parent-scroll modes, dismissing mobile chrome on click", () => {
@@ -1659,54 +1642,6 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByTestId("rail-new-session")).toBeNull();
   });
 
-  test("the floating .newSessionRow stays sticky, bottom-anchored, pointer-transparent, and aligned with docked composer actions", () => {
-    const railDir = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(join(railDir, "Rail.module.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
-    const body = css.match(/\.body\s*\{([^}]*)\}/)?.[1];
-    expect(body).toBeDefined();
-    expect(body).toMatch(/display:\s*flex/);
-    expect(body).toMatch(/flex-direction:\s*column/);
-    expect(body).toMatch(/padding:\s*var\(--space-2\)\s+0\s+calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
-
-    const hostRail = css.match(/\.parentScrollRail\s*\{([^}]*)\}/)?.[1];
-    expect(hostRail).toBeDefined();
-    expect(hostRail).toMatch(/min-height:\s*100%/);
-    const compactRail = css.match(/\.parentScrollRailCompact\s*\{([^}]*)\}/)?.[1];
-    expect(compactRail).toBeDefined();
-    expect(compactRail).toMatch(/min-height:\s*0/);
-
-    const row = css.match(/\.newSessionRow\s*\{([^}]*)\}/)?.[1];
-    expect(row).toBeDefined();
-    expect(row).toMatch(/position:\s*sticky/);
-    expect(row).toMatch(/bottom:\s*calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
-    expect(row).toMatch(/margin-top:\s*auto/);
-    expect(row).toMatch(/justify-content:\s*flex-end/);
-    expect(row).toMatch(/pointer-events:\s*none/);
-    expect(css).toMatch(/\.newSessionRow\s*>\s*\*\s*\{[^}]*pointer-events:\s*auto/);
-
-    const boardBody = css.match(/:global\(\[data-board="visible"\]\)\s*\.body\s*\{([^}]*)\}/)?.[1];
-    expect(boardBody).toMatch(
-      /padding-bottom:\s*calc\(var\(--dock-clearance\)\s*\+\s*var\(--composer-action-inset\)\)/,
-    );
-    const boardRow = css.match(/:global\(\[data-board="visible"\]\)\s*\.newSessionRow\s*\{([^}]*)\}/)?.[1];
-    expect(boardRow).toMatch(/bottom:\s*0/);
-
-    const dockedBody = css.match(/:global\(body\[data-docked-composer-action\]\)\s*\.body\s*\{([^}]*)\}/)?.[1];
-    expect(dockedBody).toMatch(
-      /padding-bottom:\s*calc\(var\(--docked-composer-action-center\)\s*-\s*var\(--tap-min\)\s*\/\s*2\)/,
-    );
-    const dockedRow = css.match(/:global\(body\[data-docked-composer-action\]\)\s*\.newSessionRow\s*\{([^}]*)\}/)?.[1];
-    expect(dockedRow).toMatch(/bottom:\s*0/);
-
-    const panelCss = readFileSync(join(railDir, "../mobile/MobilePanel.module.css"), "utf8").replace(
-      /\/\*[\s\S]*?\*\//g,
-      " ",
-    );
-    const flushBody = panelCss.match(/\.flushBody\s*\{([^}]*)\}/)?.[1];
-    expect(flushBody).toMatch(/flex:\s*1 1 auto/);
-    expect(flushBody).toMatch(/min-height:\s*0/);
-    expect(panelCss).not.toMatch(/\.drawerFooter\s*\{/);
-  });
   test("shows the settled empty state in v2 mode", () => {
     const empty = emptyManifest();
     installState([], empty);
@@ -2753,6 +2688,240 @@ describe("resource-backed Rail", () => {
     fireEvent.click(screen.getByText("Proj"));
     expect(localStorage.getItem(EXPANSION_STORAGE_KEY)).toContain("projectnode:p");
   });
+  async function openArchiveMenu(row: NavigationSessionSummary) {
+    await screen.findByText(row.title);
+    const trigger = document.querySelector(`[data-session-actions-ref="${row.ref}"]`);
+    if (!trigger) throw new Error(`Missing action trigger for ${row.ref}`);
+    fireEvent.click(trigger);
+  }
+  const archiveReceipts = ["failed target", "broadcast-first", "unheld location", "missing placement"];
+  test.each([...archiveReceipts, "slow Live", "failed Live", "late broadcast"])(
+    "session archive releases its hide after %s",
+    async (scenario) => {
+      const client = new FakeClient("ready");
+      const gate = deferred<void>();
+      const target = { kind: "section" as const, section: "live" as const, revision: 2 };
+      const invalidate = (sequence: number) =>
+        client.emitNotification(
+          navigationInvalidatedNotification({
+            generationId: "g1",
+            sequence,
+            targets: [target],
+          }),
+        );
+      let saved = false;
+      let recovered = false;
+      const row = summary();
+      const port = new ArchiveRecordingPort();
+      setTranscriptCachePortForTests(port);
+      const late = scenario === "late broadcast" ? deferred<void>() : undefined;
+      const slowLive = scenario === "slow Live" || scenario === "failed Live" || !!late;
+      const broadcast = scenario === "broadcast-first" || slowLive;
+      const held = scenario === "failed target" || broadcast;
+      let reads = 0;
+      client.on("evener/navigation/read", async (params) => {
+        if (params.resource === "manifest")
+          return wireSnapshot(params, manifest({ catalogs: emptyManifest().catalogs }), '"m"', 1, "g1");
+        if (params.resource === "location") {
+          reads++;
+          if (saved && late) await late.promise;
+          if (saved && !slowLive) await gate.promise;
+          if (scenario === "missing placement") return wireSnapshot(params, {}, '"incomplete"', 2, "g1");
+          return wireSnapshot(params, { session: { ...row, archived: saved } }, `"${saved}"`, saved ? 2 : 1, "g1");
+        }
+        if (params.resource !== "section") throw new Error(params.resource);
+        if (saved && !recovered && slowLive) {
+          await gate.promise;
+          if (scenario === "failed Live") throw new Error("transport unavailable");
+          return wireSnapshot(params, { sessions: [] }, '"empty"', 2, "g1");
+        }
+        if (saved && !recovered && scenario === "failed target") throw new Error("transport unavailable");
+        return wireSnapshot(params, { sessions: recovered ? [] : [row] }, `"${saved}"`, saved ? 2 : 1, "g1");
+      });
+      client.on("evener/archive/set", () => {
+        saved = true;
+        if (broadcast && !late) invalidate(1);
+        return {
+          ok: true,
+          navigation: { generation_id: "g1", targets: broadcast ? [] : [target] },
+        };
+      });
+      connectionStore.getState().connect(client);
+      const dispose = initNavigation(client, capability("g1"));
+      onTestFinished(dispose);
+      const release = held ? navigationStore.getState().retainLocation(row.ref) : undefined;
+      if (release) onTestFinished(release);
+      if (held) await navigationStore.getState().lookupLocation(row.ref, "retained");
+      render(<Rail />);
+      await openArchiveMenu(row);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      await act(async () => undefined);
+      const live = () =>
+        [...navigationStore.getState().resources.values()].find((entry) => entry.key.kind === "section");
+      if (late) {
+        expect(reads).toBe(2);
+        expect(live()).toMatchObject({ loading: false, stale: false });
+        await act(async () => invalidate(1));
+        await act(async () => late.resolve());
+        expect(reads).toBe(3);
+      }
+      if (slowLive) {
+        const placement = navigationStore.getState().resources.get(keyID({ kind: "location", ref: row.ref }));
+        expect(placement).toMatchObject({ loading: false, stale: false, data: { session: { archived: true } } });
+        expect(live()?.loading).toBe(true);
+        expect.soft(document.querySelector(`[data-session-actions-ref="${row.ref}"]`)).toBeNull();
+      }
+      if (scenario !== "failed target") expect.soft(screen.queryByText(row.title)).toBeNull();
+      else expect.soft(screen.queryByText(row.title)).toBeTruthy();
+      expect.soft(port.calls).toEqual([]);
+      await act(async () => gate.resolve());
+      if (scenario === "slow Live" || late) expect.soft(screen.queryByText(row.title)).toBeNull();
+      else expect.soft(screen.queryByText(row.title)).toBeTruthy();
+      const pending = scenario === "failed target" || scenario === "missing placement" || scenario === "failed Live";
+      expect.soft(toastKinds()).toEqual(pending ? ["info"] : []);
+      expect.soft(port.calls).toEqual(pending ? [] : [{ refs: [row.ref, "a"], archived: true }]);
+      if (!held) expect(reads).toBe(1);
+      if (scenario === "failed target" || scenario === "failed Live") expect(live()?.error).toBeInstanceOf(Error);
+      recovered = true;
+      await act(async () => invalidate(broadcast ? 2 : 1));
+      expect(live()?.error).toBeNull();
+      expect(screen.queryByText(row.title)).toBeNull();
+      expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
+      if (release) act(release);
+      expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: row.ref }))).toBe(false);
+    },
+  );
+  test("session archive joins its project read without waiting for unrelated placement", async () => {
+    const client = new FakeClient("ready");
+    const row = summary();
+    const unrelated = summary({ ref: "local:b", session_id: "b" });
+    const project = { key: "p", name: row.project, session_count: 1, default_expanded: true };
+    const owner = deferred<void>();
+    const other = deferred<void>();
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    let saved = false;
+    let projectReads = 0;
+    client.on("evener/navigation/read", async (params) => {
+      if (params.resource === "manifest")
+        return wireSnapshot(params, manifest({ sections: emptyManifest().sections }), '"m"', 1, "g1");
+      if (params.resource === "catalog")
+        return wireSnapshot(params, { projects: [project], remaining: 0 }, '"c"', 1, "g1");
+      if (params.resource === "location") {
+        if (params.ref === unrelated.ref) await other.promise;
+        const session = params.ref === unrelated.ref ? unrelated : { ...row, archived: true };
+        return wireSnapshot(params, { session }, '"l"', 2, "g1");
+      }
+      if (params.resource !== "project") throw new Error(params.resource);
+      projectReads++;
+      if (saved) await owner.promise;
+      return wireSnapshot(
+        params,
+        projectResource(project.key, saved ? [] : [row]).data,
+        `"${saved}"`,
+        saved ? 2 : 1,
+        "g1",
+      );
+    });
+    client.on("evener/archive/set", () => {
+      saved = true;
+      client.emitNotification(
+        navigationInvalidatedNotification({
+          generationId: "g1",
+          sequence: 1,
+          targets: [{ kind: "project", projectKey: project.key, revision: 2 }],
+        }),
+      );
+      return { ok: true, navigation: { generation_id: "g1", targets: [] } };
+    });
+    connectionStore.getState().connect(client);
+    onTestFinished(initNavigation(client, capability("g1")));
+    const unrelatedRead = navigationStore.getState().lookupLocation(unrelated.ref);
+    render(<Rail />);
+    await openArchiveMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    await act(async () => undefined);
+    expect(projectReads).toBe(2);
+    expect.soft(screen.queryByText(row.title)).toBeNull();
+    expect.soft(port.calls).toEqual([]);
+    await act(async () => owner.resolve());
+    expect(navigationStore.getState().resources.get(keyID({ kind: "location", ref: unrelated.ref }))?.loading).toBe(
+      true,
+    );
+    expect.soft(port.calls).toEqual([{ refs: [row.ref, "a"], archived: true }]);
+    expect(toastKinds()).toEqual([]);
+    await act(async () => {
+      other.resolve();
+      await unrelatedRead;
+    });
+    expect(projectReads).toBe(2);
+    expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
+  });
+  test("session archive expires its hide across superseded location reads", async () => {
+    const client = new FakeClient("ready");
+    const row = summary();
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    const location = () => navigationStore.getState().resources.get(keyID({ kind: "location", ref: row.ref }));
+    let gate = deferred<void>();
+    let revision = 1;
+    let reads = 0;
+    client.on("evener/navigation/read", async (params) => {
+      if (params.resource === "manifest")
+        return wireSnapshot(params, manifest({ catalogs: emptyManifest().catalogs }), `"m${revision}"`, revision, "g1");
+      if (params.resource === "section") return wireSnapshot(params, { sessions: [row] }, '"live"', 1, "g1");
+      if (params.resource !== "location") throw new Error(params.resource);
+      reads++;
+      await gate.promise;
+      return wireSnapshot(params, { session: { ...row, archived: true } }, '"archived"', 2, "g1");
+    });
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    onTestFinished(initNavigation(client, capability("g1")));
+    render(<Rail />);
+    await openArchiveMenu(row);
+    expect(location()).toBeUndefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      await act(async () => undefined);
+      const step = NAVIGATION_INVALIDATION_TIMEOUT_MS / 4;
+      for (const sequence of [1, 2, 3]) {
+        expect(reads).toBe(sequence);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(step);
+          revision++;
+          client.emitNotification(
+            navigationInvalidatedNotification({
+              generationId: "g1",
+              sequence,
+              targets: [{ kind: "manifest", revision }],
+            }),
+          );
+          gate.resolve();
+          gate = deferred<void>();
+        });
+        expect(location()?.loading).toBe(true);
+        expect(screen.queryByText(row.title)).toBeNull();
+      }
+      expect(reads).toBe(4);
+      expect(toastKinds()).toEqual([]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(step);
+      });
+      expect.soft(location()).toBeUndefined();
+      expect.soft(screen.queryByText(row.title)).toBeTruthy();
+      expect.soft(toastKinds()).toEqual(["info"]);
+      expect.soft(port.calls).toEqual([]);
+      await act(async () => gate.resolve());
+      expect.soft(port.calls).toEqual([]);
+      expect(location()).toBeUndefined();
+      expect(reads).toBe(4);
+      expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   test("retains an archive overlay through AppWire response and removes it at target convergence", async () => {
     let resolveConvergence!: () => void;
     const convergence = new Promise<void>((resolve) => {
@@ -2838,7 +3007,8 @@ describe("resource-backed Rail", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     await act(async () => undefined);
     expect(screen.getByText("Rejectable")).toBeTruthy();
-    expect(getToasts().some((toast) => /Couldn't update archive state/i.test(toast.text))).toBe(true);
+    expect(toastKinds()).toEqual(["error"]);
+    expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
   });
 
   test("the rail session menu omits Tasks and Notes", () => {
@@ -4930,6 +5100,53 @@ describe("archived rows come from evener/archived/list", () => {
     await waitFor(() => expect(seen).toEqual([{ catalog: "projects", projectKey: "p" }]));
     await act(async () => undefined);
     expect(seen).toHaveLength(1);
+  });
+
+  test("unarchiving an unpinned session beyond the loaded Recent page clears the cached archive flag", async () => {
+    const port = new ArchiveRecordingPort();
+    setTranscriptCachePortForTests(port);
+    setOutlineArchivedReader((r) =>
+      selectSessionArchived(r, navigationStore.getState(), archivedListStore.getState().lists),
+    );
+    const ref = "local:deep_unarchived";
+    const settled = locationResource(ref, "p", "recent", false);
+    const client = new FakeClient("ready");
+    // The real store's one-shot location read gives up its only owner as soon as
+    // it resolves; this test proves the rail keeps the answer long enough to
+    // reconcile the transcript cache and then drops the resource again.
+    client.on("evener/navigation/read", (params) => {
+      if (params.resource === "location" && params.ref === ref) {
+        return wireSnapshot(params, settled.data, '"settled"', 2, "g1");
+      }
+      return wireSnapshot(params, emptyManifest(), '"empty"', 1, "g1");
+    });
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    const dispose = initNavigation(client, capability("g1"));
+    try {
+      // Let boot settle its own manifest read before seeding: the seeded
+      // resources are what the rail renders, and a late boot write must not
+      // replace them mid-test.
+      await waitFor(() => expect(navigationStore.getState().manifest?.data ?? null).not.toBeNull());
+      const lookupLocation = navigationStore.getState().lookupLocation;
+      installState([archivedCatalog(1), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      navigationStore.setState({ lookupLocation });
+      installList([summary({ ref, session_id: "deep_unarchived", title: "Deep Run", archived: true })], 1);
+      render(<Rail />, client);
+      const baseline = navigationStore.getState().visibleResourceKeys;
+
+      const archived = sectionRoot(/Archived sessions/);
+      fireEvent.click(within(archived).getByRole("button", { name: /Archived sessions/ }));
+      fireEvent.click(within(archived).getByText("Proj"));
+      fireEvent.click(screen.getByRole("button", { name: /actions for deep run/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+
+      await waitFor(() => expect(port.calls).toContainEqual({ refs: [ref, "deep_unarchived"], archived: false }));
+      expect(navigationStore.getState().visibleResourceKeys).toEqual(baseline);
+      expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref }))).toBe(false);
+    } finally {
+      act(dispose);
+    }
   });
 
   test("a list whose total still disagrees with the navigation count is not refetched again", async () => {

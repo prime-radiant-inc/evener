@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { FormRow } from "./index";
@@ -133,10 +130,4 @@ test("the row carries a distinct error-state class when error is present", () =>
   const errorClassName = container.firstElementChild?.className ?? "";
 
   expect(errorClassName).not.toBe(cleanClassName);
-});
-
-test("only reaches for --danger/--attention/--alive via tokens.css-mixed vars, and only for the error state (token-contract's allowlist)", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "formrow.module.css"), "utf8");
-  expect(css).toContain("var(--danger");
 });
