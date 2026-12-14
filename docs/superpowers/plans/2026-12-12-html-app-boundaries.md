@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - Preserve the contributor’s branch and history. Limit cleanup to 500 new handwritten production lines across both changes, counting moves, deletions, generated output and tests separately.
-- Keep execution opt-in, visible apps isolated from the debugger, and historical authorization intact. No new services, caches or widget APIs.
+- Follow the [web viewer policy](../../product/html-viewer.md#interactive-preview) for visible previews: the authorized viewer runs the app only after verifying that the browser enforces the connection allowlist. Otherwise it automatically shows inert source. No deployment switch controls previews.
+- Keep inspection opt-in, visible apps isolated from the debugger, and historical authorization intact. No new services, caches or widget APIs.
 - Exercise real code with scripted responses only at the model boundary. Assert structured data and behavior, never copy.
 
 ## Review Focus
@@ -74,5 +75,5 @@
 
 ### Task 5: Evidence and handoff
 
-- [ ] Record the two versions of one app, expansion, reload, fork, mobile controls, hidden inspection and sanitized headless evidence on a disposable hub. Check playback and verify the shared link.
+- [ ] Record the two versions of one app, expansion, reload, fork, mobile controls and sanitized headless evidence on a disposable hub. Add hidden inspection to the tour with the second change. Check playback and verify the shared link.
 - [ ] Measure both diffs. Simplify and run two competing whole-change reviewers per finished diff, reproduce findings before fixing, then run affected checks and `make lint` before pushing. Review the preview PR against main with CI and RoboRev. Keep the dependent branch ready for its own main-based checks after the preview lands. Do not merge.
