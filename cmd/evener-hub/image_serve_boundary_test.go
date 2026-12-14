@@ -110,7 +110,7 @@ func TestWeb_SessionImage_IgnoresInvalidUnreadableAndSentinelSiblingAPILog(t *te
 
 func TestWeb_SessionImage_DoesNotServeImagePresentOnlyInSiblingAPILog(t *testing.T) {
 	fixture := newImageBoundaryFixture(t)
-	apiImage := []byte("api-log-only-image-sentinel")
+	apiImage := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 'a', 'p', 'i', '-', 'l', 'o', 'g'}
 	line := `{"kind":"api_attempt","response":{"body":{"encoding":"base64","data":"` + base64.StdEncoding.EncodeToString(apiImage) + `"}}}` + "\n"
 	if err := os.WriteFile(fixture.apiLogPath, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
