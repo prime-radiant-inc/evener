@@ -169,6 +169,9 @@ func darwinOwnsLog(pid int, t Target) (bool, error) {
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer func() { _ = unix.Close(fd) }()

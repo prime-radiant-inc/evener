@@ -91,6 +91,35 @@ func TestIdentifyDialAcceptsEitherOwnerProof(t *testing.T) {
 	}
 }
 
+func TestInspectAbsentProofFilesReportNotHeld(t *testing.T) {
+	dir := t.TempDir()
+	base := Target{PID: os.Getpid(), SessionID: "session", StateDir: dir}
+	h, err := nativeBind(base.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.close() }()
+	for _, tc := range []struct {
+		name      string
+		proofPath string
+	}{
+		{name: "API log"},
+		{name: "livelock", proofPath: schema.SessionLivelockPath(dir, "session")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := base
+			target.proofPath = tc.proofPath
+			facts, err := h.inspect(target)
+			if err != nil {
+				t.Fatalf("inspect with absent proof file: %v", err)
+			}
+			if facts.ownsLog {
+				t.Fatal("absent proof file reported as held")
+			}
+		})
+	}
+}
+
 func dialEntry(target Target) rendezvous.Entry {
 	return rendezvous.Entry{
 		PID:       target.PID,
