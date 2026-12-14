@@ -73,10 +73,10 @@ export function useProjectSections(hubId: string) {
 		archived: useSectionView(hubId, controllers?.archived ?? null),
 	};
 	const legacy = useSectionView(hubId, controllers?.legacy ?? null);
-	// The older catalog's next page shows under the section its rows do.
-	const legacyCarrier = legacy.projects.some((project) => projectSection(project) === "projects")
-		? "projects"
-		: "archived";
+	// Older hubs send active rows first, then archived rows, with one cursor.
+	const legacyCarrier = legacy.projects.some((project) => projectSection(project) === "archived")
+		? "archived"
+		: "projects";
 	const merged = useMemo(
 		() => ({
 			projects: withLegacy(views.projects, legacy, "projects", legacyCarrier === "projects"),

@@ -5006,33 +5006,40 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
-  test("an archived projects catalog overflow row auto-loads when it scrolls into view", async () => {
-    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const loadCatalog = vi.fn().mockResolvedValue(undefined);
-      installState([
-        resource(
-          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
-          {
-            generation_id: "g1",
-            revision: 1,
-            projects: [{ key: "ap", name: "OldProj", session_count: 1 }],
-            remaining: 5,
-          },
-        ),
-      ]);
-      navigationStore.setState({ loadCatalog });
-      render(<Rail />);
-      fireEvent.click(sectionDisclosure(/Archived sessions/));
-      await act(async () => {
-        RailBoundaryObserver.observers.at(-1)?.emit(true);
-      });
-      await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith("archived_projects", 1, 100));
-    } finally {
-      vi.unstubAllGlobals();
-      RailBoundaryObserver.observers = [];
-    }
-  });
+  test.each(["archived_projects", "test_runs"] as const)(
+    "Archived pages %s when its continuation becomes visible",
+    async (catalog) => {
+      vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
+      try {
+        const loadCatalog = vi.fn().mockResolvedValue(undefined);
+        const active = catalog === "test_runs" ? [{ key: "active", name: "Active", session_count: 1 }] : [];
+        const projects = [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }];
+        localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
+        installState([
+          resource(
+            { kind: "catalog", catalog, offset: 0, limit: 100 },
+            {
+              generation_id: "g1",
+              revision: 1,
+              projects,
+              remaining: 5,
+            },
+          ),
+        ]);
+        navigationStore.setState({ loadCatalog });
+        render(<Rail />);
+        act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
+        expect(screen.getAllByTestId("rail-row-overflow")).toHaveLength(1);
+        await act(async () => {
+          RailBoundaryObserver.observers.at(-1)?.emit(true);
+        });
+        await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith(catalog, projects.length, 100));
+      } finally {
+        vi.unstubAllGlobals();
+        RailBoundaryObserver.observers = [];
+      }
+    },
+  );
 
   test("a live section overflow row does not auto-load when it scrolls into view", async () => {
     vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);

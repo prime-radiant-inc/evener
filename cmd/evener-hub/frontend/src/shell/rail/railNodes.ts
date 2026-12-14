@@ -196,6 +196,8 @@ export interface OverflowRailNode extends WidgetTreeNode {
   kind: "overflow";
   count: number;
   pages: OverflowPage[];
+  /** An older hub's mixed catalog can continue in Archived. */
+  inArchive?: boolean;
   /** The live band whose tier this row pages, set only where the row renders
    * away from that band's fold. Two capped lists can end their rows side by
    * side - the Needs-you band's own page row renders after the bands when

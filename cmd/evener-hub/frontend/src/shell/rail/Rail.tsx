@@ -298,7 +298,8 @@ function OverflowNavigationRailRow({
 }: Omit<NavigationRailRowProps, "projectRetryCallback"> & {
   node: OverflowRailNode;
 }) {
-  const pagesArchive = node.pages.some((page) => page.tier === "archived" || page.catalog === "archived_projects");
+  const pagesArchive =
+    node.inArchive || node.pages.some((page) => page.tier === "archived" || page.catalog === "archived_projects");
   const pageKey = pagesArchive ? JSON.stringify(node.pages) : "";
   const activateRef = useRef(info.activate);
   activateRef.current = info.activate;
@@ -1115,20 +1116,22 @@ function NavigationRail({
     );
   }
   const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
-  const projectsWithOverflow = withCatalogOverflow(
+  let projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
     "catalog:projects",
     "projects",
   );
-  // A legacy test_runs page extends here; each newly loaded project still
-  // lands in the fold its own archive status names.
-  const projectsSectionNodes = withCatalogOverflow(
-    projectsWithOverflow,
-    resources.catalogOverflow?.test_runs,
-    "catalog:test_runs",
-    "test_runs",
-  );
+  // Older hubs send active rows first, then archived rows, with one cursor.
+  const legacy = resources.catalogOverflow?.test_runs;
+  if (legacy) {
+    const more = catalogOverflowNode("catalog:test_runs", "test_runs", legacy.remaining, legacy.offset, legacy.limit);
+    if (heldResources.archivedProjects.some((project) => project.catalog === "test_runs")) {
+      archivedNodes.push(...more.map((node) => ({ ...node, inArchive: true })));
+    } else {
+      projectsSectionNodes = [...projectsSectionNodes, ...more];
+    }
+  }
   // A host-grouping fold born mid-session opens itself: a project-first
   // host branch, or a host-first copy that just gained rows. Left closed,
   // the branch hides rows that were visible a render ago (the project's

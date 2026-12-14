@@ -1188,11 +1188,16 @@ it("expands only the section whose project row was opened", async () => {
 	act(() => tree.unmount());
 });
 
-it("reaches an older hub's next project page through the catalog that served it", async () => {
+it.each(["projects", "archived"] as const)("continues an older hub's project page in %s", async (section) => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
 	const legacyProjects = Array.from({ length: 51 }, (_, index) =>
-		evenerProject({ key: `legacy-${index}`, name: `legacy-${index}`, session_count: 0 }),
+		evenerProject({
+			key: `legacy-${index}`,
+			name: `legacy-${index}`,
+			is_archived: section === "archived" && index >= 49,
+			session_count: 0,
+		}),
 	);
 	const fake = hub({
 		...fleet,
@@ -1201,9 +1206,14 @@ it("reaches an older hub's next project page through the catalog that served it"
 	});
 	connect(id, fake.client, "ready");
 	const tree = await mount(navigation());
+	if (section === "archived") {
+		foldProjectSection(tree, "projects");
+		foldProjectSection(tree, "archived");
+		await settleMicrotasks();
+	}
 	expect(projectRows(tree, "legacy-49")).toHaveLength(1);
 	expect(projectRows(tree, "legacy-50")).toHaveLength(0);
-	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
+	pressMoreRow(tree, section, (item) => item.kind === "moreProjects");
 	await settleMicrotasks();
 	expect(catalogPages(fake)).toContain("test_runs@50");
 	expect(projectRows(tree, "legacy-50")).toHaveLength(1);
