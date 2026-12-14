@@ -315,8 +315,8 @@ describe("organized by project (spec 7.1)", () => {
 	});
 });
 
-describe("test runs and archived", () => {
-	it("stay flat, and an archived project opens its archived group by default", () => {
+describe("archived", () => {
+	it("stays flat, and an archived project opens its archived group by default", () => {
 		const old = project("old", { default_expanded: true });
 		expect(
 			outline(
@@ -328,15 +328,6 @@ describe("test runs and archived", () => {
 				}),
 			),
 		).toEqual(["project old", "  Archived · 1", "    local:o"]);
-		expect(
-			outline(
-				items({
-					section: "test-runs",
-					projects: [project("hub-test-env")],
-					pages: new Map([["hub-test-env", pages([session("local:t")])]]),
-				}),
-			),
-		).toEqual(["project hub-test-env", "  Today", "  local:t"]);
 	});
 
 	it("show Today and Recent while the archived page is still loading, or failed", () => {
@@ -406,9 +397,6 @@ describe("keys", () => {
 			"project:evener@host:local",
 			"project:evener@host:paradise-park",
 		]);
-		expect(items({ section: "test-runs", projects: [project("t")], isFolded: () => true })[0]).toMatchObject({
-			fold: "test-run:t",
-		});
 		expect(items({ section: "archived", projects: [project("o")], isFolded: () => true })[0]).toMatchObject({
 			fold: "archived-project:o",
 		});

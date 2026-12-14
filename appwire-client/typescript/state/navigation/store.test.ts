@@ -9,7 +9,7 @@ import { APPWIRE_PROTOCOL_VERSION } from "../../client";
 // The web adapter keeps only what is adapter-specific: the localStorage
 // persistence wiring and the rail-shaped selectors.
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { WireError } from "../../errors";
 import { FakeClient } from "../../testing/fakeClient";
 import {
@@ -729,7 +729,9 @@ test("qualified remote and local location refs remain unchanged", async () => {
     return wireSnapshot(params, { ref: params.ref, top_level_ref: params.ref, top_level: true });
   });
 
+  onTestFinished(store.getState().retainLocation("remote:session"));
   await store.getState().lookupLocation("remote:session");
+  onTestFinished(store.getState().retainLocation("local:qualified"));
   await store.getState().lookupLocation("local:qualified");
 
   expect(locationRefs).toEqual(["remote:session", "local:qualified"]);
@@ -805,6 +807,7 @@ test("bare and canonical local location aliases coalesce through canonical v3 re
   store.init(client, capability());
   await flush();
 
+  onTestFinished(store.getState().retainLocation(canonicalKey.ref));
   const bare = await store.getState().lookupLocation("v3-session");
   const canonical = await store.getState().lookupLocation(canonicalKey.ref);
 
@@ -1367,6 +1370,7 @@ test("notification fencing rejects duplicate, wrong generation, and gaps while l
   );
   store.init(client, capability());
   await flush();
+  onTestFinished(store.getState().retainLocation("x"));
   await store.getState().lookupLocation("x");
   const before = store.getState().lastSequence;
   client.emitNotification({
@@ -1403,6 +1407,110 @@ test("terminal location failures are retained without an automatic retry or proj
   expect(locationCalls).toBe(2);
 });
 
+test("reopening a retired route reads its new carrier and then its deletion", async () => {
+  const ref = "local:child";
+  let carrier: string | null = "local:first";
+  const calls: NavigationReadParams[] = [];
+  await init((params) => {
+    if (params.resource !== "location") return wireSnapshot(params, emptyManifest());
+    calls.push(params);
+    if (carrier === null) return { status: "gone", generationId: generation, revision: 3, etag: "gone" };
+    return wireSnapshot(params, { ref, top_level_ref: carrier, top_level: false, session: { ref } });
+  });
+  for (carrier of ["local:first", "local:second", null]) {
+    const release = store.getState().retainLocation(ref);
+    const result = await store.getState().lookupLocation(ref);
+    if (carrier === null) expect(result.normalized?.presence).toBe("gone");
+    else expect(result.data?.top_level_ref).toBe(carrier);
+    release();
+    expect(selectLocation(ref)(store.getState())).toBeUndefined();
+  }
+  expect(calls).toEqual(Array(3).fill({ resource: "location", ref, representationVersion: 3 }));
+});
+
+test("a pending mutation receipt keeps placement until its forced read settles", async () => {
+  const ref = "local:pending";
+  const location = deferred<NavigationReadResponse>();
+  const targets = [{ kind: "section", section: "live" } as const];
+  let reads = 0;
+  const client = await init((params) => {
+    if (params.resource !== "location") return wireSnapshot(params, emptyManifest());
+    if (++reads === 2) return location.promise;
+    return wireSnapshot(params, { session: { ref } });
+  });
+  const release = store.getState().retainLocation(ref);
+  await store.getState().lookupLocation(ref);
+  const convergence = store.awaitConvergence(store.getState().awaitNavigationInvalidation(), targets);
+  release();
+  client.emitNotification(navigationInvalidatedNotification({ generationId: generation, sequence: 1, targets }));
+  await flush();
+  expect(selectLocation(ref)(store.getState())?.loading).toBe(true);
+  expect(reads).toBe(2);
+  location.resolve({ status: "gone", generationId: generation, revision: 2, etag: "gone" });
+  await convergence;
+  expect(selectLocation(ref)(store.getState())).toBeUndefined();
+});
+
+test("a route released during foreground publication cannot restart a retired location", async () => {
+  const ref = "local:released";
+  const id = keyID({ kind: "location", ref });
+  const client = await init((request) => wireSnapshot(request, emptyManifest()));
+  const release = store.getState().retainLocation(ref);
+  const unsubscribe = store.subscribe((state) => {
+    if (state.visibleResourceKeys.has(id)) release();
+  });
+  try {
+    await store
+      .getState()
+      .lookupLocation(ref, "retained")
+      .catch(() => undefined);
+    expect(
+      client.calls.filter(
+        ({ method, params }) => method === "evener/navigation/read" && (params as NavigationReadParams).ref === ref,
+      ),
+    ).toEqual([]);
+    expect(selectLocation(ref)(store.getState())).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("overlapping one-shot callers receive the shared placement after the route leaves", async () => {
+  const ref = "local:overlap";
+  const pending = deferred<NavigationReadResponse>();
+  let reads = 0;
+  await init((request) => {
+    if (request.resource !== "location") return wireSnapshot(request, emptyManifest());
+    reads++;
+    return pending.promise;
+  });
+  const releaseRoute = store.getState().retainLocation(ref);
+  const lookups = [store.getState().lookupLocation(ref), store.getState().lookupLocation(ref)];
+  releaseRoute();
+  pending.resolve(wireSnapshot({ resource: "location", representationVersion: 3, ref }, { ref, session: { ref } }));
+  expect((await Promise.all(lookups)).map((state) => state.data?.ref)).toEqual([ref, ref]);
+  expect(reads).toBe(1);
+  expect(selectLocation(ref)(store.getState())).toBeUndefined();
+});
+
+test("a late one-shot response cannot retire the replacement client's lookup", async () => {
+  const ref = "local:one-shot";
+  const params = { resource: "location", representationVersion: 3, ref } as const;
+  const previous = deferred<NavigationReadResponse>();
+  const current = deferred<NavigationReadResponse>();
+  await init((request) =>
+    request.resource === "location" ? previous.promise : wireSnapshot(request, emptyManifest()),
+  );
+  const oldLookup = store.getState().lookupLocation(ref);
+  await init((request) => (request.resource === "location" ? current.promise : wireSnapshot(request, emptyManifest())));
+  const newLookup = store.getState().lookupLocation(ref);
+  previous.resolve(wireSnapshot(params, { ref, session: { ref } }));
+  await oldLookup;
+  current.resolve(wireSnapshot(params, { ref, session: { ref } }));
+  expect((await newLookup).data?.ref).toBe(ref);
+  expect(selectLocation(ref)(store.getState())).toBeUndefined();
+});
+
 test("navigation unavailable uses the AppWire action-unavailable discriminator", () => {
   expect(
     isNavigationUnavailable(new WireError("location unavailable", -32014, { evenerErrorInfo: "actionUnavailable" })),
@@ -1427,6 +1535,7 @@ test("sequence gaps revalidate demanded locations", async () => {
   });
   store.init(client);
   await flush();
+  onTestFinished(store.getState().retainLocation("x"));
   await store.getState().lookupLocation("x");
   expect(locationCalls).toBe(1);
 
@@ -1853,6 +1962,7 @@ test("same-generation higher-sequence reconnect advances and forces every loaded
   store.init(client);
   await flush();
   await store.getState().loadSection("live");
+  onTestFinished(store.getState().retainLocation("x"));
   await store.getState().lookupLocation("x");
   const callsBeforeReconnect = client.calls.length;
 
@@ -2237,6 +2347,7 @@ test("same-generation lower-sequence reconnect preserves installed v3 authority 
   store.init(client);
   await flush();
   await store.getState().loadSection("live");
+  onTestFinished(store.getState().retainLocation("x"));
   await store.getState().lookupLocation("x");
   const before = store.getState();
   const beforeManifest = before.manifest;
@@ -2306,6 +2417,7 @@ test("selectors expose every loaded global/pin page, location, project/page reso
   await store.getState().loadPinCatalog();
   await store.getState().loadPinSection("pin");
   await store.getState().loadPinSection("pin", 50, 50);
+  onTestFinished(store.getState().retainLocation("loc"));
   await store.getState().lookupLocation("loc");
   const state = store.getState();
   expect(selectGlobalRows(state).map((row) => row.ref)).toEqual(["s", "s2"]);
@@ -2436,6 +2548,29 @@ test("boot hydrates default-expanded projects in catalog order, not resource-map
   });
   await flush();
   expect(projectCalls).toEqual(["projects", "archived_projects", "test_runs"]);
+});
+
+test("boot hydrates default-expanded unresolved folders in each catalog", async () => {
+  const m = emptyManifest({
+    catalogs: { projects: { count: 1 }, archived_projects: { count: 1 }, test_runs: { count: 1 } },
+  });
+  const key = "no-project";
+  await init((params) => {
+    if (params.resource === "manifest") return wireSnapshot(params, m);
+    if (params.resource === "catalog") return wireSnapshot(params, { projects: [{ key, default_expanded: true }] });
+    if (params.resource === "project") {
+      const empty = { sessions: [], remaining: 0 };
+      return wireSnapshot(params, { key, current: empty, recent: empty, archived: empty });
+    }
+    return wireSnapshot(params, { sessions: [], remaining: 0 });
+  });
+  await flush();
+  const roots = [...store.getState().resources.values()].filter((r) => r.key.kind === "project" && r.data);
+  expect(roots.map((r) => r.key)).toEqual([
+    { kind: "project", projectKey: key },
+    { kind: "project", projectKey: key, catalog: "archived_projects" },
+    { kind: "project", projectKey: key, catalog: "test_runs" },
+  ]);
 });
 
 test("zero-count pin descriptors and collapsed projects do not issue requests", async () => {

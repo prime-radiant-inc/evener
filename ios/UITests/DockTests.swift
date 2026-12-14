@@ -283,7 +283,7 @@ final class DockTests: EvenerUITestCase {
         tap("dock.send")
         waitFor(element("dock.waiting.row", holding: second))
         type(draft, into: "dock.field")
-        dismissQueueKeyboard()
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         let find = waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -297,7 +297,7 @@ final class DockTests: EvenerUITestCase {
         // Remove takes one out of the queue for good.
         tap("dock.send")
         let queuedForRemoval = waitFor(element("dock.waiting.row", holding: second))
-        dismissQueueKeyboard()
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -309,15 +309,6 @@ final class DockTests: EvenerUITestCase {
         waitFor("dock.field")
         waitForField(second, gone: true)
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
-    }
-
-    private func dismissQueueKeyboard() {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return }
-        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        waitUntilGone(keyboard)
     }
 
     func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {
@@ -359,35 +350,33 @@ final class DockTests: EvenerUITestCase {
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
         stop.tap()
         waitUntilGone(element("dock.stop"))
-        waitUntilGone(element("dock.facts"))
         tap("find.done")
         XCTAssertFalse(waitFor("dock.send").isEnabled)
+        // The turn is over, but the agent it started still runs: the status
+        // names that wait and opens the agent, not the stopped turn's step.
+        waitFor("conversation.status").tap()
+        waitFor("sheet.overview")
+        waitFor("overview.agent")
         shot("dock-stopped")
-
-        launch("-demo", "-session", "approval")
-        waitFor("transcript.approval")
-        XCTAssertFalse(element("dock.field").exists)
-        let stopDuringApproval = waitFor("dock.stop")
-        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
-        stopDuringApproval.tap()
-        waitUntilGone(element("transcript.approval"))
-        waitUntilGone(stopDuringApproval)
-        waitFor("dock.field")
     }
 
     // MARK: A question
 
-    /// The question is part of the transcript: one scroll view holds both
-    /// the conversation's rows and the question's card, so one gesture
-    /// moves them together. Its Send stays below, in the dock's essentials.
+    /// One scroll view holds the conversation and the entire answer form.
     func testTheQuestionScrollsWithTheTranscript() {
         launch("-demo", "-session", "question")
-        waitFor("dock.question")
+        let card = waitFor("dock.question")
         let scroll = app.scrollViews.containing(.any, identifier: "dock.question").firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: Self.patience), "the question is not in a scroll view")
         XCTAssertTrue(
             first("transcript.row.", in: scroll).waitForExistence(timeout: Self.patience),
             "the question's scroll view holds no transcript rows")
+        XCTAssertTrue(card.buttons["dock.question.send"].exists)
+        XCTAssertFalse(element("dock.field").exists)
+        tap("dock.question.other")
+        waitFor(first("dock.question.otherField", in: card))
+        XCTAssertTrue(card.buttons["dock.question.send"].exists)
+        XCTAssertFalse(element("dock.field").exists)
     }
 
     func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
@@ -412,6 +401,8 @@ final class DockTests: EvenerUITestCase {
         tap("dock.question.option.1")
         XCTAssertTrue(element("dock.question.option.1").isSelected)
         XCTAssertFalse(element("dock.question.option.0").isSelected)
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertTrue(first("dock.question.note", in: element("dock.question")).exists)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-chosen")
         tap("dock.question.send")
@@ -419,6 +410,7 @@ final class DockTests: EvenerUITestCase {
         // The question leaves, and another session that needs the person is
         // one tap away.
         waitUntilGone(element("dock.question"))
+        waitFor("dock.field")
         let next = waitFor("conversation.needsYou")
         shot("conversation-needs-you")
         next.tap()
@@ -436,10 +428,16 @@ final class DockTests: EvenerUITestCase {
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             target.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
         }
+        XCTAssertTrue(target.isHittable)
         // Leftward: a rightward swipe anywhere goes back to the Board.
         point(0.85, 0.5).press(forDuration: 0.05, thenDragTo: point(0.15, 0.5))
-        point(0.5, 0.2).press(forDuration: 0.05, thenDragTo: point(0.5, 0.8))
-        point(0.5, 0.5).press(forDuration: 0.05, thenDragTo: point(0.5, 2.5))
+        // Let the scroll stop under the finger. Coasting can carry the
+        // start of the next drag below the bottom of the screen.
+        point(0.5, 0.2).press(
+            forDuration: 0.05, thenDragTo: point(0.5, 0.8), withVelocity: .slow, thenHoldForDuration: 0.12)
+        let end = point(0.5, 2.5)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(end.screenPoint))
+        point(0.5, 0.5).press(forDuration: 0.05, thenDragTo: end)
     }
 
     func testDraggingAcrossTheOptionsChoosesAndSendsNothing() {
@@ -449,6 +447,8 @@ final class DockTests: EvenerUITestCase {
         let options = (0..<2).map { element("dock.question.option.\($0)") }
         let chosenBefore = options.map(\.isSelected)
         for (index, option) in options.enumerated().reversed() {
+            let jump = element("transcript.jumpToLatest")
+            if jump.exists { jump.tap() }
             drag(across: waitFor(option))
             shot("dock-question-dragged-\(index)")
         }
@@ -508,21 +508,55 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(transcript.frame.contains(details.frame))
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        // An approval takes the dock, not the question's place, so the
-        // triage button remains beside it.
-        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        // The approval is this conversation's own decision: the triage
+        // button is away until it is decided.
+        XCTAssertFalse(element("conversation.needsYou").exists)
+        XCTAssertFalse(element("conversation.status").exists)
         shot("transcript-approval")
         allow.tap()
         waitUntilGone(approval)
+        waitFor("conversation.status")
         waitFor("dock.field")
         waitFor("conversation.needsYou")
         shot("transcript-approval-allowed")
     }
 
-    func testDenyingAnApprovalClearsIt() {
-        launch("-demo", "-session", "approval")
-        tap("transcript.approval.deny")
-        waitUntilGone(element("transcript.approval"))
+    /// A pending approval takes the place of the composer, Stop and the
+    /// Needs you button: the card ends the screen, Deny is the way out, and
+    /// the composer and the queue come back once it is decided.
+    func testAnApprovalTakesTheDockUntilItIsDenied() {
+        launch("-demo", "-session", "long")
+        // Reach the approval through the queue, so the queue is known to be
+        // loaded when it steps aside. The rows follow the Board's order: the
+        // failed session, the question, then the approval.
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitFor("conversation.needsYou").press(forDuration: 1.2)
+        waitUntil("the queue lists every session that needs the person") { rows.count == 3 }
+        rows.element(boundBy: 2).tap()
+
+        let approval = waitFor("transcript.approval")
+        let allow = element("transcript.approval.allow")
+        let deny = element("transcript.approval.deny")
+        waitUntil("the approval can be decided") { allow.isHittable && deny.isHittable }
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(approval.frame), "the approval runs off the screen")
+        waitUntilGone(element("conversation.needsYou"))
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertFalse(element("dock.stop").exists)
+        XCTAssertFalse(element("conversation.dock.bar").exists)
+        shot("dock-approval-alone")
+
+        // Reading with Find, the person is away from the card, and Stop is
+        // theirs again until they come back to it.
+        tap("conversation.find")
+        waitFor("find.field")
+        waitFor("dock.stop")
+        tap("find.done")
+        waitUntilGone(element("dock.stop"))
+
+        deny.tap()
+        waitUntilGone(approval)
+        waitFor("dock.field")
         waitFor("conversation.needsYou")
     }
 
@@ -535,6 +569,7 @@ final class DockTests: EvenerUITestCase {
         let followUp = "Update the billing client changelog."
         let queued = waitFor(element("dock.waiting.row", holding: followUp))
         tap("dock.waiting.more")
+        XCTAssertFalse(waitFor("dock.waiting.edit").isEnabled)
         tap("dock.waiting.remove")
         waitUntilGone(queued)
         XCTAssertTrue(first.exists)
@@ -631,6 +666,9 @@ final class DockTests: EvenerUITestCase {
 
     func testRotatingWhileTypingKeepsTheDraftAndTheKeyboard() {
         launch("-demo", "-session", "question")
+        tap("dock.question.option.0")
+        tap("dock.question.send")
+        waitUntilGone(element("dock.question"))
         type(message, into: "dock.field")
         XCUIDevice.shared.orientation = .landscapeLeft
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }

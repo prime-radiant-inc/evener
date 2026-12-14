@@ -47,6 +47,7 @@ const CLASS = {
 
 type JobLogDisplayRow =
   | { kind: "command"; key: string; command: string }
+  | { kind: "empty"; key: string }
   | { kind: "output"; key: string; row: JobLogRow }
   | { kind: "unloaded" | "pruned"; key: string; startBytes: number; endBytes: number };
 
@@ -116,6 +117,7 @@ function visibleGlyphCapture(
 }
 
 function jobLogDisplayRows(windows: JobLogWindows, jobId: string): JobLogDisplayRow[] {
+  if (windows.live !== null && windows.totalBytes === 0) return [{ kind: "empty", key: `${jobId}:empty` }];
   const output = jobLogRows(windows);
   const rows: JobLogDisplayRow[] = [];
   const missing = (startBytes: number, endBytes: number) => {
@@ -413,9 +415,6 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
           </div>
         )}
         {live === null && older === null && !snapshot.outputError && <Loader label="Loading job output" />}
-        {live !== null && snapshot.windows.totalBytes === 0 && (
-          <EmptyState title="No output yet" hint="This job hasn't written anything." reason="empty" />
-        )}
         <div
           className={CLASS.joblog}
           data-testid="joblog-content"
@@ -451,6 +450,12 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
                     data-joblog-kind="command"
                   >
                     <ShellCommandBlock command={item.command} />
+                  </div>
+                );
+              if (item.kind === "empty")
+                return (
+                  <div className={CLASS.joblogNote} data-joblog-kind="empty">
+                    No output yet
                   </div>
                 );
               return item.kind === "output" ? (

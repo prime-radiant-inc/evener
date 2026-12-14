@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -23,7 +25,19 @@ func parkedSlowReadServer(t *testing.T) (*Server, func() string, chan string, ch
 	server, logged := captureLogfServer()
 	started := make(chan string, slowReadDispatchCap*2+4)
 	releases := make(chan struct{}, slowReadDispatchCap*2+4)
-	HandleTyped(server.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		owner := appwire.Ref{SourceID: "private-source", ThreadID: "private-shared"}
+		switch params.ThreadID {
+		case "private-read-2": // still resolving, no known owner
+		case "private-read-3":
+			MarkSlowRead(ctx, "relay", owner)
+			MarkSlowRead(ctx, "daemon", appwire.Ref{})
+		case "private-read-4":
+			owner.ThreadID = "private-other"
+			MarkSlowRead(ctx, "publish", owner)
+		default:
+			MarkSlowRead(ctx, "relay", owner)
+		}
 		started <- params.ThreadID
 		<-releases
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: params.ThreadID}}, nil
@@ -98,10 +112,8 @@ func TestServeWebSocketSlowReadCapBlocksNextReadWithOneAdvisory(t *testing.T) {
 }
 
 // rawParkedCapConnection stands up the raw-transport fixture the ordering and
-// teardown cases share: slowReadDispatchCap reads parked via pipelined frames
-// (ids 2..cap+1), a dequeue signal for when the worker has dequeued the
-// beyond-cap read (id cap+2), which is the deterministic "worker is parked in
-// the acquire" marker.
+// teardown cases share: slowReadDispatchCap parked reads with distinctive
+// request IDs and a dequeue signal when the worker reaches the beyond-cap read.
 func rawParkedCapConnection(t *testing.T, server *Server, started chan string) (*appwire.WSTransport, *Connection) {
 	t.Helper()
 	beyondCapDequeued := make(chan struct{})
@@ -120,10 +132,10 @@ func rawParkedCapConnection(t *testing.T, server *Server, started chan string) (
 	conn := registeredConnection(t, server)
 
 	for i := int64(2); i < slowReadDispatchCap+2; i++ {
-		sendRaw(t, transport, rawRequest(t, i, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: fmt.Sprintf("read-%d", i)}))
+		sendRaw(t, transport, rawRequest(t, 87654000+i, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: fmt.Sprintf("private-read-%d", i)}))
 		waitFor(t, "a slow read to park in its handler", started)
 	}
-	sendRaw(t, transport, rawRequest(t, slowReadDispatchCap+2, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "read-beyond-cap"}))
+	sendRaw(t, transport, rawRequest(t, 87654000+slowReadDispatchCap+2, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "read-beyond-cap"}))
 	waitFor(t, "the worker to dequeue the beyond-cap read", beyondCapDequeued)
 	return transport, conn
 }
@@ -277,14 +289,14 @@ func TestServeWebSocketSlowReadCapAcquireRaceNeverStartsAfterCancel(t *testing.T
 // masking interaction is real), the stall advisory reaches Logf naming the
 // in-flight methods, and the serial request has not run.
 func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
-	server, logged, started, _ := parkedSlowReadServer(t)
+	server, logged, started, releases := parkedSlowReadServer(t)
 	server.slowReadStallThreshold = 100 * time.Millisecond
 	serialStarted := make(chan struct{})
 	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
 		close(serialStarted)
 		return appwire.ThreadListResponse{}, nil
 	})
-	transport, _ := rawParkedCapConnection(t, server, started)
+	transport, conn := rawParkedCapConnection(t, server, started)
 	sendRaw(t, transport, rawRequest(t, slowReadDispatchCap+3, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	frames := collectFrames(transport)
 
@@ -295,25 +307,108 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 		t.Fatalf("frame = %+v, want ping response id 100", pong)
 	}
 
+	methodCount := fmt.Sprintf("%s=%d", appwire.MethodThreadRead, slowReadDispatchCap)
 	testwait.Until(t, "the stall advisory to reach Logf", func() bool {
-		return strings.Contains(logged(), "parked")
+		return strings.Contains(logged(), methodCount)
 	})
-	var stall string
-	for line := range strings.SplitSeq(logged(), "\n") {
-		if strings.Contains(line, "parked") {
-			stall = line
+	stall := logged()
+	for _, field := range []string{"daemon=1 ", "handler=1 ", "publish=1 ", fmt.Sprintf("relay=%d;", slowReadDispatchCap-3), "owners=2 "} {
+		if !strings.Contains(stall, field) {
+			t.Errorf("missing %s in %s", field, stall)
 		}
 	}
-	if stall == "" {
-		t.Fatalf("no stall advisory reached Logf:\n%s", logged())
+	_, fields, _ := strings.Cut(stall, "outbound=")
+	var depth, millis int64
+	if _, err := fmt.Sscanf(fields, "%d oldest_ms=%d", &depth, &millis); err != nil || depth < 0 || depth > 1 || millis < server.slowReadStallThreshold.Milliseconds() {
+		t.Errorf("unexpected queue depth or in-flight age: %s", stall)
 	}
-	if !strings.Contains(stall, appwire.MethodThreadRead) {
-		t.Fatalf("stall advisory does not name the in-flight methods: %s", stall)
+	if strings.Contains(stall, "private-") || strings.Contains(stall, "read-beyond-cap") || strings.Contains(stall, "876540") {
+		t.Errorf("logged request or owner identifiers: %s", stall)
 	}
 	select {
 	case <-serialStarted:
 		t.Fatal("the serial request ran while the lane was wedged")
 	default:
+	}
+	for range slowReadDispatchCap + 1 {
+		releases <- struct{}{}
+	}
+	waitFor(t, "parked read to start", started)
+	testwait.Until(t, "all slots and observations released", func() bool {
+		return len(conn.slowReadSlots) == 0 && !strings.Contains(conn.inflightSlowReads(), appwire.MethodThreadRead)
+	})
+}
+
+func TestSlowReadPhaseAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _ := captureLogfServer()
+		conn := server.NewConnection("test")
+		conn.setInitialized()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan context.Context)
+		HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			started <- ctx
+			<-ctx.Done()
+			return appwire.ThreadReadResponse{}, ctx.Err()
+		})
+		for id := range int64(2) {
+			conn.executeOrdered(ctx, rawRequest(t, id+1, appwire.MethodThreadRead, appwire.ThreadReadParams{}))
+		}
+		first, second := <-started, <-started
+		time.Sleep(5 * time.Second)
+		if got := conn.inflightSlowReads(); !strings.Contains(got, "handler_max_ms=5000;") {
+			t.Errorf("unexpected initial phase age: %s", got)
+		}
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		MarkSlowRead(second, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		fields := strings.Fields(strings.ReplaceAll(conn.inflightSlowReads(), ";", ""))
+		for _, want := range []string{"oldest_ms=7000", "relay=2", "relay_max_ms=2000", "targets=0"} {
+			if !slices.Contains(fields, want) {
+				t.Errorf("missing %s in %v", want, fields)
+			}
+		}
+	})
+}
+
+func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
+	server, _ := captureLogfServer()
+	conn := server.NewConnection("test")
+	conn.setInitialized()
+	conn.send = make(chan appwire.Message, 1)
+	conn.send <- appwire.ResponseMessage(appwire.NewIntID(1), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		owner := appwire.Ref{SourceID: "private-source", ThreadID: "private-root"}
+		if params.ThreadID == "second" {
+			owner.ThreadID = "other-root"
+		}
+		MarkSlowReadTarget(ctx, "private-"+params.ThreadID)
+		MarkSlowRead(ctx, "relay", owner)
+		if params.ThreadID != "ready" {
+			<-ctx.Done()
+		}
+		return appwire.ThreadReadResponse{}, nil
+	})
+	for i, id := range []string{"ready", "sibling", "second"} {
+		conn.executeOrdered(ctx, rawRequest(t, int64(1000000+i), appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: id}))
+	}
+	testwait.Until(t, "two relays and one queued reply", func() bool {
+		s := conn.inflightSlowReads()
+		return strings.Contains(s, "relay=2") && strings.Contains(s, "reply=1")
+	})
+	s := conn.inflightSlowReads()
+	if !strings.Contains(s, "targets=3") || !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
+		t.Fatalf("unexpected slow read summary: %s", s)
+	}
+	cancel()
+	testwait.Until(t, "cancelled reads to release", func() bool { return len(conn.slowReadSlots) == 0 })
+	if s := conn.inflightSlowReads(); !strings.Contains(s, "targets=0 ") || !strings.Contains(s, "owners=0 ") {
+		t.Errorf("cancelled reads still counted: %s", s)
 	}
 }
 

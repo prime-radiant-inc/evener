@@ -284,11 +284,7 @@ type Session struct {
 	clock           clock.Clock
 	stateDir        string
 	installID       string
-	// origin marks how the session was launched: "test" for agentic-testing
-	// runs (set from EVENER_SESSION_ORIGIN on fresh create), empty for normal
-	// sessions. Preserved across resume from the persisted SessionMeta.Origin.
-	// Surfaced back out via Meta().Origin so the hub can classify an
-	// all-"test" project into the "Test runs" group.
+	// origin round-trips saved legacy launch metadata; new sessions leave it empty.
 	origin string
 	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
 	// checks. Zero means the production default (transcript.DefaultMaxLineBytes); tests
@@ -1401,8 +1397,10 @@ type Session struct {
 	goalHoldEpoch          uint64
 	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
 	// per-continuation turn state from admission to armGoalContinuation.
-	// Guarded by s.mu.
+	// goalHandoff carries the drain-local stop-versus-cut decision to the next
+	// admission attempt (see session_goal.go). Guarded by s.mu.
 	contGoalIdentity goalIdentity
+	goalHandoff      goalHandoff
 	contLoopBefore   int
 	contLoopTracked  bool
 	contStoodDown    bool

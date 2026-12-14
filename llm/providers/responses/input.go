@@ -3,11 +3,11 @@ package responses
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/openaichat"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, string, error) {
@@ -188,8 +188,8 @@ func toResponsesToolChoice(tc llm.ToolChoice) (any, error) {
 	}
 }
 
-func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...bool) (instructions string, items []any, _ error) {
-	off := len(reasoningDisabled) > 0 && reasoningDisabled[0]
+func toResponsesInput(msgs []llm.Message, caps registry.Caps) (instructions string, items []any, _ error) {
+	imageCap := registry.StringValue(caps.ImageDetail)
 	var instrParts []string
 	for _, m := range msgs {
 		switch m.Role {
@@ -236,7 +236,7 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 					case llm.ContentAudio, llm.ContentDocument:
 						return "", nil, &llm.ConfigurationError{Message: fmt.Sprintf("unsupported content kind for openai: %s", p.Kind)}
 					default:
-						if item, ok := replayedOutputItem(p, off); ok {
+						if item, ok := replayedOutputItem(p, &caps); ok {
 							flushText()
 							items = append(items, item)
 						}
@@ -269,14 +269,9 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 							}
 							url = llm.CachedDataURI(mt, data)
 						} else if llm.IsLocalPath(url) {
-							path := llm.ExpandTilde(url)
-							b, err := os.ReadFile(path)
+							b, claimed, err := llm.ReadLocalImageSource(url, p.Image.MediaType)
 							if err != nil {
 								return "", nil, err
-							}
-							claimed := strings.TrimSpace(p.Image.MediaType)
-							if claimed == "" {
-								claimed = llm.InferMimeTypeFromPath(path)
 							}
 							data, mt, err := normalizeImageInput(b, claimed)
 							if err != nil {
@@ -336,7 +331,7 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 				if p.Kind == llm.ContentWebSearch {
 					continue
 				}
-				if item, ok := replayedOutputItem(p, off); ok {
+				if item, ok := replayedOutputItem(p, &caps); ok {
 					items = append(items, item)
 				}
 			}
@@ -405,10 +400,10 @@ func toResponsesInput(msgs []llm.Message, imageCap string, reasoningDisabled ...
 	return instructions, items, nil
 }
 
-func replayedOutputItem(p llm.ContentPart, reasoningDisabled bool) (map[string]any, bool) {
+func replayedOutputItem(p llm.ContentPart, caps *registry.Caps) (map[string]any, bool) {
 	switch {
-	case p.Kind == llm.ContentThinking && p.Thinking != nil && !reasoningDisabled:
-		return reasoningItem(p.Thinking)
+	case p.Kind == llm.ContentThinking && p.Thinking != nil && !caps.ReasoningDisabled():
+		return reasoningItem(p.Thinking, registry.BoolValue(caps.ResponsesLite))
 	case p.Kind == llm.ContentToolCall && p.ToolCall != nil:
 		item := map[string]any{
 			"type":      "function_call",
@@ -425,11 +420,12 @@ func replayedOutputItem(p llm.ContentPart, reasoningDisabled bool) (map[string]a
 	}
 }
 
-func reasoningItem(t *llm.ThinkingData) (map[string]any, bool) {
-	encrypted := !t.ResponsesIncomplete && t.EncryptedContent != "" && !llm.IsOpenAICompatEncryptedReasoning(t.EncryptedContent)
-	if !encrypted && !t.ReplayableResponsesPlaintext() {
+func reasoningItem(t *llm.ThinkingData, lite bool) (map[string]any, bool) {
+	content, replay := t.ResponsesReplayContent(lite)
+	if !replay {
 		return nil, false
 	}
+	encrypted := t.EncryptedContent != ""
 	var summary []any
 	if len(t.ResponsesSummaryParts) > 0 {
 		summary = reasoningTypedInput(t.ResponsesSummaryParts) // display deduplication empties Summary, not this
@@ -441,8 +437,8 @@ func reasoningItem(t *llm.ThinkingData) (map[string]any, bool) {
 	item := map[string]any{"type": "reasoning", "summary": summary}
 	if encrypted {
 		item["encrypted_content"] = t.EncryptedContent
-	} else if len(t.ResponsesContentParts) > 0 {
-		item["content"] = reasoningTypedInput(t.ResponsesContentParts)
+	} else if len(content) > 0 {
+		item["content"] = reasoningTypedInput(content)
 	}
 	if id := strings.TrimSpace(t.ID); id != "" {
 		item["id"] = id

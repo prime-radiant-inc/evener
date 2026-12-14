@@ -14,21 +14,24 @@
 import type { Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../../stores/threads";
+import { resetAskDockStoreForTests } from "../askDock/askDockStore";
 import {
   editQueuedPendingTurn,
+  pendingTurnEntries,
   removeQueuedPendingTurn,
   resetPendingTurnsStoreForTests,
   usePendingMessages,
+  usePendingTurnEntries,
 } from "./pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./testing/flushPendingTurnsProjection";
 
-function thread(overrides: Partial<Thread> = {}): Thread {
+function thread(mutationStateAuthoritative = false): Thread {
   return {
     id: "thread_a",
     sessionId: "session_a",
@@ -44,6 +47,7 @@ function thread(overrides: Partial<Thread> = {}): Thread {
     evener: {
       ref: "ref_a",
       activeTurnId: "turn_1",
+      mutationStateAuthoritative,
       capabilities: {
         send: true,
         steer: true,
@@ -62,7 +66,6 @@ function thread(overrides: Partial<Thread> = {}): Thread {
       queue: { revision: 1 },
     },
     turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
-    ...overrides,
   };
 }
 
@@ -77,6 +80,32 @@ async function connect(): Promise<FakeClient> {
   // reader makes on a queue that is waiting, so the row must keep that shape.
   fake.emitStateChange("reconnecting");
   return fake;
+}
+
+function connectVersioned(authoritative = false): FakeClient {
+  const fake = new FakeClient("ready");
+  fake.on(
+    "thread/read",
+    (params): ThreadReadResponse => ({
+      thread: params.ref === "ref_b" ? siblingThread("ref_b") : thread(authoritative),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 0 },
+      requestGeneration: 1,
+    }),
+  );
+  connectionStore.getState().connect(fake);
+  return fake;
+}
+
+function siblingThread(ref: string): Thread {
+  const base = thread();
+  return {
+    ...base,
+    id: `thread_${ref}`,
+    sessionId: `session_${ref}`,
+    evener: { ...base.evener!, ref },
+  };
 }
 
 function countProjectionReads(storage: MutationOutboxIndexedDB): { stop: () => number } {
@@ -101,10 +130,12 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   resetPendingTurnsStoreForTests();
+  resetAskDockStoreForTests();
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -221,3 +252,204 @@ test("a press that lands before the process dies leaves exactly one recoverable 
   expect(await reopened.listOutbox("ref_a")).toEqual([]);
   reopened.close();
 });
+
+test.each([false, true])(
+  "streamed reply text leaves pending history and storage untouched (pending row: %s)",
+  async (hasPendingRow) => {
+    const ref = "ref_a";
+    const key = "stream:r1/0:agentMessage";
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const pending = hasPendingRow ? await queued(storage, "pending during the reply") : undefined;
+    if (pending) await storage.markUnknown(pending.clientMutationId, "blockedUnknown");
+    const fake = connectVersioned();
+    await threadsStore.getState().ensureThread(ref);
+    await threadsStore.getState().ensureThread("ref_b");
+    const recordInput = (turnId: string, clientMutationId: string, length: number) =>
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          ref,
+          threadId: "thread_a",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc-1", length },
+          turns: [{ id: turnId, status: "completed", itemsView: "full" }],
+          items: [{ id: `input_${turnId}`, type: "userMessage", turnId, clientMutationId, text: "x" }],
+        },
+      });
+    recordInput("turn_0", "prior", 1);
+    await flushPendingTurnsProjectionForTests();
+    const sibling = threadsStore.getState().threads.get("ref_b");
+    expect(sibling).toBeDefined();
+    let siblingReads = 0;
+    const countedSibling = new Proxy(sibling!, {
+      get(target, property, receiver) {
+        if (
+          property === "askPending" ||
+          property === "instanceId" ||
+          property === "threadId" ||
+          property === "queue" ||
+          property === "resumeOnlyFoldable"
+        )
+          siblingReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    threadsStore.setState((state) => ({ threads: new Map(state.threads).set("ref_b", countedSibling) }));
+    await flushPendingTurnsProjectionForTests();
+    siblingReads = 0;
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref,
+        threadId: "thread_a",
+        item: {
+          key,
+          kind: "stream",
+          roundId: "r1",
+          streamId: "r1/0",
+          turnId: "turn_1",
+          item: { type: "agentMessage", id: key, turnId: "turn_1", roundId: "r1", text: "", status: "inProgress" },
+        },
+      },
+    });
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("");
+    const pendingIds = pending ? [pending.clientMutationId] : [];
+    expect((await storage.listOutbox(ref)).map((row) => row.clientMutationId)).toEqual(pendingIds);
+    expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
+    const displayedTurn = (id: string) =>
+      threadsStore
+        .getState()
+        .threads.get(ref)
+        ?.turns.find((turn) => turn.id === id);
+    const old = displayedTurn("turn_0");
+    if (!old) throw new Error("missing prior turn");
+    const items = old.items;
+    let historyReads = 0;
+    Object.defineProperty(old, "items", {
+      get() {
+        historyReads++;
+        return items;
+      },
+    });
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders++;
+      return { entries: usePendingTurnEntries(ref), messages: usePendingMessages(ref) };
+    });
+    await flushPendingTurnsProjectionForTests();
+    expect(historyReads).toBeGreaterThan(0);
+    expect(result.current.entries.map((row) => row.id)).toEqual(pendingIds);
+    expect(result.current.messages.map((row) => row.id)).toEqual(pendingIds);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
+    const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
+    const arm = async (streamKey: string, chunks: number) => {
+      reads.mockClear();
+      tx.mockClear();
+      for (let i = 0; i < chunks; i++) {
+        act(() => {
+          fake.emitNotification({
+            method: "overlay/delta",
+            params: { ref, threadId: "thread_a", key: streamKey, field: "text", delta: "x" },
+          });
+          // Each chunk reaches the view so batching cannot hide a history scan.
+          vi.advanceTimersByTime(65);
+        });
+      }
+      await flushPendingTurnsProjectionForTests();
+      return {
+        reads: reads.mock.calls.length,
+        transactions: tx.mock.calls.length,
+        text: threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text,
+      };
+    };
+    const idle = await arm(key, 0);
+    const ignored = await arm("stream:absent", 10);
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.["stream:absent"]).toBeUndefined();
+    historyReads = 0;
+    renders = 0;
+    const oneChunk = await arm(key, 1);
+    const tenChunks = await arm(key, 10);
+    expect(historyReads).toBe(0);
+    expect(renders).toBe(0);
+    expect(displayedTurn("turn_0")).toBe(old);
+    expect(displayedTurn("turn_1")?.items.find((item) => item.overlayKey === key)?.text).toBe("x".repeat(11));
+    expect(result.current.entries.map((row) => row.id)).toEqual(pendingIds);
+    expect(result.current.messages.map((row) => row.id)).toEqual(pendingIds);
+    expect(pendingTurnEntries(ref).map((row) => row.id)).toEqual(pendingIds);
+    expect(threadsStore.getState().threads.get(ref)?.overlay?.[key]?.item.text).toBe("x".repeat(11));
+    expect(siblingReads).toBe(0);
+    expect({ idle, ignored, oneChunk, tenChunks }).toEqual({
+      idle: { reads: 0, transactions: 0, text: "" },
+      ignored: { reads: 0, transactions: 0, text: "" },
+      oneChunk: { reads: 0, transactions: 0, text: "x" },
+      tenChunks: { reads: 0, transactions: 0, text: "x".repeat(11) },
+    });
+    if (pending) {
+      act(() => recordInput("turn_2", pending.clientMutationId, 2));
+      expect(result.current.entries).toEqual([]);
+      expect(result.current.messages).toEqual([]);
+      await flushPendingTurnsProjectionForTests();
+    }
+  },
+);
+
+test("a fresh acquisition reads the durable projection even when the outbox is empty", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  connectVersioned();
+
+  const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
+  await threadsStore.getState().ensureThread("ref_a");
+  await flushPendingTurnsProjectionForTests();
+
+  expect(reads.mock.calls.length).toBeGreaterThanOrEqual(1);
+  expect(await storage.listOutbox("ref_a")).toHaveLength(0);
+  expect(threadsStore.getState().pendingProjectionLoadedRefs.has("ref_a")).toBe(true);
+});
+
+test.each([false, true])(
+  "a queue revision refreshes once without a composer (authoritative: %s)",
+  async (authoritative) => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectVersioned(authoritative);
+    await threadsStore.getState().ensureThread("ref_a");
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().mutationSnapshotRefs.has("ref_a")).toBe(authoritative);
+    const record = await queued(storage, "queued work");
+    await storage.markUnknown(record.clientMutationId, "blockedUnknown");
+
+    const reads = vi.spyOn(storage, "listRecoveryDisplayedAt");
+    const tx = vi.spyOn(IDBDatabase.prototype, "transaction");
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: {
+        threadId: "thread_a",
+        ref: "ref_a",
+        queue: {
+          revision: 2,
+          depth: 1,
+          ids: ["q1"],
+          clientMutationIds: ["another-client-row"],
+          texts: ["other"],
+          preview: ["other"],
+        },
+      },
+    });
+    await flushPendingTurnsProjectionForTests();
+
+    expect(threadsStore.getState().mutationSnapshotRefs.has("ref_a")).toBe(false);
+    expect(threadsStore.getState().threads.get("ref_a")?.queue?.revision).toBe(2);
+    expect({ reads: reads.mock.calls.length, transactions: tx.mock.calls.length }).toEqual({
+      reads: 1,
+      transactions: 5,
+    });
+    expect(pendingTurnEntries("ref_a").find((entry) => entry.id === record.clientMutationId)).toMatchObject({
+      state: "blockedUnknown",
+    });
+  },
+);

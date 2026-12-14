@@ -10,7 +10,7 @@ import { hydrateThread } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import {
@@ -599,7 +599,7 @@ describe("recommended default seeding", () => {
 // #854). Same-set additions (a sibling batch while one is sending) must
 // NOT re-arm - that no-steal contract stands.
 describe("activation epochs", () => {
-  function resyncWith(ref: string, items: Array<Record<string, unknown>>): void {
+  function pendingModel(ref: string, items: Array<Record<string, unknown>>) {
     const thread = testThread(ref, {
       // A resync's snapshot is the wire's own source for askPending
       // (deriveAskQuestions.ts); this fixture's item shapes always carry a
@@ -607,7 +607,7 @@ describe("activation epochs", () => {
       evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, askPending: true },
       turns: [{ id: "turn_1", status: "completed", itemsView: "full", items } as never],
     });
-    putThreadModel(ref, hydrateThread({ thread } as ThreadReadResponse, ref, Date.now()));
+    return hydrateThread({ thread } as ThreadReadResponse, ref, Date.now());
   }
 
   function askItem(id: string, callId: string): Record<string, unknown> {
@@ -625,6 +625,14 @@ describe("activation epochs", () => {
     return { type: "userMessage", id, turnId: "turn_1", text: "reply", status: "completed" };
   }
 
+  test("opening the first pane picks up a question already loaded by Live", async () => {
+    vi.resetModules();
+    const warm = await import("../../../../stores/threads");
+    warm.putThreadModel("ref_a", pendingModel("ref_a", [askItem("item_1", "call_1")]));
+    const { askDockStore: dock } = await import("./askDockStore");
+    expect(dock.getState().byRef.get("ref_a")?.batches[0]?.questions[0]?.callId).toBe("call_1");
+  });
+
   test("an atomic snapshot replacement of the pending set re-arms the greeting and bumps the epoch", async () => {
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => readResponse("ref_a"));
@@ -640,7 +648,10 @@ describe("activation epochs", () => {
 
     // One snapshot: call_1's ask answered (user message after it), a NEW
     // ask pending after that message - one reconcile swaps the batch set.
-    resyncWith("ref_a", [userItem("u1"), askItem("item_1", "call_1"), userItem("u2"), askItem("item_2", "call_2")]);
+    putThreadModel(
+      "ref_a",
+      pendingModel("ref_a", [userItem("u1"), askItem("item_1", "call_1"), userItem("u2"), askItem("item_2", "call_2")]),
+    );
 
     const after = askDockStore.getState().byRef.get("ref_a");
     expect(after?.batches).toHaveLength(1);

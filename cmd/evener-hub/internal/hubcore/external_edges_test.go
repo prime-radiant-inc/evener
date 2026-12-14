@@ -186,7 +186,7 @@ func fuzzScenarioPastIndexSQLLifecycleErrors(t *testing.T) {
 	for _, stage := range []string{"open", "exec", "begin", "tx-exec", "prepare", "stmt-exec", "commit", "close"} {
 		i := closeOnCleanup(t, NewPastIndexWithDB("", "x").SetFs(afero.NewMemMapFs()))
 		i.openDB = edgeOpen(stage)
-		if err := i.rebuildFTS([]PastEntry{entry}, false); !errors.Is(err, errExternalEdge) {
+		if err := i.rebuildFTS([]PastEntry{entry}, map[string]string{"id": ""}); !errors.Is(err, errExternalEdge) {
 			t.Fatalf("%s: %v", stage, err)
 		}
 	}

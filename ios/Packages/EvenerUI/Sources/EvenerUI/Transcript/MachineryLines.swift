@@ -6,6 +6,10 @@ import SwiftUI
 /// The title opens this call in place. Only its destinations navigate away.
 struct StepLine: View, Equatable {
     @Environment(AppModel.self) private var app
+    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
+    /// The column the kind glyph reserves; every line the step shows stands
+    /// in it.
+    private var column: CGFloat { StepColumn.width(mark: markSlot) }
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -29,27 +33,43 @@ struct StepLine: View, Equatable {
                 // rides in the text, so it wraps with the last word.
                 let intent = Text(verbatim: words.intent).italic()
                 let mark = Text(FoldMark(isOpen: isOpen).image)
-                    .font(FoldMark.font).foregroundStyle(FoldMark.ink)
-                Text("\(intent)\u{00A0}\(mark)")
-                    .textStyle(.aside)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    // Inset as a fold line's words are, so wrapped intents
-                    // in a run never read as one paragraph.
-                    .padding(.vertical, FoldLine.inset)
-                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .font(MachineryMark.font).foregroundStyle(MachineryMark.ink)
+                // The kind of errand leads the line, as it does on the web: a
+                // run of calls then reads as its kinds before its words. The
+                // glyph holds its own column, and everything the step shows
+                // stands in the column beside it, so a long intent keeps one
+                // left edge.
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: StepColumn.gap) {
+                        Image(systemName: activity.symbol)
+                            .font(MachineryMark.font)
+                            .foregroundStyle(MachineryMark.ink)
+                            .frame(width: markSlot)
+                            .accessibilityHidden(true)
+                        Text("\(intent)\u{00A0}\(mark)")
+                            .textStyle(.aside)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // A failure is part of the step: under its words, at its edge.
+                    if activity.state == .failed {
+                        Label("Failed", systemImage: "exclamationmark.circle")
+                            .textStyle(.caption).foregroundStyle(Signal.failed.ink)
+                            .padding(.top, 2)
+                            .padding(.leading, column)
+                    }
+                }
+                // Inset as a fold line's words are, so wrapped intents
+                // in a run never read as one paragraph.
+                .modifier(FoldLineTarget())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: words.intent))
+            .accessibilityLabel(
+                activity.state == .failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.step")
 
-            if activity.state == .failed {
-                Label("Failed", systemImage: "exclamationmark.circle")
-                    .textStyle(.caption).foregroundStyle(Signal.failed.ink)
-            }
             if !activity.intentOnly || isOpen {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -81,6 +101,7 @@ struct StepLine: View, Equatable {
                     if isOpen { result(activity) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, column)
                 .padding(.bottom, 6)
                 .background {
                     if isOpen {
@@ -96,18 +117,15 @@ struct StepLine: View, Equatable {
         if let list = scope.recordedJobList(for: activity.item) {
             RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
         } else if let job = status, let destination = job.destination, case .log = destination {
-            Button {
+            RecordedJobRow(job: job, area: "transcript") {
                 Task { await app.router.open(destination, from: scope) }
-            } label: { RecordedJobRow(job: job, isAction: true).textSelection(.disabled) }
-            .buttonStyle(.plain)
-            .accessibilityHint(Text("Opens the job log"))
-            .accessibilityIdentifier("transcript.job.\(job.id)")
+            }
         } else {
             let statusAgent: InlineAgent? = if case .agent(let agent) = status?.destination { agent } else { nil }
             if activity.toolName == "job_list", !agents.isEmpty {
-                AgentTranscriptRows(agents: agents, identifier: "transcript.listAgent", showAll: openEvidence, open: openAgent)
+                AgentTranscriptRows(agents: agents, area: "transcript", showAll: openEvidence, open: openAgent)
             } else if let agent = agents.first ?? statusAgent {
-                AgentTranscriptRows(agents: [agent], identifier: "transcript.agent", open: openAgent)
+                AgentTranscriptRows(agents: [agent], area: "transcript", open: openAgent)
             }
             if (agents.isEmpty && statusAgent == nil) || activity.state == .failed || activity.toolName == "job_list" {
                 InlineToolPreview(activity: activity, scope: scope)
@@ -119,7 +137,8 @@ struct StepLine: View, Equatable {
 /// Each agent a recorded call names can be opened independently, even if two share a display name.
 struct AgentTranscriptRows: View {
     let agents: [InlineAgent]
-    let identifier: String
+    /// The screen the rows are on, which starts their identifiers.
+    let area: String
     var showAll: (() -> Void)?
     let open: (InlineAgent) -> Void
     @State private var evidenceLimit = 20
@@ -128,23 +147,12 @@ struct AgentTranscriptRows: View {
         let displayed = agents.prefix(showAll == nil ? evidenceLimit : 3)
         let names = Dictionary(grouping: displayed, by: \.name)
         ForEach(displayed) { agent in
-            Button { open(agent) } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: agent.name).textStyle(.supporting).foregroundStyle(Theme.accentInk)
-                        if (names[agent.name]?.count ?? 0) > 1, agent.name != agent.id {
-                            Text(verbatim: agent.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                        }
-                    }
-                    Image(systemName: "person").foregroundStyle(Theme.inkTertiary).accessibilityHidden(true)
-                    Spacer()
+            DestinationRow(kind: .agent, name: agent.name, identifier: DestinationKind.agent.identifier(area, agent.id),
+                           go: { open(agent) }) {
+                if (names[agent.name]?.count ?? 0) > 1, agent.name != agent.id {
+                    Text(verbatim: agent.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                 }
-                .frame(minHeight: Metrics.minimumTarget)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityHint(Text("Opens the agent’s conversation"))
-            .accessibilityIdentifier("\(identifier).\(agent.id)")
         }
         if displayed.count < agents.count {
             Button {
@@ -154,7 +162,7 @@ struct AgentTranscriptRows: View {
                     .textStyle(.supporting)
                     .frame(minHeight: Metrics.minimumTarget)
             }
-            .accessibilityIdentifier(identifier + ".more")
+            .accessibilityIdentifier("\(area).agents.more")
         }
     }
 }
@@ -168,7 +176,7 @@ private struct StepInput: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             title.textStyle(.caption).fontWeight(.semibold)
-            if let target = words.target ?? activity.item.outlineMeta?.summaryTarget {
+            if let target = words.inputTarget(activity) {
                 Text(verbatim: target)
                     .textStyle(literal ? .code : .caption)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -216,38 +224,71 @@ struct ActionGroupLine: View {
     }
 }
 
-/// The line of something in the transcript's machinery that folds, in the
-/// app's own words: "Thought", "3 actions". SF a size under prose, in
+/// The line of something in the transcript that folds, in the app's own
+/// words: "Thought", "3 actions", "Goal restated". SF a size under prose, in
 /// secondary ink, from the leading margin, with the chevron that says
-/// whether it is open.
-private struct FoldLine: View {
+/// whether it is open riding after the last word.
+struct FoldLine: View {
     let words: Text
     let isOpen: Bool
-    var folds = true
 
     /// How far a machinery line's words stand in from the top and bottom of
     /// its tap target, which they fill only at the largest text sizes.
     static let inset: CGFloat = 6
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            words.textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
-            if folds {
-                FoldMark(isOpen: isOpen).image
-                    .font(FoldMark.font).foregroundStyle(FoldMark.ink).accessibilityHidden(true)
-            }
-        }
-        .padding(.vertical, Self.inset)
-        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-        .contentShape(Rectangle())
+        Self.text(words, isOpen: isOpen)
+            .fixedSize(horizontal: false, vertical: true)
+            .modifier(FoldLineTarget())
+    }
+
+    /// The line's words and its chevron as one text, so the chevron follows
+    /// the last word however the words wrap.
+    static func text(_ words: Text, isOpen: Bool, folds: Bool = true) -> some View {
+        let mark = Text(FoldMark(isOpen: isOpen).image).font(FoldMark.font).foregroundStyle(FoldMark.ink)
+        return (folds ? Text("\(words)\u{00A0}\(mark)") : words)
+            .textStyle(.supporting)
+            .foregroundStyle(Theme.inkSecondary)
+            .multilineTextAlignment(.leading)
     }
 }
 
-/// The chevron every machinery line folds by.
-private struct FoldMark {
-    let isOpen: Bool
+/// A fold line's tap target: the full width, and at least 44 points tall.
+struct FoldLineTarget: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, FoldLine.inset)
+            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The quiet register a machinery line's marks share: its fold chevron and
+/// the glyph of the kind of work the call did.
+struct MachineryMark {
     static let font = Font.caption
     static let ink = Theme.inkTertiary
+}
+
+/// The column a step's kind glyph reserves at its leading edge: the glyph's
+/// box plus the gap to the words beside it. Everything a step shows - its
+/// words, a failure, its opened evidence, the images it produced - stands in
+/// that column, so the step keeps one left edge, as the hub's web row
+/// reserves its icon rail.
+enum StepColumn {
+    /// The glyph's box at the default text size; a caller scales it.
+    static let mark: CGFloat = 16
+    /// The gap between the glyph's box and the words beside it.
+    static let gap: CGFloat = 6
+    /// The column's width for a caller's scaled mark size.
+    static func width(mark: CGFloat) -> CGFloat { mark + gap }
+}
+
+/// The chevron every machinery line folds by.
+struct FoldMark {
+    let isOpen: Bool
+    static let font = MachineryMark.font
+    static let ink = MachineryMark.ink
 
     var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
@@ -255,25 +296,34 @@ private struct FoldMark {
 /// A thought, folded to one line that opens to its text.
 struct ThoughtLine: View, Equatable {
     let text: String
+    /// The thought's length in characters while only its outline is here.
+    let recordedLength: Int?
     let duration: TimeInterval?
     let isOpen: Bool
     let toggle: () -> Void
+    @Environment(\.readingTextScale) private var readingScale
     /// Parsed while the line is still folded, so it opens already set.
     @State private var content = MarkdownContent()
 
     nonisolated static func == (lhs: ThoughtLine, rhs: ThoughtLine) -> Bool {
-        lhs.text == rhs.text && lhs.duration == rhs.duration && lhs.isOpen == rhs.isOpen
+        lhs.text == rhs.text && lhs.recordedLength == rhs.recordedLength && lhs.duration == rhs.duration
+            && lhs.isOpen == rhs.isOpen
     }
 
     var body: some View {
+        let facts = ThoughtLineFacts(text: text, recordedLength: recordedLength, isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                FoldLine(words: words, isOpen: isOpen, folds: !text.isEmpty)
+                line(facts).modifier(FoldLineTarget())
             }
             .buttonStyle(.plain)
             .disabled(text.isEmpty)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(words)
+            // Folded, the visible words are the thought's own, so VoiceOver
+            // says that it is a thought.
+            .accessibilityLabel(facts.opening.map {
+                MachineryWords.thoughtLabel(opening: Self.cut($0, to: Self.cuts[0]), tokens: facts.tokens, duration: duration)
+            } ?? MachineryWords.thought(tokens: facts.tokens, duration: duration))
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
                 OpenedThought(content: content)
@@ -284,8 +334,43 @@ struct ThoughtLine: View, Equatable {
         .task(id: text) { await content.update(text, isStreaming: false).value }
     }
 
-    private var words: Text {
-        MachineryWords.thought(duration: duration)
+    /// The thought's opening words, its size and the chevron as one line
+    /// of text; open, the plain word stands for the words its body shows.
+    /// Long opening words are cut short so the size stays on the line;
+    /// where even the shortest cut does not fit, the line wraps.
+    @ViewBuilder private func line(_ facts: ThoughtLineFacts) -> some View {
+        if let opening = facts.opening {
+            let words = { (length: Int) in
+                MachineryWords.thought(
+                    opening: Self.cut(opening, to: length), tokens: facts.tokens, duration: duration,
+                    readingScale: readingScale)
+            }
+            ViewThatFits(in: .horizontal) {
+                FoldLine.text(words(Self.cuts[0]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[1]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[2]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[3]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[4]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[5]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[6]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[7]), isOpen: isOpen).lineLimit(1).fixedSize()
+                FoldLine.text(words(Self.cuts[8]), isOpen: isOpen).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            FoldLine.text(
+                MachineryWords.thought(tokens: facts.tokens, duration: duration), isOpen: isOpen, folds: !text.isEmpty)
+        }
+    }
+
+    /// How many characters of its opening words a thought's line tries, longest first.
+    private static let cuts = [140, 100, 76, 60, 50, 42, 34, 24, 14]
+
+    private static func cut(_ opening: String, to length: Int) -> String {
+        guard opening.count > length else { return opening }
+        let prefix = opening.prefix(length)
+        // At a word's end where one is near enough.
+        let words = prefix.lastIndex(of: " ").map { prefix[..<$0] }.flatMap { $0.count > length / 2 ? $0 : nil } ?? prefix
+        return words.trimmingCharacters(in: .whitespaces) + "…"
     }
 }
 

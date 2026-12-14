@@ -55,7 +55,7 @@ struct HuggingScroll<Content: View>: View {
         // Too little room to show even a few lines, as with the keyboard up
         // in landscape: the parts step aside for the transcript until the
         // room comes back. They stay in place, hidden, so a field keeps
-        // what it holds; the glass ones also leave (see `dockStepsAside`).
+        // what it holds.
         let cramped = (mostHeight ?? .infinity) < leastHeight
         ScrollViewReader { proxy in
             ScrollView {
@@ -74,7 +74,6 @@ struct HuggingScroll<Content: View>: View {
                 viewportHeight = height
             }
             .environment(\.dockScroll, DockScroll(proxy: proxy, viewportHeight: viewportHeight))
-            .environment(\.dockStepsAside, cramped)
             .frame(
                 minHeight: cramped ? 0 : tallest.map { min($0, leastHeight) },
                 maxHeight: cramped ? 0 : tallest)
@@ -82,14 +81,6 @@ struct HuggingScroll<Content: View>: View {
             .accessibilityHidden(cramped)
         }
     }
-}
-
-extension EnvironmentValues {
-    /// Whether the parts above the composer have stepped aside for want of
-    /// room. A part with glass leaves while this holds: the dock's glass
-    /// container draws glass past the scroll's clip and opacity, so it
-    /// would melt into the composer's.
-    @Entry var dockStepsAside = false
 }
 
 /// The scroll that holds the parts above the composer, as a part inside it
@@ -155,9 +146,7 @@ extension View {
         modifier(DockCardSurface())
     }
 
-    /// The surface under Allow and Deny or a question's Send. In a short
-    /// window they sit beside the composer, as high as it and no higher,
-    /// so they go bare there.
+    /// Permission actions go bare beside the composer in a short window.
     func dockDecisionSurface() -> some View {
         modifier(DockDecisionSurface())
     }

@@ -215,6 +215,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		defer stop()
 		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, initial...)
 		if err != nil {
+			if child != nil {
+				// Open kept the handle because its close could not confirm exit.
+				_ = child.Close()
+			}
 			return nil, err
 		}
 		// An unconfigured fresh launch learns the default options this
@@ -244,6 +248,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		return startErr
 	}
+	harnessBound := child != nil && openErr == nil
 	if child != nil {
 		defer func() {
 			closeErr := child.Close()
@@ -295,7 +300,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if surfaces != nil && delegationEver {
 		// The controller is bound before the surface commits, beside the store
 		// the surface reads: a committed delegation call never finds it nil.
-		driver := newACPDelegateDriver(stateDir, cwd).bindWorker(w)
+		driver := deps.newDelegateDriver(stateDir, cwd).bindWorker(w)
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
 			OwnerSessionID: id,
@@ -523,11 +528,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The hosted children's reads are addressed through this root: the
 		// activity, delegate, job and watch collections all resolve here.
 		w.installActivityHooks(srv)
-		// The stop verbs are real only while a live controller is bound: a
-		// history-only resumed root has no harness session, so its stop route
-		// can only answer unknown-delegate and must not be advertised.
+		// A reconciled controller closes a saved child's resumability even
+		// without a harness session; only a session this worker established
+		// makes the single-run stop real.
 		if w.delegates.Load() != nil {
-			w.installDelegateStops(srv)
+			w.installPermanentDelegateStop(srv)
+			if harnessBound {
+				w.installDelegateStops(srv)
+			}
 		}
 	}
 	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
@@ -545,7 +553,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	})
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
-	if openErr != nil {
+	if !harnessBound {
 		srv.SetACPHarnessFailure("Saved conversation. This harness could not restore its session. Start a new thread to continue.")
 		serveLogf(deps.serveDiag, id, "ACP history only: %v", openErr)
 	}

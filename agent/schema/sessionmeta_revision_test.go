@@ -85,6 +85,33 @@ func TestTombstoneSessionMetaDoesNotCreateMissingSessionsDir(t *testing.T) {
 	}
 }
 
+// TestSessionMetaTombstonedReportsDeletionMarker pins the read side of the
+// deletion protocol: a caller that would recreate a session's archive can tell
+// a deleted session from a live one, and never asks about an unsafe id.
+func TestSessionMetaTombstonedReportsDeletionMarker(t *testing.T) {
+	dir := t.TempDir()
+	const id = "02wMz5Txv1C3Hut0M8GCeB"
+
+	if tombstoned, err := SessionMetaTombstoned(dir, id); err != nil || tombstoned {
+		t.Fatalf("a live session reported tombstoned=%v err=%v", tombstoned, err)
+	}
+	if err := SaveSessionMeta(dir, SessionMeta{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if tombstoned, err := SessionMetaTombstoned(dir, id); err != nil || tombstoned {
+		t.Fatalf("a saved session reported tombstoned=%v err=%v", tombstoned, err)
+	}
+	if err := TombstoneSessionMeta(dir, id); err != nil {
+		t.Fatal(err)
+	}
+	if tombstoned, err := SessionMetaTombstoned(dir, id); err != nil || !tombstoned {
+		t.Fatalf("a tombstoned session reported tombstoned=%v err=%v", tombstoned, err)
+	}
+	if _, err := SessionMetaTombstoned(dir, "../escape"); !errors.Is(err, ErrInvalidSessionID) {
+		t.Fatalf("an unsafe id = %v, want ErrInvalidSessionID", err)
+	}
+}
+
 // TestSessionMetaRevisionInitializesAndIncrements pins the invariant hubcore's
 // metaNewer depends on: the first save of a session sets Revision to 1, and every
 // subsequent save (including an observer append) increments it by exactly one.

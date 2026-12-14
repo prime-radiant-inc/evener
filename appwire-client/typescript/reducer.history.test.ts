@@ -1121,6 +1121,40 @@ describe("the live overlay", () => {
     ]);
   });
 
+  test.each([false, true])("streaming a reply does not re-enumerate recorded tools (timings: %s)", (timings) => {
+    const tools = Array.from({ length: 100 }, (_, i) =>
+      item("t1", i, { type: "commandExecution", callId: `c${i}`, text: undefined, output: "x", status: "completed" }),
+    );
+    const model = hydrate([turn("t1", tools.length, tools, "inProgress")], { activeTurnId: "t1" });
+    const recorded = model.history?.turns[0];
+    if (!recorded) throw new Error("Missing recorded turn");
+    let enumerations = 0;
+    recorded.items = recorded.items.map(
+      (tool) =>
+        new Proxy(tool, {
+          ownKeys(target) {
+            enumerations++;
+            return Reflect.ownKeys(target);
+          },
+        }),
+    );
+    const stream = streamOverlay("t1", "r1", 0, "");
+    let live = applyNotification(model, upserted(stream), NOW);
+    const notice = noticeOverlay(1, 50, "t1");
+    notice.item.eventKind = "round_timings";
+    if (timings) live = applyNotification(live, upserted(notice), NOW);
+    enumerations = 0;
+    for (let i = 0; i < 20; i++) live = applyNotification(live, delta(stream.key, "a"), NOW);
+    expect(textOf(live, stream.key)).toBe("a".repeat(20));
+    const ids = tools.map((tool) => tool.id);
+    if (timings) ids.splice(50, 0, notice.key);
+    expect(shown(live)).toEqual([["t1", [...ids, stream.key]]]);
+    expect(enumerations).toBe(0);
+    expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([
+      ["t1", timings ? [notice.key, stream.key] : [stream.key]],
+    ]);
+  });
+
   test("an overlay delta leaves every other turn's reference untouched", () => {
     const model = hydrate([turn("t1", 1, [item("t1", 0)]), turn("t2", 3, [item("t2", 2)], "inProgress")], {
       activeTurnId: "t2",

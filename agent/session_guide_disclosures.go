@@ -28,10 +28,19 @@ type toolRoundDisclosures struct {
 	needDelegateSend   bool
 }
 
-func (d *toolRoundDisclosures) wantDelegateGuide(note string, overwriteNote bool) {
+func (d *toolRoundDisclosures) delegateStarted(note string, overwriteNote bool) {
 	d.guideWants[0] = true
 	d.needReadTranscript = true
+	d.needDelegateSend = true
 	if overwriteNote || d.jobLeadNote == "" {
+		d.jobLeadNote = note
+	}
+}
+
+func (d *toolRoundDisclosures) backgroundJobStarted(note string) {
+	d.guideWants[0] = true
+	d.needReadTranscript = true
+	if d.jobLeadNote == "" {
 		d.jobLeadNote = note
 	}
 }
@@ -83,8 +92,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 					DelegateID string `json:"delegate_id"`
 				}
 				if json.Unmarshal([]byte(cmp.Or(res.FullOutput, res.Output)), &created) == nil && created.DelegateID != "" {
-					out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", true)
-					out.needDelegateSend = true
+					out.delegateStarted("Delegate started. Manage or inspect delegates directly:", true)
 				}
 			}
 		case "manage_worktree":
@@ -108,10 +116,10 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 					}
 					switch tc.Tool {
 					case "delegate":
-						out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", false)
+						out.delegateStarted("Delegate started. Manage or inspect delegates directly:", false)
 					case "shell":
 						if tc.LaunchedHandle != "" {
-							out.wantDelegateGuide("Background job started. Manage or inspect jobs directly:", false)
+							out.backgroundJobStarted("Background job started. Manage or inspect jobs directly:")
 						}
 					case "manage_worktree":
 						out.guideWants[2] = true

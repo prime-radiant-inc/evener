@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionStore } from "../../../stores/connection";
 import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
-import { Button, ConfirmDialog, InlineNotice, PropertyList } from "../../../widgets";
+import { Button, ConfirmDialog, InlineNotice, Loader, PropertyList } from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
 import { HostScopedSurface } from "./hostScopedSurface";
 import { useSettingsPoll } from "./useSettingsPoll";
@@ -138,7 +138,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
           Harness settings are unavailable on {host}. Check the host connection, version, and configuration access.
         </InlineNotice>
       ) : !inventory ? (
-        <p role="status">Reading harnesses…</p>
+        <Loader label="Reading harnesses…" />
       ) : (
         <PropertyList
           rows={inventory.entries.map((entry) => {

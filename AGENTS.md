@@ -16,6 +16,8 @@ Before changing product behavior, read [the product guide](docs/product/README.m
 
 Keep product docs evergreen in the same change as the code: update subsystem ownership, contracts, and owning guides using stable filenames and present-tense behavior, omitting dated narratives, rollout logs, and PR progress. Verify recovery contracts with behavior tests, and remove resolved punchlist cases without renumbering remaining ones. Before changing session activity, navigation, or delegate projections, read [the session activity guide](docs/product/session-activity.md): keep navigation shallow, preserve explicit session/subtree scope and shared subscription lifetimes, align views on a settled run generation, and cover producer, routing, multi-page refresh/reconnect, and client-lifetime behavior.
 
+When changing how the browser reads, stores, syncs or sends data, update the [browser data flows](docs/product/browser-data-flows.md) in the same change.
+
 ## Testing
 
 Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
@@ -44,6 +46,7 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 
 - Every production symbol needs a production caller. A test-only seam needs a behavior test that cannot reach the failure any other way.
 - Before writing a path, fsync, truncate, or clone helper, grep for the shared one and use it.
+- Extract a shared abstraction only when it deletes more production lines than it adds across at least three real callers with the same lifecycle; never wrap two callers in a policy-bag generic.
 - Comments state the invariant. History, review rounds, issue IDs, and spec section numbers belong in the commit message.
 - No test file or test name carries a sprint, round, pass, or coverage-percentage label.
 - New compatibility code names its removal condition in the PR description.
@@ -66,4 +69,5 @@ Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developin
 
 - Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
 - Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
+- The issue-filing bar applies to every review source (`par`, `/simplify-code`, and RoboRev). Never open a public GitHub issue for a defect in code not yet merged to `main`; record deferred non-security branch findings in the PR body and file post-merge only if still live on `main`, and send exploitable security findings privately to the developer, including while a fix is pending.
 - Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.

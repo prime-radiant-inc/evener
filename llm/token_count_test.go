@@ -544,6 +544,44 @@ func TestEstimateInputTokens_ResolvedRowBeatsTheNameFallback(t *testing.T) {
 	}
 }
 
+// A local-path image rides the chat wire as a text marker naming the file
+// (LocalImagePathMarker), so the chat budget must bill the marker's text, not
+// the image-token estimate for a picture the request never carries. Rows that
+// inline local files keep the image estimate, and inline Data keeps it on chat
+// too.
+func TestEstimateInputTokens_LocalPathImageBillsTheChatMarker(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2048, 2048))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imgReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentImage, Image: &ImageData{URL: path}},
+	}}}}
+	markerReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentText, Text: "[image: " + strings.TrimSpace(path) + "]"},
+	}}}}
+	dataReq := Request{Messages: []Message{{Role: RoleUser, Content: []ContentPart{
+		{Kind: ContentImage, Image: &ImageData{Data: buf.Bytes()}},
+	}}}}
+
+	chat := registry.Resolved{Protocol: registry.ProtocolOpenAIChat}
+	want := EstimateInputTokensForResolved(chat, markerReq).Tokens
+	if got := EstimateInputTokensForResolved(chat, imgReq).Tokens; got != want {
+		t.Errorf("chat local-path image = %d tokens, want %d (the marker's text budget)", got, want)
+	}
+	if got := EstimateInputTokensForResolved(registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}, imgReq).Tokens; got <= want {
+		t.Errorf("responses local-path image = %d tokens, want the image estimate above the marker budget %d", got, want)
+	}
+	if got := EstimateInputTokensForResolved(chat, dataReq).Tokens; got <= want {
+		t.Errorf("chat inline data image = %d tokens, want the image estimate above the marker budget %d", got, want)
+	}
+}
+
 // ReplaysAssistantThinking is default-on for chat unless the row is reasoning = false.
 func TestReplaysAssistantThinkingChatDefaultOnAndDisabledRow(t *testing.T) {
 	t.Parallel()
@@ -805,6 +843,32 @@ func TestGoogleInteractionThinkingZeroTokensOnNonGoogleTargets(t *testing.T) {
 	nativeResponses := []Message{{Role: RoleAssistant, Content: []ContentPart{{Kind: ContentThinking, Thinking: &ThinkingData{ResponsesContentParts: []ResponsesReasoningPart{{Type: "reasoning_text", Text: strings.Repeat("r", 400)}}}}}}}
 	if got := EstimateMessagesInputTokensForResolved(registry.Resolved{Instance: "openai", Protocol: registry.ProtocolOpenAIResponses}, nativeResponses).Tokens; got == 0 {
 		t.Fatal("native Responses thinking must still bill > 0 tokens")
+	}
+}
+
+func TestResponsesLiteReasoningEstimate(t *testing.T) {
+	t.Parallel()
+	standard := registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}
+	lite := standard
+	lite.Caps.ResponsesLite = new(true)
+	content := []ResponsesReasoningPart{{Type: "reasoning_text", Text: strings.Repeat("r", 400)}}
+	msg := Message{Role: RoleAssistant, Content: []ContentPart{
+		{Kind: ContentThinking, Thinking: &ThinkingData{ID: "rs_1", ResponsesContentParts: content}},
+		{Kind: ContentThinking, Thinking: &ThinkingData{ID: "rs_2", ResponsesContentParts: content,
+			ResponsesSummaryParts: []ResponsesReasoningPart{{Type: "summary_text", Text: "kept"}}}},
+	}}
+	estimator := TokenPartEstimatorFor(lite)
+	if got := estimator.Parts(msg).Chars; got != len("rs_2kept") {
+		t.Errorf("Lite billed %d chars, want only the summary and its id", got)
+	}
+	if got := estimator.PartsForeignReasoning(msg).Chars; got != len("kept") {
+		t.Errorf("foreign Lite turn billed %d chars, want only the summary", got)
+	}
+	if got := TokenPartEstimatorFor(standard).Parts(msg).Chars; got != 2*len(content[0].Text)+len("rs_1rs_2kept") {
+		t.Errorf("standard Responses billed %d chars, want both full items", got)
+	}
+	if EstimatorTargetsEquivalent(standard, lite) {
+		t.Error("Lite and standard Responses cannot share a cached estimate")
 	}
 }
 

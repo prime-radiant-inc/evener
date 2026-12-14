@@ -229,4 +229,21 @@ struct InlineToolDetailsTests {
         #expect(failed.isError)
         #expect(!failed.result.isEmpty)
     }
+
+    @Test func aToolWithNoFriendlierTitleDoesNotRepeatItsNameAsItsTarget() throws {
+        func activity(summaryTarget: String) throws -> Activity {
+            var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
+            item.toolName = "memory_write"
+            item.outlineMeta = .init(summaryTarget: summaryTarget)
+            let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+            return try #require(rows.compactMap { row -> Activity? in
+                guard case .activity(let activity) = row.content else { return nil }
+                return activity
+            }.first)
+        }
+        let same = try activity(summaryTarget: "memory_write")
+        #expect(StepWords(same, cwd: nil).inputTarget(same) == nil)
+        let different = try activity(summaryTarget: "notes/today.md")
+        #expect(StepWords(different, cwd: nil).inputTarget(different) == "notes/today.md")
+    }
 }

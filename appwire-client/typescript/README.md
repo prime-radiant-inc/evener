@@ -312,8 +312,10 @@ and `approvalWaiting` states the approval half of the rule the hub's
 keep no precedence table of their own. A waiting session is still in flight:
 Live's bands file it in Working, after the sessions whose own turn runs, with a
 why line naming what will wake it, and the web maps it onto the working
-notification level. Its `CadenceState` is `working` while running children
-wake it and the idle family otherwise.
+notification level. The web rail and the phone Board part those rows out of
+Working into a Waiting band of their own, between Working and Idle; consumers
+that read the model's three bands keep it inside Working. Its `CadenceState`
+is `working` while running children wake it and the idle family otherwise.
 
 ## Search grouping
 
@@ -584,7 +586,8 @@ Besides the root, `package.json` `exports` publishes these subpaths:
   Organize by and the phone Board's Hosts section), and the live attention
   model (`liveAttention`): Live's Needs you, Working and Idle bands with each
   band's order (`liveBands`), and the line that says why a row sits in its
-  band (`whyLine`), shared by the phone Board and the web rail. The subpath
+  band (`whyLine`), read by the phone Board and the web rail, which part the
+  Working band's waiting rows into a Waiting band of their own. The subpath
   resolves to `state/navigation/index.ts`, a barrel that names each module's
   exports.
 - `@evener/appwire-client/state/extensions` - the extensions state layer both

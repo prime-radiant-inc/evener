@@ -1,7 +1,7 @@
 import CoreGraphics
 
-/// Where a conversation puts its dock: the liveness line, the queue, the
-/// approval, the question and the composer.
+/// Where a conversation puts its dock. Questions and approvals stay in the
+/// transcript even when the dock sits below the fold.
 ///
 /// It is decided from the conversation's own size and from where the system
 /// says the device is folded now, never from a device model, an orientation
@@ -35,5 +35,22 @@ public enum ConversationArrangement: Hashable, Sendable {
             return
         }
         self = .bar
+    }
+
+    /// How the dock's region is arranged, or nil for no region.
+    ///
+    /// - Parameters:
+    ///   - showsDock: The dock has something to show wherever it sits.
+    ///   - holdsOnlyTheQueue: All it has is the triage queue's button, which
+    ///     floats in a bar instead of ending the transcript at the fold.
+    ///   - holdsContentWhenDivided: It has content worth showing only where
+    ///     it owns the half below a fold, where that content takes no room
+    ///     from the transcript: Stop behind a pending approval.
+    public func dockRegion(showsDock: Bool, holdsOnlyTheQueue: Bool, holdsContentWhenDivided: Bool)
+        -> ConversationArrangement?
+    {
+        if self != .bar, holdsContentWhenDivided { return self }
+        guard showsDock else { return nil }
+        return holdsOnlyTheQueue ? .bar : self
     }
 }

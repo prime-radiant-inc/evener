@@ -56,6 +56,7 @@ import {
   type NavigationRequest,
   nextNavigationOffset,
   type ProjectSortKey,
+  projectAddress,
   type ResourceKey,
   type ResourceState,
 } from "./types";
@@ -133,7 +134,9 @@ export interface NavigationStoreState {
     limit?: number,
     sortKey?: ProjectSortKey,
   ): Promise<ResourceState<NavigationProjectPage>>;
-  lookupLocation(ref: string): Promise<ResourceState<NavigationSessionLocation>>;
+  /** A one-shot call owns its result until settlement. A retained read ends with its caller's placement lease. */
+  lookupLocation(ref: string, scope?: "retained"): Promise<ResourceState<NavigationSessionLocation>>;
+  retainLocation(ref: string): () => void;
   /** Records one rail row's expand state under any rail node id (a project's
    * row, a section fold, a host fold or a host copy) in the store's one
    * expansion map, then hands the whole map to the persistence port. Unlike
@@ -384,7 +387,42 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
   let manifestFanout: { key: string; promise: Promise<void> } | null = null;
   const demands = new Map<string, { key: ResourceKey; foreground: boolean; background: Set<symbol> }>();
   const backgroundLeases = new Map<symbol, Set<string>>();
+  const locationOwners = new Map<string, Set<symbol>>();
+  const locationReads = new Map<string, Set<symbol>>();
+  function retainLocation(ref: string, leases = locationOwners): () => void {
+    const resourceKey = key({ kind: "location", ref });
+    const id = keyID(resourceKey);
+    const owners = leases.get(id) ?? new Set<symbol>();
+    const owner = Symbol();
+    owners.add(owner);
+    leases.set(id, owners);
+    return () => {
+      if (leases.get(id) !== owners || !owners.delete(owner) || owners.size !== 0) return;
+      leases.delete(id);
+      if (locationOwners.has(id) || locationReads.has(id)) return;
+      demands.delete(id);
+      revalidator?.release(resourceKey);
+      const { resources, visibleResourceKeys } = store.getState();
+      if (!resources.has(id) && !visibleResourceKeys.has(id)) return;
+      const remaining = new Map(resources);
+      remaining.delete(id);
+      const visible = new Set(visibleResourceKeys);
+      visible.delete(id);
+      store.setState({ resources: remaining, visibleResourceKeys: visible });
+    };
+  }
+  function retainConvergenceLocations(visibleKeys: ReadonlySet<string>): () => void {
+    const releases: Array<() => void> = [];
+    for (const id of visibleKeys) {
+      const resourceKey = demands.get(id)?.key;
+      if (resourceKey?.kind === "location") releases.push(retainLocation(resourceKey.ref));
+    }
+    return () => {
+      for (const release of releases) release();
+    };
+  }
   function clearDemands(): void {
+    locationReads.clear();
     demands.clear();
     backgroundLeases.clear();
   }
@@ -553,13 +591,17 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     const resourceKey = key(k);
     if (backgroundToken) registerBackground(resourceKey, backgroundToken);
     else registerForeground(resourceKey);
+    if (resourceKey.kind === "location" && !demands.has(keyID(resourceKey)))
+      return Promise.reject(new Error("location demand released"));
     return requestRevalidator.load<T>(resourceKey, requestFor<T>(resourceKey, requestClient));
   }
   async function withProjectRecovery(
-    projectKey: string,
+    displayKey: string,
     sortKey?: ProjectSortKey,
   ): Promise<ResourceState<NavigationProjectResource>> {
-    const projectResourceKey = { kind: "project", projectKey, ...(sortKey ? { sortKey } : {}) } as const;
+    const address = projectAddress(displayKey);
+    const { projectKey, catalog } = address;
+    const projectResourceKey = { kind: "project", ...address, ...(sortKey ? { sortKey } : {}) } as const;
     const first = await load<NavigationProjectResource>(projectResourceKey);
     // Only a settled tombstone triggers catalog recovery: a stale one retained
     // across a generation reset may precede the fresh response, and recovery
@@ -567,7 +609,9 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     const gone = isSettledGone(first);
     if (!gone && !isNavigationUnavailable(first.error)) return first;
     const state = store.getState();
-    const catalogs = [...state.resources.values()].filter((r) => r.key.kind === "catalog");
+    const catalogs = [...state.resources.values()].filter(
+      (r) => r.key.kind === "catalog" && (!catalog || r.key.catalog === catalog),
+    );
     const known = catalogs.filter((r) => {
       const data = r.data as NavigationProjectCatalog | null;
       return data?.projects.some((p) => p.key === projectKey) ?? false;
@@ -592,7 +636,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       await Promise.all(candidates.map((r) => load(r.key).catch(() => undefined)));
     }
     const present = [...store.getState().resources.values()].some((r) => {
-      if (r.key.kind !== "catalog" || r.stale || r.error) return false;
+      if (r.key.kind !== "catalog" || (catalog && r.key.catalog !== catalog) || r.stale || r.error) return false;
       return (r.data as NavigationProjectCatalog | null)?.projects.some((p) => p.key === projectKey) ?? false;
     });
     if (!present) return first;
@@ -665,7 +709,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
         registerForeground(resourceKey);
         revalidator.track(resourceKey, requestFor(resourceKey, activeClient));
       },
-      loadProject: (projectKey: string, sortKey?: ProjectSortKey) => withProjectRecovery(projectKey, sortKey),
+      loadProject: withProjectRecovery,
       loadProjectPage: (
         projectKey: string,
         tier: "current" | "recent" | "archived",
@@ -675,13 +719,18 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       ) =>
         load<NavigationProjectPage>({
           kind: "project_page",
-          projectKey,
+          ...projectAddress(projectKey),
           tier,
           offset,
           limit,
           ...(sortKey ? { sortKey } : {}),
         }),
-      lookupLocation: (ref: string) => load<NavigationSessionLocation>({ kind: "location", ref }),
+      retainLocation,
+      lookupLocation: (ref: string, scope?: "retained") => {
+        const resourceKey = key({ kind: "location", ref });
+        const release = scope === "retained" ? undefined : retainLocation(ref, locationReads);
+        return load<NavigationSessionLocation>(resourceKey).finally(release);
+      },
       awaitNavigationTargets: (targets: NavigationInvalidationTarget[], generationID?: string) => {
         if (!revalidator) return Promise.reject(new Error("navigation is not initialized"));
         return revalidator.waitForTargets(targets, generationID, foregroundKeys());
@@ -695,7 +744,9 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
         return revalidator.waitForInvalidation(predicate);
       },
       applyNavigationMutation: (mutation: NavigationMutation) => {
-        return applyMutation(mutation, foregroundKeys());
+        const visibleKeys = foregroundKeys();
+        const release = retainConvergenceLocations(visibleKeys);
+        return applyMutation(mutation, visibleKeys).finally(release);
       },
       setRowExpanded: (id: string, expanded: boolean) => commitRowExpansion(id, expanded),
       setExpanded: (projectKey: string, expanded: boolean) => commitExpansion(projectKey, expanded),
@@ -982,6 +1033,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
     const visibleKeys = foregroundKeys();
     const timeoutMs = opts.timeoutMs ?? NAVIGATION_INVALIDATION_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
+    const release = retainConvergenceLocations(visibleKeys);
     try {
       for (;;) {
         const remaining = deadline - Date.now();
@@ -1020,6 +1072,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       if (store.getState().mode !== "v3") return;
       await applyMutation({ generation_id: store.getState().clientGenerationID, targets }, visibleKeys);
     } finally {
+      release();
       invalidation.cancel();
     }
   }

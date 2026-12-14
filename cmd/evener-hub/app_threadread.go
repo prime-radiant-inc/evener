@@ -159,6 +159,8 @@ func unavailableThreadReadResponseOwned(
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, false, err
 	}
+	appserver.MarkSlowRead(ctx, "fallback", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	var entry hubcore.PastEntry
 	var hasPast bool
 	if params.Subscribe {
@@ -462,6 +464,8 @@ func pastThreadItemReadResponseOwned(
 	params appwire.ThreadReadParams,
 	configureWindow func(*transcriptWindowPackOptions),
 ) (appwire.ThreadReadResponse, bool, error) {
+	appserver.MarkSlowRead(ctx, "fallback", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	entry, ok := pastEntryForRead(cfg, params)
 	if !ok {
 		return appwire.ThreadReadResponse{}, false, nil
@@ -476,6 +480,7 @@ func pastEntryItemReadResponseOwned(
 	entry hubcore.PastEntry,
 	configureWindow func(*transcriptWindowPackOptions),
 ) (appwire.ThreadReadResponse, bool, error) {
+	appserver.MarkSlowRead(ctx, "saved", appwire.Ref{})
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
@@ -710,6 +715,7 @@ func (o *sessionOperations) fetchHistoryItems(ctx context.Context, params appwir
 	if err := appwire.ValidateThreadHistoryItemsFetchParams(params); err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}
+	markHistoryTarget(ctx, params.Ref, params.ThreadID)
 	if err := deletionFenceError(o.cfg, params.Ref, params.ThreadID, ""); err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}
@@ -2019,7 +2025,15 @@ func (e listOwnershipError) Unwrap() error { return e.err }
 // renders (kspb's nodeTitle), rather than SessionDisplayName's bare-ID last
 // resort, which is unreadable in a one-line title.
 func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
-	title = schema.SessionDisplayName(row.Meta())
+	return pastThreadTitleFromMeta(row, row.Meta())
+}
+
+// pastThreadTitleFromMeta is pastRowThreadTitle over metadata the caller has
+// already decoded. A retained row carries only the prompt's title projection,
+// so a healthy full read takes the title from its meta; the list and degraded
+// paths keep the row's bounded prefix.
+func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (title, name string) {
+	title = schema.SessionDisplayName(meta)
 	name = title
 	if name == "" || name == strings.TrimSpace(row.ID) {
 		name = hubcore.ShortID(strings.TrimSpace(row.ID))
@@ -2045,9 +2059,10 @@ func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
 }
 
 // pastRowThreadBase is the saved row's merge-visible projection: identity,
-// title, ordering timestamps, and project fields. pastEntryThreadSummary
-// builds the served row on top of it (status, notes, usage, capabilities,
-// roots), and the live-row merge of a thread list copies from it directly —
+// title, ordering timestamps, turn-history evidence, and project fields.
+// pastEntryThreadSummary builds the served row on top of it (status, notes,
+// usage, capabilities, roots), and the live-row merge of a thread list copies
+// from it directly —
 // the fields a merge consumes are the ones this constructor owns, so the two
 // paths cannot drift. Status, notes, cost, reasoning, resume requirements,
 // roots, and capabilities stay with their own paths, as does the harness
@@ -2069,11 +2084,13 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 		CWD:           cwd,
 		Source:        "local",
 		Evener: appwire.EvenerThread{
-			Ref:       ref,
-			ParentRef: parentRef,
-			Kind:      kind,
-			Profile:   row.ProfileID,
-			ForkLabel: row.ForkLabel,
+			Ref:                ref,
+			ParentRef:          parentRef,
+			Kind:               kind,
+			Profile:            row.ProfileID,
+			ForkLabel:          row.ForkLabel,
+			TurnCount:          row.TurnCount,
+			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
 }
@@ -2320,6 +2337,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		return appwire.Thread{}, err
 	}
 	row := entry.Row()
+	thread.Preview, thread.Name = pastThreadTitleFromMeta(row, meta)
 	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
 	if branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}

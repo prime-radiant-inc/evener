@@ -88,45 +88,34 @@ type rawField struct {
 	doc string
 }
 
-// rawFieldsOf returns t's JSON-visible fields in declaration order,
-// flattening anonymous embedded structs inline: an embedded field with no
-// explicit tag name contributes its own fields directly to the parent,
-// matching encoding/json. Unexported fields and json:"-" fields are skipped.
+// rawFieldsOf returns t's JSON-visible fields as encoding/json resolves
+// them: embedded structs flattened breadth first and name conflicts settled
+// the way encoding/json settles them, via the walker both emitters share
+// (appwiregen.WireFields). Each is narrowed to what a TypeScript interface
+// states: the wire name, the element type with pointers stripped, and
+// whether the key can be absent or null. t is nil for a notification payload
+// with no dedicated Go type.
 func rawFieldsOf(t reflect.Type) []rawField {
 	if t == nil || t.Kind() != reflect.Struct {
 		return nil
 	}
 	var out []rawField
-	for f := range t.Fields() {
-		if !f.IsExported() {
-			continue
-		}
-		name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "-" {
-			continue
-		}
-		ft := f.Type
-		nullable := ft.Kind() == reflect.Pointer || f.Tag.Get("appwire") == "nullable"
+	for _, wf := range appwiregen.WireFields(t) {
+		ft := wf.Field.Type
+		nullable := ft.Kind() == reflect.Pointer || wf.Field.Tag.Get("appwire") == "nullable"
 		for ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
-		if f.Anonymous && name == "" && ft.Kind() == reflect.Struct {
-			out = append(out, rawFieldsOf(ft)...)
-			continue
-		}
-		if name == "" {
-			name = f.Name
-		}
 		out = append(out, rawField{
-			json:     name,
+			json:     wf.Name,
 			elemType: ft,
 			nullable: nullable,
 			// omitzero omits only the zero value, so a tagged field can still
 			// be absent from a frame and is optional to a client just as an
 			// omitempty one is. The two differ in what they send for an empty
 			// slice, not in whether the key can be missing.
-			optional: strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero"),
-			doc:      appwiregen.FieldDoc(t.PkgPath(), t.Name(), f.Name),
+			optional: appwiregen.HasTagOption(wf.Opts, "omitempty") || appwiregen.HasTagOption(wf.Opts, "omitzero"),
+			doc:      appwiregen.FieldDoc(wf.Owner.PkgPath(), wf.Owner.Name(), wf.Field.Name),
 		})
 	}
 	return out
@@ -286,7 +275,7 @@ func (r *registry) addNamed(name string, t reflect.Type) {
 		if emitInterface(name, prev) != emitInterface(name, t) {
 			panic(fmt.Sprintf(
 				"appwirets: type name %q collides between %s and %s; give one a distinct Go type name so the generated TypeScript has a single, correct interface",
-				name, typeIdentity(prev), typeIdentity(t)))
+				name, appwiregen.TypeIdentity(prev), appwiregen.TypeIdentity(t)))
 		}
 		r.walkFields(t)
 		return
@@ -307,17 +296,6 @@ func (r *registry) walkFields(t reflect.Type) {
 	for _, f := range rawFieldsOf(t) {
 		r.discover(f.elemType)
 	}
-}
-
-// typeIdentity renders t package-qualified for a collision diagnostic.
-func typeIdentity(t reflect.Type) string {
-	if t == nil {
-		return "<nil>"
-	}
-	if pkg := t.PkgPath(); pkg != "" {
-		return pkg + "." + t.Name()
-	}
-	return t.String()
 }
 
 // discover finds named struct types reachable from t (through slice/map

@@ -11,6 +11,10 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { openDocBeside } from "../panes/doc/openDoc";
+import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
+import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
+import { pendingAskTurns } from "../panes/session/composer/composerTestUtils";
+import { versionedReadResponse } from "../panes/session/sessionTestUtils";
 import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
@@ -326,7 +330,7 @@ test("a deep-link lookup starts exactly once when navigation mode becomes v2", a
 
   await waitFor(() => expect(locationCalls()).toHaveLength(1));
   expect(lookupLocation).toHaveBeenCalledTimes(1);
-  expect(lookupLocation).toHaveBeenCalledWith(ref);
+  expect(lookupLocation).toHaveBeenCalledWith(ref, "retained");
   expect(locationCalls()).toEqual([
     {
       method: "evener/navigation/read",
@@ -916,6 +920,11 @@ test.each(["unrelated", "owner"])(
   async (initialMain) => {
     const location = deferred<void>();
     const client = navClient();
+    let ownerReads = 0;
+    client.on("thread/read", ({ ref }) => {
+      if (!ref) throw new Error("thread/read requires ref");
+      return versionedReadResponse(ref, ref === "local:owner" ? pendingAskTurns() : {});
+    });
     client.on("evener/navigation/read", (params: NavigationReadParams) => {
       if (params.resource === "section" && params.section === "live") {
         return wireSnapshot(
@@ -923,6 +932,13 @@ test.each(["unrelated", "owner"])(
           { sessions: [{ ...TREE_SESSION, kind: "subagent" }], remaining: 0, truncated: false },
           '"test"',
         );
+      }
+      if (params.resource === "location" && params.ref === "local:owner") {
+        ownerReads++;
+        const response = navigationRead(params);
+        const snapshot = response.data as NavigationSnapshot;
+        snapshot.metadata = { ...(snapshot.metadata as object), pin_section_id: "pins" };
+        return response;
       }
       if (params.resource === "location") {
         return location.promise.then(() =>
@@ -943,9 +959,19 @@ test.each(["unrelated", "owner"])(
 
     const user = userEvent.setup();
     const initialRef = initialMain === "owner" ? "local:owner" : "local:unrelated";
+    if (initialMain === "owner") {
+      navigationStore.setState({ mode: "unknown" });
+      window.history.pushState({}, "", `/s/${initialRef}`);
+    }
     workspaceStore.getState().openPane("session", { ref: initialRef });
     render(<AppShell client={client} />);
     await screen.findByText("Session one");
+    const ownerKey = keyID({ kind: "location", ref: "local:owner" });
+    const ownerLocation = () => navigationStore.getState().resources.get(ownerKey)?.data;
+    if (initialMain === "owner") {
+      await waitFor(() => expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" }));
+      expect(ownerReads).toBe(1);
+    }
     await user.click(screen.getByText("Session one"));
 
     const child = workspaceStore
@@ -968,6 +994,32 @@ test.each(["unrelated", "owner"])(
     expect(state.panes.find((pane) => pane.id === child?.id)?.slot).toBe("secondary");
     expect(state.focusedPaneId).toBe(child?.id);
     expect(child && conversationOpenParentRef(child)).toBe("local:owner");
+    if (initialMain === "owner") {
+      const owner = state.mainPane();
+      const parentPanel = owner && getDockviewApi()?.getPanel(owner.id);
+      const childPanel = child && getDockviewApi()?.getPanel(child.id);
+      if (!parentPanel || !childPanel) throw new Error("Expected both session panels");
+      expect(parentPanel.api.isVisible).toBe(true);
+      expect(childPanel.api.isVisible).toBe(true);
+      const hasOwnerMenu = () =>
+        screen
+          .getAllByRole("button")
+          .some((button) => button.querySelector('[data-session-actions-ref="local:owner"]'));
+      expect(hasOwnerMenu()).toBe(true);
+      expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
+      await act(async () => client.emitNotification(askPendingStatusChanged("local:owner")));
+      expect(askDockStore.getState().byRef.get("local:owner")?.batches).toHaveLength(1);
+      expect(hasOwnerMenu()).toBe(true);
+      expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
+      await act(async () => {
+        childPanel.api.moveTo({ group: parentPanel.group, position: "center" });
+        childPanel.api.setActive();
+      });
+      expect(parentPanel.api.isVisible).toBe(false);
+      expect(window.location.pathname).toBe("/s/local%3As1");
+      await waitFor(() => expect(navigationStore.getState().resources.has(ownerKey)).toBe(false));
+    }
+    expect(ownerReads).toBe(initialMain === "owner" ? 1 : 0);
   },
 );
 

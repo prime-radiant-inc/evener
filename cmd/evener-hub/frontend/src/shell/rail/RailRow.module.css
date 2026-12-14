@@ -358,10 +358,10 @@
   font-size: var(--font-size-caption);
 }
 
-/* A Live row's second line: why it sits in its band, then its host where the
- * band names it. The same quiet sentence as .quotaWait, and it truncates the
- * same way so a row is never taller than two lines. Only the word naming a
- * Needs-you row's attention takes a hue, matching the row's own dot. */
+/* A Live row's second line: why it sits in its band. The same quiet
+ * sentence as .quotaWait, and it truncates the same way so the status stays
+ * one line; the Live row's metadata line follows below. Only the word naming
+ * a Needs-you row's attention takes a hue, matching the row's own dot. */
 .why {
   composes: truncate from "../../styles/text.module.css";
   color: var(--ink-mid);
@@ -472,6 +472,10 @@
   min-width: 0;
 }
 
+/* Three-line session row anatomy: every Live row on every layout, plus
+ * every session row in the flat layout. On a compact desktop rail these
+ * rules give Live rows the same title/status/metadata reading target the
+ * flat phone drawer uses, while the rest of the tree keeps compact rows. */
 .flatSession {
   border-block-end: 1px solid color-mix(in oklab, var(--edge) 28%, transparent);
 }
@@ -513,6 +517,26 @@
   display: block;
 }
 
+/* A three-line row's status keeps the live state and the Manager role on one
+ * line. Moving the role here keeps it out of the title line's width budget, so
+ * a narrow rail does not squeeze the metadata below the offline marker. */
+.flatStatus > .statusLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.statusContent {
+  composes: truncate from "../../styles/text.module.css";
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.statusLine > [data-kind="manager"] {
+  flex: none;
+}
+
 .flatMeta {
   margin-block-start: calc(var(--space-1) / 2);
 }
@@ -528,10 +552,25 @@
 }
 
 .flatMeta > [data-host-online] {
-  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, auto) max-content;
+  column-gap: var(--space-1);
+  flex: 0 1 auto;
+  min-width: min-content;
   max-width: 40%;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.hostCueName {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostCueSuffix {
+  white-space: nowrap;
 }
 
 /* Phone drawer and tablet board: the name leads even in an unselected row.

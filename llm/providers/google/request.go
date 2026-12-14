@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -1122,13 +1121,9 @@ func interactionImageItem(p llm.ContentPart) (map[string]any, error) {
 		if len(p.Image.Data) > 0 {
 			b = p.Image.Data
 		} else {
-			path := llm.ExpandTilde(u)
-			b, err = os.ReadFile(path)
+			b, mt, err = llm.ReadLocalImageSource(u, mt)
 			if err != nil {
 				return nil, err
-			}
-			if mt == "" {
-				mt = llm.InferMimeTypeFromPath(path)
 			}
 		}
 		b, mt, err = googleInlineImageBytes(b, mt)

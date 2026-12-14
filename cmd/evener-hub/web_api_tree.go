@@ -64,6 +64,7 @@ type navigationSnapshot struct {
 	// the path-keyed projects map cannot say which host's project a row
 	// belongs to.
 	reportedProjects    map[string]identifier.Project
+	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership
 	remoteRoots         *hubcore.RootIndex
 	remoteSources       map[string]hubcore.RemoteSourceSnapshot
@@ -238,18 +239,14 @@ func projectFavoriteForSources(favorites map[string]bool, project hubcore.TreePr
 type navigationProjectBucket struct {
 	active   []hubcore.TreeProject
 	archived []hubcore.TreeProject
-	testRuns []hubcore.TreeProject
 }
 
 func navigationProjectBuckets(tree hubcore.Tree) navigationProjectBucket {
 	buckets := navigationProjectBucket{}
 	for _, p := range append(append([]hubcore.TreeProject(nil), tree.Projects...), tree.ArchivedProjects...) {
-		switch {
-		case p.IsTestRun:
-			buckets.testRuns = append(buckets.testRuns, p)
-		case p.IsArchived:
+		if p.IsArchived {
 			buckets.archived = append(buckets.archived, p)
-		default:
+		} else {
 			buckets.active = append(buckets.active, p)
 		}
 	}
@@ -257,10 +254,9 @@ func navigationProjectBuckets(tree hubcore.Tree) navigationProjectBucket {
 }
 
 func (b navigationProjectBucket) all() []hubcore.TreeProject {
-	projects := make([]hubcore.TreeProject, 0, len(b.active)+len(b.archived)+len(b.testRuns))
+	projects := make([]hubcore.TreeProject, 0, len(b.active)+len(b.archived))
 	projects = append(projects, b.active...)
 	projects = append(projects, b.archived...)
-	projects = append(projects, b.testRuns...)
 	return projects
 }
 
@@ -493,6 +489,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	carriedProjectCandidates := make(map[string]map[string]identifier.Project)
 	reportedProjects := make(map[string]identifier.Project)
 	var remoteMetas []schema.SessionMeta
+	var remoteRenameable []string
 	for _, thread := range fetch.threads {
 		meta, entry, ok := appThreadTreeEntries(thread)
 		if !ok {
@@ -523,7 +520,13 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		// active rows straight back to live (spec 08 §15 names exactly that
 		// defect). The row keeps its metadata for display; only liveness and
 		// capabilities are withheld.
-		if !tombstoned(thread.Source) && appThreadTreeLive(thread) && s.sourceOnline(thread.Source) {
+		if tombstoned(thread.Source) || !s.sourceOnline(thread.Source) {
+			continue
+		}
+		if thread.Evener.Capabilities.Rename {
+			remoteRenameable = append(remoteRenameable, meta.ID)
+		}
+		if appThreadTreeLive(thread) {
 			live = append(live, entry)
 		}
 	}
@@ -598,6 +601,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		projectIdentities:   projectIdentities,
 		projectConflicts:    projectConflicts,
 		reportedProjects:    reportedProjects,
+		remoteRenameable:    remoteRenameable,
 		remoteOwnership:     favoriteRemoteOwnerships(fetch.threads),
 		remoteRoots:         hubcore.NewRootIndex(remoteMetas),
 		remoteSources:       fetch.sources,
@@ -1100,7 +1104,9 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		LastMessage: thread.Evener.LastMessage,
 		// The role comes from the same remote thread projection, so an ended or
 		// offline host's last-known row keeps the badge its live row showed.
-		Manager: thread.Evener.Manager,
+		Manager:            thread.Evener.Manager,
+		TurnCount:          thread.Evener.TurnCount,
+		AcceptedInputTurns: thread.Evener.AcceptedInputTurns,
 	}
 	// Issue #152: a hub-synthesized fork (parent set, not a subagent) must
 	// stamp DivergenceTurn so the 96cp invariant (ParentSessionID != "" &&

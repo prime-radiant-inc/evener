@@ -103,7 +103,7 @@ jobs:
             -parallel-testing-enabled NO -only-testing:EvenerShareTests \
             -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine test
       - name: Save failed iPhone qualification diagnostics
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swift-iphone-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}

@@ -14,10 +14,12 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
+import { Split } from "lucide-react";
 import { memo, type ReactNode, useState } from "react";
 import { workspaceStore } from "../../../../shell/workspace";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
+import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { writeDraft } from "../../composer/draft";
 import { useBodyHydration } from "../bodyHydration";
@@ -41,20 +43,12 @@ const CLASS = {
   footer: requireClass(styles.footer, "usermessageitem.module.css", "footer"),
 };
 
-// A simple line-and-node "fork" glyph (straight lines only, no arcs) -
-// chosen over a Unicode character because there's no broadly-supported code point that reads
-// unambiguously as "branch/fork"; drawn with currentColor so it inherits
-// IconButton's own variant color exactly like a text glyph would.
+// A line-and-node "fork" glyph, from the icon family: there is no
+// broadly-supported code point that reads unambiguously as "branch/fork",
+// and currentColor inherits IconButton's own variant color exactly like a
+// text glyph would.
 function ForkGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <line x1="4" y1="3" x2="4" y2="13" stroke="currentColor" strokeWidth="1.3" />
-      <line x1="4" y1="8" x2="12" y2="8" stroke="currentColor" strokeWidth="1.3" />
-      <circle cx="4" cy="3" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      <circle cx="4" cy="13" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      <circle cx="12" cy="8" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
+  return <Split size={14} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
 }
 
 export interface ForkFromHereButtonProps {

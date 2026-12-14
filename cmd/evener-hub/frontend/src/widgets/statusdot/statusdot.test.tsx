@@ -1,10 +1,10 @@
-import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
 import { mediaBlock, readModuleCss } from "../../styles/cssBlock";
 import { Cadence, type CadenceState, stateFamily } from "../cadence";
 import rawCadenceStyles from "../cadence/cadence.module.css";
 import { requireClass } from "../internal/requireClass";
-import { StatusDot } from "./index";
+import { StatusDot, SubagentDot } from "./index";
 import rawStyles from "./statusdot.module.css";
 
 const styles = {
@@ -104,10 +104,33 @@ test("failed is a diamond while every other state is a round dot", () => {
   expect(CSS).toMatch(/\.dot\[data-shape="diamond"\]\s*\{[^}]*border-radius:\s*1px;[^}]*rotate\(45deg\)/);
 });
 
-test("the spinner's period is the activity motion token", () => {
+test("the spinner paints eight positions per activity period", () => {
   expect(mediaBlock(CSS, "prefers-reduced-motion: no-preference")).toMatch(
-    /animation:[^;]*var\(--motion-duration-activity\)/,
+    /animation:[^;]*var\(--motion-duration-activity\)\s+steps\(8\)/,
   );
+});
+
+test("staggered session and delegate spins align to the document clock", ({ onTestFinished }) => {
+  // jsdom has no Web Animations API. Give each ring its own running clock.
+  class Spin {
+    animationName = "spin";
+    constructor(public startTime: number) {}
+  }
+  vi.stubGlobal("CSSAnimation", Spin);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  render(<StatusDot state="working" />);
+  render(<SubagentDot delegate={{ terminal: false }} now={0} labeled />);
+  const starts = screen.getAllByRole("img").map((dot, i) => {
+    const spin = new Spin(100 + i * 250);
+    Object.assign(dot, { getAnimations: () => [spin] });
+    // Without AnimationEvent, React listens for jsdom's WebKit-prefixed event.
+    const start = new Event("webkitAnimationStart", { bubbles: true });
+    fireEvent(dot, Object.assign(start, { animationName: spin.animationName }));
+    return spin.startTime;
+  });
+  expect(starts).toEqual([0, 0]);
 });
 
 test("only the working state carries the activity spinner", () => {

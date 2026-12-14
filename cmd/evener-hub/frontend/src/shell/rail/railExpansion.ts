@@ -58,5 +58,4 @@ export function saveExpansion(overrides: ReadonlyMap<string, boolean>): void {
 // other tier is where you expect to find your work.
 export const LIVE_SECTION_KEY = "section:live";
 export const PROJECTS_SECTION_KEY = "section:projects";
-export const TEST_RUNS_SECTION_KEY = "section:test_runs";
 export const ARCHIVED_SECTION_KEY = "section:archived";

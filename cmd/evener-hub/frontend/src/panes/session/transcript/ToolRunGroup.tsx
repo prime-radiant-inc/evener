@@ -52,7 +52,8 @@ export type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
   readonly [key: `data-${string}`]: string | number | boolean | undefined;
 };
 
-export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread, memberAnchorFor }: ToolRunGroupProps) {
+export function ToolRunGroup(props: ToolRunGroupProps) {
+  const { run, sessionRef, renderContext, thread } = props;
   const context = useTranscriptRenderContext();
   const { config } = context;
   const scope = disclosureScopeForSession(context, sessionRef);
@@ -73,31 +74,37 @@ export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread, mem
       )}
       summary={<span className={CLASS.label}>{runLabel(run, toolRendererFor, { cwd: thread?.cwd })}</span>}
     >
-      <div className={CLASS.body}>
-        {run.entries.map((entry) => (
-          // The wrapper is the member's row for Find too: the call's item id
-          // rides on the element that owns the anchor, so a hit inside an open
-          // run marks and scrolls to the anchored row rather than a bare
-          // inner node.
-          <div key={entry.id} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
-            <ToolCallItem
-              item={entry.item}
-              turn={turn}
-              // Every folded entry is a settled call by construction
-              // (toolRuns.ts's foldable), so none of them is live.
-              live={false}
-              sessionRef={sessionRef}
-              renderContext={renderContext ?? context}
-              thread={thread}
-              threadFingerprint={threadFingerprintForItem(
-                entry.item,
-                thread,
-                toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-              )}
-            />
-          </div>
-        ))}
-      </div>
+      <ToolRunBody {...props} renderContext={renderContext ?? context} />
     </Disclosure>
+  );
+}
+
+function ToolRunBody({ run, turn, sessionRef, renderContext, thread, memberAnchorFor }: ToolRunGroupProps) {
+  return (
+    <div className={CLASS.body}>
+      {run.entries.map((entry) => (
+        // The wrapper is the member's row for Find too: the call's item id
+        // rides on the element that owns the anchor, so a hit inside an open
+        // run marks and scrolls to the anchored row rather than a bare
+        // inner node.
+        <div key={entry.id} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
+          <ToolCallItem
+            item={entry.item}
+            turn={turn}
+            // Every folded entry is a settled call by construction
+            // (toolRuns.ts's foldable), so none of them is live.
+            live={false}
+            sessionRef={sessionRef}
+            renderContext={renderContext}
+            thread={thread}
+            threadFingerprint={threadFingerprintForItem(
+              entry.item,
+              thread,
+              toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
+            )}
+          />
+        </div>
+      ))}
+    </div>
   );
 }

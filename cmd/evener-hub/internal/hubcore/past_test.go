@@ -36,7 +36,7 @@ func foldNow(t *testing.T, idx *PastIndex, entry PastEntry) {
 	rebuildGen := idx.rebuildGen
 	idGen := idx.idGen[entry.Row().ID]
 	idx.mu.RUnlock()
-	if !idx.foldOne(entry, rebuildGen, idGen) {
+	if !idx.foldOne(entry, "", rebuildGen, idGen) {
 		t.Fatalf("foldOne declined for %s with no racing Rebuild", entry.Row().ID)
 	}
 }
@@ -60,7 +60,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 	idx.SetOnRootChange(func() { fired++ })
 
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "probed-v2", UpdatedAt: time.Unix(1_700_000_100, 0).UTC()})
-	probe, ok, _ := idx.probeOne(id)
+	probe, _, ok, _ := idx.probeOne(id)
 	if !ok {
 		t.Fatal("expected probeOne to read the session")
 	}
@@ -128,7 +128,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 
 	// Rename-only update: same UpdatedAt, newer NameUpdatedAt.
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "new-name", NameUpdatedAt: base.Add(time.Minute), UpdatedAt: base})
-	probe, ok, _ := idx.probeOne(id)
+	probe, _, ok, _ := idx.probeOne(id)
 	if !ok {
 		t.Fatal("expected probeOne to read the session")
 	}
@@ -187,7 +187,7 @@ func fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	}
 
 	// The in-flight probe's entry (read before the eviction) must not be folded.
-	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}, ""), probeRebuildGen, probeIDGen) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base}, ""), "", probeRebuildGen, probeIDGen) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 	if _, ok := idx.findCached(id); ok {
@@ -389,7 +389,7 @@ func fuzzScenarioPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
 
 	// A fork tag re-saves without moving either timestamp.
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base, ForkLabel: "child"})
-	probe, ok, _ := idx.probeOne(id)
+	probe, _, ok, _ := idx.probeOne(id)
 	if !ok {
 		t.Fatal("expected probeOne to read the session")
 	}
@@ -422,7 +422,7 @@ func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T
 	if after == before {
 		t.Fatal("evicting an absent id did not bump its id generation")
 	}
-	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id}, ""), 0, before) {
+	if idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id}, ""), "", 0, before) {
 		t.Fatal("foldOne accepted an in-flight probe that predates the eviction")
 	}
 }
@@ -463,7 +463,7 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 
 	// A concurrent fold indexes the session between the miss's probe and its
 	// eviction.
-	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "folded"}, ""), rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "folded"}, ""), "", rebuildGen, probeIDGen) {
 		t.Fatal("foldOne declined with the current generations")
 	}
 	// The stale miss's eviction must re-validate the per-id generation and
@@ -496,7 +496,7 @@ func fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T
 		t.Fatal("evict of the unrelated id declined")
 	}
 	// ...must leave an in-flight fold of the first id able to proceed.
-	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "in-flight"}, ""), rebuildGen, probeIDGen) {
+	if !idx.foldOne(NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "in-flight"}, ""), "", rebuildGen, probeIDGen) {
 		t.Fatal("evicting an unrelated id invalidated a fold for another session")
 	}
 	if _, ok := idx.findCached(id); !ok {
@@ -633,7 +633,7 @@ func fuzzScenarioPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(projects, 0o755) })
 
-	entry, found, determinate := idx.probeOne("02wMz5Txv1C3Hut0M8GCeB")
+	entry, _, found, determinate := idx.probeOne("02wMz5Txv1C3Hut0M8GCeB")
 	if found {
 		t.Fatalf("expected no session, got %+v", entry)
 	}
@@ -797,7 +797,7 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 		t.Fatal(err)
 	}
 
-	probe, ok, _ := idx.probeOne(id) // reads v1
+	probe, _, ok, _ := idx.probeOne(id) // reads v1
 	if !ok {
 		t.Fatal("expected probeOne to read the session")
 	}
@@ -868,7 +868,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t 
 			}
 
 			writeMeta(t, proj, tc.newer)
-			probe, ok, _ := idx.probeOne(id)
+			probe, _, ok, _ := idx.probeOne(id)
 			if !ok {
 				t.Fatal("expected probeOne to read the session")
 			}
@@ -1411,15 +1411,15 @@ func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	if got.StateDir != projB {
 		t.Fatalf("StateDir = %q, want the last project in glob order %q", got.StateDir, projB)
 	}
-	if got.Row().OriginalPrompt != "from project b" {
-		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().OriginalPrompt)
+	if got.Row().PromptPrefix != "from project b" {
+		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().PromptPrefix)
 	}
 	// The fold must agree with what a full Rebuild produces for the same id.
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, ok := idx.findCached("02wMz5Txv8Vo4rqb3QYZuV")
-	if !ok || rebuilt.StateDir != projB || rebuilt.Row().OriginalPrompt != "from project b" {
+	if !ok || rebuilt.StateDir != projB || rebuilt.Row().PromptPrefix != "from project b" {
 		t.Fatalf("probe and rebuild disagree: probe=%+v rebuilt=%+v ok=%v", got, rebuilt, ok)
 	}
 }

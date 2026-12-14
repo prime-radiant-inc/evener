@@ -206,6 +206,9 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(observedJob.source == .watch)
         #expect(observedJob.tone == .neutral)
         #expect(observedJob.outcome == nil)
+        // The watch delivers how its job ended, so the row can say so.
+        #expect(observedJob.headline == .jobEnded(.commandFailed))
+        #expect(observedJob.exitCode == 1)
 
         let failedJob = try #require(try parsed("job-record-child-unreachable-failed").first)
         #expect(failedJob.source == .job)
@@ -359,12 +362,15 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(reminder?.watchTrigger == nil)
 
         // A watch id on a completion frame makes it a watch delivery, toned
-        // neutral whatever the job's exit.
+        // neutral whatever the job's exit, and headed by how the job ended.
         let completion = watch(#"job_id="self" event="completed" status="completed" reason="exit_zero" watch_id="w_2" exit_code="1""#)
         #expect(completion?.source == .watch)
         #expect(completion?.tone == .neutral)
         #expect(completion?.outcome == nil)
-        #expect(completion?.headline == .watchFired(job: "self"))
+        let asAJob = one(#"<job-notification job_id="self" event="completed" status="completed" reason="exit_zero" exit_code="1">x</job-notification>"#)
+        #expect(completion?.headline == asAJob?.headline)
+        let finished = watch(#"job_id="job_1" event="completed" status="completed" reason="exit_zero" watch_id="w_2" exit_code="0""#)
+        #expect(finished?.headline == .jobEnded(.other("completed")))
     }
 
     @Test func aJobTargetedWatchFireNamesTheFactsItsSentenceIsBuiltFrom() {

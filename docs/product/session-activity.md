@@ -23,7 +23,16 @@ the transcript viewport, the jump starts at the operation and the reader
 scrolls to the decision buttons. The composer yields
 while any request is pending and restores its draft once the session has no
 pending requests. Queued-message controls stay available while the editor is
-hidden. Stop remains available when the turn can be interrupted.
+hidden. The request also takes the place of Stop and of the Needs you
+control, so the card ends the conversation: stopping the turn is Deny, then
+Stop in the composer that returns, which offers Stop while its draft is
+empty. While the hub is out of reach, or the hub reports a remote session's
+owning host away, Deny cannot reach the session, and Stop stays under the
+card as a durable action.
+While Find or indexed history has the reading surface, Stop stays too, and
+so it does where a fold divides the conversation: the dock owns the half
+below the fold, Stop takes nothing from the transcript there, and the
+transcript ends at the fold.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes
@@ -73,8 +82,10 @@ may be incomplete. An active search keeps its loaded matches across
 reconnects and resyncs and continues paging after the collection refreshes.
 
 The primary navigation rail reduces each navigation summary to a
-compact title row whose Live rows and flat-layout session rows always carry
-their status second line; its title HoverCard exposes the summary's project,
+compact title row. Every Live row on every layout, and every session row in
+the flat layout, uses the three-line reading target: the title, its status
+second line, then quiet metadata with the age once, the actual project name,
+and any host cue. The title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
 and age context. An opted-in ACP root advertises the same shared-notes and task
@@ -241,6 +252,14 @@ mounted delegate card, notification, or inline entity reference misses in an
 incomplete subtree delegate result, it advances that binding's pagination to
 recover settled state under the resolved session owner.
 
+The web [delegate card](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx)
+watches the child transcript for quotes and counts only while the card is in
+view in a visible pane and tab. Scrolling away, hiding the pane or tab, or
+collapsing the card releases its share of the watch. A mounted card keeps its
+last five quotes and counts so the reader keeps their place while the watch
+reconnects on return. The parent still supplies status, and an open child
+conversation keeps its own subscription. Preview cards never start a watch.
+
 On iPhone, the child transcript uses its activity alias as the compact title.
 Tapping the title reveals the conversation name and the immediate parent from
 the child's activity context, including when a link opens a nested child directly.
@@ -260,18 +279,28 @@ A quiet parent's turn has ended, but the background jobs, running children and
 armed watches it owns are wake facts (the row's `wake_pending`, or against an
 older hub the job, watch and subagent counts it already sends), so between
 turns the row reads waiting, whatever failed children it also carries. A
-waiting session is still in flight: both clients file it in Working, after
-the sessions whose own turn is active, and everything that asks whether a
+waiting session is still in flight: both clients file it in their Waiting
+band, between Working and Idle, and everything that asks whether a
 session is in flight (the phone's background conversation holds, its stop
 notification) treats it as running. It keeps its own class and word, and its
 line says what will wake it. A row waiting on running subagents draws the
 working ring or pulse, since work runs on its behalf; a row only a job or an
 armed watch will wake draws no mark, like an idle one, and its line names the
 job or the watches. What asks whether the session's own turn runs (the Stop
-control, the wire's `active` state, the conversation's title state line) does
-not count a waiting session. On the phone, the conversation of a session
-resting on its running agents shows the composer's liveness line waiting on
-them, which opens the Agents list.
+control and the wire's `active` state) does not count a waiting session.
+On the phone, current activity appears once, above the transcript. It stays
+visible when the title scrolls away and uses the Board's reason, such as the
+current intent or a wait on running agents. A newer step or provider retry
+replaces a finished call's intent. A live retry also takes priority over a
+background job. A quiet call still opens its evidence. The conversation keeps
+the longer silence measured by the Board or the thread, so the stuck warning
+can appear while the Board is offscreen. During a retry, the warning wraps
+to keep the cause, attempt and duration visible. When the thread confirms a
+turn has ended, its activity clears without waiting for the Board to refresh.
+A wait on agents, jobs or watches can outlast the turn.
+Tapping a wait on running agents opens Agents, even after the parent turn ends.
+A pending sandbox or ACP approval takes precedence over current activity.
+The activity returns if work resumes after the decision.
 A pending `ask_user` question or a `communicate` stop with
 `next="send_and_await_answer"` owns the daemon's `awaiting` state; the wire's
 `awaitingAnswer` names the latter, and a pending approval is a separate reason
@@ -356,9 +385,11 @@ the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
 running-job, armed-watch and running-child counts an older hub already sends)
 is waiting: it will wake on its own and never enters the needs-you family.
 A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. Live's bands (`bandOf` and its Swift
-port `BoardState.band`) file working and waiting in Working, the waiting rests
-after the active turns and newest finished turn first, and only idle in Idle.
+the warning; every other rest is idle. The shared `bandOf` files working and
+waiting together in Working, the waiting rests after the active turns and
+newest finished turn first, and only idle in Idle; the web rail and the phone
+Board part the waiting rests out into a Waiting band of their own, between
+Working and Idle (the rail's `railLiveBands`, the phone's `BoardState.band`).
 The phone Board marks and
 state line, Board search marks, the browser's Cadence family and the
 notification level all read it. A pending approval never masks a failure, a
@@ -370,14 +401,12 @@ identifies a pending approval, its tool and target travel together into the
 Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
 
-The rail's title card and its working rows are the navigation surfaces that
-also consume the [session pulse meter](pulse-meter.md): while the card is
-open on a working row, and while a Live row works, each asks the [rail
-activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-for that row's ref on the read's documented cadence and ground rules, so a
-working row's second line names the session's latest tool intent over the
-job it is running, the way the phone Board's row does; the card keeps its
-own read while it is open.
+Working Live rows and their open title cards share the [session pulse
+meter](pulse-meter.md) sample for each ref. The [rail activity
+hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) batches
+reads by source. Opening a card on a sampled row reuses its status. The
+row's second line prefers the latest tool intent over the running job,
+as the phone Board does.
 
 The card settles a working status in the phone Board's order: running
 subagents, then the shared quiet/stuck rule, then `latestIntent`, then the
@@ -387,6 +416,16 @@ state word; a job that stated no intent keeps showing its command. It does
 not derive a subagent line from the row's tally, which the card's own Subagents
 row already names. The non-working statuses keep their existing vocabulary
 (`Not started`, `Failed`, or the humanized state).
+
+A quiet session is `dormant` only when its owning hub's indexed metadata
+records neither a completed model response nor an accepted user input.
+`thread/list` carries both counts (`turnCount` and `acceptedInputTurns`) for
+live and saved rows, and the receiving hub preserves them in remote navigation
+summaries. On hubs that exchange this history, a previously used idle session
+keeps its activity age; only a genuinely never-run quiet session presents
+`Not started`. An older owning hub that omits these counts leaves the receiving
+hub without accepted-input evidence, so a used idle session can still present
+`Not started`.
 
 A row speaks for one job, and the command and intent it carries always come
 from that same job, so a row never pairs one command with another job's
@@ -1046,15 +1085,26 @@ The conversation carries the Needs you triage as one floating control over the
 content, on the line of the waiting or refused pill above the composer:
 tapping opens the next session that needs attention in the Board's order,
 holding lists every session that does, and the control is gone when nothing
-does or while the open conversation's own question waits for its answer. From
+does or while the open conversation's own question or approval waits on the
+person. From
 a conversation pushed over another, the queue keeps the one beneath, and the
 tap returns to it when it is the next that needs attention. The first row of
-the dock stops short of it, and it stays in reach with the keyboard up. The
-question's card is a row of the transcript and scrolls with it, while its
-Send stays above the composer. Where the device draws a vertical rail, as
-the Duo cover and open poses do, the control lives in the rail with the
-conversation's other toolbar actions. The Board keeps recent conversations
-and New session; the system chevron and edge swipe return there. A Board row's
+the dock stops short of it, and it stays in reach with the keyboard up.
+On both Duo displays, the control sits in the vertical rail with the other
+toolbar actions. It stays level with Send as the keyboard opens or closes
+and as the draft grows.
+
+The question, options, answer field and Next or Send button scroll together
+as one transcript card. Next brings the new prompt into view. A question on
+the Board hides the message composer while the conversation opens. After the
+first read, the thread alone determines whether a question is pending, even
+while its body loads. Clearing the last question restores the draft without
+waiting for the Board to refresh. While a question or approval hides the draft,
+Quote and queued-message Edit wait. Selecting text and removing a queued
+message remain available.
+
+The Board keeps recent conversations and New session; the system chevron
+and edge swipe return there. A Board row's
 Session info shortcut inspects that row without selecting its conversation.
 The Session actions menu offers Archive only from an eligible stopped top-level
 session's own selected conversation, including a fork continuation. Delegate
@@ -1073,8 +1123,9 @@ The holds are capped; Needs-you sessions and those whose own turn is active
 take them ahead of waiting sessions, whose threads stay quiet until something
 wakes them, and within each
 group a held session keeps its hold and free places go to the most recently
-active. It lets go when the session leaves Needs-you and Working, after saving the final
-state, and every holder's subscription ends with the connection as before. A
+active. It lets go when the session leaves Needs-you, Working and Waiting, after
+saving the final state, and every holder's subscription ends with the connection
+as before. A
 Recent session is read once through a share of the same lease, given up as soon
 as the read lands, so the subscription a hub registers for a read of a session
 with a live relay ends unless a view holds it. Saved snapshots and Board
@@ -1458,7 +1509,7 @@ collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. Transcript watch
 references use the transcript's own watch evidence. This view lifetime does not
 cause an `evener/thread/*` activity read for every session in the navigation
-rail; the rail's open title card makes only its own one-ref pulse read, as
+rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
 Interactive root sessions write entity references as Markdown links with
@@ -1585,8 +1636,31 @@ Navigation uses representation version 3 independently of connection protocol
 `evener-appwire-v7`. Clients request version 3 and the hub advertises that
 representation. There is no version 2 emission or fallback path.
 
+The hub lists each project in `projects` or `archived_projects` according to
+its archive status. Saved session origins do not affect placement. Older clients
+require the `test_runs` descriptor, so the hub keeps its count at zero and
+returns an empty page for that catalog until the next protocol break.
+
+Older hubs can mix active and archived projects in `test_runs` in any order.
+Clients place rows by `is_archived`. Both Projects and Archived can fetch the
+next page, even if every row so far belongs to the other list. Switching lists
+keeps the pages already loaded. A failed page stays retryable while the other
+catalog can still advance. On reconnect, the Board keeps the older hub’s rows
+until fresh data replaces them or the manifest confirms the catalog is empty.
+
+While the React Native Board is visible, it retries failed reads of the mixed
+catalog until they succeed or the hub reports it empty. Each chip shows the
+section’s ordinary total plus the mixed rows already assigned to that section.
+
+Unrelated folders in Projects and Archived can share the `no-project` key
+when their working directories are missing. Keep their rows, expansion state
+and pages separate. An unscoped read finds Projects first, so use the original
+key and source catalog for an archived folder’s root and pages. The same rule
+applies to `test_runs` until the minimum supported hub no longer sends projects
+there. A location without a catalog uses an unscoped project read.
+
 Navigation carries own-session running-job and watch counts plus bounded running
-command text for compact rows. It carries no job or watch detail arrays and no
+command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.
 Attention and the existing compact root subagent tally keep their own meanings;
 collection downloads do not establish their authority. See the

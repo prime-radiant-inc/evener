@@ -529,6 +529,32 @@ func TestHandshakeHonorsDeadlineAndReaps(t *testing.T) {
 		t.Fatal("child not reaped")
 	}
 }
+
+// TestOpenReturnsTheHandleWhenCleanupCannotConfirmExit pins the teardown
+// contract: a failed binding whose close cannot confirm the harness exited
+// still hands back the session, so the caller can finish closing a process
+// that may still be running.
+func TestOpenReturnsTheHandleWhenCleanupCannotConfirmExit(t *testing.T) {
+	cmd := command(t, "stall")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	restore := closeSessionForOpen
+	t.Cleanup(func() { closeSessionForOpen = restore })
+	closeErrProbe := errors.New("probe harness has not exited")
+	closeSessionForOpen = func(*Session) error { return closeErrProbe }
+
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+	if s == nil {
+		t.Fatalf("Open dropped the handle after a cleanup close that could not confirm exit: %v", err)
+	}
+	if !errors.Is(err, closeErrProbe) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Open error = %v, want the bind, context and close errors", err)
+	}
+	closeSessionForOpen = restore
+	if err := s.Close(); err != nil {
+		t.Fatalf("closing the returned session after the failed cleanup: %v", err)
+	}
+}
 func TestRejectInheritedEnvironment(t *testing.T) {
 	cmd := command(t, "stream")
 	cmd.Env = nil

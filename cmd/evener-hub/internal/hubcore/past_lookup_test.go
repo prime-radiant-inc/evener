@@ -42,9 +42,9 @@ func TestPastIndexRecentModelsWithoutALimitIsEmpty(t *testing.T) {
 	}
 }
 
-func TestPastIndexMergeSearchResultsOfNothingIsEmpty(t *testing.T) {
-	if got := NewPastIndex("").mergeSearchResults(nil, nil, 1, 0); got != nil {
-		t.Fatalf("mergeSearchResults(nil, nil) = %v, want nil", got)
+func TestPastIndexSearchMatchesOfNothingIsEmpty(t *testing.T) {
+	if got := NewPastIndex("").pastEntriesInIndexOrder(nil, 1, 0); got != nil {
+		t.Fatalf("pastEntriesInIndexOrder(nil) = %v, want nil", got)
 	}
 }
 

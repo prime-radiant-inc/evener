@@ -156,8 +156,8 @@ func archivedListCandidates(hint navigationResourceKind) []navigationResourceKin
 // ArchivedList returns the page of archived rows of request's project that
 // follows request.After in the requested session order, from the catalog
 // holding the project now (archivedListCatalog). A project none of the
-// catalogs it may be read from holds answers an empty page: it was deleted,
-// or became or stopped being a test run, since the rail listed it.
+// catalogs it may be read from holds answers an empty page: it was deleted
+// since the rail listed it.
 func (p navigationProjection) ArchivedList(ctx context.Context, request navigationArchivedListRequest) (navigationArchivedPage, error) {
 	catalog, project := p.archivedListCatalog(request.Hint, request.ProjectKey)
 	list, err := p.archivedList(ctx, catalog, project, request.ProjectKey, request.SortKey)

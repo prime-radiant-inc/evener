@@ -209,25 +209,41 @@ func (m *hubHostManager) lockName(name string) (unlock func(), err error) {
 // finalizeOrCollide writes the mutation's finalizing receipt. It returns the
 // collision-dropped arm when a hand edit won the race for hub.toml, and nil when
 // the mutation's own write stands.
-func (m *hubHostManager) finalizeOrCollide(plan *hostCommitPlan, receipt HostMutationReceipt, remnantID string, remnant *HostTeardownRemnant) (*appwire.HostMutationResult, error) {
+func (m *hubHostManager) finalizeOrCollide(plan *hostCommitPlan, receipt HostMutationReceipt, remnantID string, remnant *HostTeardownRemnant, afterFinalize func()) (*appwire.HostMutationResult, error) {
 	finalized, err := m.finalizeReceipt(plan, receipt, remnantID, remnant)
 	if err != nil {
 		return nil, err
 	}
 	if finalized.Outcome == hostReceiptOutcomeCollisionDropped {
+		// Every committed host mutation converges here after its live phase
+		// and after the collision reconcile, so this is the one point the
+		// sink may fire: a scheduler woken by it can never read a manifest
+		// that predates the source changes the commit made. It emits under
+		// the mutation lock like agentsDoc does — the sink busts a navigation
+		// memo and cannot re-enter the manager. Receipt replays, pre-commit
+		// refusals, and compensations that un-commit never reach this point.
+		m.hook.EmitCommitted(hostCommitted{})
 		arm := m.collisionArm(finalized)
 		return &arm, nil
 	}
+	// The committed outcome's live-phase tail runs before the sink fires,
+	// so the wake observes it: a removal drops its derived state here.
+	if afterFinalize != nil {
+		afterFinalize()
+	}
+	m.hook.EmitCommitted(hostCommitted{})
 	return nil, nil
 }
 
 // finishMutation finalizes a mutation whose live phase succeeded. A clean
 // finalize leaves no remnant record, so the receipt carries no remnantId (§6:
-// the field is present exactly when a remnant exists). It returns the
-// collision-dropped arm when one applies and nil otherwise.
-func (m *hubHostManager) finishMutation(plan *hostCommitPlan, receipt HostMutationReceipt) (*appwire.HostMutationResult, error) {
+// the field is present exactly when a remnant exists). afterFinalize runs on
+// the committed outcome after receipt finalization and before the shared
+// hook fires. It returns the collision-dropped arm when one applies and nil
+// otherwise.
+func (m *hubHostManager) finishMutation(plan *hostCommitPlan, receipt HostMutationReceipt, afterFinalize func()) (*appwire.HostMutationResult, error) {
 	receipt.RemnantID = ""
-	return m.finalizeOrCollide(plan, receipt, "", nil)
+	return m.finalizeOrCollide(plan, receipt, "", nil, afterFinalize)
 }
 
 // teardownFailureArm finalizes a mutation committed with a failed teardown and
@@ -238,7 +254,7 @@ func (m *hubHostManager) finishMutation(plan *hostCommitPlan, receipt HostMutati
 // render what its replay renders.
 func (m *hubHostManager) teardownFailureArm(plan *hostCommitPlan, kind hostMutationKind, seam string, receipt HostMutationReceipt, remnantID string, remnant HostTeardownRemnant) (appwire.HostMutationResult, error) {
 	receipt.Outcome = hostReceiptOutcomeTeardownFailure
-	collision, err := m.finalizeOrCollide(plan, receipt, remnantID, &remnant)
+	collision, err := m.finalizeOrCollide(plan, receipt, remnantID, &remnant, nil)
 	if err != nil {
 		return appwire.HostMutationResult{}, err
 	}
@@ -429,7 +445,7 @@ func (m *hubHostManager) AddResult(ctx context.Context, params appwire.HostAddPa
 	// registration above — there are no superseded handles to destroy — so its
 	// pinned target is empty and the re-run is a no-op (spec §5: "where the
 	// pinned target is empty the re-run is a no-op").
-	collision, err := m.finishMutation(plan, receipt)
+	collision, err := m.finishMutation(plan, receipt, nil)
 	if err != nil {
 		return appwire.HostMutationResult{}, err
 	}
@@ -694,7 +710,7 @@ func (m *hubHostManager) UpdateResult(ctx context.Context, params appwire.HostUp
 		}
 		m.registerSource(stored)
 	}
-	collision, err := m.finishMutation(plan, receipt)
+	collision, err := m.finishMutation(plan, receipt, nil)
 	if err != nil {
 		return appwire.HostMutationResult{}, err
 	}
@@ -869,14 +885,16 @@ func (m *hubHostManager) RemoveResult(ctx context.Context, params appwire.HostRe
 		receipt.Row = hostReceiptRowFor(host)
 		return m.teardownFailureArm(plan, hostMutationRemove, "remove-host", receipt, remnantID, remnant)
 	}
-	collision, err := m.finishMutation(plan, receipt)
+	// The removal's derived state drops after receipt finalization and before
+	// the shared hook fires, so a woken scheduler never observes the removed
+	// host's source or threads.
+	collision, err := m.finishMutation(plan, receipt, func() { m.dropHostDerivedState(host.Name) })
 	if err != nil {
 		return appwire.HostMutationResult{}, err
 	}
 	if collision != nil {
 		return *collision, nil
 	}
-	m.dropHostDerivedState(host.Name)
 	return committedArm(hostMutationRemove, removedRow), nil
 }
 

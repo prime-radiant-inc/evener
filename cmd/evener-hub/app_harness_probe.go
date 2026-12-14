@@ -40,6 +40,10 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 	defer cleanup()
 	cmd := profile.NewCommand(ctx, dir)
 	child, err := acpclient.Open(ctx, cmd, dir, "", nil, nil)
+	if err != nil && child != nil {
+		// Open kept the handle because its close could not confirm exit.
+		_ = child.Close()
+	}
 	if errors.Is(err, acpclient.ErrStartAuthRequired) {
 		return "loginRequired"
 	}

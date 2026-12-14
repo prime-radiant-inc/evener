@@ -146,6 +146,13 @@ allowed, "Something else…" for free text, then Send answers).
 **Sandbox approvals.** Show the current request inline at the live end of the
 transcript. Keep the full target, permission scope, Allow once and Deny
 together. Hide the composer while any approval is pending and keep its draft.
+The approval also takes the place of Stop and Needs you, so with no messages
+waiting the card ends the screen: stopping the turn is Deny, then Stop. While
+the hub is out of reach, or the hub reports the session's own host away,
+Deny cannot be sent, so Stop stays under the card.
+Reading with Find or in located history keeps Stop too, and so does a fold
+across the conversation: the dock owns the half below it, so Stop costs the
+transcript nothing there.
 
 **Composer.** A glass capsule that grows with the text. Inside its leading
 edge, the "+" menu offers attachments, Paste, slash commands, and mentions.
@@ -161,7 +168,8 @@ The draft, including attachments, is saved per session as the person types.
 **Needs you** floats over the content on the waiting or refused pill's
 line above the composer: tapping goes to the next session that needs the
 person, holding lists every session that does, and it is absent when
-nothing does or while this conversation asks its own question. Beside a
+nothing does or while this conversation asks its own question or waits on
+its own approval. Beside a
 system vertical rail, as on the Duo cover and open poses, it lives in the
 rail. It is the same triage loop as the Board, without going back.
 

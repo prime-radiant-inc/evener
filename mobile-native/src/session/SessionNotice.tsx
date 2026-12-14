@@ -1,6 +1,6 @@
 // A session that cannot accept a prompt offers its recovery action here.
-import { Pressable, Text, View } from "react-native";
-import { radius } from "../design/tokens";
+import { Text, View } from "react-native";
+import { Button } from "../sheet/Grouped";
 import { allowFontScaling, useColors, useTextScale } from "../ui";
 
 type NoticeCopy = { text?: string; button?: string; busy?: string };
@@ -75,29 +75,9 @@ export function SessionNotice({
 				</Text>
 			) : null}
 			{copy.button ? (
-				<Pressable
-					accessibilityRole="button"
-					accessibilityLabel={label}
-					accessibilityState={{ disabled: off, busy }}
-					disabled={off}
-					onPress={onPress}
-					style={({ pressed }) => ({
-						alignSelf: "flex-start",
-						minHeight: 44,
-						justifyContent: "center",
-						paddingHorizontal: 16,
-						borderRadius: radius.capsule,
-						backgroundColor: palette.accentFill,
-						opacity: off ? 0.5 : pressed ? 0.7 : 1,
-					})}
-				>
-					<Text
-						allowFontScaling={allowFontScaling}
-						style={{ color: palette.onFill, fontSize: 17 * scale, lineHeight: 24 * scale, fontWeight: "600" }}
-					>
-						{label}
-					</Text>
-				</Pressable>
+				<View testID="session-notice-action" style={{ alignItems: "flex-start" }}>
+					<Button primary compact label={label ?? ""} disabled={off} busy={busy} onPress={onPress ?? (() => {})} />
+				</View>
 			) : null}
 		</View>
 	);

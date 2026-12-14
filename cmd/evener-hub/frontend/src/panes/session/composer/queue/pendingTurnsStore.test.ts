@@ -1035,16 +1035,26 @@ test("the outbox's interval scan re-renders nothing when the durable records hav
   }
 });
 
-test("the outbox's interval scan publishes a recovery edit another tab made", async () => {
+test.each([false, true])("interval discovery publishes a silent recovery edit with parked work: %s", async (parked) => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
     const rejected = await enqueueRejectedSend(storage, "first draft");
-    await connect();
+    await connect({ evener: { ...thread().evener, mutationStateAuthoritative: true } });
     const recovery = renderHook(() => useRecoveryEntries("ref_a"));
     await flushPendingTurnsProjectionForTests();
     expect(recovery.result.current).toEqual([expect.objectContaining({ composerText: "first draft" })]);
+
+    if (parked) {
+      const { clientMutationId } = await storage.enqueueIntent(rejected);
+      await storage.markAttempted(clientMutationId);
+      await storage.markUnknown(clientMutationId, "blockedUnknown");
+      await storage.cancelUnattempted("ref_a");
+      vi.advanceTimersByTime(2_000);
+      await flushPendingTurnsProjectionForTests();
+      expect((await storage.getOutbox(clientMutationId))?.stopFenced).toBe(true);
+    }
 
     // Another tab edits the row: the write lands in the shared storage, and
     // nothing announces it to this one.

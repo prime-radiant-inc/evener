@@ -849,6 +849,46 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
   }
 });
 
+test("aborted clearCachedSessions preserves already-painted pre-ready previews while invalidating in-flight lookups", async () => {
+  const paintedRef = "ref_preview_abort_painted";
+  const inflightRef = "ref_preview_abort_inflight";
+  await seedCachedOutlineWithBody(cache, paintedRef);
+  await seedCachedOutlineWithBody(cache, inflightRef);
+
+  const client = new FakeClient("connecting");
+  connectionStore.getState().connect(client);
+
+  const paintedView = render(<ClaimingSession ref={paintedRef} />);
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has(paintedRef)).toBe(true));
+  expect(outlineSessionForTests(paintedRef)).toBeDefined();
+
+  const origGet = cache.getSessionByRef.bind(cache);
+  const gate = deferred<Awaited<ReturnType<typeof origGet>>>();
+  const getSpy = vi.spyOn(cache, "getSessionByRef").mockImplementationOnce(() => gate.promise);
+  const inflightView = render(<ClaimingSession ref={inflightRef} />);
+  await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
+  const staleResult = await origGet(HUB, inflightRef);
+
+  const clearSpy = vi.spyOn(cache, "clear").mockResolvedValueOnce({ committed: false, epoch: 0 });
+  expect(await clearCachedSessions()).toEqual({ committed: false });
+  clearSpy.mockRestore();
+
+  // Already-painted preview survived the aborted Clear.
+  expect(threadsStore.getState().threads.has(paintedRef)).toBe(true);
+  expect(outlineSessionForTests(paintedRef)).toBeDefined();
+
+  // In-flight pre-Clear lookup token was still invalidated.
+  gate.resolve(staleResult);
+  await flushUntil(() => false, 10);
+  expect(threadsStore.getState().threads.has(inflightRef)).toBe(false);
+  getSpy.mockRestore();
+
+  act(() => {
+    paintedView.unmount();
+    inflightView.unmount();
+  });
+});
+
 test("a reader mounted during reconnect and unmounted before readiness releases nothing", async () => {
   const ref = "ref_claim_reconnect";
   const owner = connectReadyFakeClient((fake) => {

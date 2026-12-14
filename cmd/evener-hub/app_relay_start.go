@@ -181,10 +181,8 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 		r.mu.Unlock()
 		fireObserveHubRelayWait()
 
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			return relayClaim{}, false, ctx.Err()
+		if err := waitForRelayReady(ctx, ready); err != nil {
+			return relayClaim{}, false, err
 		}
 
 		registerExisting := func() (bool, error) {
@@ -214,6 +212,17 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 	return relayClaim{relayCtx: relayCtx, relayHandle: relayHandle, cancelRelay: cancelRelay, stopInitialCancellation: stopInitialCancellation, departed: departed}, false, nil
 }
 
+func waitForRelayReady(ctx context.Context, ready <-chan struct{}) error {
+	appserver.MarkSlowRead(ctx, "relay_ready", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // publishRelay subscribes the source, registers the subscriber and publishes
 // the handle as established, returning the source's notification stream.
 func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, claim relayClaim) (<-chan appwire.Notification, error) {
@@ -237,7 +246,9 @@ func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, cl
 	if err := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); err != nil {
 		return nil, err
 	}
+	appserver.MarkSlowRead(ctx, "subscribe", appwire.Ref{})
 	notifications, err = source.SubscribeThread(relayCtx, subscribeParams)
+	appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	if fenceErr := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); fenceErr != nil {
 		err = fenceErr
 	}

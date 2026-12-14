@@ -655,6 +655,7 @@ export function Button({
 	compact = false,
 	disabled = false,
 	expanded,
+	busy,
 	accessibilityLabel,
 }: {
 	label: string;
@@ -668,12 +669,16 @@ export function Button({
 	compact?: boolean;
 	disabled?: boolean;
 	expanded?: boolean;
+	/** A recovery action is in flight. The caller keeps the control disabled;
+	 * this preserves that pending state for accessibility. */
+	busy?: boolean;
 	/** VoiceOver's name when the label alone doesn't say what it acts on, as
 	 * for a row's "Install" ("Install tool from acme"). */
 	accessibilityLabel?: string;
 }) {
 	const { palette } = useColors();
 	const scale = useTextScale();
+	const accessibilityState = { disabled, expanded, ...(busy === undefined ? null : { busy }) };
 	if (text || (primary && compact)) {
 		const target = minimumTarget();
 		const compactPrimary = !text;
@@ -681,7 +686,7 @@ export function Button({
 			<Pressable
 				accessibilityRole="button"
 				accessibilityLabel={accessibilityLabel ?? label}
-				accessibilityState={{ disabled, expanded }}
+				accessibilityState={accessibilityState}
 				disabled={disabled}
 				onPress={onPress}
 				style={({ pressed }) => ({
@@ -717,7 +722,7 @@ export function Button({
 		<Pressable
 			accessibilityRole="button"
 			accessibilityLabel={accessibilityLabel}
-			accessibilityState={{ disabled, expanded }}
+			accessibilityState={accessibilityState}
 			disabled={disabled}
 			onPress={onPress}
 			hitSlop={reach > 0 ? { top: reach, bottom: reach } : undefined}

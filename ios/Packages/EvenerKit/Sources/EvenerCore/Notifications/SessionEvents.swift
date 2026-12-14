@@ -174,7 +174,7 @@ struct SessionEventTracker: Equatable {
     mutating func update(
         _ bands: BoardBands, complete: Bool, offlineHosts: Set<String> = [], readsSettled: Bool = true
     ) -> SessionEventChanges {
-        let rows = bands.needsYou + bands.working + bands.idle
+        let rows = bands.needsYou + bands.working + bands.waiting + bands.idle
         guard let before = causes else {
             causes = Dictionary(rows.compactMap { row in
                 Self.cause(of: row).map { (row.ref, Cause(kind: $0.kind, key: $0.key, active: false, host: row.hostId)) }

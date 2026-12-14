@@ -112,6 +112,11 @@ export interface SessionRailNode extends WidgetTreeNode {
   liveHost?: { label: string; online: boolean };
 }
 
+/** Live's bands as the rail shows them: the shared attention model's three,
+ * plus the Waiting band the rail splits out of the shared Working band
+ * (liveBands.ts). */
+export type RailBand = Band | "waiting";
+
 /** One of Live's bands as a tree branch (liveBands.ts). The band is a fold:
  * collapsing it hides its rows and keeps its count. Usually session rows; the
  * Needs-you band also holds its own "+N older" row while the tier holds more
@@ -119,7 +124,7 @@ export interface SessionRailNode extends WidgetTreeNode {
  * rows it speaks for. */
 export interface BandRailNode extends WidgetTreeNode {
   kind: "band";
-  band: Band;
+  band: RailBand;
   children: RailNode[];
 }
 
@@ -141,15 +146,15 @@ export interface ProjectRailNode extends WidgetTreeNode {
   // The host a row's launch affordances target, not this hub: the host a
   // "Host, then project" copy nests under, or the first owning host in
   // rail order on every row that renders a project's own shape
-  // (project-first, flat, test-runs, and the archived tiers). The
+  // (project-first, flat, and the archived tiers). The
   // builder's no-sources call leaves it absent: that call is for
   // callers with no manifest to read.
   spawnHost?: string;
   // True on the ONE row that renders the project's aggregate facts - the
   // overflow row and the rollup signal/badge - so they read once instead of
   // claiming per-host counts the wire does not carry: every row that
-  // renders a project's own shape (flat, project-first, test-runs,
-  // the archived tiers), or the first rows-bearing copy in rail order in
+  // renders a project's own shape (flat, project-first, the archived
+  // tiers), or the first rows-bearing copy in rail order in
   // host-first. A hostless row (the builder's no-sources call) still reads
   // its aggregate role from that absence.
   canonicalCopy?: boolean;
@@ -191,6 +196,8 @@ export interface OverflowRailNode extends WidgetTreeNode {
   kind: "overflow";
   count: number;
   pages: OverflowPage[];
+  /** An older hub's mixed catalog can continue in Archived. */
+  inArchive?: boolean;
   /** The live band whose tier this row pages, set only where the row renders
    * away from that band's fold. Two capped lists can end their rows side by
    * side - the Needs-you band's own page row renders after the bands when
@@ -431,7 +438,7 @@ export function liveSessionNode(
 
 type BandNodeCacheEntry = Readonly<{ expanded: boolean; children: RailNode[]; value: BandRailNode }>;
 const bandNodeCache = new Map<string, BandNodeCacheEntry>();
-export function cachedBandNode(id: string, band: Band, expanded: boolean, children: RailNode[]): BandRailNode {
+export function cachedBandNode(id: string, band: RailBand, expanded: boolean, children: RailNode[]): BandRailNode {
   const cached = bandNodeCache.get(id);
   if (
     cached &&
@@ -531,12 +538,11 @@ export function projectDisplayLabels(projects: readonly RailProject[]): Map<stri
   return labels;
 }
 
-/** Builds rail nodes for the Projects and Test-runs tiers: both are
- * TreeProject[] on the wire, both ship their sessions inline (no lazy
- * load - only archived-project stubs omit sessions; see
- * cmd/evener-hub/web_api_tree.go's apiTreeProject doc comment), so both use
- * this same builder. Sessions are newest-created first, a running session
- * does not move its row.
+/** Builds rail nodes for the project tier: TreeProject[] on the wire that
+ * ship their sessions inline (no lazy load - only archived-project stubs omit
+ * sessions; see cmd/evener-hub/web_api_tree.go's apiTreeProject doc
+ * comment). Sessions are newest-created first, a running session does not
+ * move its row.
  *
  * With sources the rows name their launch host, so a remote-owned
  * project's "+" cannot fall back to this hub

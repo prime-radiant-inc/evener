@@ -1,3 +1,5 @@
+import { X } from "lucide-react";
+import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./failureglyph.module.css";
 
@@ -14,9 +16,7 @@ const CLASS = {
 export function FailureGlyph() {
   return (
     <span role="img" aria-label="Failed" className={CLASS.glyph} data-testid="failure-glyph">
-      <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-        <path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
+      <X size={10} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />
     </span>
   );
 }

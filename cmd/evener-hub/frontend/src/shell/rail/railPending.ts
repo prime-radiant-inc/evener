@@ -26,7 +26,6 @@ export interface RailResources {
   pinSections: readonly RailPinSection[];
   projects: readonly RailProject[];
   archivedProjects: readonly RailProject[];
-  testRuns: readonly RailProject[];
   liveOverflow?: { remaining: number; offset: number; limit: number };
   needsYouOverflow?: { remaining: number; offset: number; limit: number };
   catalogOverflow?: Partial<
@@ -77,7 +76,6 @@ function mapSessions(resources: RailResources, fn: (node: RailSession) => RailSe
     })),
     projects: projects(resources.projects),
     archivedProjects: projects(resources.archivedProjects),
-    testRuns: projects(resources.testRuns),
   };
 }
 
@@ -100,11 +98,8 @@ export function buildPinSourceIndex(resources: RailResources, options?: PinSourc
   });
   addProjects(resources.projects);
   addProjects(resources.archivedProjects);
-  addProjects(resources.testRuns);
   if (options) {
-    const currentKeys = new Set(
-      [...resources.projects, ...resources.archivedProjects, ...resources.testRuns].map((project) => project.key),
-    );
+    const currentKeys = new Set([...resources.projects, ...resources.archivedProjects].map((project) => project.key));
     for (const detail of options.projectDetails) {
       if (detail.generationID === options.generationID && currentKeys.has(detail.projectKey)) add(detail.rows);
     }
@@ -161,7 +156,6 @@ function applyOne(resources: RailResources, op: PendingOp, pinSources: PinSource
         ...resources,
         projects: keep(resources.projects),
         archivedProjects: keep(resources.archivedProjects),
-        testRuns: keep(resources.testRuns),
       };
     }
     case "sessionPin":
@@ -209,7 +203,6 @@ function applyOne(resources: RailResources, op: PendingOp, pinSources: PinSource
         ...resources,
         projects: update(resources.projects),
         archivedProjects: update(resources.archivedProjects),
-        testRuns: update(resources.testRuns),
       };
     }
   }

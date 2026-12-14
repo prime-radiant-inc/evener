@@ -8,9 +8,9 @@ import (
 	"sync"
 )
 
-// indexSchemaVersion versions the shared index.db schema. index.db is written
-// by the archive, favorite, and pin stores (and the past index's FTS mirror),
-// so its header reserves PRAGMA user_version for schema versioning — see
+// indexSchemaVersion versions the durable index.db schema. index.db is written
+// by the archive, favorite, pin, session-seen and hub-identity stores, so its
+// header reserves PRAGMA user_version for schema versioning — see
 // sqlite_dsn.go.
 const indexSchemaVersion = 1
 

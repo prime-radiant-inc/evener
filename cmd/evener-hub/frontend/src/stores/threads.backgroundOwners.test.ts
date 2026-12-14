@@ -102,6 +102,61 @@ function unsubscriptions(fake: FakeClient): number {
 // Original owner/outbox assertions and timelines moved from threads.background.
 // Only the real storage boundary and canonical optional read generation differ.
 describe("background thread claims", () => {
+  test("an offscreen reply builds its display once on first read, with every received fragment", async () => {
+    const ref = "local:one";
+    const fake = connectCurrentClient();
+    const response = currentRead(ref);
+    const slot = response.overlay![0]!;
+    slot.item.status = "inProgress";
+    response.thread.turns = [{ id: slot.turnId!, status: "inProgress", itemsView: "full", items: [] }];
+    fake.on("thread/read", (params) => ({ ...response, requestGeneration: params.requestGeneration }));
+    const background = acquireBackgroundThread(ref);
+    await background.ready;
+    const resident = () => threadsStore.getState().threads.get(ref)!;
+    const history = resident().history!;
+    const recorded = history.turns[0]!;
+    // Building the displayed turn copies its status from the recorded turn.
+    const status = recorded.status;
+    let copies = 0;
+    Object.defineProperty(recorded, "status", {
+      get() {
+        copies++;
+        return status;
+      },
+    });
+
+    const fragments = Array.from({ length: 20 }, (_, index) => `:${index}`);
+    const name = "session-2";
+    fake.emitNotification(textDelta(ref, fragments[0]!));
+    const first = resident();
+    fake.emitNotification({
+      method: "evener/thread/name/changed",
+      params: { ref, threadId: response.thread.id, name },
+    });
+    for (const fragment of fragments.slice(1)) fake.emitNotification(textDelta(ref, fragment));
+    const current = resident();
+    const expected = slot.item.text + fragments.join("");
+    expect(current.name).toBe(name);
+    expect(current.overlay?.[slot.key]?.item.text).toBe(expected);
+    expect(current.history).toBe(history);
+    expect(copies).toBe(0);
+
+    const turns = current.turns;
+    expect(turns[0]?.items[0]?.text).toBe(expected);
+    expect(turns[0]?.items[0]?.pendingText?.join("")).toBe(expected);
+    expect(current.turns).toBe(turns);
+    expect(copies).toBe(1);
+    expect(first.turns[0]?.items[0]?.text).toBe(`${slot.item.text}${fragments[0]}`);
+    await threadsStore.getState().ensureThread(ref);
+    fake.emitNotification(textDelta(ref, ":21"));
+    expect(resident().turns[0]?.items[0]?.text).toBe(`${expected}:21`);
+    expect(resident().turns[0]?.items[0]?.pendingText?.join("")).toBe(`${expected}:21`);
+    expect(current.turns[0]?.items[0]?.text).toBe(expected);
+    expect(membershipReads(fake)).toBe(1);
+    threadsStore.getState().releaseThread(ref);
+    await background.release();
+  });
+
   test("background-only hydration leaves durable mutations untouched and sends no mutation RPC", async () => {
     const storage = mutationStorage();
     await storage.enqueueIntent({

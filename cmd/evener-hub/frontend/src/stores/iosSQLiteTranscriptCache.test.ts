@@ -11,15 +11,17 @@ import {
   currentTranscriptCachePort,
   openCachedOutline,
   resetOutlineTranscriptSyncForTests,
+  transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
-import { MemoryTranscriptCachePort } from "./transcriptCachePort";
+import { MemoryTranscriptCachePort, transcriptCacheKey } from "./transcriptCachePort";
 
-const HUB = "hub-1";
+const HUB = transcriptCacheHubScope();
 const REF = "ref-1";
 const HOST = "host-1";
 const SESSION = "session-1";
 const INCARNATION = "inc-1";
+const CACHE_KEY = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
 const NOW = 1_000;
 const encoder = new TextEncoder();
 
@@ -31,7 +33,7 @@ function fenceFor(refs: readonly string[]): CacheFence {
 
 function sessionMeta(): CachedSessionMeta {
   return {
-    cacheKey: "cache-key",
+    cacheKey: CACHE_KEY,
     hubScope: HUB,
     hostId: HOST,
     sessionId: SESSION,
@@ -53,7 +55,7 @@ function sessionMeta(): CachedSessionMeta {
 function outlineWrite(overrides: Partial<OutlineCacheWrite> = {}): OutlineCacheWrite {
   return {
     hubScope: HUB,
-    cacheKey: "cache-key",
+    cacheKey: CACHE_KEY,
     mode: "replace",
     fence: fenceFor([REF]),
     sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: 10 },

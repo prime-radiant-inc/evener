@@ -69,6 +69,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// The source of this block, shared by all Markdown rows of one reply.
     public var position: ThreadItemPosition? = nil
     public let content: Content
+    /// When the item behind this block was recorded.
+    public var timestamp: Date? = nil
     public let lead: Lead
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
@@ -104,6 +106,13 @@ extension TranscriptBlock.Content {
         default:
             return false
         }
+    }
+
+    /// Whether the block is a notice that folds: a line whose tap target
+    /// brings the small gap, as a machinery line's does.
+    var foldsNotice: Bool {
+        guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
+        return notice.foldedText != nil
     }
 
     /// Whether the block is a small thing beside the conversation: a
@@ -193,7 +202,7 @@ extension TranscriptBlock {
             if let joins, joins.continues(group) { return .continues }
             if startsStretch { return .follows }
             if content.isAside, let above = blocks.last?.content, above.isAside {
-                return content.isMachinery || above.isMachinery ? .besideMachinery : .followsAside
+                return content.isMachinery || above.isMachinery || (content.foldsNotice && above.foldsNotice) ? .besideMachinery : .followsAside
             }
             if case .machinery = group { return .followsMachinery }
             return .follows
@@ -203,6 +212,7 @@ extension TranscriptBlock {
             blocks.append(
                 TranscriptBlock(
                     id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
+                    timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
                     lead: lead(joins, content, startsStretch: startsStretch)))
             group = joins
         }
@@ -275,7 +285,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows, verbosity: verbosity)
+        let arrangement = arrangedRows(rows, verbosity: verbosity, dividerTurnId: dividerTurnId)
         for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
             upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
@@ -360,7 +370,8 @@ extension TranscriptBlock {
 
     private func leading(_ lead: Lead) -> TranscriptBlock {
         TranscriptBlock(
-            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, lead: lead, memberOf: memberOf)
+            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, timestamp: timestamp,
+            lead: lead, memberOf: memberOf)
     }
 
     /// What a block belongs to, for deciding whether the next one continues
@@ -427,13 +438,13 @@ func actionGroupID(_ key: String) -> String {
 }
 
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// each unbroken stretch of a turn's thoughts and ordinary calls that holds a
+/// each unbroken stretch of thoughts and ordinary calls that holds a
 /// call is one group. Anything else ends a stretch: a reply, a message, a
 /// notice, a failed or non-ordinary call, a call that is a row of its own,
-/// the end of the turn. A stretch of thoughts alone leaves them rows of their
+/// the unread divider. A stretch of thoughts alone leaves them rows of their
 /// own, and a lone call where groups start open is a line of its own, since
 /// an open header would say nothing the line does not.
-func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [ArrangedRow] {
+func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String?) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call
@@ -456,7 +467,7 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [A
         id = nil
     }
     for row in rows {
-        if let last = stretch.last, last.turnId != row.turnId { close() }
+        if let last = stretch.last, row.turnId == dividerTurnId, last.turnId != dividerTurnId { close() }
         if row.isThought {
             stretch.append(row)
             continue
@@ -482,6 +493,8 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [A
 }
 
 extension TranscriptRow {
+    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+
     /// A completed ordinary tool call, the only call an action group holds.
     fileprivate var isOrdinaryAction: Bool {
         guard case .activity(let activity) = content else { return false }
@@ -584,10 +597,9 @@ extension TranscriptRow {
                 case .text(let text):
                     return text
                 case .notification(let notification):
-                    return [
-                        notification.name, notification.intent, notification.description, notification.message,
-                        notification.prose, notification.excerpt, notification.error,
-                    ].compactMap { $0 }.joined(separator: "\n")
+                    // A row holds its name and its evidence; the rest is
+                    // where it goes.
+                    return NotificationRowFacts(notification).searchText
                 }
             }.joined(separator: "\n")
         case .failure(let failure):
@@ -643,7 +655,7 @@ extension ToolSummary {
 
 /// A thought's words as its opened fold shows them: set as Markdown, which
 /// Find then reads away, as it does a reply's.
-private func thoughtText(_ source: String) -> String {
+func thoughtText(_ source: String) -> String {
     MarkdownRow.plainText(of: MarkdownRow.rows(of: MarkdownDocument.parse(source).blocks))
 }
 

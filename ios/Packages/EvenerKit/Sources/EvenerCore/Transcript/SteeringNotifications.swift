@@ -534,7 +534,11 @@ private func jobHeadline(
         return .watchDelivered
     }
     if isLongRunningJobsReminder(attrs, source) { return .longRunningJobs }
-    if source == .watch {
+    // A watch delivering its job's completion carries the job's own status,
+    // which says how the job ended.
+    let watchCompletion = attrs["event"] != "watch" && attrs["status"] != "watch"
+        && !decodeAttributeEntities(attrs["reason"] ?? "").trimmed.hasPrefix("output_match:")
+    if source == .watch, !watchCompletion {
         let reason = decodeAttributeEntities(attrs["reason"] ?? "").trimmed
         if reason.hasPrefix("watch ended:") { return .watchEnded }
         if reason.hasPrefix("watch cleared:") { return .watchAutoCleared }

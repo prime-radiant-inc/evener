@@ -326,9 +326,9 @@ export function installLocation(location: NavigationSessionLocation): void {
   });
 }
 
-export function installLocationForRoute(ref: string, ownerRef?: string): void {
+export function locationForRoute(ref: string, ownerRef?: string): NavigationSessionLocation {
   const owner = ownerRef ?? (ref === "local:child" ? "local:owner" : ref === "local:sub1" ? "local:s1" : ref);
-  installLocation({
+  return {
     generation_id: "generation_test",
     revision: 1,
     ref,
@@ -346,7 +346,11 @@ export function installLocationForRoute(ref: string, ownerRef?: string): void {
       live: false,
       children: [],
     },
-  });
+  };
+}
+
+export function installLocationForRoute(ref: string, ownerRef?: string): void {
+  installLocation(locationForRoute(ref, ownerRef));
 }
 
 export function installNeedsYouRows(refs = ["local:ny1", "local:ny2"]): void {
@@ -423,6 +427,11 @@ export async function warmRoute(
     render(<AppShell client={new FakeClient("ready")} />);
   });
   await findLandmark({ timeout: WARM_ROUTE_TRIPWIRE_MS });
+  // AppShell lazy-loads RailHost. A route landmark can be ready while that
+  // chunk is still pending, and then the first test starts before the rail
+  // exists; warm it here rather than racing it against each file's first
+  // assertion.
+  await screen.findByTestId("rail", undefined, { timeout: WARM_ROUTE_TRIPWIRE_MS });
   // Unmounting also clears DockHost's pending debounced layout save (its own
   // effect cleanup), so no warm render leaks a write into a later test.
   cleanup();

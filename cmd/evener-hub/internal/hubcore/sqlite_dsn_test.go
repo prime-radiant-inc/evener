@@ -102,7 +102,7 @@ func TestSharedStoresOpenWithSynchronousNormal(t *testing.T) {
 				level = readSynchronous(t, db)
 				return db, nil
 			}
-			if err := index.rebuildFTS(nil, false); err != nil {
+			if err := index.rebuildFTS(nil, nil); err != nil {
 				t.Fatalf("rebuildFTS: %v", err)
 			}
 			return level
@@ -135,9 +135,7 @@ func TestSharedStoresOpenWithSynchronousNormal(t *testing.T) {
 }
 
 // A write from one store must wait out a concurrent writer's brief lock on the
-// shared index.db instead of failing immediately with SQLITE_BUSY — this is
-// the "Couldn't update archive state: database is locked (5)" bug: the FTS
-// rebuild's transaction and an archive click racing on the same file.
+// same database instead of failing immediately with SQLITE_BUSY.
 func TestArchiveStoreSetWaitsForConcurrentWriter(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "index.db")
@@ -225,7 +223,7 @@ func TestSharedStoresOpenDatabaseInWALMode(t *testing.T) {
 		}},
 		{"past_fts", func(t *testing.T, dbPath string) {
 			t.Helper()
-			if err := NewPastIndexWithDB("", dbPath).rebuildFTS(nil, false); err != nil {
+			if err := NewPastIndexWithDB("", dbPath).rebuildFTS(nil, nil); err != nil {
 				t.Fatalf("rebuildFTS: %v", err)
 			}
 		}},

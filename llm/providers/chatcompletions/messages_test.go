@@ -206,6 +206,57 @@ func TestToChatMessages_ImageDetailHonorsRowCap(t *testing.T) {
 	}
 }
 
+// Bytes win over a URL as in every other provider's image arm, and over a
+// local path in particular: a part that carries inline bytes never becomes
+// the marker, whatever its URL field names.
+func TestToChatMessages_InlineDataWinsOverALocalPathURL(t *testing.T) {
+	t.Parallel()
+	msgs := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("opaque"), MediaType: "image/png", URL: "/tmp/pic.png"}},
+	}}}
+	out, err := toChatMessages(msgs, registry.Caps{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := out[0]["content"].([]map[string]any)
+	if len(parts) != 1 {
+		t.Fatalf("content = %#v, want the single image part", parts)
+	}
+	urlObj, ok := parts[0]["image_url"].(map[string]any)
+	if !ok || !strings.HasPrefix(urlObj["url"].(string), "data:image/png;base64,") {
+		t.Fatalf("image_url = %#v, want the inline bytes as a data URI", parts[0])
+	}
+}
+
+// TestToChatMessages_LocalPathImageNamesItselfToTheModel pins the chat
+// protocol's local-path image rule: a bare-path image part becomes a text
+// part naming its source (see buildMultimodalParts for why), not a bogus
+// image_url the endpoint cannot fetch.
+func TestToChatMessages_LocalPathImageNamesItselfToTheModel(t *testing.T) {
+	t.Parallel()
+	msgs := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "/tmp/pic.png"}},
+		{Kind: llm.ContentText, Text: "describe this"},
+	}}}
+	out, err := toChatMessages(msgs, registry.Caps{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, ok := out[0]["content"].([]map[string]any)
+	if !ok {
+		t.Fatalf("an image-bearing user message must build the multimodal array, got %T", out[0]["content"])
+	}
+	if len(parts) != 2 {
+		t.Fatalf("content = %#v, want the image-naming part and the text part", parts)
+	}
+	if parts[0]["type"] != "text" || parts[0]["text"] != "[image: /tmp/pic.png]" {
+		t.Fatalf("parts[0] = %v, want a text part naming the local-path image", parts[0])
+	}
+	if parts[1]["type"] != "text" || parts[1]["text"] != "describe this" {
+		t.Fatalf("parts[1] = %v, want the text part riding along", parts[1])
+	}
+}
+
 // TestToChatMessages_DocumentBecomesFilePart pins the wire form a document
 // takes on the chat protocol across payload sources: a user message bearing
 // a document part builds the multimodal content array with a file part

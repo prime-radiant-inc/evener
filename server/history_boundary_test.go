@@ -86,6 +86,61 @@ func TestReadBetweenAssistantAndCommunicate(t *testing.T) {
 	}
 }
 
+func TestRoundEndFollowsRecordedMessage(t *testing.T) {
+	gate := parkPublish(t, 1, nil)
+	srv := NewServer(ServerConfig{})
+	const threadID, turnID, roundID, callID = "handoff", "turn_1", "r1", "call_1"
+	st := newServedTranscript(t, srv, threadID, inExecution(turnID, true, schema.NewTurn(schema.TurnUserInput, llm.User("input"))))
+	defer gate.release()
+	startExecution(srv, threadID, turnID)
+	emit := func(data events.EventData) { srv.RecordAppEvent(threadEvent(threadID, data)) }
+	emit(events.RoundStartedData{RoundID: roundID})
+	emit(events.CommunicatePreviewStartData{CallID: callID})
+	emit(events.CommunicatePreviewDeltaData{CallID: callID, Delta: "output"})
+	st.record(t, inExecution(turnID, false, schema.Turn{
+		Kind: schema.TurnCommunicate, Communicate: &schema.CommunicateInfo{CallID: callID, Message: "output"},
+	}))
+	awaitClosed(t, gate.parked, "message publication")
+	emit(events.RoundEndedData{RoundID: roundID})
+	// A later call that never recorded a message must still disappear at once.
+	emit(events.RoundStartedData{RoundID: "r2"})
+	emit(events.CommunicatePreviewStartData{CallID: "call_2"})
+	emit(events.CommunicatePreviewDeltaData{CallID: "call_2", Delta: "unsent"})
+	emit(events.RoundEndedData{RoundID: "r2"})
+	beforeRelease := srv.appNotifier.CurrentSequence()
+	gate.release()
+	st.settle(t)
+
+	var preview, message, end, unsentEnd uint64
+	for _, n := range srv.appNotifier.ReplayAfter(0, "") {
+		switch n.Notification.Method {
+		case appwire.NotifyOverlayDelta:
+			if notificationParams[appwire.OverlayDeltaParams](t, n).Key == "preview:"+callID {
+				preview = n.Seq
+			}
+		case appwire.NotifyHistoryUpdated:
+			for _, item := range notificationParams[appwire.HistoryUpdatedParams](t, n).Items {
+				if item.Type == "agentMessage" && item.CallID == callID {
+					message = n.Seq
+				}
+			}
+		case appwire.NotifyOverlayEnd:
+			switch notificationParams[appwire.OverlayEndParams](t, n).RoundID {
+			case roundID:
+				end = n.Seq
+			case "r2":
+				unsentEnd = n.Seq
+			}
+		}
+	}
+	if preview == 0 || preview >= message || message >= end {
+		t.Fatalf("notification sequence: preview=%d recorded=%d end=%d", preview, message, end)
+	}
+	if unsentEnd == 0 || unsentEnd > beforeRelease {
+		t.Fatalf("unrecorded round ended at %d, publisher released after %d", unsentEnd, beforeRelease)
+	}
+}
+
 // recordAssistantEntry records an ASSISTANT entry under roundID, without the
 // pricing hx.recordAssistant folds in.
 func (hx *historyHarness) recordAssistantEntry(t *testing.T, roundID, model, text string) transcript.Record {

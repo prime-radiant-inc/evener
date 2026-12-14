@@ -1,4 +1,4 @@
-import type { ComposerMention, ImageMarkerRange } from "@evener/appwire-client";
+import { type ComposerMention, type ImageMarkerRange, pendingProjectionKey } from "@evener/appwire-client";
 import {
   awaitingFirstFrameSend,
   blockedEntriesIncludingDisplayed,
@@ -37,6 +37,7 @@ import type {
 import { clearProjectionWorkForTests, trackProjectionWork } from "../../../../stores/projectionWork";
 import {
   type ComposerMutationRoute,
+  changedThreadRefs,
   consumedQueueEntriesFor,
   discardRecoveryMutation,
   editQueuedMutation,
@@ -52,6 +53,8 @@ import {
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
+  subscribeThreadPresentation,
+  type ThreadsStoreState,
   threadsStore,
   transientRefusalRetryPending,
   updateRecoveryMutation,
@@ -421,16 +424,17 @@ const NO_RECOVERY: MutationRecoveryRecord[] = [];
 const NO_BLOCKED: MutationOutboxRecord[] = [];
 const NO_PENDING_MESSAGES: PendingMessage<MutationAttachment>[] = [];
 const NO_TRANSCRIPT_IDS: ReadonlySet<string> = new Set();
-const transcriptIdsByModel = new WeakMap<object, Set<string>>();
+const transcriptIdsByProjection = new WeakMap<object, Set<string>>();
 
 type ThreadsPortModel = ReturnType<typeof threadsPort.getThreadModel>;
 
 function transcriptIdsFor(model: ThreadsPortModel): ReadonlySet<string> {
   if (!model) return NO_TRANSCRIPT_IDS;
-  let ids = transcriptIdsByModel.get(model);
+  const key = pendingProjectionKey(model);
+  let ids = transcriptIdsByProjection.get(key);
   if (ids === undefined) {
     ids = transcriptMutationIds(model);
-    transcriptIdsByModel.set(model, ids);
+    transcriptIdsByProjection.set(key, ids);
   }
   return ids;
 }
@@ -438,7 +442,7 @@ function transcriptIdsFor(model: ThreadsPortModel): ReadonlySet<string> {
 // Both pending projections read the same two stores.
 function subscribePendingInputs(ref: string, onStoreChange: () => void): () => void {
   const unsubscribePending = pendingTurnsStore.subscribe(() => onStoreChange());
-  const unsubscribeThreads = threadsStore.subscribe((state, previous) => {
+  const unsubscribeThreads = subscribeThreadPresentation((state, previous) => {
     if (
       state.threads.get(ref) !== previous.threads.get(ref) ||
       state.mutationAuthorityRefs !== previous.mutationAuthorityRefs ||
@@ -461,8 +465,8 @@ function subscribePendingInputs(ref: string, onStoreChange: () => void): () => v
 // notification (or a render for an unrelated reason), so it has to hear from
 // both stores; and since pendingTurnEntries() builds a fresh array on every
 // call, getSnapshot caches the last one and only replaces it when the
-// inputs it actually reads - outbox, optimistic, submittedHere, the thread
-// model, and which ref/method were asked for - have themselves changed
+// inputs it actually reads - outbox, optimistic, submittedHere, consumed rows,
+// the thread's pending projection, and the requested ref/method - have changed
 // (never the whole pendingTurnsStore state object, which also changes on
 // writes this read does not depend on, like beginSubmission/endSubmission's
 // submittingRefs or the recovery map), which is what keeps this from
@@ -483,7 +487,8 @@ export function usePendingTurnEntries(ref: string, method?: PendingMethod): Pend
     outbox: ReturnType<typeof pendingTurnsStore.getState>["outbox"];
     optimistic: ReturnType<typeof pendingTurnsStore.getState>["optimistic"];
     submittedHere: ReturnType<typeof pendingTurnsStore.getState>["submittedHere"];
-    model: ThreadsPortModel;
+    projection: object | undefined;
+    consumed: readonly ConsumedQueueEntry[];
     ref: string;
     method: PendingMethod | undefined;
     entries: PendingTurnEntry[];
@@ -491,13 +496,16 @@ export function usePendingTurnEntries(ref: string, method?: PendingMethod): Pend
   const getSnapshot = useCallback((): PendingTurnEntry[] => {
     const { outbox, optimistic, submittedHere } = pendingTurnsStore.getState();
     const model = threadsPort.getThreadModel(ref);
+    const projection = model && pendingProjectionKey(model);
+    const consumed = consumedQueueEntriesFor(ref);
     const cached = cacheRef.current;
     if (
       cached &&
       cached.outbox === outbox &&
       cached.optimistic === optimistic &&
       cached.submittedHere === submittedHere &&
-      cached.model === model &&
+      cached.projection === projection &&
+      cached.consumed === consumed &&
       cached.ref === ref &&
       cached.method === method
     ) {
@@ -505,7 +513,7 @@ export function usePendingTurnEntries(ref: string, method?: PendingMethod): Pend
     }
     const entries = pendingTurnsStore.pendingTurnEntries(ref, method);
     const result = entries.length > 0 ? entries : NO_ENTRIES;
-    cacheRef.current = { outbox, optimistic, submittedHere, model, ref, method, entries: result };
+    cacheRef.current = { outbox, optimistic, submittedHere, projection, consumed, ref, method, entries: result };
     return result;
   }, [ref, method]);
 
@@ -539,12 +547,12 @@ export function useRetryPendingState(ref: string): { loaded: boolean; unresolved
 // identity is visible; queue consumption and pendingMutations disappearance
 // update the row, never delete it.
 export function usePendingMessages(ref: string): PendingMessage[] {
-  const model = useThreadsStore((state) => state.threads.get(ref));
+  const deliveredIds = useThreadsStore((state) => transcriptIdsFor(state.threads.get(ref)));
   const mutationStateAuthoritative = useThreadsStore((state) => state.mutationAuthorityRefs.has(ref));
   const mutationSnapshotCurrent = useThreadsStore((state) => state.mutationSnapshotRefs.has(ref));
   useEffect(() => {
-    for (const id of transcriptIdsFor(model)) deliveredHere.add(id);
-  }, [model]);
+    for (const id of deliveredIds) deliveredHere.add(id);
+  }, [deliveredIds]);
 
   const subscribe = useCallback((onStoreChange: () => void) => subscribePendingInputs(ref, onStoreChange), [ref]);
 
@@ -553,7 +561,9 @@ export function usePendingMessages(ref: string): PendingMessage[] {
     optimistic: ReturnType<typeof pendingTurnsStore.getState>["optimistic"];
     recovery: ReturnType<typeof pendingTurnsStore.getState>["recovery"];
     submittedHere: ReturnType<typeof pendingTurnsStore.getState>["submittedHere"];
-    model: ThreadsPortModel;
+    projection: object | undefined;
+    // Delivery proof only grows and a row's target ref can differ from its display ref.
+    deliveredCount: number;
     ref: string;
     mutationStateAuthoritative: boolean;
     mutationSnapshotCurrent: boolean;
@@ -563,6 +573,7 @@ export function usePendingMessages(ref: string): PendingMessage[] {
   const getSnapshot = useCallback((): PendingMessage[] => {
     const { outbox, optimistic, recovery, submittedHere } = pendingTurnsStore.getState();
     const model = threadsPort.getThreadModel(ref);
+    const projection = model && pendingProjectionKey(model);
     const consumedQueueEntries = consumedQueueEntriesFor(ref);
     const cached = cacheRef.current;
     if (
@@ -571,7 +582,8 @@ export function usePendingMessages(ref: string): PendingMessage[] {
       cached.optimistic === optimistic &&
       cached.recovery === recovery &&
       cached.submittedHere === submittedHere &&
-      cached.model === model &&
+      cached.projection === projection &&
+      cached.deliveredCount === deliveredHere.size &&
       cached.ref === ref &&
       cached.mutationStateAuthoritative === mutationStateAuthoritative &&
       cached.mutationSnapshotCurrent === mutationSnapshotCurrent &&
@@ -602,7 +614,8 @@ export function usePendingMessages(ref: string): PendingMessage[] {
       optimistic,
       recovery,
       submittedHere,
-      model,
+      projection,
+      deliveredCount: deliveredHere.size,
       ref,
       mutationStateAuthoritative,
       mutationSnapshotCurrent,
@@ -903,11 +916,37 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
   }));
 }
 
-// Keep the singleton projection warm when an authoritative pendingMutations
-// snapshot changes even if no pending component is currently mounted.
+// Reply chunks replace the thread model but leave its queue and admission state alone.
+function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreState, ref: string): boolean {
+  const thread = state.threads.get(ref);
+  if (thread === undefined) return false;
+  const before = previous.threads.get(ref);
+  if (before === undefined) return true;
+  return (
+    thread.instanceId !== before.instanceId ||
+    thread.threadId !== before.threadId ||
+    thread.queue?.revision !== before.queue?.revision ||
+    // A parked mutation can dispatch once its resume-only fence lifts.
+    thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
+    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref)
+  );
+}
+
+// The dispatcher needs current queue state even when no composer is mounted.
 threadsStore.subscribe((state, previous) => {
-  if (state.threads === previous.threads) return;
+  // A notification names the refs its own publication rewrote, so a reply
+  // chunk costs the sessions it touched rather than every tracked session.
+  // Authority can change on its own write, with no notification transition to
+  // name it, so that path keeps the map-wide snapshot comparison.
+  const changed = changedThreadRefs(state, previous);
+  if (changed !== undefined) {
+    for (const ref of changed) {
+      if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
+    }
+    return;
+  }
+  if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
   for (const ref of state.threads.keys()) {
-    if (state.threads.get(ref) !== previous.threads.get(ref)) void refreshPendingTurnsProjection(ref);
+    if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
   }
 });

@@ -23,8 +23,11 @@ import {
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
+  memoryFileTarget,
   parseArgs,
   shellCommand,
+  skillDocPath,
+  skillName,
   taskMutationSummary,
   toolFamily,
   wireItemToModel,
@@ -53,7 +56,7 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
-const SHELL_SUMMARY_LIMIT = 120;
+const SUMMARY_TARGET_LIMIT = 120;
 const TASK_SUMMARY_LIMIT = 160;
 // The classifier fields a stripped systemMessage raw must keep so clients can
 // still tell what kind of event it was.
@@ -86,6 +89,7 @@ interface PendingBodyRequest {
 interface ResidentBody {
   item: ItemModel;
   bytes: number;
+  layers?: WeakMap<ItemModel, ItemModel>;
 }
 
 export interface BodyHydratorOptions {
@@ -314,16 +318,38 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         const promoted = legacyExitCode(item.output);
         if (promoted !== undefined) outline.exitCode = promoted;
       }
+      // The task summary reads the request and the task rows; earn it in the
+      // pass that strips either input, unless a slim row already earned one.
+      const taskSummarySource =
+        item.toolName === "task_list" &&
+        (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit) ||
+          rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) &&
+        (meta.summaryDetail === undefined || (argsBytes > 0 && item.raw !== undefined));
+      if (taskSummarySource) {
+        meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
+        metaChanged = true;
+      }
       let stripped = false;
       if (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit)) {
-        if (!meta.summaryTarget && toolFamily(item.toolName ?? "") === "shell") {
+        // A legacy outline's tool-name fallback is not the value the row names.
+        const targetMissing = !meta.summaryTarget;
+        const placeholderTarget = meta.summaryTarget === item.toolName;
+        if (targetMissing && toolFamily(item.toolName ?? "") === "shell") {
           const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
-          meta.summaryTarget = truncateUTF8(line.trim(), SHELL_SUMMARY_LIMIT);
+          meta.summaryTarget = truncateUTF8(line.trim(), SUMMARY_TARGET_LIMIT);
           metaChanged = true;
-        } else if (toolDetail === "on-demand" && item.toolName === "task_list") {
-          // The server's task flag describes the request, including status reassertions.
-          meta.summaryDetail = truncateUTF8(taskMutationSummary(item, "statusless"), TASK_SUMMARY_LIMIT);
-          metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "use_skill") {
+          const name = skillName(item);
+          const doc = skillDocPath(item);
+          if (name !== "") meta.summaryTarget = truncateUTF8(name, SUMMARY_TARGET_LIMIT);
+          if (doc !== "") meta.summaryDetail = truncateUTF8(doc, SUMMARY_TARGET_LIMIT);
+          if (name !== "" || doc !== "") metaChanged = true;
+        } else if ((targetMissing || placeholderTarget) && item.toolName === "memory_read") {
+          const target = memoryFileTarget(parseArgs(item.argumentsJSON));
+          if (target !== undefined) {
+            meta.summaryTarget = truncateUTF8(target, SUMMARY_TARGET_LIMIT);
+            metaChanged = true;
+          }
         }
         outline.argumentsJSON = "";
         stripped = true;
@@ -411,27 +437,24 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
 
 /** Layers a resident body over an outline item without mutating either. */
 export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
-  const body = hydrator?.bodyFor(item);
-  if (body === undefined) return item;
-  return layerBodyOverOutline(item, body);
+  return hydrator?.layerItem(item) ?? item;
 }
 
 /** Layers resident bodies over a whole turn list, preserving untouched turns. */
 export function layerHydratedTurns(turns: readonly TurnModel[], hydrator: BodyHydrator | undefined): TurnModel[] {
-  if (hydrator === undefined) return turns as TurnModel[];
-  let changed = false;
-  const next = turns.map((turn) => {
-    let itemsChanged = false;
-    const items = turn.items.map((item) => {
-      const layered = layerHydratedItem(item, hydrator);
-      if (layered !== item) itemsChanged = true;
-      return layered;
-    });
-    if (!itemsChanged) return turn;
-    changed = true;
-    return { ...turn, items };
+  return hydrator?.layerTurns(turns) ?? (turns as TurnModel[]);
+}
+
+function layerRows<T>(rows: readonly T[], layer: (row: T) => T): T[] {
+  let next: T[] | undefined;
+  rows.forEach((row, index) => {
+    const layered = layer(row);
+    if (layered !== row) {
+      next ??= rows.slice();
+      next[index] = layered;
+    }
   });
-  return changed ? next : (turns as TurnModel[]);
+  return next ?? (rows as T[]);
 }
 
 /**
@@ -457,6 +480,13 @@ export class BodyHydrator {
   readonly #storageStallMs: number;
   readonly #now: () => number;
   readonly #bodies = new Map<string, ResidentBody>();
+  // Immutable turns and lists survive streaming deltas. An admission or
+  // eviction can change their contents even before a batch notifies readers.
+  #view?: {
+    lists: WeakMap<readonly TurnModel[], TurnModel[]>;
+    turns: WeakMap<TurnModel, TurnModel>;
+  };
+  readonly #bodyBytes = new WeakMap<ItemModel, number>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #offered = new WeakSet<ItemModel>();
@@ -509,15 +539,51 @@ export class BodyHydrator {
 
   /** A resident body for this item, or undefined when it must be fetched. */
   bodyFor(item: Pick<ItemModel, "transcriptKey" | "version">): ItemModel | undefined {
-    const transcriptKey = item.transcriptKey;
+    return this.#resident(item.transcriptKey, item.version, true)?.item;
+  }
+
+  #resident(transcriptKey: string | undefined, version: number | undefined, touch: boolean): ResidentBody | undefined {
     if (transcriptKey === undefined) return undefined;
     const resident = this.#bodies.get(transcriptKey);
-    if (resident === undefined) return undefined;
-    if ((resident.item.version ?? 0) < (item.version ?? 0)) return undefined;
-    // Map insertion order is the LRU order.
-    this.#bodies.delete(transcriptKey);
-    this.#bodies.set(transcriptKey, resident);
-    return resident.item;
+    if (resident === undefined || (resident.item.version ?? 0) < (version ?? 0)) return undefined;
+    if (touch) {
+      // Map insertion order is the LRU order.
+      this.#bodies.delete(transcriptKey);
+      this.#bodies.set(transcriptKey, resident);
+    }
+    return resident;
+  }
+
+  layerItem(item: ItemModel, touch = true): ItemModel {
+    const resident = this.#resident(item.transcriptKey, item.version, touch);
+    if (!resident) return item;
+    resident.layers ??= new WeakMap();
+    const layers = resident.layers;
+    const cached = layers.get(item);
+    if (cached) return cached;
+    const layered = layerBodyOverOutline(item, resident.item);
+    layers.set(item, layered);
+    // A mounted row can receive the already layered item from the transcript.
+    layers.set(layered, layered);
+    return layered;
+  }
+
+  layerTurns(turns: readonly TurnModel[]): TurnModel[] {
+    if (this.#bodies.size === 0) return turns as TurnModel[];
+    this.#view ??= { lists: new WeakMap(), turns: new WeakMap() };
+    const view = this.#view;
+    const cached = view.lists.get(turns);
+    if (cached) return cached;
+    const next = layerRows(turns, (turn) => {
+      const held = view.turns.get(turn);
+      if (held) return held;
+      const items = layerRows(turn.items, (item) => this.layerItem(item, false));
+      const layered = items === turn.items ? turn : { ...turn, items };
+      view.turns.set(turn, layered);
+      return layered;
+    });
+    view.lists.set(turns, next);
+    return next;
   }
 
   pin(category: BodyPinCategory, transcriptKey: string): void {
@@ -577,7 +643,7 @@ export class BodyHydrator {
       }
       const resident = priority === "disclosure" ? this.bodyFor(request) : undefined;
       if (resident !== undefined) this.offerToCache([resident]);
-      if (this.#residentCovers(request.transcriptKey, request.version)) continue;
+      if (this.residentCovers(request.transcriptKey, request.version)) continue;
       this.#pending.set(key, {
         position: request.position,
         transcriptKey: request.transcriptKey,
@@ -660,7 +726,10 @@ export class BodyHydrator {
       this.#bodies.delete(key);
       changed = true;
     }
-    if (changed) this.#notify();
+    if (changed) {
+      this.#view = undefined;
+      this.#notify();
+    }
   }
 
   close(): void {
@@ -674,14 +743,14 @@ export class BodyHydrator {
     }
     this.#pending.clear();
     this.#bodies.clear();
+    this.#view = undefined;
     this.#bytes = 0;
     this.#listeners.clear();
   }
 
-  #residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
-    if (transcriptKey === undefined) return false;
-    const resident = this.#bodies.get(transcriptKey);
-    return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);
+  /** Checks coverage without counting an unchanged history row as a reader access. */
+  residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
+    return this.#resident(transcriptKey, version, false) !== undefined;
   }
 
   #dropQueuedOverscan(): void {
@@ -834,12 +903,17 @@ export class BodyHydrator {
     if (transcriptKey === undefined) return false;
     const existing = this.#bodies.get(transcriptKey);
     if (existing !== undefined && (existing.item.version ?? 0) > (item.version ?? 0)) return false;
-    const bytes = byteLength(JSON.stringify(item));
+    let bytes = this.#bodyBytes.get(item);
+    if (bytes === undefined) {
+      bytes = byteLength(JSON.stringify(item));
+      this.#bodyBytes.set(item, bytes);
+    }
     if (existing !== undefined) {
       this.#bytes -= existing.bytes;
       this.#bodies.delete(transcriptKey);
     }
     this.#bodies.set(transcriptKey, { item, bytes });
+    this.#view = undefined;
     this.#bytes += bytes;
     this.#enforceCaps();
     return true;

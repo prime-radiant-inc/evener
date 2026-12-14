@@ -44,11 +44,10 @@ func TestThreadListLiveMergeSkipsSavedRowConstruction(t *testing.T) {
 	}
 }
 
-// The past search returns the newest candidates first, but thread/list's
-// literal phrase filter can reject one. That rejected row must not consume the
-// caller's limit: a limit of 1 still reaches the older row whose name contains
-// the exact phrase.
-func TestThreadListPastSearchAppliesLiteralFilterBeforeLimit(t *testing.T) {
+// The index answers a saved row's text search against the full prompt, so
+// thread/list must not repeat a literal phrase filter over the bounded title:
+// the newest index match takes the page.
+func TestThreadListPastSearchTrustsTheIndexMatchOrder(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "projects", "project-search-0000000000")
 	if err := os.MkdirAll(filepath.Join(project, "sessions"), 0o755); err != nil {
@@ -82,8 +81,8 @@ func TestThreadListPastSearchAppliesLiteralFilterBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hubThreadList: %v", err)
 	}
-	if len(response.Data) != 1 || response.Data[0].ID != olderID {
-		t.Fatalf("thread list ids = %v, want the exact-phrase row %s", threadListIDsOf(response.Data), olderID)
+	if len(response.Data) != 1 || response.Data[0].ID != newerID {
+		t.Fatalf("thread list ids = %v, want the newest index match %s", threadListIDsOf(response.Data), newerID)
 	}
 }
 
@@ -95,11 +94,9 @@ func threadListIDsOf(threads []appwire.Thread) []string {
 	return ids
 }
 
-// The past search returns one ordered match sequence, and thread/list's literal
-// phrase filter can reject rows the per-term search admitted. Every rejected
-// candidate must come from that one sequence without another search: three
-// candidate pages feed a limit of two here, so a per-page fetch would run
-// Search three times. The admitted page keeps the single-call order.
+// The past search returns one ordered match sequence. The page is cut from that
+// one sequence without another search: a limit of two over five matches must
+// run Search once, and the page keeps the single-call order.
 func TestThreadListPastSearchFetchesTheMatchSequenceOnce(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "projects", "project-search-0000000000")
@@ -147,7 +144,7 @@ func TestThreadListPastSearchFetchesTheMatchSequenceOnce(t *testing.T) {
 	if len(offsets) != 1 {
 		t.Fatalf("past searches = %d (offsets %v), want one fetch for the whole match sequence", len(offsets), offsets)
 	}
-	if got, want := threadListIDsOf(response.Data), []string{ids[2], ids[4]}; !slices.Equal(got, want) {
-		t.Fatalf("thread list ids = %v, want the phrase rows in sequence order %v", got, want)
+	if got, want := threadListIDsOf(response.Data), []string{ids[0], ids[1]}; !slices.Equal(got, want) {
+		t.Fatalf("thread list ids = %v, want the first matches in sequence order %v", got, want)
 	}
 }

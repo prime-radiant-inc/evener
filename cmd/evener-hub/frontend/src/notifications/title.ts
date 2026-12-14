@@ -3,7 +3,7 @@
 // module never expands a project merely to render chrome.
 
 import type { AttentionSummary } from "@evener/appwire-client";
-import { navigationSummaryFor, resolveThreadName } from "../panes/session/threadTitle";
+import { resolveThreadName } from "../panes/session/threadTitle";
 import { paneFor } from "../shell/paneRegistry";
 import { workspaceStore } from "../shell/workspace";
 import { threadsStore } from "../stores/threads";
@@ -14,7 +14,7 @@ export function baseTitle(): string {
   if (!pane) return "evener hub";
   try {
     const ctx = {
-      threadName: (ref: string) => resolveThreadName(threadsStore.getState().threads, navigationSummaryFor(ref), ref),
+      threadName: (ref: string) => resolveThreadName(ref, threadsStore.getState().threads.get(ref)?.name),
     };
     const paneTitle = paneFor(pane.type).title(pane.params, ctx);
     return paneTitle ? `${paneTitle} · evener hub` : "evener hub";

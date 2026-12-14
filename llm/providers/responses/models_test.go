@@ -316,3 +316,22 @@ func TestListModelsReadsGatewayToolsCapability(t *testing.T) {
 		t.Fatalf("a row with no tool facts must leave Tools unset: %+v", c.Tools)
 	}
 }
+
+// TestListModelsReadsChatLimitSpellings pins the union row: a gateway may
+// spell its output cap the way OpenRouter does (top_provider) and its window
+// the way the Copilot roster does (capabilities.limits.max_prompt_tokens),
+// and the responses route must resolve them rather than dropping them for
+// arriving in the chat route's spelling.
+func TestListModelsReadsChatLimitSpellings(t *testing.T) {
+	t.Parallel()
+	c := capsOf(t, `"top_provider":{"max_completion_tokens":128000},"capabilities":{"limits":{"max_prompt_tokens":200000}}`)
+	if c.MaxOutputTokens == nil || *c.MaxOutputTokens != 128000 {
+		t.Fatalf("MaxOutputTokens = %v, want 128000 from top_provider", c.MaxOutputTokens)
+	}
+	if c.ContextWindow == nil || *c.ContextWindow != 200000 {
+		t.Fatalf("ContextWindow = %v, want 200000 from capabilities.limits.max_prompt_tokens", c.ContextWindow)
+	}
+	if c.MaxInputTokens == nil || *c.MaxInputTokens != 200000 {
+		t.Fatalf("MaxInputTokens = %v, want 200000 from the account prompt limit", c.MaxInputTokens)
+	}
+}

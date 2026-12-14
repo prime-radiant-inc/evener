@@ -366,16 +366,17 @@ function SystemGroup({
       }
     >
       <div className={CLASS.groupBody} data-message-body="">
-        {run.items.map((it) => {
-          const anchor = memberAnchorFor?.(it);
-          return anchor ? (
-            <div key={it.id} {...anchor}>
-              <SystemLine item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
-            </div>
-          ) : (
-            <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
-          );
-        })}
+        {disclosure.open &&
+          run.items.map((it) => {
+            const anchor = memberAnchorFor?.(it);
+            return anchor ? (
+              <div key={it.id} {...anchor}>
+                <SystemLine item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+              </div>
+            ) : (
+              <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+            );
+          })}
       </div>
     </Disclosure>
   );

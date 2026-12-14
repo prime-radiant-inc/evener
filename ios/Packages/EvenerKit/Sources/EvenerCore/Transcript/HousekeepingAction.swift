@@ -1,7 +1,7 @@
 import AppWireTypes
 import Foundation
 
-public enum HousekeepingAction: Hashable, Sendable {
+public enum HousekeepingAction: CaseIterable, Hashable, Sendable {
     case updateNote, clearNote, readNotes, addLink, removeLink, updateGoal, completeGoal, blockGoal, unchangedGoal
     case compact, clearCompactionNote, listModels, listMoreModels, checkRecords, report
 

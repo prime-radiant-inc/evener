@@ -8,13 +8,28 @@ In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
 Scroll toward earlier messages to hide the heading and make room to read.
 Scroll back toward the latest messages to bring it back.
+The current activity stays at the top, even when the title scrolls away.
+It uses the Board's description unless the conversation has moved on to
+a new step or retry. Tap a wait on agents to see who's running.
+
+Pull the transcript left to see when you sent a message, when the agent
+replied, or when an action started. In Find, the time moves from the start
+of the reply to the selected passage, including an excerpt below a code
+block. Let go to hide the times. Scrolling a
+wide photo strip, code block, table or diff sideways leaves the transcript
+still. Adjacent action groups share one count, even across turns. The unread
+divider keeps the actions you've seen separate from the ones you haven't.
+If a reading preset folds the time marker you stopped at, you stay at the
+action that replaced it.
+
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
-while this conversation's own question is up. The pill and the rest of the
+while this conversation's own question or approval is up. The pill and the rest of the
 dock's first row stop short of it, and it stays in reach with the keyboard
 up. When Duo uses its vertical rail, the button lives there with the
-conversation's other toolbar actions. Recent sessions and **New session**
+conversation's other toolbar actions, level with Send when the two sit
+side by side. Recent sessions and **New session**
 are the Board's own, and back to it is the system chevron or an edge
 swipe. Find hides the floating button and secondary toolbar actions while
 you search. Switching keeps each session's draft and reading
@@ -23,12 +38,15 @@ session when it is still available. Otherwise the detail column asks you to
 choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
-A waiting question shows its formatted prompt, answer choices and any reason
-or fallback the agent provided. Its card is a row of the transcript, so it
-scrolls with the conversation, and its Send stays above the composer. You can
-answer from the Board or conversation.
-The dock and transcript use the choices recorded when the tool ran, including
-edits from a pre-tool hook. When an outline omits that result, the dock fetches
+Open a waiting question from the Board to see its formatted prompt, answer
+choices and any reason or fallback the agent provided. The answer field and
+Next or Send button scroll with the question in the transcript. The message
+composer stays hidden while the question loads and until the last question
+clears, then returns with your draft. While a question or approval is pending,
+you can still select text and remove queued messages. **Quote in reply** and
+**Edit** become available again when the draft can open.
+The card uses the choices recorded when the tool ran, including
+edits from a pre-tool hook. When an outline omits that result, the app fetches
 the call and presents the complete set in transcript order. A later turn can ask
 another question using the same provider call ID.
 Open the recorded question in the transcript to reread its prompt and choices.
@@ -120,16 +138,23 @@ working directory, artifacts or scratch directory and open in the file reader.
 An approval row on the Board opens the pending decision in its conversation.
 Pending sandbox requests appear in the transcript with the operation, target,
 scope and decision buttons together. The composer and keyboard give way while
-a request is pending. Stop is available when the turn can be interrupted.
-Each request needs its own decision. After the last one clears, the composer
+a request is pending, and so do Stop and **Needs you**: with no messages
+waiting, the card is the last thing on screen. To stop the turn, Deny, then
+Stop in the composer that returns (with an empty draft, as at any time while
+the agent works). While the hub is out of reach, or the hub reports the
+session's host away, Deny cannot reach the session, so Stop stays under the
+card. Stop also
+stays while you read with Find or in located history, and on a Duo folded
+like a laptop, where the dock has the half below the fold to itself and the
+conversation ends at the fold. Each request needs its own decision. After the last one clears, the composer
 returns with its unsent draft.
 
 Hold a Board row and choose **Session info** to inspect it without opening its
 conversation. Close Info to return to the Board.
-Use the menu beside **Projects** to browse test runs and archived projects
-or choose host grouping on a multi-host hub. Hold a project for its favorite,
+Use the menu beside **Projects** to switch to **Archived projects** or
+group projects by host on a multi-host hub. Hold a project for its favorite,
 archive and deletion actions. Expand a project to browse its archived sessions.
-Board search finds sessions and ordinary projects by name or project directory.
+Board search finds sessions and active projects by name or project directory.
 Hold a session row to preview its notes and task progress. Manager sessions carry
 a marker on the Board. Project session lists can be ordered by recent activity.
 An exact project name or directory appears above the matching sessions.
@@ -248,16 +273,24 @@ conversation. **Tools** adds each call’s command or target. **Activity** also
 opens its recorded results. **Full** includes recorded thinking. Failed calls
 stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
+A folded thought shows its opening words and a rough count of its tokens,
+estimated from its length; tap it to read the rest, and the line keeps
+only the word Thought and the count.
 
-Routine updates and successful reports show the agent and one line of its finding.
-Tap that row to open the child transcript. The document button expands the full
-report in place. Warnings, failures and reports with concerns retain their detail.
+What the agent thought or did unfolds in place, with a chevron after its
+words. What lives elsewhere, a job, a watch or an agent, is a row with a
+chevron at its trailing edge that goes there in one tap. When one of them
+reports back, its row says what happened and names it: an agent's report
+shows up to four lines of its words and opens its transcript, a job shows
+its last line of output and opens its log, and a watch, named by its note,
+shows the line that matched and opens its details, where its rule and the
+job it watches are. A failure keeps its red mark, and a report with concerns
+its amber one and the concerns. A reminder from the system that goes
+nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
-previews show the recorded condition and note. When a watch matches output,
-the transcript shows the actual text that fired it, with surrounding log output
-when supplied. Open the watch for its rule or the source job for its log.
+previews show the recorded condition and note.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
@@ -388,8 +421,8 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
-| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call beside an action group, a failed hook, notices in a run and a watch with a long note. |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
@@ -452,15 +485,18 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
 | `board.hubMenu.add`, `board.hubMenu.leaveDemo` | The hub menu |
 | `transcript` | The transcript, as a container |
+| `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
+| `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
 | `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
-| `transcript.notification`, `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; the title line of a job's or delegate's; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
-| `transcript.agentReport`, `transcript.reportDetail`, `transcript.reportText`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s report (the title line of a routine one, the container of any other), the button that opens a routine one in place and what it opens to, its tool step, and individual child transcripts in a recorded list or its details |
-| `transcript.watch.progress`, `.match`, `.notification`, `.sourceJob` | A watch's progress, output-match or other notification, by its title line; the button that opens the job it watches |
-| `transcript.watch.matchedOutput`, `.outputExcerpt`, `.matchUnavailable`, `.message`, `.note` | An output match's matched output, the output when the match is not in it, the line when nothing matched, and the watch's message or note |
+| `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
+| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
+| `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
+| `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
+| `overview.watch.go.job` | The job a watch watches, on the watch's details |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
@@ -477,14 +513,14 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
-| `dock.facts` | The liveness line |
+| `conversation.status` | Current activity at the top of the conversation |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
-| `dock.decisions` | The options for a harness permission choice and the Send action for a pending question |
-| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
+| `dock.decisions` | The options for a harness permission choice |
+| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |

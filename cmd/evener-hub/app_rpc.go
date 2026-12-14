@@ -1689,6 +1689,7 @@ func registerThreadHandlers(
 		if err := appwire.ValidateThreadTurnsListParams(params); err != nil {
 			return appwire.ThreadTurnsListResponse{}, err
 		}
+		markHistoryTarget(ctx, params.Ref, params.ThreadID)
 		if params.TurnWindow != nil {
 			// A window request is served by the same path the Manager's turns
 			// operation uses: an initial window is a windowed read, and only a

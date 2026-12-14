@@ -5,14 +5,14 @@ import SwiftUI
 
 /// The questions the session waits on, one at a time: what is asked, its
 /// options as buttons, and a field for an answer in the person's own words.
-/// The card is a row of the transcript, so one gesture moves it with the
-/// conversation. Choosing only chooses; `QuestionDockActions`, which the
-/// dock keeps in sight below the part that scrolls, sends.
+/// The whole form scrolls with the transcript. Choosing an option never
+/// sends the answer; only the button at the end of the card does.
 ///
 /// Every answer in progress lives in the session's `QuestionStore`, so a
 /// fold, a rotation or a trip to the Board and back changes nothing.
 struct QuestionDock: View {
     let scope: SessionScope
+    let answered: () -> Void
 
     /// The question whose own-words field is open. An open field with
     /// nothing typed is not an answer, so the store does not know about it.
@@ -21,16 +21,21 @@ struct QuestionDock: View {
     var body: some View {
         let store = scope.questions
         if let (batch, active) = store.onShow {
-            QuestionCard(
-                batch: batch,
-                question: active,
-                answer: store.answers[active.key],
-                writing: writingFor == active.key,
-                act: { act($0, on: active, in: batch) }
-            )
-            // One question's card is not the next one's: the field, its
-            // focus and the scroll position start over.
-            .id(active.key)
+            VStack(alignment: .leading, spacing: 12) {
+                QuestionFields(
+                    batch: batch,
+                    question: active,
+                    answer: store.answers[active.key],
+                    writing: writingFor == active.key,
+                    act: { act($0, on: active, in: batch) }
+                )
+                // Each question has its own field and focus.
+                .id(active.key)
+                QuestionActions(store: store, batch: batch, active: active, answered: answered)
+            }
+            .disabled(batch.sending)
+            .padding(16)
+            .dockCardSurface()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.question")
         }
@@ -72,10 +77,8 @@ struct QuestionDock: View {
 }
 
 extension QuestionStore {
-    /// The batch the dock shows and its question on show. A batch being
-    /// sent is frozen and about to leave; the next one that can still be
-    /// answered takes the dock.
-    fileprivate var onShow: (batch: AskBatch, question: AskQuestion)? {
+    /// Prefer a batch the person can still answer over one being sent.
+    var onShow: (batch: AskBatch, question: AskQuestion)? {
         guard let batch = batches.first(where: { !$0.sending }) ?? batches.first,
             let active = batch.questions.first(where: { $0.key == activeKey[batch.id] }) ?? batch.questions.first
         else { return nil }
@@ -93,11 +96,11 @@ private enum QuestionAction {
     case show(key: AskQuestion.ID)
 }
 
-/// Send for the question on show, or the way on to the next question that
-/// still needs an answer. The dock keeps it out of the part that scrolls,
-/// so it is in sight whatever the room and however long the options run.
-struct QuestionDockActions: View {
-    let scope: SessionScope
+/// Show the next unanswered question or send the completed batch.
+private struct QuestionActions: View {
+    let store: QuestionStore
+    let batch: AskBatch
+    let active: AskQuestion
     /// The person's answers were written to be sent.
     let answered: () -> Void
 
@@ -105,37 +108,31 @@ struct QuestionDockActions: View {
     @State private var sendFailed = false
 
     var body: some View {
-        let store = scope.questions
-        if let (batch, active) = store.onShow {
-            let unanswered = batch.questions.filter { store.answers[$0.key]?.resolution == nil }.map(\.key)
-            VStack(alignment: .leading, spacing: 8) {
-                if sendFailed {
-                    // The store does not say why, so neither does this.
-                    Text(
-                        "Couldn't send your answer",
-                        comment: "On a question: the answers could not be sent. The person's choices stay, to send again.")
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkSecondary)
-                }
-                QuestionPrimaryButton(
-                    next: Self.nextToAnswer(
-                        after: active, in: batch, answered: store.answers[active.key]?.resolution != nil,
-                        unanswered: unanswered),
-                    canSend: store.reply(for: batch.id) != nil && unanswered.isEmpty,
-                    count: batch.questions.count,
-                    show: { store.setActive($0, in: batch.id) },
-                    send: { send(batch) })
+        let unanswered = batch.questions.filter { store.answers[$0.key]?.resolution == nil }.map(\.key)
+        VStack(alignment: .leading, spacing: 8) {
+            if sendFailed {
+                // The store does not say why, so neither does this.
+                Text(
+                    "Couldn't send your answer",
+                    comment: "On a question: the answers could not be sent. The person's choices stay, to send again.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
             }
-            // Answers on their way are not sent again.
-            .disabled(batch.sending)
-            .dockDecisionSurface()
-            .onChange(of: batch.id) { sendFailed = false }
+            QuestionPrimaryButton(
+                next: Self.nextToAnswer(
+                    after: active, in: batch, answered: store.answers[active.key]?.resolution != nil,
+                    unanswered: unanswered),
+                canSend: store.reply(for: batch.id) != nil && unanswered.isEmpty,
+                count: batch.questions.count,
+                show: { store.setActive($0, in: batch.id) },
+                send: send)
         }
+        .onChange(of: batch.id) { sendFailed = false }
     }
 
-    private func send(_ batch: AskBatch) {
+    private func send() {
         sendFailed = false
-        switch scope.questions.send(batch.id) {
+        switch store.send(batch.id) {
         case .sent: answered()
         case .failed: sendFailed = true
         case .notReady, .stale: break
@@ -155,7 +152,7 @@ struct QuestionDockActions: View {
     }
 }
 
-private struct QuestionCard: View {
+private struct QuestionFields: View {
     let batch: AskBatch
     let question: AskQuestion
     let answer: AskAnswer?
@@ -199,10 +196,6 @@ private struct QuestionCard: View {
                     write: { act(.write) }, written: { act(.written($0)) })
             }
         }
-        // Answers on their way are not edited.
-        .disabled(batch.sending)
-        .padding(16)
-        .dockCardSurface()
     }
 
     private func isSelected(_ option: AskOption) -> Bool {

@@ -5,6 +5,29 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
+struct TranscriptTime: ViewModifier {
+    let timestamp: Date?
+    @Environment(\.transcriptTimeReveal) private var timeReveal
+    @ScaledMetric(relativeTo: .caption) private var timeGutter: CGFloat = 88
+
+    func body(content: Content) -> some View {
+        content.disabled(timeReveal > 0)
+            .overlay(alignment: .topTrailing) {
+                if let timestamp {
+                    // Keep the clock in bounds for VoiceOver even at rest.
+                    Text(timestamp, style: .time)
+                        .textStyle(.caption)
+                        .foregroundStyle(timeReveal > 0 ? Theme.inkTertiary : Color.clear)
+                        .fixedSize()
+                        .offset(x: timeReveal > 0 ? timeGutter : 0)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("transcript.timestamp")
+                }
+            }
+            .offset(x: -min(timeReveal, timeGutter))
+    }
+}
+
 /// One block of the transcript and the space above it.
 ///
 /// The block is a value, and the view is Equatable on it: a block that did
@@ -28,6 +51,9 @@ struct TranscriptBlockView: View, Equatable {
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
+    /// The kind glyph's box, scaled with the caption it is set in, so the
+    /// images an opened step produced stand in the same column as its words.
+    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
@@ -54,6 +80,7 @@ struct TranscriptBlockView: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+        .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
         .padding(.top, gap * unit * (comfortableSpacing ? 1 : 0.65))
     }
 
@@ -105,7 +132,10 @@ struct TranscriptBlockView: View, Equatable {
             NoteLine(text: text)
         case .activity(let activity):
             if activity.family == .reasoning {
-                ThoughtLine(text: activity.thought ?? "", duration: activity.duration, isOpen: isOpen, toggle: toggle)
+                ThoughtLine(
+                    text: activity.thought ?? "",
+                    recordedLength: activity.item.bodyOmitted == true ? activity.item.outlineMeta?.thoughtCharCount : nil,
+                    duration: activity.duration, isOpen: isOpen, toggle: toggle)
                     .equatable()
             } else {
                 // A delegate's start, an answered question, an item of a kind
@@ -124,7 +154,7 @@ struct TranscriptBlockView: View, Equatable {
             case .warning(let warning):
                 WarningChip(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
             case .thought(let text, _):
-                ThoughtLine(text: text, duration: nil, isOpen: isOpen, toggle: toggle)
+                ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()
             }
         case .attachments(let attachments):
@@ -177,6 +207,7 @@ struct TranscriptBlockView: View, Equatable {
                     images: activity.images, fromSender: false, shelf: shelf,
                     read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
                 )
+                .padding(.leading, StepColumn.width(mark: markSlot))
                 .padding(.bottom, 8)
             }
         }
@@ -258,6 +289,7 @@ private struct ReplyRowView: View {
                 trailsCaret: prose.isLast && prose.reply.isStreaming
             )
                 .equatable()
+                .drawsMermaidDiagrams()
                 .contextMenu {
                     MessageQuoteMenu(passage: passage, source: { prose.messageText })
                     ReplyMenu(reply: prose.reply)

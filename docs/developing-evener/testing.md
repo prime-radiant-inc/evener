@@ -52,11 +52,14 @@ a focused regression case.
   or guards-of-guards, and never widen production wire or config schemas solely
   to simplify test assertions.
 - **Watch file growth early.** Keep test files well under the 2,500-line
-  ceiling in [Test File Layout](#test-file-layout). If a new feature's tests
-  outgrow ~1,000 lines, pause and check for repeated harness setup, redundant
-  permutations, or implementation-detail assertions before adding more cases
-  (see [Deleting and Consolidating Tests](#deleting-and-consolidating-tests)
-  when trimming overlap).
+  ceiling in [Test File Layout](#test-file-layout). The ~1,000-line pause
+  check budgets a feature's total test lines across all of its test files, so
+  scattering single scenarios across dozens of `*_test.go` files does not
+  reset it. If a new feature's tests outgrow ~1,000 lines, pause and check for
+  repeated harness setup, redundant permutations, or implementation-detail
+  assertions before adding more cases (see
+  [Deleting and Consolidating Tests](#deleting-and-consolidating-tests) when
+  trimming overlap).
 - **Apply the web playbook to frontend code.** For web unit (Vitest) and
   Playwright E2E proportionality and anti-overtesting rules, see
   [web-testing.md](web-testing.md).

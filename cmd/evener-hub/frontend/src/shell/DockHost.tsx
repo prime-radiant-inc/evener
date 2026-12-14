@@ -9,9 +9,10 @@
 import type { DockviewApi } from "dockview-core";
 import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import "dockview-react/dist/styles/dockview.css";
 import "./dockview-theme.css";
-import { navigationSummaryFor, resolveThreadName } from "../panes/session/threadTitle";
+import { resolveThreadName } from "../panes/session/threadTitle";
 import { returnFromAgentCascade } from "../panes/zoom/actions";
 import { parseZoomParams, zoomIntentOf } from "../panes/zoom/intent";
 import {
@@ -310,7 +311,17 @@ export function DockHost() {
   const panes = useMemo(() => presentedPanes(livingPanes), [livingPanes]);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
   const paneTitles = useChromeStore((s) => s.paneTitles);
-  const threads = useThreadsStore((s) => s.threads);
+  const titleRefs = useMemo(
+    () => new Set(panes.map((pane) => refParam(pane.params)).filter((ref) => ref !== null)),
+    [panes],
+  );
+  const liveNames = useThreadsStore(
+    useShallow((s) => {
+      const names = new Map<string, string | undefined>();
+      for (const ref of titleRefs) names.set(ref, s.threads.get(ref)?.name);
+      return names;
+    }),
+  );
   const navigation = useNavigationStore();
   // A pane can change type while retaining its exact params object. Track
   // both values pushed into the existing panel, without a deep-equal pass.
@@ -426,17 +437,14 @@ export function DockHost() {
   // longer lists - idempotent both ways, so a panel removed by dockview
   // itself (native tab close, already mirrored into the store above) is
   // simply absent from BOTH sides by the time this runs again, never
-  // double-removed. The initial title uses a one-time, non-reactive
-  // threadsStore snapshot (not the `threads` reactive value below) so this
-  // effect's own dependency array doesn't re-run the whole reconciliation
-  // on every live thread update - the title-sync effect owns keeping an
-  // already-open pane's title current.
+  // double-removed. Read the initial title from a snapshot so a rename
+  // runs only the title-sync effect, not structural reconciliation.
   useEffect(() => {
     if (!api) return;
     syncingSlots.current = true;
     const currentIds = new Set(api.panels.map((p) => p.id));
     const bootTitleCtx: PaneTitleCtx = {
-      threadName: (ref) => resolveThreadName(threadsStore.getState().threads, navigationSummaryFor(ref), ref),
+      threadName: (ref) => resolveThreadName(ref, threadsStore.getState().threads.get(ref)?.name),
     };
 
     for (const pane of panes) {
@@ -561,7 +569,7 @@ export function DockHost() {
       let missingName = false;
       const ctx: PaneTitleCtx = {
         threadName: (ref) => {
-          const name = resolveThreadName(threads, navigationSummaryFor(ref, navigation), ref);
+          const name = resolveThreadName(ref, liveNames.get(ref), navigation);
           if (name === undefined) missingName = true;
           return name;
         },
@@ -573,7 +581,7 @@ export function DockHost() {
       if (missingName && title === registeredTitle) continue;
       if (panel.title !== title) panel.setTitle(title);
     }
-  }, [api, panes, threads, navigation, paneTitles]);
+  }, [api, panes, liveNames, navigation, paneTitles]);
 
   // Registers the api and runs the restore-or-fallback boot sequence
   // BEFORE exposing `api` to this component's own state (setApi, last) -

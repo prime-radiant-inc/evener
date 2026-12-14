@@ -18,7 +18,8 @@ struct BoardSearchResults: View {
         let groups = Dictionary(hub.board.projectGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let bands = hub.board.bands
         let boardRows = Dictionary(
-            (bands.needsYou + bands.working + bands.idle).map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+            (bands.needsYou + bands.working + bands.waiting + bands.idle).map { ($0.ref, $0) },
+            uniquingKeysWith: { first, _ in first })
         LazyVStack(alignment: .leading, spacing: 0) {
             Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
                 .toggleStyle(.switch)

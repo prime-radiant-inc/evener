@@ -1,16 +1,11 @@
 import XCTest
 
 final class AgentNavigationTests: EvenerUITestCase {
-    func testTappingAReportBodyOpensTheSameChildAsItsLaunch() {
+    func testTappingAReportOpensTheSameChildAsItsLaunch() {
         launch("-demo", "idle", "-session", "working")
-        let report = element("transcript.agentReport")
-        let detail = visibleTranscriptAction("transcript.reportDetail", searchEarlier: true)
-        detail.tap()
-        XCTAssertTrue(waitFor("transcript.reportText").exists)
-        detail.tap()
-        waitUntilGone(element("transcript.reportText"))
+        let report = visibleTranscriptAction("transcript.go.agent", searchEarlier: true)
         shot("transcript-agent-report")
-        visibleTranscriptAction("transcript.agentReport", searchEarlier: true).tap()
+        report.tap()
         waitUntilGone(report)
         let back = waitFor("BackButton")
         let fromReport = readIdentity()
@@ -18,7 +13,7 @@ final class AgentNavigationTests: EvenerUITestCase {
             .matching(NSPredicate(format: "identifier == %@ AND label != ''", "transcript.row.assistant"))
         let passage = waitFor(replies.firstMatch).label
         back.tap()
-        let prefix = "transcript.agent."
+        let prefix = "transcript.go.agent."
         let launch = first(prefix, in: revealRecordedCall("delegate"))
         let ref = String(waitFor(launch).identifier.dropFirst(prefix.count))
         self.launch("-demo", "idle", "-session", ref)
@@ -41,18 +36,18 @@ final class AgentNavigationTests: EvenerUITestCase {
 
     func testEachAgentInARecordedListOpensItsOwnTranscript() {
         launch("-demo", "idle", "-session", "working", "-push", "evidence:job_list")
-        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent."))
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent."))
         waitUntil("both recorded agents are available") { choices.count == 2 }
-        let refs = choices.allElementsBoundByIndex.map { String($0.identifier.dropFirst("evidence.agent.".count)) }
+        let refs = choices.allElementsBoundByIndex.map { String($0.identifier.dropFirst("evidence.go.agent.".count)) }
         XCTAssertEqual(Set(refs).count, 2)
         var passages: [String] = []
         let replies = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@ AND label != ''", "transcript.row.assistant"))
         for ref in refs {
-            tap("evidence.agent." + ref)
+            tap("evidence.go.agent." + ref)
             passages.append(waitFor(replies.firstMatch).label)
             tap("BackButton")
-            waitFor("evidence.agent." + ref)
+            waitFor("evidence.go.agent." + ref)
         }
         XCTAssertNotEqual(passages.first, passages.last)
         for (ref, passage) in zip(refs, passages) {
@@ -64,8 +59,8 @@ final class AgentNavigationTests: EvenerUITestCase {
     func testTheShellJobInAMixedListOpensItsLogAndReturnsToTheParent() {
         launch("-demo", "idle", "-session", "working", "-push", "evidence:job_list")
         let evidence = waitFor("evidence")
-        let shell = waitFor(first("evidence.job.", in: evidence))
-        let agents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.agent."))
+        let shell = waitFor(first("evidence.go.job.", in: evidence))
+        let agents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent."))
         waitUntil("the recorded job is between the two agents") {
             guard agents.count == 2 else { return false }
             let rows = agents.allElementsBoundByIndex

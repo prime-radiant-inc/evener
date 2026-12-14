@@ -328,14 +328,23 @@ struct DemoSettingsTests {
         #expect(needsYou.first?.ref == DemoHub.ref(of: .failed))
     }
 
-    @Test func theWaitingSessionRestsOnRunningDelegatesInWorking() async throws {
+    @Test func theTranscriptRowsScenarioHoldsItsUnevenSession() async throws {
+        let h = try await DemoHarness(.transcriptRows)
+        let read = try await h.client.history(DemoHub.transcriptRowsRef, subscribe: false)
+        #expect(read.thread.evener.ref == DemoHub.transcriptRowsRef)
+        let items = read.thread.turns.flatMap(\.items)
+        #expect(items.contains { $0.exitCode == 127 })
+        #expect(items.contains { $0.status == DemoValue.failed })
+    }
+
+    @Test func theWaitingSessionRestsOnRunningDelegatesInItsOwnBand() async throws {
         let h = try await DemoHarness()
         let live = try await h.client.rows("live")
         let row = try #require(live.first { $0.ref == DemoHub.ref(of: .waiting) })
         #expect(row.state == ThreadStatusType.idle)
         #expect((row.subagents?.running ?? 0) > 0)
         let board = BoardClassifier().bands(live: live, needsYou: [])
-        #expect(board.working.first { $0.ref == row.ref }?.state == .waiting)
+        #expect(board.waiting.first { $0.ref == row.ref }?.state == .waiting)
     }
 
     @Test func aRetriedFailureWorksThenAsksForApproval() async throws {

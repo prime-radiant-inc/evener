@@ -2,33 +2,39 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// What sits under a conversation's transcript, from top to bottom, each
-/// part present only when it has something to say: the liveness line, the
-/// latest failure in Chat, messages waiting to reach the agent, a harness
-/// permission choice, and the composer. A question's card is a row of the
-/// transcript; the dock keeps only the Send that resolves it, so sending is
-/// always in reach. The Needs you button floats over this first row, on the
-/// way to the next session that needs the person; beside a system rail it
-/// lives in the rail instead.
+/// The dock holds the latest failure in Chat, messages waiting to reach the
+/// agent, a harness permission choice, and the composer. A question replaces
+/// the composer with one form in the transcript. The Needs you button floats
+/// over the first row or lives in the system rail. A sandbox approval's card
+/// is a transcript row too. While the hub can take its Deny it stands in for the
+/// composer, Stop and the Needs you button alike: with no messages waiting,
+/// there is no dock. Below a fold, where the dock owns its half, Stop stays,
+/// since there it takes nothing from the transcript.
 ///
 /// The shell puts it in the conversation's bottom bar and, on a folded Duo,
 /// below the fold. It is given the conversation's width and the height
 /// between the transcript's top and the keyboard, and takes what it needs of
 /// that, up to a share: past it, what is above the composer scrolls before
 /// the dock covers the transcript.
-///
-/// Every part is its own view reading its own store, so a frame of a
-/// streaming reply re-evaluates the liveness line and nothing else here.
 struct ConversationDock: View {
     let scope: SessionScope
     /// The triage queue the floating Needs you button offers, passed in by
     /// the conversation so the reservation and the button read one value:
     /// nil while the button is away, whether because nothing needs the
-    /// person, this conversation asks its question, Find is on, or the
-    /// chrome's rail toolbar item carries it instead.
+    /// person, this conversation asks its question or waits on its
+    /// approval, Find is on, or the chrome's rail toolbar item carries it
+    /// instead.
     let needsYou: NeedsYouEntries?
     let showsComposer: Bool
-    let showsQuestion: Bool
+    /// Stop on its own, in the composer's place while the composer is away
+    /// and no approval in front of the person stands in for it. Passed in so
+    /// the button and the conversation's decision to show the dock read one
+    /// value.
+    let showsStop: Bool
+    /// Stop that a pending approval stands in for where the dock shares the
+    /// transcript's room. Where the dock owns the half below a fold, Stop
+    /// takes nothing from the transcript, and shows.
+    let showsStopWhenDivided: Bool
     let revealDraft: () -> Void
 
     @Environment(\.dockRoom) private var room
@@ -36,10 +42,9 @@ struct ConversationDock: View {
     /// since it came on screen: an answer sent, or a decision confirmed.
     @Binding var resolved: Int
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// The height of the composer and a question's Send when present.
+    /// The height of the dock's fixed controls.
     @State private var essentialsHeight: CGFloat = 0
     private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
-    private var showsDecision: Bool { showsQuestion || showsAcpPermission }
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -54,9 +59,6 @@ struct ConversationDock: View {
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
                         if showsComposer {
-                            if !showsDecision && scope.presentation.isFollowing {
-                                LivenessLine(scope: scope)
-                            }
                             ChatFailureStatus(scope: scope)
                         }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
@@ -77,26 +79,18 @@ struct ConversationDock: View {
                 // first row to share cannot float up across the fold: the
                 // scroll's slot holds its line above the composer instead.
                 .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
-                // What sends a question's answers never scrolls: it is in sight
-                // whatever the room, keyboard or not. In a short window,
-                // as with the keyboard up in landscape, there is no height
-                // for it above the composer, so it sits beside it. One
-                // layout either way, so the field keeps the keyboard.
+                // In a short window, permission actions sit beside the
+                // composer. One layout keeps the field's keyboard in place.
                 let essentials =
                     verticalSizeClass == .compact
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
                 essentials {
-                    if showsDecision {
-                        VStack(alignment: .trailing, spacing: Self.gap) {
-                            AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
-                            if showsQuestion {
-                                QuestionDockActions(scope: scope, answered: { resolved += 1 })
-                            }
-                        }
-                        .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("dock.decisions")
+                    if showsAcpPermission {
+                        AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
+                            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("dock.decisions")
                     }
                     if showsComposer {
                         // The composer keeps its whole height whatever is above it.
@@ -104,7 +98,7 @@ struct ConversationDock: View {
                         HarnessFailureBar(scope: scope)
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if scope.composer.actions.stop.isAvailable {
+                    } else if showsStop || (showsStopWhenDivided && room?.sharedWithTranscript == false) {
                         DockStop(scope: scope)
                     }
                 }
@@ -132,10 +126,12 @@ struct ConversationDock: View {
                 NeedsYouButton(app: app, entries: entries, next: next, pose: .floating)
                     .equatable()
                     .padding(.trailing, Self.triageEdgeInset)
-                    .offset(y: firstRowHeight > 0 || reservesTriageLine
-                        ? 0 : -(Metrics.minimumTarget + Self.triageClearance))
+                    .offset(y: floatsAboveDock ? -Self.floatingTriageHeight : 0)
             }
         }
+        // The transcript's way back stacks above the button wherever it
+        // floats over the transcript.
+        .preference(key: FloatingTriageHeightKey.self, value: floatsAboveDock ? Self.floatingTriageHeight : 0)
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
@@ -160,7 +156,7 @@ struct ConversationDock: View {
 
     /// What the dock always keeps: the decisions and the composer. A short
     /// window, as with the keyboard up in landscape, puts the decision
-    /// beside the composer; a question's details scroll with the transcript.
+    /// beside the composer.
     private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
@@ -173,6 +169,15 @@ struct ConversationDock: View {
     private var reservesTriageLine: Bool {
         needsYou != nil && firstRowHeight == 0 && room?.sharedWithTranscript == false
     }
+
+    /// The triage button has no first row to share and the transcript is
+    /// there to flow under it: it floats above the dock's top edge.
+    private var floatsAboveDock: Bool {
+        needsYou?.next != nil && firstRowHeight == 0 && !reservesTriageLine
+    }
+
+    /// How far above the dock's top edge a floating triage button reaches.
+    private static let floatingTriageHeight = Metrics.minimumTarget + triageClearance
 
     /// The room the dock may take: its share of a room it shares with the
     /// transcript, or what it always keeps, whichever is more, and never
@@ -216,6 +221,19 @@ private struct ChatFailureStatus: View {
     }
 }
 
+/// How far above the dock the floating triage button reaches, for the
+/// transcript's way back to stack above it.
+struct FloatingTriageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension EnvironmentValues {
+    /// The height of the floating triage button above the dock, zero while
+    /// it is away or shares the dock's first row.
+    @Entry var floatingTriageHeight: CGFloat = 0
+}
+
 /// Only these values change what the button's menu shows. A Board pulse or
 /// streamed word can update the underlying models while a finger is selecting
 /// a native menu row.
@@ -248,14 +266,12 @@ struct NeedsYouEntries: Equatable, Sendable {
     }
 
     /// The queue the Needs you control offers this conversation, nil while
-    /// the control is away: while this conversation asks its own question,
-    /// during Find, or with nothing needing the person. Placement decides
-    /// the rest: the dock floats it where no rail is, the chrome's toolbar
-    /// item holds it where one is.
-    @MainActor static func offered(
-        hub: HubScope?, scope: SessionScope, showsQuestion: Bool
-    ) -> NeedsYouEntries? {
-        guard !showsQuestion, scope.presentation.find == nil, let hub else { return nil }
+    /// the control is away: while this conversation asks its own question
+    /// or waits on its own approval, during Find, or with nothing needing
+    /// the person. Placement decides the rest: the dock floats it where no
+    /// rail is, the chrome's toolbar item holds it where one is.
+    @MainActor static func offered(hub: HubScope?, scope: SessionScope) -> NeedsYouEntries? {
+        guard !scope.awaitsQuestionOrApproval, scope.presentation.find == nil, let hub else { return nil }
         let entries = NeedsYouEntries(hub: hub, scope: scope)
         return entries.needing.isEmpty ? nil : entries
     }

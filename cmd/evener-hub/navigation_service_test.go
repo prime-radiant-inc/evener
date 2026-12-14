@@ -2943,16 +2943,20 @@ func TestNavigationServiceProjectKeyInSeveralCatalogsSharesOneRevision(t *testin
 		return hubcore.TreeNode{ID: id, Title: id, Kind: "session", State: "idle", UpdatedAt: now.Add(-time.Hour)}
 	}
 	source := newTestNavigationSource(now)
-	source.inputs.Tree = hubcore.Tree{Projects: []hubcore.TreeProject{
-		{Key: "no-project", Name: "no-project", Current: []hubcore.TreeNode{node("01ARZ3NDEKTSV4RRFFQ69G5FAV")}},
-		{Key: "no-project", Name: "no-project", IsTestRun: true, Current: []hubcore.TreeNode{node("01ARZ3NDEKTSV4RRFFQ69G5FAW")}},
-	}}
+	source.inputs.Tree = hubcore.Tree{
+		Projects: []hubcore.TreeProject{
+			{Key: "no-project", Name: "no-project", Current: []hubcore.TreeNode{node("01ARZ3NDEKTSV4RRFFQ69G5FAV")}},
+		},
+		ArchivedProjects: []hubcore.TreeProject{
+			{Key: "no-project", Name: "no-project", IsArchived: true, Current: []hubcore.TreeNode{node("01ARZ3NDEKTSV4RRFFQ69G5FAW")}},
+		},
+	}
 	service := newTestNavigationService(t, source)
 	views := []navigationResourceKey{
 		{Kind: navigationResourceProject, ProjectKey: "no-project"},
 		{Kind: navigationResourceProject, ProjectKey: "no-project", Catalog: navigationResourceProjects},
-		{Kind: navigationResourceProject, ProjectKey: "no-project", Catalog: navigationResourceTestRuns},
-		{Kind: navigationResourceProjectPage, ProjectKey: "no-project", Catalog: navigationResourceTestRuns, Tier: "current"},
+		{Kind: navigationResourceProject, ProjectKey: "no-project", Catalog: navigationResourceArchivedProjects},
+		{Kind: navigationResourceProjectPage, ProjectKey: "no-project", Catalog: navigationResourceArchivedProjects, Tier: "current"},
 	}
 	read := func() []appwire.NavigationReadResponse {
 		t.Helper()
@@ -2972,7 +2976,7 @@ func TestNavigationServiceProjectKeyInSeveralCatalogsSharesOneRevision(t *testin
 	}
 
 	source.mu.Lock()
-	source.inputs.Tree.Projects[1].Current[0].Title = "changed"
+	source.inputs.Tree.ArchivedProjects[0].Current[0].Title = "changed"
 	source.revision++
 	source.mu.Unlock()
 	mutation, err := service.Refresh(t.Context(), navigationChangeHint{Projects: []string{"no-project"}})
@@ -2995,8 +2999,8 @@ func TestNavigationServiceProjectKeyInSeveralCatalogsSharesOneRevision(t *testin
 	}
 
 	for _, missing := range []navigationResourceKey{
-		{Kind: navigationResourceProject, ProjectKey: "no-project", Catalog: navigationResourceArchivedProjects},
-		{Kind: navigationResourceProjectPage, ProjectKey: "no-project", Catalog: navigationResourceArchivedProjects, Tier: "current"},
+		{Kind: navigationResourceProject, ProjectKey: "no-project", Catalog: navigationResourceTestRuns},
+		{Kind: navigationResourceProjectPage, ProjectKey: "no-project", Catalog: navigationResourceTestRuns, Tier: "current"},
 	} {
 		result, err := service.readV3(t.Context(), missing, nil)
 		if err != nil || result.Response.Status != "gone" || result.Response.Revision != target {

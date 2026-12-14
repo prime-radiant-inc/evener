@@ -57,7 +57,9 @@ public enum ConversationPush: Hashable, Sendable {
 /// Categories and the items they open share the inspector's navigation stack.
 public enum InspectorPage: Hashable, Sendable {
     case task(ref: String, id: Int)
-    case watch(ref: String, id: String, recorded: WatchToolResult? = nil)
+    /// `watchedJob` is the job a notification said the watch watches, for
+    /// when the hub no longer lists the watch.
+    case watch(ref: String, id: String, recorded: WatchToolResult? = nil, watchedJob: String? = nil)
     case overview(ref: String, section: OverviewSection?, taskID: Int? = nil)
     case sessionCommand(ref: String, command: SessionCommand)
     case conversation(ConversationPush)
@@ -66,7 +68,7 @@ public enum InspectorPage: Hashable, Sendable {
     fileprivate func followingResume(from source: String, to destination: String) -> Self? {
         switch self {
         case .task(let ref, _) where ref == source: nil
-        case .watch(let ref, _, _) where ref == source: nil
+        case .watch(let ref, _, _, _) where ref == source: nil
         case let .conversation(.session(ref)): .conversation(.session(ref: ref == source ? destination : ref))
         case let .overview(ref, section, taskID):
             .overview(ref: ref == source ? destination : ref, section: section, taskID: ref == source ? nil : taskID)
@@ -224,6 +226,15 @@ public final class AppRouter {
     /// Goes back to the Board.
     public func closeConversation() {
         selectedSession = nil
+    }
+
+    /// Closes the selected conversation when the deletion result names it,
+    /// by the selected ref or the local-qualified form of a daemon ID.
+    public func closeConversation(ifDeleted ids: [String]) {
+        guard let ref = selectedSession,
+              ids.contains(where: { $0 == ref || "local:\($0)" == ref })
+        else { return }
+        closeConversation()
     }
 
     public func present(_ destination: AppSheet) {

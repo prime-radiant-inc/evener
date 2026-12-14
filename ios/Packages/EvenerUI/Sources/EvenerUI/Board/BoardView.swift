@@ -196,7 +196,8 @@ private struct BoardContent: View {
     var body: some View {
         let board = hub.board
         let bands = board.bands
-        let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.idle.isEmpty)
+        let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.waiting.isEmpty
+            && bands.idle.isEmpty)
         let catalogs = board.manifest?.catalogs
         let projectCount = max((catalogs?.projects.count ?? 0) + (catalogs?.testRuns.count ?? 0)
             + (catalogs?.archivedProjects.count ?? 0), board.projects.rows.count)
@@ -228,6 +229,7 @@ private struct BoardContent: View {
             if board.loaded || hasLive {
                 BoardIndex(
                     needsYou: hub.deck.cards.count, working: bands.working.count,
+                    waiting: bands.waiting.count,
                     recent: bands.idle.count, projects: projectCount,
                     hasMoreLiveSessions: board.live.remaining > 0, scroll: scroll)
                 BoardDeck(hub: hub, saysWhenEmpty: hasLive)
@@ -235,8 +237,10 @@ private struct BoardContent: View {
                 if !hasLive {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
-                BoardWorkingSection(hub: hub)
+                BoardBandSection(hub: hub, destination: .working, rows: bands.working)
                     .id(BoardDestination.working)
+                BoardBandSection(hub: hub, destination: .waiting, rows: bands.waiting)
+                    .id(BoardDestination.waiting)
                 BoardRecentSection(hub: hub)
                     .id(BoardDestination.recent)
                 BoardPinnedSections(hub: hub)

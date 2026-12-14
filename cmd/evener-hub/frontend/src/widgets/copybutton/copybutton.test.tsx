@@ -35,6 +35,18 @@ test("a specific label names what it copies", () => {
   expect(screen.getByRole("button", { name: "Copy raw JSON" })).toBeTruthy();
 });
 
+// The copied state changes the drawing, not only the name: the button shows no
+// text, so the glyph is what tells a sighted user the copy landed.
+test("swaps its copy glyph for a check once the text is on the clipboard", async () => {
+  const user = userEvent.setup();
+  render(<CopyButton text="hello" label="Copy code" />);
+  const button = screen.getByRole("button", { name: "Copy code" });
+  const classes = () => (button.querySelector("svg")?.getAttribute("class") ?? "").split(/\s+/);
+  expect(classes()).toContain("lucide-copy");
+  await user.click(button);
+  expect(classes()).toContain("lucide-check");
+});
+
 test("text presentation renders its label as visible text, not an icon", () => {
   render(<CopyButton text="ABCD-1234" label="Copy code" presentation="text" />);
   const button = screen.getByRole("button", { name: "Copy code" });

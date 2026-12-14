@@ -10,12 +10,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/appserver"
 )
 
 // hostManageWiringConfig builds the production remote-host wiring shape the
@@ -1134,4 +1137,38 @@ func committedRowForTest(t *testing.T, result appwire.HostMutationResult) appwir
 		t.Fatalf("mutation result = %+v, want the committed arm: %v", result, err)
 	}
 	return row
+}
+
+// TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink pins
+// the handler wiring: registerHostManageHandlers installs the host store's
+// one navigation sink, and a host add through the router converges the
+// manifest's sources — the per-handler invalidate gates this replaced.
+func TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "hub.toml")
+	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
+		t.Fatalf("write hub.toml: %v", err)
+	}
+	cfg, hosts, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
+	sources := appsource.NewRegistry()
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})
+	navigation := newTestNavigationService(t, newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC()))
+	if _, err := navigation.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceManifest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	registerHostManageHandlers(server, sources, cfg, hosts, navigation, nil)
+
+	if _, err := dispatchAppwire[appwire.HostMutationResult](t.Context(), t, server.Router(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	// The sink fires only after the live phase, so the source the commit
+	// registered is already visible when the wake lands.
+	if _, ok := sources.Source("m4"); !ok {
+		t.Fatal("the committed add did not register the added host's source")
+	}
+
+	navigation.refreshPending(t.Context())
+	publications := navigation.DrainPublications()
+	if len(publications) != 1 || !hasNavigationTarget(publications[0].Targets, appwire.NavigationTargetManifest, "") {
+		t.Fatalf("add publications = %+v, want one manifest target", publications)
+	}
 }

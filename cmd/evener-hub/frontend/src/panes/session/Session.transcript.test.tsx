@@ -742,6 +742,7 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
 // Stop cancels a locally owned, never-attempted row. It is not a held ghost
 // and must not produce a held outcome announcement.
 test("Stop keeps a dormant session's unattempted row in local queue ownership", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(stubSessionSlots);
   const fake = connectReadyFakeClient();
@@ -783,6 +784,8 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
     expect(row).not.toBeNull();
     expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(1);
   });
+  // First paint precedes startup reconciliation, which can dispatch the seed.
+  await flushPendingTurnsProjectionForTests();
   await act(async () => {
     await mutationStorage.enqueueIntent({
       targetRef: "ref_a",
@@ -1425,6 +1428,7 @@ test("held steering renders only on a live surface: a notLoaded session shows no
   // Wait for hydration first: with the model still pending there is no row
   // for a different reason, and this test must fail on the status gate alone.
   await waitFor(() => expect(screen.getByText("earlier reply")).toBeTruthy());
+  await flushPendingTurnsProjectionForTests();
   await act(async () => {
     await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
   });
@@ -1877,6 +1881,7 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
     </ClientProvider>,
   );
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
+  await flushPendingTurnsProjectionForTests();
   await act(async () => {
     const storage = new MutationOutboxIndexedDB();
     const outbox = await storage.enqueueIntent({

@@ -172,7 +172,13 @@ test.each(["raw", "argumentsJSON"] as const)(
         outlineMeta: { taskMutation: true, taskSummary: "fifth · in_progress", summaryTarget: "task_list" },
       },
     );
-    const partial = normalizeItemToOutline(item);
+    // A server-pruned row reaches the client without that input, so it never
+    // earns a summary from a body the client did not have.
+    const prunedItem =
+      pruned === "raw"
+        ? { ...item, raw: undefined, bodyOmitted: true }
+        : { ...item, argumentsJSON: "", bodyOmitted: true };
+    const partial = normalizeItemToOutline(prunedItem);
     expect(partial[pruned]).toBe(pruned === "raw" ? undefined : "");
     const online = foldedSummary(partial);
     // Without raw, online has already lost the marker distinguishing a reassertion.

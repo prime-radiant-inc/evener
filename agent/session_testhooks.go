@@ -48,6 +48,11 @@ type testConfig struct {
 	// concurrent at-rest pick can commit and publish in, so it is the only
 	// place a test can make that interleaving deterministic. Nil in production.
 	beforeModelSwitchPublish func()
+	// beforeGoalInterventionPublish observes the intervention's publication
+	// after the verdict released the goal serializer, before the steering
+	// append - the window a concurrent SetGoal wins the serializer in. Nil in
+	// production.
+	beforeGoalInterventionPublish func()
 	// driveLaunching observes a notification drive on a parent at the point
 	// its child is marked driving and the drive's turn has not started: the
 	// window a concurrent runtime reclamation could select the child in.

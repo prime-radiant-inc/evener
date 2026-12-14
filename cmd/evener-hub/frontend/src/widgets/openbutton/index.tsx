@@ -16,8 +16,11 @@
 // The affordance always rides inside something clickable (a disclosure head,
 // a tool row's summary line), so it owns stopPropagation: a click here must
 // never also toggle the enclosing row.
+
+import { SquareArrowOutUpRight } from "lucide-react";
 import type { MouseEvent } from "react";
 import { IconButton } from "../iconbutton";
+import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./openbutton.module.css";
 
@@ -27,30 +30,19 @@ const CLASS = {
 };
 
 // The traditional "open out of the box" glyph - a box with its top-right
-// corner open and an arrow leaving through it - in the app's 16x16 stroke
-// grammar, currentColor so it inherits the Button/IconButton variant colour.
-// Defaults to this control's 14px; the pane header's pop-out action
+// corner open and an arrow leaving through it - from the icon family, in
+// currentColor so it inherits the Button/IconButton variant colour. Defaults
+// to this control's 14px; the pane header's pop-out action
 // (shell/PopoutHeaderAction.tsx) renders it at 16px.
 export function OpenIcon({ size = 14 }: { size?: number }) {
   return (
-    <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
-      <path
-        d="M12.5 8.5V12.5H3.5V3.5H7.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-      <path
-        d="M8 8L13 3M9.5 3H13V6.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-    </svg>
+    <SquareArrowOutUpRight
+      size={size}
+      strokeWidth={ICON_STROKE}
+      nonScalingStroke
+      aria-hidden="true"
+      focusable="false"
+    />
   );
 }
 

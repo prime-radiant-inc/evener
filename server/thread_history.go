@@ -152,6 +152,7 @@ type threadHistory struct {
 	// first hooked entry's offset (reads cover everything before it), then
 	// advanced by each projection.
 	published int64
+	ends      []pendingRoundEnd
 	epoch     uint64
 	failed    *transcriptindex.EntryError
 	// overflowed reports a queue dropped since the goroutine last captured a
@@ -346,6 +347,40 @@ func (h *threadHistory) applyQueued(through int64) {
 func (h *threadHistory) overlayEvent(ev events.SessionEvent) []appoverlay.Change {
 	h.applyQueued(math.MaxInt64)
 	return h.overlay.Event(ev)
+}
+
+type pendingRoundEnd struct {
+	through int64
+	publish func()
+}
+
+// An end removes the client's preview. Let history replace it first, without
+// waiting for the index while holding the server's projection commit.
+func (h *threadHistory) deferRoundEnd(through int64, publish func()) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if through <= h.published || h.closed || h.failed != nil {
+		return false
+	}
+	h.ends = append(h.ends, pendingRoundEnd{through, publish})
+	return true
+}
+
+// The projection owns serial. Ends arrive in recorded-length order, including
+// ones that arrive while the publisher has released mu to commit an end.
+func (h *threadHistory) advancePublishedLocked(length int64) {
+	for len(h.ends) > 0 && h.ends[0].through <= length {
+		end := h.ends[0]
+		h.ends[0] = pendingRoundEnd{}
+		h.ends = h.ends[1:]
+		if len(h.ends) == 0 {
+			h.ends = nil
+		}
+		h.mu.Unlock()
+		end.publish()
+		h.mu.Lock()
+	}
+	h.published = length
 }
 
 // RecordedLength is the length reads project to: the hook's latest, or the
@@ -622,7 +657,7 @@ func (h *threadHistory) project(target, published int64, epoch uint64) error {
 		}
 	}
 	h.mu.Lock()
-	h.published = changes.Length
+	h.advancePublishedLocked(changes.Length)
 	h.mu.Unlock()
 	if hook := threadHistoryPublishedHook.Load(); hook != nil {
 		(*hook)(h.threadID, changes.Length)
@@ -654,6 +689,7 @@ func (h *threadHistory) recover() bool {
 		return false
 	}
 	h.epoch++
+	h.ends = nil // The resync replaces the entire overlay.
 	epoch, ordinal := h.epoch, h.ordinal
 	h.mu.Unlock()
 	h.resync(epoch)
@@ -678,6 +714,7 @@ func (h *threadHistory) recover() bool {
 		return false
 	}
 	h.failed = entryErr
+	h.ends = nil
 	h.dropQueueLocked()
 	h.overflowed = false
 	h.epoch++
@@ -707,7 +744,7 @@ func (h *threadHistory) rebuildThroughBoundary() error {
 	h.mu.Lock()
 	overrun := h.overflowed
 	if !overrun {
-		h.published = boundary
+		h.advancePublishedLocked(boundary)
 	}
 	h.mu.Unlock()
 	if overrun {

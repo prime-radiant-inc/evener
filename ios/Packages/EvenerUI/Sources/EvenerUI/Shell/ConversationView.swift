@@ -20,28 +20,39 @@ struct ConversationView: View {
         let approvals = scope.approvals
         let presentation = scope.presentation
         let isReading = presentation.find != nil || presentation.showingLocatedHistory
-        let hasApproval = !approvals.pending.isEmpty
-        let showsComposer = !isReading && !hasApproval
-        let showsQuestion = !hasApproval && !scope.questions.batches.isEmpty
+        let canRevealDraft = !scope.awaitsQuestionOrApproval
+        let showsComposer = !isReading && canRevealDraft
         // The floating triage queue, read once and shared with the dock: it
         // is away beside a rail, where the chrome's toolbar item carries it,
-        // and while this conversation asks its question. Passing it in keeps
-        // the dock's reservation and the button on one value, and lets the
-        // dock stay on screen over located history, where the queue is the
-        // only thing it has to show.
-        let needsYou = duoRail ? nil
-            : NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+        // and while this conversation asks its question or waits on its
+        // approval. Passing it in keeps the dock's reservation and the
+        // button on one value, and lets the dock stay on screen over located
+        // history, where the queue is the only thing it has to show.
+        let needsYou = duoRail ? nil : NeedsYouEntries.offered(hub: app.hub, scope: scope)
+        // Stop on its own, while the composer that holds it is away. An
+        // approval hides it only where Stop would take room from the
+        // transcript: at the card, while the hub can take its Deny, with the
+        // dock sharing the transcript's room. Reading with Find or in
+        // located history, the person is away from the card, and Stop stays.
+        let offersStop = !showsComposer && scope.composer.actions.stop.isAvailable
+        let approvalHidesStop = !isReading && scope.approvalTakesStopsPlace
+        let showsStop = offersStop && !approvalHidesStop
         // The dock's content beyond the triage queue. Without any of it the
         // dock holds only the queue's button, and its bar floats over the
         // transcript instead of ending it at the fold for one control.
-        let holdsDockContent = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
-            || scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
+        let holdsDockContent = showsComposer || !scope.acpPermissions.pending.isEmpty
+            || showsStop || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
-        ConversationFrame(showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent) {
-            TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
+        let showsStopWhenDivided = offersStop && approvalHidesStop
+        ConversationFrame(
+            showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided,
+            alignsSendWithRail: duoRail && showsComposer
+        ) {
+            TranscriptView(scope: scope, decisionMade: { resolved += 1 })
         } dock: {
             ConversationDock(
-                scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
+                scope: scope, needsYou: needsYou, showsComposer: showsComposer,
+                showsStop: showsStop, showsStopWhenDivided: showsStopWhenDivided,
                 revealDraft: revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
@@ -69,7 +80,7 @@ struct ConversationView: View {
         .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing > 70 } action: { rail in
             duoRail = rail
         }
-        .conversationChrome(scope: scope, rail: duoRail, showsQuestion: showsQuestion)
+        .conversationChrome(scope: scope, rail: duoRail)
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
@@ -81,6 +92,7 @@ struct ConversationView: View {
                 focusAfterSelection = true
             }
         }
+        .environment(\.canRevealDraft, canRevealDraft)
         .alert("Couldn’t save the quote to your draft", isPresented: $quoteFailed) { Button("OK") {} }
     }
 
@@ -92,6 +104,8 @@ struct ConversationView: View {
 }
 
 extension EnvironmentValues {
+    /// A draft action can leave Find or located history, but it can't dismiss a decision.
+    @Entry var canRevealDraft = true
     /// A read-only transcript has no composer to receive a quote.
     @Entry var messageQuotes: MessageQuoteActions?
     @Entry var quoteFocus: Binding<Bool> = .constant(false)
@@ -113,12 +127,26 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
     /// The dock holds nothing but the triage queue, so its bar floats at the
     /// dock's own height instead of ending the transcript at the fold.
     private let holdsOnlyTheQueue: Bool
+    /// The turn can be stopped while a pending approval stands in for Stop.
+    /// An approval hides Stop only where Stop would take room from the
+    /// transcript: below a fold the dock owns its half, so the dock is drawn
+    /// there for Stop and the transcript still ends at the fold.
+    private let holdsStopWhenDivided: Bool
+    private let alignsSendWithRail: Bool
     private let transcript: Transcript
     private let dock: Dock
+    /// How far above the dock the floating triage button reaches, which the
+    /// transcript's way back stacks above.
+    @State private var floatingTriageHeight: CGFloat = 0
 
-    init(showsDock: Bool, holdsOnlyTheQueue: Bool, @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
+    init(
+        showsDock: Bool, holdsOnlyTheQueue: Bool, holdsStopWhenDivided: Bool, alignsSendWithRail: Bool,
+        @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock
+    ) {
         self.showsDock = showsDock
         self.holdsOnlyTheQueue = holdsOnlyTheQueue
+        self.holdsStopWhenDivided = holdsStopWhenDivided
+        self.alignsSendWithRail = alignsSendWithRail
         self.transcript = transcript()
         self.dock = dock()
     }
@@ -130,6 +158,7 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
             let arrangement = ConversationArrangement(
                 size: proxy.size, folds: proxy.reservedRegions(kind: .division).map(\.frame))
             transcript
+                .environment(\.floatingTriageHeight, floatingTriageHeight)
                 // The dock floats: the transcript fades out under it in
                 // every arrangement, where the system would otherwise keep
                 // the hard edge it draws while the bar is opaque.
@@ -138,10 +167,20 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 .scrollDismissesKeyboard(.interactively)
                 // The draft and its actions sit inside the keyboard's safe area.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if showsDock {
-                        DockRegion(arrangement: holdsOnlyTheQueue ? .bar : arrangement, height: proxy.size.height) { dock }
+                    if let region = arrangement.dockRegion(
+                        showsDock: showsDock, holdsOnlyTheQueue: holdsOnlyTheQueue,
+                        holdsContentWhenDivided: holdsStopWhenDivided)
+                    {
+                        // The rail button sits one margin below Send at rest,
+                        // but two points above it when the keyboard lifts both.
+                        let bottom = proxy.safeAreaInsets.bottom
+                        let besideRail = alignsSendWithRail && region == .bar && bottom >= Metrics.pageMargin
+                        let railAdjustment: CGFloat = bottom > Metrics.minimumTarget ? 2 : -Metrics.pageMargin
+                        DockRegion(arrangement: region, height: proxy.size.height) { dock }
+                            .padding(.bottom, besideRail ? railAdjustment : 0)
                     }
                 }
+                .onPreferenceChange(FloatingTriageHeightKey.self) { floatingTriageHeight = $0 }
         }
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
     }

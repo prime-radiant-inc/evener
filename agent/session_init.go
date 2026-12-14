@@ -634,15 +634,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}()
 	s.wireJobManager(jm)
 
-	// Capture the launch origin from the environment before initSessionState
-	// runs. initSessionState is shared with RestoreSessionFromMetaWithConfig
-	// (which sets s.origin from the persisted meta first), so the read must
-	// happen here — a fresh-only site — rather than inside the shared
-	// function, or a resume would have its persisted origin clobbered by
-	// whatever EVENER_SESSION_ORIGIN happens to be set in the ambient
-	// environment at restore time.
-	s.origin = envvars.EVENERSessionOrigin.Getenv()
-
 	promptSources, err := s.initSessionState(cfg.SessionStartKind, true, "")
 	if err != nil {
 		return nil, err
@@ -1632,10 +1623,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err := s.resumeSkillCompaction(context.Background()); err != nil {
 		return nil, fmt.Errorf("resume skill compaction: %w", err)
 	}
-	// Preserve the persisted launch origin across resume (so a "test"-origin
-	// session stays classified as a test run after restart), rather than
-	// re-reading EVENER_SESSION_ORIGIN — the fresh-create path's env read
-	// happens once, at creation time, not on every resume.
+	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
 
 	s.restoreDurableClientMutationQueues()

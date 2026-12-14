@@ -1,4 +1,9 @@
-import type { HarnessOptionsResponse, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
+import type {
+  HarnessConfigOption,
+  HarnessOptionsResponse,
+  ThreadStartParams,
+  ThreadStartResponse,
+} from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -18,6 +23,8 @@ import {
   installCanvasStubs,
   installSpawnTestHooks,
   modelListRequests,
+  modelTrigger,
+  modelValue,
   openDesktopPluginSelection,
   openWorkingDir,
   pastePngInto,
@@ -36,6 +43,29 @@ import {
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
+
+const ACP_CONFIG_OPTIONS: HarnessConfigOption[] = [
+  {
+    id: "model",
+    label: "Model",
+    category: "model",
+    currentValue: "default",
+    values: [
+      { value: "default", label: "Default" },
+      { value: "opus", label: "Opus" },
+    ],
+  },
+  {
+    id: "effort",
+    label: "Effort",
+    category: "thought_level",
+    currentValue: "low",
+    values: [
+      { value: "low", label: "Low" },
+      { value: "high", label: "High" },
+    ],
+  },
+];
 
 function stageFile(name = "notes.pdf"): void {
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1576,28 +1606,7 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
     id: "review-agent",
     kind: "acp",
     label: "Reviewer",
-    configOptions: [
-      {
-        id: "model",
-        label: "Model",
-        category: "model",
-        currentValue: "default",
-        values: [
-          { value: "default", label: "Default" },
-          { value: "opus", label: "Opus" },
-        ],
-      },
-      {
-        id: "effort",
-        label: "Effort",
-        category: "thought_level",
-        currentValue: "low",
-        values: [
-          { value: "low", label: "Low" },
-          { value: "high", label: "High" },
-        ],
-      },
-    ],
+    configOptions: ACP_CONFIG_OPTIONS,
   };
   const cwd = "/tmp/review";
   window.history.pushState({}, "", `/new?dir=${cwd}`);
@@ -1611,10 +1620,10 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
   await settled();
   await user.click(screen.getByText("Advanced"));
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
-  const model = await screen.findByRole("combobox", { name: "Model" });
-  const effort = screen.getByRole("combobox", { name: "Effort" });
-  await user.selectOptions(model, "opus");
-  await user.selectOptions(effort, "high");
+  await screen.findByTestId("spawn-model-trigger");
+  await waitFor(() => expect(effortSelect().value).toBe(""));
+  await pickModel(user, "opus", "Opus");
+  await user.selectOptions(effortSelect(), "High");
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>
@@ -1628,6 +1637,43 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
       ],
     }),
   );
+});
+
+// The ACP selectors live in the same composer slots as the regular model and
+// effort controls: the shared model trigger (not a raw harness Select) and the
+// quiet ReasoningEffortControl, with the model hugging the row's far end in
+// the same shared slot.
+test("an ACP harness uses the regular model and effort widgets in the composer control row", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: ACP_CONFIG_OPTIONS,
+  };
+  const cwd = "/tmp/review-parity";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  const nativeSlot = screen.getByTestId("spawn-model-slot");
+  expect(within(nativeSlot).getByTestId("spawn-model-trigger")).toBeTruthy();
+
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+
+  const acpSlot = await screen.findByTestId("spawn-model-slot");
+  expect(within(acpSlot).getByTestId("spawn-model-trigger")).toBeTruthy();
+  const effortControlNode = screen.getByTestId("spawn-effort");
+  expect(effortControlNode.getAttribute("data-effort-control")).not.toBeNull();
+
+  await user.click(modelTrigger());
+  expect(await screen.findByRole("listbox", { name: "Model" })).toBeTruthy();
 });
 
 // A descriptor without cached options asks the host to probe the harness;
@@ -1662,12 +1708,12 @@ test("a harness without cached options is probed on selection and leaves untouch
   await settled();
   await user.click(screen.getByText("Advanced"));
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
-  const model = await screen.findByRole("combobox", { name: "Model" });
-  expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  await screen.findByTestId("spawn-model-trigger");
+  expect(screen.queryByLabelText("Prompt reasoning effort")).toBeNull();
   expect(fake.calls.find((call) => call.method === "evener/harness/options")?.params).toEqual({
     harness: acp.id,
   });
-  expect((model as HTMLSelectElement).value).toBe("default");
+  expect(modelValue().textContent).toContain("Default");
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>
@@ -1725,7 +1771,7 @@ test("option discovery completing after an uncertain start keeps the retry clien
       },
     ],
   });
-  await screen.findByRole("combobox", { name: "Model" });
+  await screen.findByTestId("spawn-model-trigger");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
   const [first, second] = fake.calls.filter((call) => call.method === "thread/start");
@@ -1744,28 +1790,7 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
     id: "review-agent",
     kind: "acp",
     label: "Reviewer",
-    configOptions: [
-      {
-        id: "model",
-        label: "Model",
-        category: "model",
-        currentValue: "default",
-        values: [
-          { value: "default", label: "Default" },
-          { value: "opus", label: "Opus" },
-        ],
-      },
-      {
-        id: "effort",
-        label: "Effort",
-        category: "thought_level",
-        currentValue: "low",
-        values: [
-          { value: "low", label: "Low" },
-          { value: "high", label: "High" },
-        ],
-      },
-    ],
+    configOptions: ACP_CONFIG_OPTIONS,
   };
   const cwd = "/tmp/review-remount";
   window.history.pushState({}, "", `/new?dir=${cwd}`);
@@ -1779,16 +1804,17 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
   await settled();
   await user.click(screen.getByText("Advanced"));
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
-  await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "opus");
-  await user.selectOptions(screen.getByRole("combobox", { name: "Effort" }), "high");
+  await screen.findByTestId("spawn-model-trigger");
+  await pickModel(user, "opus", "Opus");
+  await user.selectOptions(effortSelect(), "High");
   first.unmount();
 
   renderSpawn(fake);
   await settled();
-  const model = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
-  const effort = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
-  expect(model.value).toBe("opus");
-  expect(effort.value).toBe("high");
+  await screen.findByTestId("spawn-model-trigger");
+  const effort = effortSelect();
+  expect(modelValue().textContent).toContain("Opus");
+  expect(effort.value).toBe("High");
   await fillPrompt(user, "after-remount");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() =>

@@ -7,11 +7,10 @@ extension View {
     /// The conversation's title, its one state line, and its toolbar:
     /// the session sections menu and Find. `rail` says whether
     /// the system's vertical rail carries the toolbar's items, as it does on
-    /// the Duo cover and open poses: the triage button joins them there.
-    /// `showsQuestion` is the same value the dock receives, so the control
-    /// steps aside for a question in both poses.
-    func conversationChrome(scope: SessionScope, rail: Bool, showsQuestion: Bool) -> some View {
-        modifier(ConversationChrome(scope: scope, rail: rail, showsQuestion: showsQuestion))
+    /// the Duo cover and open poses: the triage button joins them there,
+    /// offered by the same rule as the floating one.
+    func conversationChrome(scope: SessionScope, rail: Bool) -> some View {
+        modifier(ConversationChrome(scope: scope, rail: rail))
     }
 }
 
@@ -61,17 +60,13 @@ private struct ConversationChrome: ViewModifier {
     /// builds toolbar content in the navigation's own environment, which a
     /// value set at the conversation cannot reach.
     let rail: Bool
-    /// Whether the conversation shows its question dock, the value the
-    /// conversation computed for the dock: one rule decides the control is
-    /// away, whichever pose would carry it.
-    let showsQuestion: Bool
     @Environment(AppModel.self) private var app
 
     /// The triage queue for the rail, where the system holds the button
     /// beside the conversation's other toolbar actions.
     private var needsYou: NeedsYouEntries? {
         guard rail else { return nil }
-        return NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+        return NeedsYouEntries.offered(hub: app.hub, scope: scope)
     }
 
     func body(content: Content) -> some View {
@@ -101,10 +96,6 @@ private struct ConversationFacts: Equatable {
 
     /// Nil for a session at rest, which carries no state line.
     var state: State?
-    /// The delegates running under the session.
-    var agents = 0
-    /// When the turn in progress began.
-    var workingSince: Date?
 
     @MainActor
     init(_ scope: SessionScope) {
@@ -130,10 +121,6 @@ private struct ConversationFacts: Equatable {
                 state = Self.state(of: row?.state)
             }
         }
-        if state == .working {
-            workingSince = model?.activeTurnStartedAt
-            agents = scope.activity.summary?.delegates.active ?? 0
-        }
     }
 
     private static func state(of board: BoardState?) -> State? {
@@ -149,8 +136,8 @@ private struct ConversationFacts: Equatable {
         }
     }
 
-    /// The line, as of `now`: "Working · 2 agents · 3m".
-    func line(now: Date) -> String {
+    /// The line: "Failed", "Waiting for your answer", and so on.
+    var line: String {
         guard let state else { return "" }
         var parts: [String]
         switch state {
@@ -160,27 +147,14 @@ private struct ConversationFacts: Equatable {
         case .approval: parts = [String(localized: "Waiting for approval", comment: "State line of a conversation that waits on an approval.")]
         case .restartNeeded: parts = [String(localized: "Restart needed", comment: "State line of a conversation whose session must be restarted.")]
         case .warning: parts = [String(localized: "Warning", comment: "State line of a conversation whose session raised a warning.")]
-        case .working: parts = [String(localized: "Working", comment: "State line of a conversation whose agent is working.")]
-        }
-        if agents > 0 {
-            parts.append(
-                String(
-                    AttributedString(
-                        localized: "^[\(agents) agent](inflect: true)",
-                        comment: "In a conversation's state line: how many delegate agents are running."
-                    ).inflected().characters))
-        }
-        if let workingSince {
-            // Under a minute there is nothing worth counting yet.
-            let elapsed = now.timeIntervalSince(workingSince)
-            if elapsed >= 60 { parts.append(MachineryWords.duration(elapsed)) }
+        case .working:
+            return ""
         }
         return parts.joined(separator: " · ")
     }
 }
 
-/// Sets the title and the state line under it, and keeps the line's count
-/// of minutes current while the agent works.
+/// Sets the title and the state line under it.
 ///
 /// Both are read from the thread, which changes with every word an agent
 /// streams. They are set here, in a modifier of their own, so that reading
@@ -188,23 +162,9 @@ private struct ConversationFacts: Equatable {
 private struct TitleAndStateLine: ViewModifier {
     let scope: SessionScope
 
-    /// The minute the line was last written for.
-    @State private var now = Date.now
-
     func body(content: Content) -> some View {
         let facts = ConversationFacts(scope)
         content
-            .conversationTitle(scope: scope, stateLine: facts.line(now: now))
-            .task(id: facts.workingSince) {
-                guard let since = facts.workingSince else { return }
-                now = .now
-                // One wake a minute, on the minute of the turn's own clock.
-                while !Task.isCancelled {
-                    let elapsed = Date.now.timeIntervalSince(since)
-                    let untilNext = 60 - elapsed.truncatingRemainder(dividingBy: 60)
-                    try? await Task.sleep(for: .seconds(max(1, untilNext)))
-                    now = .now
-                }
-            }
+            .conversationTitle(scope: scope, stateLine: facts.line)
     }
 }

@@ -54,7 +54,6 @@ packages and test files do not count.
 | `EVENER_RUN_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `cmd/evener` |
 | `EVENER_APPS_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `EVENER_SCRATCH_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` and 3 more |
-| `EVENER_SESSION_ORIGIN` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent` |
 | `EVENER_STATE_DIR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/doctor`, `cmd/evener`, `cmd/evener-doctor` and 1 more |
 | `LLM_MODEL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/llmcall` |
 | `LLM_PROVIDER` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/llmcall` |

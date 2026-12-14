@@ -11,29 +11,27 @@
 // "Copied" state is active, it becomes "Copied" automatically. Pass a
 // specific label ("Copy output", "Copy raw JSON") so screen readers
 // announce what the button copies.
+
+import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "../button";
 import type { IconButtonProps } from "../iconbutton";
 import { IconButton } from "../iconbutton";
+import { ICON_STROKE } from "../internal/iconStroke";
 import { copyText } from "./clipboard";
 
 const COPIED_RESET_MS = 2_000;
 
+// The copy mark and its confirmation, from the icon family at the same
+// optical weight as every other icon, in the toolbar's 12px box.
+const GLYPH_SIZE = 12;
+
 function CopyIcon() {
-  return (
-    <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
-      <rect x="4.5" y="1.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M9.5 12.5H3A1.5 1.5 0 0 1 1.5 11V4.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
-    </svg>
-  );
+  return <Copy size={GLYPH_SIZE} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
 }
 
 function CopiedIcon() {
-  return (
-    <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
-      <path d="M2 7.5 L5.5 11 L12 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-    </svg>
-  );
+  return <Check size={GLYPH_SIZE} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
 }
 
 export interface CopyButtonProps extends Omit<IconButtonProps, "label" | "icon" | "onClick"> {

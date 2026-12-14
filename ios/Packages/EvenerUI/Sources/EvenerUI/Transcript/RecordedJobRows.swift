@@ -18,19 +18,10 @@ struct RecordedJobRows: View {
             ForEach(visible.indices, id: \.self) { index in
                 let job = visible[index]
                 let showsIdentity = (titles[job.title]?.count ?? 0) > 1 && job.title != job.id
-                if let destination = job.destination {
-                    Button {
-                        Task { await app.router.open(destination, from: scope) }
-                    } label: {
-                        RecordedJobRow(job: job, isAction: true, showsIdentity: showsIdentity)
-                            .textSelection(.disabled)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(hint(to: destination))
-                    .accessibilityIdentifier(identifier(job, to: destination))
-                } else {
-                    RecordedJobRow(job: job, isAction: false, showsIdentity: showsIdentity)
-                }
+                RecordedJobRow(job: job, area: area, showsIdentity: showsIdentity,
+                               go: job.destination.map { destination in
+                                   { Task { await app.router.open(destination, from: scope) } }
+                               })
                 if showEvidence == nil, let assignment = job.assignment,
                    assignment != job.description, assignment != job.title {
                     DisclosureGroup("Recorded assignment") {
@@ -59,22 +50,6 @@ struct RecordedJobRows: View {
         }
     }
 
-    private func identifier(_ job: RecordedJob, to destination: RecordedJob.Destination) -> String {
-        switch destination {
-        case .agent(let agent):
-            return area == "evidence" ? "evidence.agent.\(agent.id)" : "transcript.listAgent.\(agent.id)"
-        case .log:
-            return "\(area).job.\(job.id)"
-        }
-    }
-
-    private func hint(to destination: RecordedJob.Destination) -> Text {
-        switch destination {
-        case .agent: Text("Opens the agent’s conversation")
-        case .log: Text("Opens the job log")
-        }
-    }
-
     private func count(visible: Int) -> Text {
         if let total = list.total {
             if visible != list.jobs.count { return Text("\(visible) shown · \(list.jobs.count) of \(total) recorded") }
@@ -85,36 +60,45 @@ struct RecordedJobRows: View {
     }
 }
 
+/// A recorded job as a row that goes to it: a delegate's to its
+/// conversation, any other to its log. What the record says of it sits
+/// under its name.
 struct RecordedJobRow: View {
     let job: RecordedJob
-    let isAction: Bool
+    /// The screen the row is on, which starts its identifier.
+    let area: String
     var showsIdentity = false
+    let go: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: job.type == "delegate" ? "person" : "terminal")
-                .foregroundStyle(Theme.inkTertiary)
-                .accessibilityHidden(true)
+        DestinationRow(kind: kind, name: job.title, identifier: kind.identifier(area, target), go: go) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: job.title)
-                    .textStyle(.rowTitle)
-                    .foregroundStyle(isAction ? Theme.accentInk : Theme.ink)
-                    .lineLimit(2)
-                if showsIdentity { Text(verbatim: job.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
-                if let state = job.state {
-                    status(state).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                }
+                if showsIdentity { Text(verbatim: job.id).textStyle(.caption) }
+                if let state = job.state { status(state).textStyle(.caption) }
                 if let phase = job.phase, phase != "process_running" {
-                    Text(verbatim: toolNameWords(phase)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                    Text(verbatim: toolNameWords(phase)).textStyle(.caption)
                 }
                 if let description = job.description {
                     Text(verbatim: description).textStyle(.supporting).lineLimit(2)
                 }
             }
-            Spacer(minLength: 0)
+            .foregroundStyle(Theme.inkSecondary)
         }
-        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-        .contentShape(.interaction, Rectangle())
+        .textSelection(.disabled)
+    }
+
+    private var kind: DestinationKind {
+        switch job.destination {
+        case .agent: .agent
+        case .log: .job
+        case nil: job.type == "delegate" ? .agent : .job
+        }
+    }
+
+    /// The agent's ref for a row that opens an agent, else the job's id.
+    private var target: String {
+        if case .agent(let agent) = job.destination { return agent.id }
+        return job.id
     }
 
     private func status(_ state: JobOutcome) -> Text {

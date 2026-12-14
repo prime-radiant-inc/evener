@@ -31,7 +31,7 @@ func TestKeybindingsStorePatchNormalizesNilRules(t *testing.T) {
 	// store normalizes to the empty slice instead (roborev PR #884 round 2).
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
-	store, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{})
+	store, err := newKeybindingsStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestKeybindingsStorePatchNormalizesNilRules(t *testing.T) {
 	if bytes.Contains(data, []byte(`"rules":null`)) {
 		t.Fatalf("persisted state contains rules:null: %s", data)
 	}
-	reloaded, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{})
+	reloaded, err := newKeybindingsStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatalf("reload after nil-rules patch: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestKeybindingsStorePatchNormalizesNilRules(t *testing.T) {
 func TestKeybindingsStorePreRenameFailurePreservesOldState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
-	store, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{})
+	store, err := newKeybindingsStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestKeybindingsStorePreRenameFailurePreservesOldState(t *testing.T) {
 	}
 
 	wantFailure := errors.New("before rename failed")
-	failing, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{
+	failing, err := newKeybindingsStoreFS(fs, root, storeFaults{
 		BeforeRename: func() error { return wantFailure },
 	})
 	if err != nil {
@@ -100,7 +100,7 @@ func TestKeybindingsStorePreRenameFailurePreservesOldState(t *testing.T) {
 func TestKeybindingsStorePostRenameFailurePublishesNewState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
-	store, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{})
+	store, err := newKeybindingsStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestKeybindingsStorePostRenameFailurePublishesNewState(t *testing.T) {
 	}
 
 	wantFailure := errors.New("after rename failed")
-	failing, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{
+	failing, err := newKeybindingsStoreFS(fs, root, storeFaults{
 		AfterRename: func() error { return wantFailure },
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestKeybindingsStorePostRenameFailurePublishesNewState(t *testing.T) {
 	if got := failing.Snapshot(); got.Revision != 2 || !reflect.DeepEqual(got.Rules, newConfig.Rules) {
 		t.Fatalf("post-rename memory=%#v, want revision 2/rules %#v", got, newConfig.Rules)
 	}
-	reloaded, err := newKeybindingsStoreFS(fs, root, keybindingsStoreFaults{})
+	reloaded, err := newKeybindingsStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestKeybindingsStoreWriteValidatesBeforeCreatingState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
 	invalid := keybindingsSnapshot{Version: keybindingsSnapshotVersion}
-	if renamed, err := saveKeybindingsSnapshotFS(fs, root, invalid, keybindingsStoreFaults{}); renamed || err == nil {
+	if renamed, err := saveKeybindingsSnapshotFS(fs, root, invalid, storeFaults{}); renamed || err == nil {
 		t.Fatalf("invalid save renamed=%v err=%v, want no publication and error", renamed, err)
 	}
 	if _, err := fs.Stat(filepath.Join(root, keybindingsStateSubdir)); !errors.Is(err, afero.ErrFileNotFound) {
@@ -168,7 +168,7 @@ func TestKeybindingsStoreWriteCleansTempAfterPreRenameFailure(t *testing.T) {
 		Config:  appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{}},
 	}
 	wantFailure := errors.New("before rename failed")
-	if renamed, err := saveKeybindingsSnapshotFS(fs, root, state, keybindingsStoreFaults{BeforeRename: func() error { return wantFailure }}); renamed || !errors.Is(err, wantFailure) {
+	if renamed, err := saveKeybindingsSnapshotFS(fs, root, state, storeFaults{BeforeRename: func() error { return wantFailure }}); renamed || !errors.Is(err, wantFailure) {
 		t.Fatalf("pre-rename save renamed=%v err=%v", renamed, err)
 	}
 	entries, err := afero.ReadDir(fs, filepath.Join(root, keybindingsStateSubdir))
@@ -193,7 +193,7 @@ func TestKeybindingsStoreReadFailureFallsBackAndBlocksPatches(t *testing.T) {
 		path: keybindingsStatePath(root),
 		err:  wantFailure,
 	}
-	store, loadErr := newKeybindingsStoreFS(faultFS, root, keybindingsStoreFaults{})
+	store, loadErr := newKeybindingsStoreFS(faultFS, root, storeFaults{})
 	if store == nil || !errors.Is(loadErr, wantFailure) {
 		t.Fatalf("store=%#v loadErr=%v, want fallback and %v", store, loadErr, wantFailure)
 	}

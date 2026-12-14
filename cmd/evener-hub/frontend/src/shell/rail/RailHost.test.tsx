@@ -1,5 +1,5 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
+import { capability, manifest as navigationManifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactElement, useLayoutEffect } from "react";
@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { MotionProvider } from "../../motion";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX, usePrefsStore } from "../../stores/prefs";
 import { activityClient } from "../../stores/sessionActivityTestUtils";
 import buttonStyles from "../../widgets/button/button.module.css";
@@ -27,6 +27,7 @@ import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
 import { RailHost } from "./RailHost";
+import { RAIL_ACTIVITY_POLL_MS } from "./railActivity";
 import { revealSessionInRail, setRailRevealHandler } from "./railController";
 
 function emptyNavResponse(needsYou = 0) {
@@ -466,6 +467,51 @@ describe("slide transition", () => {
 });
 
 describe("transient dual-sidebar yield for Overview", () => {
+  test("a working row stops sampling while Overview covers the rail and refreshes on return", async () => {
+    vi.stubGlobal("innerWidth", 1000);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const client = activityClient();
+      client.on("evener/activity/read", () => ({ sessions: [] }));
+      const reads = () => client.calls.filter((call) => call.method === "evener/activity/read");
+      connectionStore.getState().connect(client);
+      const ref = "local:owner";
+      installFocusedScope(ref);
+      const manifest = navigationManifest();
+      manifest.sections.live.count = 1;
+      client.on("evener/navigation/read", (params) =>
+        wireSnapshot(
+          params,
+          params.resource === "manifest" ? manifest : { sessions: [{ ref, live: true, state: "active" }] },
+        ),
+      );
+      initNavigation(client, capability());
+      await navigationStore.getState().loadSection("live", 0);
+      await act(async () => {
+        render(
+          <>
+            <RailHost />
+            <ActivitySidebar />
+          </>,
+          client,
+        );
+      });
+      expect(reads().map((call) => call.params)).toEqual([{ refs: [ref] }]);
+      const rail = screen.getByTestId("rail");
+      await act(async () => activitySidebarStore.getState().openWith("about"));
+      expect(rail.closest("[inert]")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2 * RAIL_ACTIVITY_POLL_MS);
+      });
+      expect(reads()).toHaveLength(1);
+      await act(async () => activitySidebarStore.getState().close());
+      expect(screen.getByTestId("rail")).toBe(rail);
+      expect(reads()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("transiently yields a 360px rail at 1024px without mutating persisted sidebarHidden, restores on close, and closes Overview on Show sidebar or ⌘B", async () => {
     const user = userEvent.setup();
     const originalInnerWidth = window.innerWidth;

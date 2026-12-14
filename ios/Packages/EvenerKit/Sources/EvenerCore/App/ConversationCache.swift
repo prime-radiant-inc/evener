@@ -81,6 +81,12 @@ actor ConversationCache {
     }
     private nonisolated let writes = Mutex<[String: Write]>([:])
 
+    /// Storage calls block while the disk works. They run on this queue's
+    /// thread, so a slow disk never holds the few threads the whole process
+    /// shares for async work.
+    private nonisolated let queue = DispatchSerialQueue(label: "evener.conversation-cache")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     init(persistence: any Persistence, byteLimit: Int = 100_000_000) {
         self.persistence = persistence
         files = nil

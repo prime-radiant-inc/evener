@@ -63,7 +63,10 @@ struct NeedsYouDeckTests {
 
         harness.app.router.open(DemoHub.ref(of: .question))
         let scope = try #require(hub.conversation)
+        try #require(scope.thread.model == nil && scope.boardRow?.state == .question)
+        #expect(scope.awaitsQuestionOrApproval)
         try await settled("the question arrives") { scope.attention == .question }
+        #expect(scope.awaitsQuestionOrApproval)
         // Before the answer, the conversation's own row is the starting
         // point: the tap opens what follows it in the Board's order.
         #expect(hub.deck.next(from: scope) == cards[questionIndex + 1].ref)
@@ -78,6 +81,8 @@ struct NeedsYouDeckTests {
         // deck, the tap must open the queue's head, as it does once the
         // refresh drops the row — not the row after the stale one.
         #expect(hub.deck.cards.map(\.ref) == cards.map(\.ref))
+        #expect(scope.boardRow?.state == .question)
+        #expect(!scope.awaitsQuestionOrApproval)
         #expect(hub.deck.next(after: DemoHub.ref(of: .question)) == cards[questionIndex + 1].ref)
         #expect(hub.deck.next(from: scope) == cards[0].ref)
     }

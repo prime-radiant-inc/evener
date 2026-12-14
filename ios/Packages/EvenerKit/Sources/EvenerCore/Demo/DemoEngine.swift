@@ -324,6 +324,7 @@ extension DemoWorld {
                 item.raw = succeeded ? tool.raw : .null
                 item.error = skipped ? "" : denied ? tool.deniedError : tool.error ?? ""
                 item.exitCode = denied || skipped ? nil : tool.exitCode
+                item.outlineMeta = tool.summaryTarget.map { ThreadItemOutlineMeta(summaryTarget: $0) }
                 item.completedAt = ms
                 item.durationMs = ms - (item.startedAt ?? ms)
                 item.completedAtEntry = entry

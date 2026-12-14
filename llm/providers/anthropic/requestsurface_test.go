@@ -3,6 +3,7 @@ package anthropic
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
@@ -197,6 +198,9 @@ func TestAnthropicImageBlockLocalAndRefusalArms(t *testing.T) {
 		src := block["source"].(map[string]any)
 		if src["media_type"] != "image/png" || src["type"] != "base64" {
 			t.Fatalf("an extension that infers no media type must fall back to image/png: %#v", src)
+		}
+		if src["data"] != base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nbytes")) {
+			t.Fatalf("the file's bytes must ride the source unchanged: %#v", src)
 		}
 	})
 

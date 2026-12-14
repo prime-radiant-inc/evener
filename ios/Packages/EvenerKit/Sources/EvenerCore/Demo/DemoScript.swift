@@ -38,6 +38,8 @@ struct DemoTool {
     var exitCode: Int?
     /// Set when the call fails; the item then carries `error` and no output.
     var error: String?
+    /// The tool name a hub echoes as the call's target in its outline.
+    var summaryTarget: String?
     /// A sandbox denial the person must approve before the call runs.
     var escalation: DemoEscalation?
     /// The question an `ask_user` call posts.

@@ -118,7 +118,7 @@ func TestPastRowsPreserveOrderAndStateDir(t *testing.T) {
 func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 	resident := []string{
 		"ID", "CreatedAt", "UpdatedAt", "NameUpdatedAt", "Revision", "Name",
-		"OriginalPrompt", "ForkLabel", "IsSubagent", "ParentSessionID",
+		"PromptPrefix", "ForkLabel", "IsSubagent", "ParentSessionID",
 		"JobTreeRootSessionID", "Origin", "Model", "ProfileID", "ACPHarness",
 		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
 		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch",

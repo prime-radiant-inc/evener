@@ -59,10 +59,12 @@ an idle session spinning between turns), or while a top-level row's live tally
 contains a running subagent.
 Failed is red; a pending question, approval, or restart need outranks work and
 shows the amber Needs-you dot, and a warning yields to work unless it also
-carries a question. A Live row's `RailWhy` line names a usage-limit wait, then
-running subagents, running job intent or command. A working row with none of
-those details omits the status text (it can still show a host cue); a Needs-you
-row keeps its attention reason. The idle or ended HoverCard shows `last_message`,
+carries a question. A Live row uses the three-line reading target on every
+layout: title, its `RailWhy` status line, then quiet metadata with the age once,
+the actual project name, and any host cue. `RailWhy` names a usage-limit wait,
+then running subagents, running job intent or command, and falls back to the
+row's state word when none of those details exists. A Needs-you row keeps its
+attention reason. The idle or ended HoverCard shows `last_message`,
 the opening of the last agent message (including a reply to a background job
 notification), after any question, approval, or failure title.
 [Session activity](../product/session-activity.md) has the full precedence.
@@ -348,9 +350,19 @@ foreground acquisition and authoritative read, or a new browser lifetime, can
 then establish a fresh one. The affected surfaces are the session transcript
 pane and its older-history reader; the settings storage row owns Clear.
 
-DockHost retains saved tab labels while an inactive pane's session name is
-unavailable. Loaded navigation or live thread metadata updates the label when
-it recovers. Changing the pane's type or session ref retires the old title hint.
+Live updates refresh queues and questions only for the sessions they change.
+A late question body refreshes its own session. Unloading a session releases
+its listener without treating an unanswered question as resolved.
+
+Command rows on the same thread snapshot can reuse the delegate fingerprint
+when their summary suffix matches. History capture reuses an outline and
+body size only for the same immutable object. A new object with the same
+key and version can carry a newly available body.
+
+DockHost tracks names for open tabs. Tabs, session headings and the document
+title consult loaded navigation only when the live name is missing.
+If neither has a name, an inactive pane keeps its saved
+label. Changing the pane's type or session ref retires the old title hint.
 Hydrated panes can publish their own tab titles without extra resource reads.
 The cascade tab keeps its registered selected-leaf title; its whole-view heading
 does not replace that label on remount.

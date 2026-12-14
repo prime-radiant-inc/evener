@@ -34,6 +34,16 @@ export function summaryOf<Step, Ctx = undefined>(
   return (step, ctx) => composeStepWords(words(step, ctx));
 }
 
+/** The bounded target an on-demand outline kept where its arguments were
+ * stripped, ignoring the producer's tool-name placeholder. */
+export function outlineTargetOf(step: {
+  toolName?: string;
+  outlineMeta?: { summaryTarget?: string };
+}): string | undefined {
+  const target = step.outlineMeta?.summaryTarget;
+  return target !== undefined && target !== "" && target !== step.toolName ? target : undefined;
+}
+
 /** The words with a detail added, when there is one. */
 export function withDetail(words: StepWords, detail: string | undefined): StepWords {
   return detail === undefined ? words : { ...words, detail };

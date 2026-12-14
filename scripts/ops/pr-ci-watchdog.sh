@@ -20,8 +20,9 @@
 # actually covers the head.
 #
 # The default checks the Swift iPhone build and simulator qualification.
-# Pass --workflow for other workflows expected to run on this change.
-# A missing run can be dispatched only if the workflow supports dispatch.
+# Pass --workflow for other workflows expected to run on this change, such
+# as --workflow ci.yml for a push whose CI run never appeared. A missing
+# run can be dispatched only if the workflow supports dispatch; ci.yml does.
 #
 #   scripts/ops/pr-ci-watchdog.sh --pr N [--workflow FILE]... [--wait SECONDS]
 #                                 [--sha SHA] [--dry-run] [--repo OWNER/NAME]
@@ -68,7 +69,9 @@
 # run lookup failed (the message says which).
 set -euo pipefail
 
-usage() { sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+# The usage text is the header above: line 2 down to `set -euo pipefail`,
+# derived rather than numbered so it tracks the header's length.
+usage() { sed -n '2,/^set -euo pipefail$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 
 repo="prime-radiant-inc/evener" pr="" wait=300 sha="" dry_run=false
 workflows=()

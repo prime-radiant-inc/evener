@@ -24,7 +24,8 @@ import (
 // rendezvous-file metadata with dynamic state resolved via AppWire.
 type LiveEntry struct {
 	rendezvous.Entry
-	SessionID string
+	SessionID  string
+	probedName string
 	// RosterInstanceID preserves a remote session's identity when SessionID
 	// is its stable, source-qualified tree key. Local entries use SessionID.
 	RosterInstanceID string
@@ -154,6 +155,7 @@ type LiveEntry struct {
 // ProbeResult is the dynamic session state returned by a daemon liveness probe.
 type ProbeResult struct {
 	SessionID           string
+	Name                string
 	Status              string
 	ActiveTurnID        string
 	ActiveTurnStartedAt int64
@@ -393,12 +395,9 @@ type Roster struct {
 	// rosterFingerprint), used to gate onChange against no-op refreshes.
 	fingerprint uint64
 
-	// onStatusChange, when set via SetOnStatusChange, is fired once per
-	// session id by Refresh whenever that session's Status changes or its
-	// LastTurnEndedAt advances. A whole turn can run between idle probes;
-	// its completion must also drive the targeted past-index re-read
-	// (PastIndex.RefreshOne) before navigation publishes, rather than waiting
-	// for the next full rebuild.
+	// A whole turn can run between idle probes, and a name can arrive
+	// after it ends. Both need a targeted past-index refresh before
+	// navigation publishes.
 	onStatusChange func(sessionID string)
 	// onSessionGone, when set via SetOnSessionGone, is fired by Refresh for a
 	// session that left the listing for good: its daemon's process is gone
@@ -510,8 +509,8 @@ func NewRosterWithEntries(entries ...LiveEntry) *Roster {
 func (r *Roster) SetOnChange(fn func()) { r.onChange = fn }
 
 // SetOnStatusChange registers a callback fired once per session id, by
-// Refresh, whenever that session's Status changes or LastTurnEndedAt advances
-// between two consecutive snapshots. Nil disables the hook.
+// Refresh, whenever that session's status or name changes or LastTurnEndedAt
+// advances between two consecutive snapshots. Nil disables the hook.
 func (r *Roster) SetOnStatusChange(fn func(sessionID string)) { r.onStatusChange = fn }
 
 // SetOnSessionGone registers a callback fired by Refresh, once, for each
@@ -763,7 +762,8 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 		onChange:       r.onChange,
 	}
 	for id, cur := range bySess {
-		if prev, had := prevBySess[id]; had && (prev.Status != cur.Status || cur.LastTurnEndedAt.After(prev.LastTurnEndedAt)) {
+		prev, had := prevBySess[id]
+		if had && (prev.Status != cur.Status || prev.probedName != cur.probedName || cur.LastTurnEndedAt.After(prev.LastTurnEndedAt)) {
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
 	}

@@ -287,25 +287,21 @@ test("reset retires an in-flight dispatcher's persistence callback", async () =>
 test("reset retires an in-flight pin refresh before it can repin the next runtime", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
   const realListOutbox = oldStorage.listOutbox.bind(oldStorage);
-  let holdRefresh = false;
-  let finishOldRefresh!: (records: Awaited<ReturnType<MutationOutboxIndexedDB["listOutbox"]>>) => void;
-  const oldRefresh = new Promise<Awaited<ReturnType<MutationOutboxIndexedDB["listOutbox"]>>>((resolve) => {
-    finishOldRefresh = resolve;
-  });
-  let oldRefreshStarted!: () => void;
-  const refreshStarted = new Promise<void>((resolve) => {
-    oldRefreshStarted = resolve;
-  });
-  const listOutbox = vi.spyOn(oldStorage, "listOutbox").mockImplementation((targetRef) => {
-    if (!holdRefresh) return realListOutbox(targetRef);
-    oldRefreshStarted();
-    return oldRefresh;
-  });
   setMutationStorageForTests(oldStorage);
   await readMutationPersistence();
-  const listOptimistic = vi.spyOn(oldStorage, "listOptimistic").mockResolvedValue([]);
+  const refreshStarted = deferred<void>();
+  const finishOldRefresh = deferred<void>();
+  const listOutbox = vi.spyOn(oldStorage, "listOutbox").mockImplementation(async (targetRef) => {
+    const records = await realListOutbox(targetRef);
+    // A global startup projection can overlap the targeted pin refresh.
+    if (targetRef === "stale_ref") {
+      refreshStarted.resolve();
+      await finishOldRefresh.promise;
+    }
+    return records;
+  });
+  const listOptimistic = vi.spyOn(oldStorage, "listOptimistic");
   const oldClient = connectFakeClient("connecting");
-  holdRefresh = true;
   oldClient.emitNotification({
     method: "history/updated",
     params: {
@@ -329,7 +325,7 @@ test("reset retires an in-flight pin refresh before it can repin the next runtim
       ],
     },
   });
-  await refreshStarted;
+  await refreshStarted.promise;
   expect(listOutbox).toHaveBeenCalledWith("stale_ref");
   expect(listOptimistic).toHaveBeenCalledWith("stale_ref");
 
@@ -337,7 +333,7 @@ test("reset retires an in-flight pin refresh before it can repin the next runtim
   threadsStore.setState({
     threads: new Map([["stale_ref", hydrateThread(readResponse("stale_ref"), "stale_ref", 1000)]]),
   });
-  finishOldRefresh([]);
+  finishOldRefresh.resolve();
   await settleCallerContinuations();
 
   expect(threadsStore.getState().threads.has("stale_ref")).toBe(true);

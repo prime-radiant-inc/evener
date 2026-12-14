@@ -5,18 +5,21 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 )
 
-// TestSessionOriginFromEnv proves a fresh session captures EVENER_SESSION_ORIGIN
-// at creation time, so the hub can later classify an all-"test" project into
-// the "Test runs" group (Task 15).
-func TestSessionOriginFromEnv(t *testing.T) {
-	t.Setenv(envvars.EVENERSessionOrigin.Name, "test")
+// legacySessionOriginEnv is the retired launch marker's variable name. It is
+// spelled literally because the envvars registry no longer declares it.
+const legacySessionOriginEnv = "EVENER_SESSION_ORIGIN"
+
+// TestSessionOriginRetiredFromFreshSessions proves a fresh session ignores the
+// retired EVENER_SESSION_ORIGIN marker, so the hub no longer groups a project
+// by how its sessions began.
+func TestSessionOriginRetiredFromFreshSessions(t *testing.T) {
+	t.Setenv(legacySessionOriginEnv, "test")
 	sess := newTestSession(t)
-	if got := sess.Meta().Origin; got != "test" {
-		t.Fatalf("Origin should come from EVENER_SESSION_ORIGIN, got %q", got)
+	if got := sess.Meta().Origin; got != "" {
+		t.Fatalf("fresh Origin = %q, want empty: the retired launch marker must not classify new sessions", got)
 	}
 }
 
@@ -47,16 +50,13 @@ func restoreSessionWithOrigin(t *testing.T, origin string) *Session {
 	return restored
 }
 
-// TestSessionOriginResumeNotClobberedByEnv pins the Task 15 resume-preservation
-// invariant: NewSession reads EVENER_SESSION_ORIGIN itself, at a fresh-only call
-// site, rather than inside the shared initSessionState — so restoring a
-// session whose persisted meta.Origin is empty must NOT pick up whatever
-// EVENER_SESSION_ORIGIN happens to be set in the ambient environment at restore
-// time (see the comment above `s.origin = envvars.EVENERSessionOrigin.Getenv()`
-// in NewSession and `s.origin = meta.Origin` in RestoreSessionFromMetaWithConfig,
-// both in session_init.go).
+// TestSessionOriginResumeNotClobberedByEnv pins the resume-preservation
+// invariant: restoring a session whose persisted meta.Origin is empty must NOT
+// pick up whatever EVENER_SESSION_ORIGIN happens to be set in the ambient
+// environment at restore time. Resume takes the origin from the saved meta
+// alone.
 func TestSessionOriginResumeNotClobberedByEnv(t *testing.T) {
-	t.Setenv(envvars.EVENERSessionOrigin.Name, "test")
+	t.Setenv(legacySessionOriginEnv, "test")
 	restored := restoreSessionWithOrigin(t, "")
 	if got := restored.Meta().Origin; got != "" {
 		t.Fatalf("resumed Origin = %q, want \"\" (persisted empty Origin must not be clobbered by ambient EVENER_SESSION_ORIGIN)", got)
@@ -64,7 +64,8 @@ func TestSessionOriginResumeNotClobberedByEnv(t *testing.T) {
 }
 
 // TestSessionOriginResumePreservesPersistedValue is the symmetric positive
-// case: a persisted meta.Origin of "test" survives resume.
+// case: a saved meta.Origin of "test" survives resume unchanged, so old records
+// remain readable after the launch marker's retirement.
 func TestSessionOriginResumePreservesPersistedValue(t *testing.T) {
 	t.Parallel()
 	restored := restoreSessionWithOrigin(t, "test")

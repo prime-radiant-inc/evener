@@ -92,6 +92,7 @@ func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
 		t.Fatalf("project replacement inherited retired title: %#v", sessions[0])
 	}
 
+	live[0].probedName = "replacement-name"
 	tree = BuildTreeAt(metas, live, nil, now, nil)
 	if len(tree.Projects) != 1 {
 		t.Fatalf("unresolved replacement projects = %#v, want the live replacement to retain its project row", tree.Projects)
@@ -99,6 +100,9 @@ func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
 	sessions = allSessions(tree.Projects[0])
 	if len(sessions) != 1 || sessions[0].ID != "new-instance" {
 		t.Fatalf("unresolved project replacement = %#v, want only new instance", sessions)
+	}
+	if sessions[0].Title != live[0].probedName || tree.Live[0].Title != live[0].probedName {
+		t.Fatalf("unindexed replacement titles: project=%q live=%q", sessions[0].Title, tree.Live[0].Title)
 	}
 }
 
@@ -168,6 +172,38 @@ func TestBuildTreeDoesNotUseCrossSourceWorkspaceRef(t *testing.T) {
 	sessions := allSessions(tree.Projects[0])
 	if len(sessions) != 2 {
 		t.Fatalf("cross-source metadata = %#v, want both independent sessions", sessions)
+	}
+}
+
+func TestBuildTreeLiveAndNeedsYouUseCanonicalProjectName(t *testing.T) {
+	const workingDir = "/srv/evener/cmd"
+	project := identifier.Project{ID: "project-evener", CanonicalPath: "/srv/evener"}
+	resolved := map[string]identifier.Project{workingDir: project}
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{
+		{ID: "live", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}},
+		{ID: "needs", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}},
+	}
+	live := []LiveEntry{
+		{SessionID: "live", WorkingDir: workingDir, Project: project, Status: appwire.ThreadStatusIdle},
+		{SessionID: "needs", WorkingDir: workingDir, Project: project, Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+	}
+
+	tree := BuildTreeAt(metas, live, map[ArchiveKey]bool{}, now, resolved)
+
+	liveRow, ok := findNode(tree.Live, "live")
+	if !ok {
+		t.Fatal("live row missing from the Live tier")
+	}
+	if liveRow.Project != "evener" {
+		t.Errorf("Live project = %q, want the canonical checkout name %q", liveRow.Project, "evener")
+	}
+	needsRow, ok := findNode(tree.NeedsYou, "needs")
+	if !ok {
+		t.Fatal("needs row missing from the Needs-you tier")
+	}
+	if needsRow.Project != "evener" {
+		t.Errorf("Needs-you project = %q, want the canonical checkout name %q", needsRow.Project, "evener")
 	}
 }
 
@@ -2133,27 +2169,28 @@ func TestTreeSnapshotClonesAuthoritativeTierRows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAllTestSessionsClassifyAsTestRun(t *testing.T) {
+func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	mk := func(id, origin string) schema.SessionMeta {
-		return schema.SessionMeta{ID: id, Origin: origin, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w/tp"}}
-	}
-	tree := buildTreeAtResolved([]schema.SessionMeta{mk("01A", "test"), mk("01B", "test")}, nil, map[ArchiveKey]bool{}, now)
-	var testRun *TreeProject
-	for i := range tree.Projects {
-		if tree.Projects[i].IsTestRun {
-			testRun = &tree.Projects[i]
+	root := t.TempDir()
+	dir := func(name string) string {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
 		}
+		return path
 	}
-	if testRun == nil {
-		t.Fatalf("all-test project should be flagged IsTestRun; projects=%+v", tree.Projects)
+	mk := func(id, workingDir string, updatedAgo time.Duration) schema.SessionMeta {
+		return schema.SessionMeta{ID: id, Name: id, Origin: "test", CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo), EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}
 	}
-	// One unmarked session reclassifies the project (hiding real work is worse).
-	tree = buildTreeAtResolved([]schema.SessionMeta{mk("01A", "test"), mk("01B", "")}, nil, map[ArchiveKey]bool{}, now)
-	for _, p := range tree.Projects {
-		if p.IsTestRun {
-			t.Fatalf("a mixed project must not be IsTestRun")
-		}
+	tree := buildTreeAtResolved([]schema.SessionMeta{
+		mk("01A", dir("active"), time.Hour),
+		mk("01B", dir("archived"), 30*24*time.Hour),
+	}, nil, map[ArchiveKey]bool{}, now)
+	if len(tree.Projects) != 1 || tree.Projects[0].IsArchived {
+		t.Fatalf("active all-test sessions should form one active project; projects=%+v", tree.Projects)
+	}
+	if len(tree.ArchivedProjects) != 1 || !tree.ArchivedProjects[0].IsArchived {
+		t.Fatalf("inactive all-test sessions should form one archived project; archived=%+v", tree.ArchivedProjects)
 	}
 }
 

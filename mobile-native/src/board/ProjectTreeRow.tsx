@@ -1,4 +1,4 @@
-// One row of the Board's Projects, Test runs or Archived section (spec 7.1):
+// One row of the Board's Projects or Archived section (spec 7.1):
 // a host, a project, a host branch inside a project, a tier's caption, the
 // Archived group, a "more" row, or a placeholder, and the section's header.
 // Sessions draw as quiet BoardRows instead.

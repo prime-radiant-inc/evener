@@ -3,6 +3,7 @@ import type { ItemModel } from "./model";
 import {
   BINARY_PAYLOAD_HEADER,
   diffResultText,
+  outlineTargetOf,
   quotedSearchPattern,
   readLineRange,
   type StepWords,
@@ -13,7 +14,7 @@ import {
 import { parseArgs, str } from "./toolCallText";
 
 /** The parts of a memory step its words read. */
-export type MemoryStep = Pick<ItemModel, "argumentsJSON" | "output">;
+export type MemoryStep = Pick<ItemModel, "argumentsJSON" | "output" | "outlineMeta" | "toolName">;
 
 // "session" stays so transcripts from earlier builds keep their scope label.
 const MEMORY_SCOPES = new Set(["personal", "project", "session"]);
@@ -78,7 +79,7 @@ export function memoryEditWords(step: MemoryStep): StepWords {
 
 export function memoryReadWords(step: MemoryStep): StepWords {
   const args = memoryArgs(step);
-  const target = memoryFileTarget(args);
+  const target = memoryFileTarget(args) ?? (step.argumentsJSON ? undefined : outlineTargetOf(step));
   if (!target) return { verb: "Read memory" };
   // A binary read's output is only the "[image: ...]" / "[document: ...]"
   // header - one metadata line, not page content - so the summary omits the

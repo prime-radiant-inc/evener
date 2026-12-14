@@ -22,7 +22,8 @@ struct RefresherSendBeforeReadTests {
         let hub = try #require(harness.app.hub)
         try await settled("the Board loads") { hub.board.loaded && !hub.board.retained }
         let bands = hub.board.bands
-        let candidates = reader == .hold ? (bands.needsYou + bands.working).map(\.ref) : bands.idle.map(\.ref)
+        let candidates = reader == .hold
+            ? (bands.needsYou + bands.working + bands.waiting).map(\.ref) : bands.idle.map(\.ref)
         // Answer other reads until the refresher has one of its own out for a candidate.
         var target: String?
         let deadline = ContinuousClock.now + .seconds(30)

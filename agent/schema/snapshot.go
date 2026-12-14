@@ -221,9 +221,7 @@ type SessionMeta struct {
 	// identified by IsSubagent and Config.DisableMemory.
 	MemorySaveUnavailable bool `json:"memory_save_unavailable,omitempty"`
 	DisplayHTMLAvailable  bool `json:"display_html_available,omitempty"`
-	// Origin marks how the session was launched: "test" for agentic-testing
-	// runs (set via EVENER_SESSION_ORIGIN), empty for normal sessions. The hub
-	// classifies an all-"test" project into the "Test runs" group.
+	// Origin is saved legacy launch metadata, kept readable; it no longer classifies projects.
 	Origin string `json:"origin,omitempty"`
 	// Goal holds the persisted goal state so the objective survives daemon
 	// restart and evener resume. It is nil when no goal is active or has been set.
@@ -467,6 +465,17 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // error on a rename — but none may retry the save, because a retry is refused
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
+
+// SessionMetaTombstoned reports whether a session under dir carries a durable
+// deletion marker. A caller that would otherwise reopen and repair a session's
+// archive checks this first, so reconciliation never resurrects a deleted
+// session's directory or metadata.
+func SessionMetaTombstoned(dir, id string) (bool, error) {
+	if err := ValidateSessionID(id); err != nil {
+		return false, err
+	}
+	return afero.Exists(sessionMetaFS, filepath.Join(dir, SessionsSubdir, id+SessionMetaTombstoneSuffix))
+}
 
 // TombstoneSessionMeta writes a session's deletion marker while holding the same
 // in-process and cross-process locks every writer takes. A writer that acquires

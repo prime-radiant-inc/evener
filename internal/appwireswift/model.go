@@ -1,11 +1,9 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -259,7 +257,7 @@ func (r *registry) addStruct(t reflect.Type) string {
 	}
 	name := swiftTypeName(t.Name())
 	if handwrittenSwiftNames[name] {
-		panic(fmt.Sprintf("appwireswift: %s would generate %s, which AppWireTypes declares by hand", typeIdentity(t), name))
+		panic(fmt.Sprintf("appwireswift: %s would generate %s, which AppWireTypes declares by hand", appwiregen.TypeIdentity(t), name))
 	}
 	if handwrittenTypes[t] {
 		// The Swift type is written by hand, but the types its fields use
@@ -269,7 +267,7 @@ func (r *registry) addStruct(t reflect.Type) string {
 		return name
 	}
 	if _, isEnum := r.enums[name]; isEnum {
-		panic(fmt.Sprintf("appwireswift: type name %q is both a struct (%s) and a string enum", name, typeIdentity(t)))
+		panic(fmt.Sprintf("appwireswift: type name %q is both a struct (%s) and a string enum", name, appwiregen.TypeIdentity(t)))
 	}
 	r.byType[t] = name
 	model := &structModel{name: name, goType: t, fields: r.fieldsOf(t)}
@@ -277,22 +275,12 @@ func (r *registry) addStruct(t reflect.Type) string {
 		if emitStruct(prev) != emitStruct(model) {
 			panic(fmt.Sprintf(
 				"appwireswift: type name %q collides between %s and %s; give one a distinct Go type name so the generated Swift has a single, correct type",
-				name, typeIdentity(prev.goType), typeIdentity(t)))
+				name, appwiregen.TypeIdentity(prev.goType), appwiregen.TypeIdentity(t)))
 		}
 		return name
 	}
 	r.structs[name] = model
 	return name
-}
-
-func typeIdentity(t reflect.Type) string {
-	if t == nil {
-		return "<nil>"
-	}
-	if pkg := t.PkgPath(); pkg != "" {
-		return pkg + "." + t.Name()
-	}
-	return t.String()
 }
 
 // addEnum registers a named Go string type as an open Swift enum when the
@@ -307,7 +295,7 @@ func (r *registry) addEnum(t reflect.Type) (string, bool) {
 	name := swiftTypeName(t.Name())
 	if prev, ok := r.enums[name]; ok {
 		if prev.goType != t {
-			panic(fmt.Sprintf("appwireswift: string enum name %q collides between %s and %s", name, typeIdentity(prev.goType), typeIdentity(t)))
+			panic(fmt.Sprintf("appwireswift: string enum name %q collides between %s and %s", name, appwiregen.TypeIdentity(prev.goType), appwiregen.TypeIdentity(t)))
 		}
 		return name, true
 	}
@@ -332,13 +320,13 @@ func (r *registry) addEnum(t reflect.Type) (string, bool) {
 // goType may be nil for a value list with no Go type of its own.
 func (r *registry) addListedEnum(name string, goType reflect.Type, values []string) {
 	if handwrittenSwiftNames[name] {
-		panic(fmt.Sprintf("appwireswift: string enum %s would generate %s, which AppWireTypes declares by hand", typeIdentity(goType), name))
+		panic(fmt.Sprintf("appwireswift: string enum %s would generate %s, which AppWireTypes declares by hand", appwiregen.TypeIdentity(goType), name))
 	}
 	if _, isStruct := r.structs[name]; isStruct {
-		panic(fmt.Sprintf("appwireswift: type name %q is both a string enum (%s) and a struct", name, typeIdentity(goType)))
+		panic(fmt.Sprintf("appwireswift: type name %q is both a string enum (%s) and a struct", name, appwiregen.TypeIdentity(goType)))
 	}
 	if prev, ok := r.enums[name]; ok && prev.goType != goType {
-		panic(fmt.Sprintf("appwireswift: string enum name %q collides between %s and %s", name, typeIdentity(prev.goType), typeIdentity(goType)))
+		panic(fmt.Sprintf("appwireswift: string enum name %q collides between %s and %s", name, appwiregen.TypeIdentity(prev.goType), appwiregen.TypeIdentity(goType)))
 	}
 	docs := map[string]string{}
 	if goType != nil {
@@ -458,26 +446,22 @@ func isUnsignedKind(k reflect.Kind) bool {
 func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 	used := map[string]bool{}
 	var out []fieldModel
-	jsonFields := wireFields(t)
 	overrides := fieldOverrides[t]
-	for _, jf := range jsonFields {
-		if jf.viaPointer {
-			panic(fmt.Sprintf("appwireswift: %s reaches field %q through an embedded pointer; encoding/json drops every such field while the pointer is nil, which no Swift rule here models", typeIdentity(t), jf.name))
+	for _, jf := range jsonFieldsWithExtras(t) {
+		if appwiregen.HasTagOption(jf.Opts, "string") {
+			panic(fmt.Sprintf("appwireswift: %s.%s uses the ,string tag option, which no Swift rule here models", appwiregen.TypeIdentity(t), jf.Field.Name))
 		}
-		if hasTagOption(jf.opts, "string") {
-			panic(fmt.Sprintf("appwireswift: %s.%s uses the ,string tag option, which no Swift rule here models", typeIdentity(t), jf.field.Name))
-		}
-		ft := jf.field.Type
+		ft := jf.Field.Type
 		optional := false
 		for ft.Kind() == reflect.Pointer {
 			optional = true
 			ft = ft.Elem()
 		}
-		if jf.field.Tag.Get("appwire") == "nullable" {
+		if jf.Field.Tag.Get("appwire") == "nullable" {
 			optional = true
 		}
-		omitempty := hasTagOption(jf.opts, "omitempty")
-		omitzero := hasTagOption(jf.opts, "omitzero")
+		omitempty := appwiregen.HasTagOption(jf.Opts, "omitempty")
+		omitzero := appwiregen.HasTagOption(jf.Opts, "omitzero")
 		if omitzero && (ft.Kind() == reflect.Slice || ft.Kind() == reflect.Map) {
 			// omitzero leaves out only a nil collection and writes an empty
 			// one, and the hub gives the two different meanings (an absent
@@ -486,11 +470,11 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 			optional = true
 		}
 		field := fieldModel{
-			jsonName: jf.name,
-			property: uniqueName(identifierFromWire(jf.name, "field"), used, reservedProperties),
+			jsonName: jf.Name,
+			property: uniqueName(identifierFromWire(jf.Name, "field"), used, reservedProperties),
 			typ:      r.typeOf(ft),
 			optional: optional,
-			doc:      appwiregen.FieldDoc(jf.owner.PkgPath(), jf.owner.Name(), jf.field.Name),
+			doc:      appwiregen.FieldDoc(jf.Owner.PkgPath(), jf.Owner.Name(), jf.Field.Name),
 		}
 		switch {
 		case optional && (omitempty || omitzero):
@@ -502,155 +486,12 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 		case omitempty && field.typ.kind != kindStruct && field.typ.kind != kindTime:
 			field.omit = omitEmpty
 		}
-		if override, ok := overrides[jf.name]; ok {
+		if override, ok := overrides[jf.Name]; ok {
 			override(&field)
 		}
 		out = append(out, field)
 	}
 	return out
-}
-
-// wireField is one field encoding/json reads and writes for a struct, after
-// embedded structs are flattened and name conflicts resolved.
-type wireField struct {
-	name string
-	// opts is the tag's comma-separated options after the name.
-	opts   string
-	tagged bool
-	index  []int
-	field  reflect.StructField
-	// owner is the struct that declares the field, where its doc comment is.
-	owner reflect.Type
-	// viaPointer is set when an embedded pointer struct lies on the way to the
-	// field.
-	viaPointer bool
-}
-
-// wireFields returns t's JSON-visible fields in encoding/json's order, applying
-// its rules exactly: anonymous untagged struct fields are flattened breadth
-// first (exported fields of an unexported embedded struct included), a name
-// declared at a shallower depth hides deeper ones, and at equal depth a tagged
-// field beats untagged ones while two equally ranked fields cancel each other
-// out. Fields a custom marshaler adds (wireExtraFields) follow.
-func wireFields(t reflect.Type) []wireField {
-	type level struct {
-		typ        reflect.Type
-		index      []int
-		viaPointer bool
-	}
-	var fields []wireField
-	next := []level{{typ: t}}
-	visited := map[reflect.Type]bool{}
-	for len(next) > 0 {
-		current := next
-		next = nil
-		queued := map[reflect.Type]bool{}
-		for _, l := range current {
-			if visited[l.typ] {
-				continue
-			}
-			visited[l.typ] = true
-			for i := range l.typ.NumField() {
-				sf := l.typ.Field(i)
-				if sf.Anonymous {
-					ft := sf.Type
-					if ft.Kind() == reflect.Pointer {
-						ft = ft.Elem()
-					}
-					if !sf.IsExported() && ft.Kind() != reflect.Struct {
-						continue
-					}
-				} else if !sf.IsExported() {
-					continue
-				}
-				tag := sf.Tag.Get("json")
-				if tag == "-" {
-					continue
-				}
-				name, opts, _ := strings.Cut(tag, ",")
-				if !isValidTag(name) {
-					name = ""
-				}
-				index := append(slices.Clone(l.index), i)
-				ft := sf.Type
-				if ft.Name() == "" && ft.Kind() == reflect.Pointer {
-					ft = ft.Elem()
-				}
-				if name != "" || !sf.Anonymous || ft.Kind() != reflect.Struct {
-					tagged := name != ""
-					if name == "" {
-						name = sf.Name
-					}
-					fields = append(fields, wireField{name: name, opts: opts, tagged: tagged, index: index, field: sf, owner: l.typ, viaPointer: l.viaPointer})
-					continue
-				}
-				if queued[ft] {
-					panic(fmt.Sprintf("appwireswift: %s embeds %s twice at one depth; encoding/json's annihilation rule for that is not modeled", typeIdentity(t), ft))
-				}
-				queued[ft] = true
-				next = append(next, level{typ: ft, index: index, viaPointer: l.viaPointer || sf.Type.Kind() == reflect.Pointer})
-			}
-		}
-	}
-
-	slices.SortStableFunc(fields, func(a, b wireField) int {
-		if c := cmp.Compare(a.name, b.name); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(len(a.index), len(b.index)); c != 0 {
-			return c
-		}
-		if a.tagged != b.tagged {
-			if a.tagged {
-				return -1
-			}
-			return 1
-		}
-		return slices.Compare(a.index, b.index)
-	})
-	var dominant []wireField
-	for i := 0; i < len(fields); {
-		j := i + 1
-		for j < len(fields) && fields[j].name == fields[i].name {
-			j++
-		}
-		group := fields[i:j]
-		if len(group) == 1 || len(group[0].index) != len(group[1].index) || group[0].tagged != group[1].tagged {
-			dominant = append(dominant, group[0])
-		}
-		i = j
-	}
-	slices.SortFunc(dominant, func(a, b wireField) int { return slices.Compare(a.index, b.index) })
-
-	if extra, ok := wireExtraFields[t]; ok {
-		for _, ef := range wireFields(extra) {
-			// The json:"-" field this stands in for documents itself as
-			// absent from the client schema, which is no longer true here, so
-			// the extra field carries no doc comment.
-			ef.index = append([]int{t.NumField()}, ef.index...)
-			dominant = append(dominant, ef)
-		}
-	}
-	return dominant
-}
-
-func hasTagOption(opts, option string) bool {
-	return slices.Contains(strings.Split(opts, ","), option)
-}
-
-// isValidTag is encoding/json's rule for a usable tag name.
-func isValidTag(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, c := range s {
-		switch {
-		case strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c):
-		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
-			return false
-		}
-	}
-	return true
 }
 
 // identifierFromWire turns a wire string (a JSON key, an enum value) into a

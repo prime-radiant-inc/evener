@@ -41,13 +41,13 @@ func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work prov
 	}
 	entry, ok := p.hosts.liveHost(work.record.Host)
 	if !ok || p.admin == nil {
-		p.finishProvisionRun(ctx, ops, work.record.ID, appwire.ProvisionReport{},
+		p.finishProvisionRun(ctx, ops, work, appwire.ProvisionReport{},
 			"provision "+work.record.Host+" failed: the host is no longer registered")
 		return
 	}
 	remote, err := p.admin.remoteSourceFor(entry.Name)
 	if err != nil {
-		p.finishProvisionRun(ctx, ops, work.record.ID, appwire.ProvisionReport{},
+		p.finishProvisionRun(ctx, ops, work, appwire.ProvisionReport{},
 			scrubTextURLs(err.Error()))
 		return
 	}
@@ -154,6 +154,10 @@ func (s *provisionRunState) finish() {
 		}
 	}
 	s.flush()
+	// The gate is released before the terminal write (see provisionWork): a
+	// terminal record must never be observable while its operation still
+	// holds the gate.
+	s.work.release()
 	switch {
 	case s.ctx.Err() != nil:
 		s.provisioner.hosts.recordTerminal(s.id, hostops.StateInterrupted, false, operationsShutdownNote)
@@ -171,20 +175,22 @@ func (s *provisionRunState) summary() string {
 
 // finishProvisionRun settles a run that could not even resolve its host.
 func (p *hubHostProvisioner) finishProvisionRun(
-	ctx context.Context, ops *hostops.Store, id string,
+	ctx context.Context, ops *hostops.Store, work provisionWork,
 	report appwire.ProvisionReport, message string,
 ) {
 	bound := hostops.BoundProvisionReport(report)
-	if _, err := ops.Transition(id, hostops.StateRunning, func(record *hostops.Record) {
+	if _, err := ops.Transition(work.record.ID, hostops.StateRunning, func(record *hostops.Record) {
 		record.Provision = &bound
 	}); err != nil {
-		p.hosts.logf("provision operation %s: could not flush its report: %v", id, err)
+		p.hosts.logf("provision operation %s: could not flush its report: %v", work.record.ID, err)
 	}
+	// The gate is released before the terminal write (see provisionWork).
+	work.release()
 	if ctx.Err() != nil {
-		p.hosts.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
+		p.hosts.recordTerminal(work.record.ID, hostops.StateInterrupted, false, operationsShutdownNote)
 		return
 	}
-	p.hosts.recordTerminal(id, hostops.StateFailed, false, scrubTextURLs(message))
+	p.hosts.recordTerminal(work.record.ID, hostops.StateFailed, false, scrubTextURLs(message))
 }
 
 // recordUnknownSelections counts selections that name no known item before any

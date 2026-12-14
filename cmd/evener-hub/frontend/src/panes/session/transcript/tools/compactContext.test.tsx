@@ -9,9 +9,10 @@
 // docs/superpowers/specs/2026-10-08-compact-context-renderer-design.md.
 
 import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
-import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
+import { toolWireItems, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
+import { normalizeItemToOutline } from "../../../../stores/bodyHydrator";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
@@ -354,6 +355,12 @@ test("hasBody is false exactly when the body would render nothing", () => {
     ),
   ).toBe(true);
   expect(d.hasBody?.(item({ argumentsJSON: JSON.stringify({ note_to_self: "", mystery: "x" }) }))).toBe(true);
+  const settled = toolWireStep("call_compact_context");
+  const request = toolWireItems().find((entry) => entry.callId === settled.callId && entry.argumentsJson);
+  if (!request) throw new Error("missing recorded compaction request");
+  const pending = item({ toolName: request.toolName, status: request.status, argumentsJSON: request.argumentsJson });
+  expect(d.hasBody?.(normalizeItemToOutline(settled, "on-demand"))).toBe(true);
+  expect(d.hasBody?.(normalizeItemToOutline(pending, "on-demand"))).toBe(false);
 });
 
 test("a live call renders the request fields before any output exists", () => {

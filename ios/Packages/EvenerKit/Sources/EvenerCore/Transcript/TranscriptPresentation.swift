@@ -134,8 +134,9 @@ public final class TranscriptPresentation {
 
     // MARK: Folds
 
-    /// Reading a collapsed tool or thought only needs its outline. The
-    /// expanded evidence or thought and visible conversation prose need bodies.
+    /// Reading a collapsed tool only needs its outline. Expanded evidence,
+    /// a thought, whose line shows its opening words, and visible
+    /// conversation prose need bodies.
     public struct BodyDemand: Hashable, Sendable {
         let position: ThreadItemPosition
         let version: UInt?
@@ -202,9 +203,21 @@ public final class TranscriptPresentation {
             let saved = transcript.readingBlock
             if let saved, blocks.contains(where: { $0.id == saved && $0.rowKey == key }) { return saved }
             if let block = blocks.first(where: { $0.rowKey == key }) { return block.id }
+            if let folded = blockHolding(key, in: blocks) { return folded }
         }
         if let turn = transcript.opening?.turnId, let block = blocks.first(where: { $0.turnId == turn }) {
             return block.id
+        }
+        return nil
+    }
+
+    private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
+
+    private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
+        func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
+        for item in arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity, dividerTurnId: dividerTurnId) {
+            if case .group(let id, let members, _) = item, members.contains(where: matches) { return id }
+            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
         }
         return nil
     }
@@ -220,11 +233,18 @@ public final class TranscriptPresentation {
         if hasNewBelow { hasNewBelow = false }
     }
 
+    /// A folded group keeps its scroll identity as new calls arrive.
+    private var endKey: String? {
+        guard let block = blocks.last else { return nil }
+        if case .actionGroup(let count, _) = block.content { return "\(block.id):\(count)" }
+        return block.id
+    }
+
     /// The person scrolled away from the live end.
     public func leftEnd() {
         guard isFollowing else { return }
         isFollowing = false
-        endWhenLeft = blocks.last?.id
+        endWhenLeft = endKey
     }
 
     /// The person stopped scrolling with this block at the top, away from
@@ -782,7 +802,9 @@ public final class TranscriptPresentation {
                 case .prose: viewport[block.id] = body
                 case .row(let row, let open):
                     switch row.content {
-                    case .activity where !open: break
+                    // A folded thought's line shows its opening words, which
+                    // only its body has; a folded call shows nothing of its.
+                    case .activity(let activity) where !open && activity.family != .reasoning: break
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
@@ -889,7 +911,7 @@ public final class TranscriptPresentation {
             opened: opened,
             findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
-            dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
+            dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
             reply: { [replies] in replies[$0]?.content })
@@ -899,7 +921,8 @@ public final class TranscriptPresentation {
         if changesDetail, !isFollowing, let anchor = startBlockID, !arranged.contains(where: { $0.id == anchor }),
            let old = blocks.firstIndex(where: { $0.id == anchor }) {
             let remaining = Set(arranged.map(\.id))
-            nextPlace = blocks[old...].first(where: { remaining.contains($0.id) })?.id
+            nextPlace = blocks[old].rowKey.flatMap { blockHolding($0, in: arranged) }
+                ?? blocks[old...].first(where: { remaining.contains($0.id) })?.id
                 ?? blocks[..<old].last(where: { remaining.contains($0.id) })?.id
         }
         if arranged != blocks { blocks = arranged }
@@ -910,9 +933,9 @@ public final class TranscriptPresentation {
         if !isReady {
             isReady = true
             // A person who comes back to a saved place left the end here.
-            if !isFollowing { endWhenLeft = blocks.last?.id }
+            if !isFollowing { endWhenLeft = endKey }
         }
-        let news = !isFollowing && endWhenLeft != nil && blocks.last?.id != endWhenLeft
+        let news = !isFollowing && endWhenLeft != nil && endKey != endWhenLeft
         if news != hasNewBelow { hasNewBelow = news }
         refreshFind()
         continueSearchingEarlier()
@@ -962,7 +985,7 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for arranged in arrangedRows(rows, verbosity: transcript.verbosity) {
+        for arranged in arrangedRows(rows, verbosity: transcript.verbosity, dividerTurnId: dividerTurnId) {
             switch arranged {
             case .row(let row):
                 switch row.content {

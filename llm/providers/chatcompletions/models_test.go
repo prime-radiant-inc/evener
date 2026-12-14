@@ -408,6 +408,25 @@ func TestListModelsReadsContextWindowAlone(t *testing.T) {
 	}
 }
 
+// TestListModelsReadsResponsesLimitSpellings pins the union row: a gateway
+// may spell its limits the way the Codex backend does (max_context_window,
+// input_token_limit, output_token_limit), and the chat route must resolve
+// them rather than dropping them for arriving in the responses route's
+// spelling.
+func TestListModelsReadsResponsesLimitSpellings(t *testing.T) {
+	t.Parallel()
+	c := listRow(t, `{"id":"codex-spelled","max_context_window":272000,"input_token_limit":922000,"output_token_limit":128000}`)
+	if c.ContextWindow == nil || *c.ContextWindow != 272000 {
+		t.Fatalf("ContextWindow = %v, want 272000 from max_context_window", c.ContextWindow)
+	}
+	if c.MaxInputTokens == nil || *c.MaxInputTokens != 922000 {
+		t.Fatalf("MaxInputTokens = %v, want 922000 from input_token_limit", c.MaxInputTokens)
+	}
+	if c.MaxOutputTokens == nil || *c.MaxOutputTokens != 128000 {
+		t.Fatalf("MaxOutputTokens = %v, want 128000 from output_token_limit", c.MaxOutputTokens)
+	}
+}
+
 // TestListModelsReadsGatewayVisionCapability pins that a gateway advertising
 // vision under the capabilities object (lunaroute's shape) yields image input,
 // so the model is not resolved as image-blind. An explicit vision:false, or no

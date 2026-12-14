@@ -329,7 +329,7 @@ func TestTreeLiveResolvesALocalDelegatesQuotaWait(t *testing.T) {
 		RunningSubagentStates: map[string]string{"child": appwire.ThreadStatusActive, "quiet": appwire.ThreadStatusActive},
 		ChildQuotaWaits:       map[string]*appwire.ThreadFailure{"child": wait},
 	}}
-	lv := newTreeLive(metas, live, nil)
+	lv := newTreeLive(metas, live, nil, nil)
 	child := lv.fieldsFor("child")
 	if child.State != "active" || child.Failure == nil || child.Failure.ResumesAt != wait.ResumesAt {
 		t.Fatalf("delegate facts = state %q failure %+v, want working with the usage limit resuming at %d", child.State, child.Failure, wait.ResumesAt)

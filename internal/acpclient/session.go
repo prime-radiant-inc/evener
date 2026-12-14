@@ -65,6 +65,10 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 
 const closeLimit = 2 * time.Second
 
+// closeSessionForOpen closes a session whose binding failed. A test can make
+// the close fail to prove Open still hands back the handle that owns teardown.
+var closeSessionForOpen = func(s *Session) error { return s.Close() }
+
 var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in to the harness on its owning host")
 
 // ErrStartAuthRequired means a fresh binding was refused and its process was reaped.
@@ -88,7 +92,9 @@ func rpcError(err error, fallback string) error {
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
 // initialConfig carries the config option values a new session should start
-// with; the harness ignores values it does not know.
+// with; the harness ignores values it does not know. A failed binding returns
+// the session alongside the error only when its close could not confirm the
+// harness exited, so the caller can finish that teardown.
 func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
 	if mcpServers == nil {
 		mcpServers = []acp.McpServer{}
@@ -102,10 +108,15 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
 	err = s.bind(ctx, cwd, resumeID, mcpServers, initialConfig)
 	if !stopTimeout() || err != nil {
-		closeErr := s.Close()
+		closeErr := closeSessionForOpen(s)
 		ctxErr := ctx.Err()
 		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
 			return nil, ErrStartAuthRequired
+		}
+		if closeErr != nil {
+			// The close could not confirm exit, so the caller takes the handle
+			// only to finish the teardown it owns.
+			return s, errors.Join(err, ctxErr, closeErr)
 		}
 		return nil, errors.Join(err, ctxErr, closeErr)
 	}

@@ -7,9 +7,9 @@ import XCTest
 final class DockRoomTests: EvenerUITestCase {
     /// Opens the demo session `which` at the largest accessibility text
     /// size, for this launch only.
-    private func launchAtLargestText(_ which: String) {
+    private func launchAtLargestText(_ which: String, demo: String = "standard") {
         launch(
-            "-demo", "-session", which,
+            "-demo", demo, "-session", which,
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
     }
 
@@ -26,18 +26,9 @@ final class DockRoomTests: EvenerUITestCase {
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settle")], timeout: 1.5)
     }
 
-    /// Where the dock's part that scrolls ends: at the decisions that stay
-    /// in sight, when there are any, else at the composer.
-    private var scrollBottom: CGFloat {
-        let decisions = element("dock.decisions")
-        if decisions.exists, decisions.frame.height > 0 { return decisions.frame.minY }
-        return element("dock.field").frame.minY
-    }
-
-    /// Whether the top of `target`, a tap's height of it, shows above the
-    /// decisions and the composer.
+    /// Even a tall option must show at least one tap's height.
     private func topShows(_ target: XCUIElement) -> Bool {
-        target.frame.minY >= barBottom && target.frame.minY + 44 <= scrollBottom
+        target.isHittable && target.frame.minY >= barBottom && target.frame.minY + 44 <= app.windows.firstMatch.frame.maxY
     }
 
     /// The bottom of the top bar, which covers what scrolls under it.
@@ -76,8 +67,7 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     private func assertAboveKeyboard(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: Self.patience), "no keyboard", file: file, line: line)
+        let keyboard = waitForKeyboard()
         settle()
         XCTAssertLessThanOrEqual(
             element.frame.maxY, keyboard.frame.minY + 1, "\(element) is under the keyboard", file: file, line: line)
@@ -90,18 +80,30 @@ final class DockRoomTests: EvenerUITestCase {
         field.typeText("Keep a week")
         settle()
         shot("room-own-words-keyboard")
-        assertAboveKeyboard(field)
-        // The question is part of the transcript now, so its card is what
-        // keeps the reading room above the dock while the field is typed in.
         XCTAssertTrue(
             element("dock.question.option.2").isHittable, "the question's card is not readable above Send")
-        // Send is in sight under the field, above the composer, to tap when
-        // the answer is done.
+        sendAnswer(under: field)
+        waitFor(element("transcript.row.user", holding: "Keep a week"))
+    }
+
+    func testTheQuestionNoteStaysAboveTheKeyboard() {
+        launch("-demo", "-session", "question")
+        tap("dock.question.option.2")
+        let field = waitFor("dock.question.note")
+        field.tap()
+        field.typeText("Only on Wi-Fi")
+        sendAnswer(under: field)
+    }
+
+    private func sendAnswer(under field: XCUIElement) {
+        assertAboveKeyboard(field)
         let send = element("dock.question.send")
-        XCTAssertLessThanOrEqual(send.frame.maxY, element("dock.field").frame.minY)
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertGreaterThanOrEqual(send.frame.minY, field.frame.maxY)
+        XCTAssertTrue(inSightClearOfThePill(send) && send.isHittable)
         send.tap()
         waitUntilGone(element("dock.question"))
-        waitFor(element("transcript.row.user", holding: "Keep a week"))
+        waitFor("dock.field")
     }
 
     func testTypingInLandscapeLeavesTheTranscriptRoom() {
@@ -156,8 +158,7 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     /// The pill over the transcript's end, whatever it offers back there.
-    /// Absent while the end is in sight, because the bar keeps its room but
-    /// the pill itself leaves.
+    /// Absent while the end is in sight.
     private var jumpPill: XCUIElement? {
         for identifier in ["transcript.jumpToApproval", "transcript.newBelow", "transcript.jumpToLatest"] {
             let pill = element(identifier)
@@ -175,12 +176,35 @@ final class DockRoomTests: EvenerUITestCase {
         XCTAssertTrue(someTranscriptRowShows())
     }
 
-    func testAQuestionsSendIsInSightAtTheLargestTextSize() {
+    func testAQuestionsSendScrollsWithItsOptionsAtTheLargestTextSize() {
         launchAtLargestText("question")
-        waitFor("dock.question")
-        settle()
+        let option = waitFor("dock.question.option.0")
+        let send = waitFor("dock.question.send")
+        waitUntilStill(option, "the question opened on its prompt")
+        let optionY = option.frame.minY
+        let sendY = send.frame.minY
+        scrollToControl(send, in: element("transcript"))
         shot("room-largest-question-send")
-        XCTAssertTrue(inSight(element("dock.question.send")), "Send answer is out of sight")
+        XCTAssertLessThan(send.frame.minY, sendY)
+        XCTAssertEqual(send.frame.minY - sendY, option.frame.minY - optionY, accuracy: 1)
+        XCTAssertFalse(element("dock.field").exists)
+    }
+
+    func testNextRevealsTheNextQuestionsPromptAtTheLargestTextSize() {
+        // The busy hub's rate-limit session asks two questions together.
+        launchAtLargestText("local:558c4eb324b17d3ac018ca", demo: "busy")
+        let other = waitFor("dock.question.other")
+        scrollToControl(other, in: element("transcript"))
+        other.tap()
+        waitFor("dock.question.otherField").typeText("Per customer")
+        tap("dock.question.continue")
+        let previous = waitFor("dock.question.previous")
+        waitUntil("the second question is active") { previous.isEnabled }
+        waitUntilStill(previous, "the next question came to rest")
+        shot("room-next-question")
+        XCTAssertTrue(inSight(previous) && previous.isHittable)
+        XCTAssertTrue(element("dock.question.text").isHittable)
+        XCTAssertFalse(element("dock.field").exists)
     }
 
     func testAnApprovalCanBeDecidedAfterRotation() {
@@ -214,8 +238,8 @@ final class DockRoomTests: EvenerUITestCase {
         }
         shot("room-largest-approval-target")
         let allow = element("transcript.approval.allow")
-        scrollToApprovalControl(target, in: transcript)
-        scrollToApprovalControl(allow, in: transcript)
+        scrollToControl(target, in: transcript)
+        scrollToControl(allow, in: transcript)
         shot("room-largest-approval-actions")
         allow.tap()
         waitUntilGone(element("transcript.approval"))
@@ -223,14 +247,17 @@ final class DockRoomTests: EvenerUITestCase {
         shot("room-largest-approval-allowed")
     }
 
-    private func scrollToApprovalControl(_ control: XCUIElement, in transcript: XCUIElement) {
+    private func scrollToControl(_ control: XCUIElement, in transcript: XCUIElement) {
         for _ in 0..<8 {
-            if control.isHittable && inSightClearOfThePill(control) { break }
-            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
+            let inReach = control.isHittable
+            if inReach && inSightClearOfThePill(control) { break }
+            // Cross long lists of options quickly, then use short drags so
+            // a wrapping approval target doesn't slide under the top bar.
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: inReach ? 0.66 : 0.84))
             let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
             lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
         }
-        waitUntil("the approval control is reachable by scrolling") {
+        waitUntil("\(control.identifier) is reachable by scrolling") {
             control.isHittable && self.inSightClearOfThePill(control)
         }
     }
@@ -242,19 +269,17 @@ final class DockRoomTests: EvenerUITestCase {
         let option = element("dock.question.option.0")
         scrollDockAndTap(option)
         shot("room-largest-question-tapped")
-        XCTAssertTrue(option.isSelected, "not chosen: \(option.frame), the scroll ends at \(scrollBottom)")
+        XCTAssertTrue(option.isSelected, "not chosen: \(option.frame)")
         shot("room-largest-question-chosen")
-        // Send needs no scroll: it stays in sight below the options.
         let send = element("dock.question.send")
         XCTAssertTrue(send.isEnabled)
-        XCTAssertTrue(inSight(send), "Send answer is out of sight")
+        scrollToControl(send, in: element("transcript"))
         send.tap()
         waitUntilGone(element("dock.question"))
     }
 
     func testTheComposerAtTheLargestTextSize() {
-        launch("-demo", "approval-testing", "-session", "working",
-               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        launchAtLargestText("working", demo: "approval-testing")
         let field = waitFor("dock.field")
         shot("room-largest-composer")
         field.tap()

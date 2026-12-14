@@ -1,5 +1,10 @@
-import type { NavigationSessionSummary } from "@evener/appwire-client";
-import { isSettledGone, type ProjectSortKey, projectNodeExpansionKey } from "@evener/appwire-client/state/navigation";
+import type { NavigationSessionLocation } from "@evener/appwire-client";
+import {
+  isSettledGone,
+  type ProjectSortKey,
+  projectDisplayKey,
+  projectNodeExpansionKey,
+} from "@evener/appwire-client/state/navigation";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { useReducedMotion } from "../../motion";
 import {
@@ -10,8 +15,8 @@ import {
 } from "../../stores/archivedList";
 import { navigationStore } from "../../stores/navigation/store";
 import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
-import { pinSectionDisclosureID, type RailGroupingMode, revealExpansionIds } from "./railNodes";
+import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
+import { pinSectionDisclosureID, type RailGroupingMode, type RailProject, revealExpansionIds } from "./railNodes";
 import type { RailResources } from "./railPending";
 import { allRailProjects, projectRootKey, resourceData, resourceState } from "./railResources";
 
@@ -20,8 +25,14 @@ interface RevealRequestGuard {
   token: symbol;
 }
 
-// Only the primary project list falls back to Live: the other catalogs'
-// rows never render there.
+/** The catalog a location names as its project's source, when it names one. */
+function sourceCatalog(location: { catalog?: string }): RailProject["catalog"] {
+  const catalog = location.catalog;
+  return catalog === "projects" || catalog === "archived_projects" || catalog === "test_runs" ? catalog : undefined;
+}
+
+// Only the primary project list falls back to Live: archived rows never
+// render there.
 const noLiveFold = () => undefined;
 
 interface RailRevealInputs {
@@ -62,6 +73,7 @@ export function useRailReveal({
   const revealResourceRequests = useRef(new Map<string, RevealRequestGuard>());
   const revealCompletedTarget = useRef<string | null>(null);
   const revealRequestTarget = useRef<string | null>(null);
+  const releaseLocation = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (revealRequestTarget.current === revealTarget) return;
@@ -69,6 +81,16 @@ export function useRailReveal({
     revealLookupInFlight.current = null;
     revealResourceRequests.current.clear();
     revealCompletedTarget.current = null;
+  }, [revealTarget]);
+
+  useEffect(() => {
+    if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
+    releaseLocation.current = navigationStore.getState().retainLocation(revealTarget);
+    return () => {
+      revealLookupInFlight.current = null;
+      releaseLocation.current?.();
+      releaseLocation.current = undefined;
+    };
   }, [revealTarget]);
 
   const requestRevealResource = useCallback(
@@ -96,6 +118,7 @@ export function useRailReveal({
   const consumeReveal = useCallback(() => {
     if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
     revealCompletedTarget.current = revealTarget;
+    releaseLocation.current?.();
     onRevealConsumed?.();
   }, [revealTarget, onRevealConsumed]);
 
@@ -110,28 +133,9 @@ export function useRailReveal({
     },
     [isExpanded, setRowExpanded],
   );
-  // Where a revealed project's row lives: the fold it is rendered in, whether
-  // that fold starts open, and the catalog that carries it. Archived is the
-  // tier that folds under "Archived sessions" and starts closed; a test-run
-  // project folds - and is catalogued - under "Test runs".
-  const projectPlacement = useCallback(
-    (location: { project_key?: string; tier?: string }) => {
-      // A whole-archived project's sessions keep their own tier, so the
-      // catalog is the reliable membership test there and the tier is not.
-      const archived =
-        location.tier === "archived" ||
-        resources.archivedProjects.some((project) => project.key === location.project_key);
-      if (archived)
-        return { sectionKey: ARCHIVED_SECTION_KEY, defaultOpen: false, catalog: "archived_projects" as const };
-      if (resources.testRuns.some((project) => project.key === location.project_key))
-        return { sectionKey: TEST_RUNS_SECTION_KEY, defaultOpen: true, catalog: "test_runs" as const };
-      return { sectionKey: PROJECTS_SECTION_KEY, defaultOpen: true, catalog: "projects" as const };
-    },
-    [resources],
-  );
 
   useEffect(() => {
-    if (!revealTarget) return;
+    if (!revealTarget || revealCompletedTarget.current === revealTarget) return;
     const findRowBySessionRef = (ref: string) =>
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-session-ref]") ?? []).find(
         (element) => element.dataset.sessionRef === ref,
@@ -140,21 +144,21 @@ export function useRailReveal({
       Array.from(bodyRef.current?.querySelectorAll<HTMLElement>("[data-project-key]") ?? []).find(
         (element) => element.dataset.projectKey === key,
       );
-    // The chain must name folds that actually render: only the Projects
-    // section honors the grouping, so grouped ids apply to it alone while
-    // the always-flat tiers keep flat ids whatever the mode. A test run's
-    // archived rows still route to the archived-group fold; a whole-archived
-    // project renders every row under its own node instead.
+    // The chain must name folds that actually render: only the project tier
+    // honors the grouping, so grouped ids apply to it alone while the
+    // always-flat archived tier keeps flat ids whatever the mode. A legacy
+    // test_runs project now renders in the project tier, so its rows take the
+    // same chain. A whole-archived project renders every row under its own
+    // node instead.
     const liveFoldOf = (ref: string) => liveBandFoldOf(liveBands, ref);
     const revealChainFor = (ref: string) => [
       ...revealExpansionIds(resources.projects, liveFoldOf, ref, groupingMode),
-      ...revealExpansionIds(resources.testRuns, noLiveFold, ref, "flat"),
       ...revealExpansionIds(resources.archivedProjects, noLiveFold, ref, "flat", {
         rowsUnderProjectNode: true,
       }),
     ];
     const row = findRowBySessionRef(revealTarget);
-    if (row && revealCompletedTarget.current !== revealTarget) {
+    if (row) {
       row.scrollIntoView({ block: "center", behavior: scrollBehavior });
       consumeReveal();
       return;
@@ -173,14 +177,7 @@ export function useRailReveal({
       consumeReveal();
       return;
     }
-    const location = resourceData<{
-      project_key?: string;
-      tier?: string;
-      pin_section_id?: string;
-      session?: NavigationSessionSummary;
-      top_level?: boolean;
-      top_level_ref?: string;
-    }>(currentState, locationKey);
+    const location = resourceData<NavigationSessionLocation>(currentState, locationKey);
     if (!location) {
       if (revealLookupInFlight.current?.target !== revealTarget) {
         const target = revealTarget;
@@ -188,7 +185,7 @@ export function useRailReveal({
         revealLookupInFlight.current = guard;
         let request: Promise<unknown>;
         try {
-          request = Promise.resolve(navigationStore.getState().lookupLocation(target));
+          request = Promise.resolve(navigationStore.getState().lookupLocation(target, "retained"));
         } catch (error) {
           request = Promise.reject(error);
         }
@@ -227,35 +224,32 @@ export function useRailReveal({
       }
     }
     if (location.project_key) {
-      const projectState = resourceState(currentState, projectRootKey(location.project_key, projectSortKey));
+      const source = sourceCatalog(location);
+      const key = projectDisplayKey(location.project_key, source);
+      const projectState = resourceState(currentState, projectRootKey(key, projectSortKey));
       if (isSettledGone(projectState)) {
         consumeReveal();
         return;
       }
-      const projectID = projectNodeExpansionKey(location.project_key);
+      const projectID = projectNodeExpansionKey(key);
       if (expansion.get(projectID) !== true) {
         setRowExpanded(projectID, true);
         return;
       }
-      // One decision covers both which fold must open and which catalog holds
-      // the row; deriving them separately is how a test run ends up opening
-      // one fold while loading another catalog's rows.
-      const placement = projectPlacement(location);
-      if (!openRevealSection(placement.sectionKey, placement.defaultOpen)) return;
-      requestRevealResource(revealTarget, `catalog:${placement.catalog}`, () =>
-        navigationStore.getState().loadCatalog(placement.catalog),
-      );
-      requestRevealResource(revealTarget, `project:${location.project_key}`, () =>
-        projectSortKey
-          ? navigationStore.getState().loadProject(location.project_key as string, projectSortKey)
-          : navigationStore.getState().loadProject(location.project_key as string),
+      // The source catalog can contain projects from both folds on older hubs.
+      const project = allRailProjects(resources).find((candidate) => candidate.key === key);
+      const catalog = source ?? project?.catalog;
+      const archived = location.tier === "archived" || catalog === "archived_projects" || project?.is_archived;
+      if (!openRevealSection(archived ? ARCHIVED_SECTION_KEY : PROJECTS_SECTION_KEY, !archived)) return;
+      const page = catalog ?? (archived ? "archived_projects" : "projects");
+      requestRevealResource(revealTarget, `catalog:${page}`, () => currentState.loadCatalog(page));
+      requestRevealResource(revealTarget, `project:${key}`, () =>
+        projectSortKey ? currentState.loadProject(key, projectSortKey) : currentState.loadProject(key),
       );
       // An archived row lives in its project's archived list, not in a
       // navigation resource: page the list until the row loads, then the fold
       // chain above opens it. A list that ends without the row cannot reveal it.
       if (location.tier === "archived") {
-        const project = allRailProjects(resources).find((candidate) => candidate.key === location.project_key);
-        const catalog = project?.catalog;
         const list = catalog ? archivedLists[archivedListKey(catalog, location.project_key)] : undefined;
         // A nested row (a fork original) is found through the row that carries
         // it, the location's top_level_ref.
@@ -288,7 +282,7 @@ export function useRailReveal({
       // Once the root has settled without the row, land on the project node:
       // the command still reveals the project, and the row is one scroll away.
       if (projectState?.data != null) {
-        const projectRow = findRowByProjectKey(location.project_key);
+        const projectRow = findRowByProjectKey(key);
         if (projectRow) {
           projectRow.scrollIntoView({ block: "center", behavior: scrollBehavior });
           consumeReveal();
@@ -319,7 +313,6 @@ export function useRailReveal({
     setRowExpanded,
     requestRevealResource,
     openRevealSection,
-    projectPlacement,
     archivedLists,
     bodyRef,
     scrollBehavior,

@@ -107,12 +107,22 @@ func TestManagerModeClearColdRead(t *testing.T) {
 		t.Fatalf("persisted ID/Manager = %q/%t, want %q/true", meta.ID, meta.Manager, instance)
 	}
 	roster.Refresh()
-	live, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if live.Thread.Evener.Ref != ref {
-		t.Fatalf("live projection = %+v", live.Thread.Evener)
+	for _, includeTurns := range []bool{false, true} {
+		live, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: includeTurns})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live.Thread.Evener.Ref != ref {
+			t.Fatalf("live projection = %+v", live.Thread.Evener)
+		}
+		if want := hubcore.ShortID(instance); live.Thread.Name != want {
+			t.Errorf("after Clear (includeTurns=%t): name=%q, want %q", includeTurns, live.Thread.Name, want)
+		}
+		for _, got := range live.Thread.Turns {
+			if got.ID != appwire.SystemPreludeTurnID {
+				t.Errorf("unexpected turn after Clear: %q", got.ID)
+			}
+		}
 	}
 	// The current instance alias still reports the live workspace ref. After
 	// Clear, the same selection must report its own historical identity.

@@ -1381,6 +1381,7 @@ Underlying Go kind: `string` (no struct fields).
 | `forkLabel` | string | yes |  |
 | `profile` | string | yes |  |
 | `turnCount` | int | yes |  |
+| `acceptedInputTurns` | int | yes |  |
 | `activeTurnId` | string | yes |  |
 | `quietForMs` | \*int64 | yes |  |
 | `probeState` | [appwire.ThreadProbeState](#threadprobestate) | yes |  |

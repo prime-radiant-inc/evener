@@ -141,6 +141,19 @@ func TestBuildBody_ReplaysResponsesPlaintextReasoning(t *testing.T) {
 	typed := &llm.ThinkingData{ID: "rs_1", Text: "  think  ",
 		ResponsesContentParts: []llm.ResponsesReasoningPart{{Type: "reasoning_text", Text: "  think  "}},
 		ResponsesSummaryParts: []llm.ResponsesReasoningPart{{Type: "summary_text", Text: " sum \n"}}}
+	req := userReq("input")
+	req.Messages = append(req.Messages, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{ResponsesContentParts: typed.ResponsesContentParts}},
+		{Kind: llm.ContentText, Text: "out"},
+		{Kind: llm.ContentThinking, Thinking: typed},
+		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{EncryptedContent: "enc_1"}},
+	}})
+	lite := build(t, req, resolved(codexLiteCaps))["input"].([]any)
+	if len(lite) != 6 || lite[3].(map[string]any)["role"] != "assistant" ||
+		jsonOf(t, lite[4]) != `{"id":"rs_1","summary":[{"text":" sum \n","type":"summary_text"}],"type":"reasoning"}` ||
+		lite[5].(map[string]any)["encrypted_content"] != "enc_1" {
+		t.Fatalf("Lite must omit reasoning content and keep assistant output, summaries and ciphertext: %s", jsonOf(t, lite))
+	}
 	const want = `{"content":[{"text":"  think  ","type":"reasoning_text"}],"id":"rs_1","summary":[{"text":" sum \n","type":"summary_text"}],"type":"reasoning"}`
 	if got := replay(typed, true); len(got) != 2 || jsonOf(t, got[1]) != want {
 		t.Fatalf("input = %s, want the typed item verbatim: %s", jsonOf(t, got), want)

@@ -1,3 +1,5 @@
+import { Diamond } from "lucide-react";
+import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./steeringglyph.module.css";
 
@@ -21,15 +23,7 @@ const CLASS = {
 export function SteeringGlyph() {
   return (
     <span aria-hidden="true" className={CLASS.glyph} data-testid="steering-glyph">
-      <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-        <path
-          d="M5 1.1 L8.9 5 L5 8.9 L1.1 5 Z"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <Diamond size={10} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />
     </span>
   );
 }

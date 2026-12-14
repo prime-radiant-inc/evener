@@ -130,11 +130,11 @@ func TestPastRootSignal_StalePublisherDoesNotFireOrRegress(t *testing.T) {
 		t.Fatalf("root signal after rename = %d, want 1", root)
 	}
 
-	if idx.publishAndSignal(staleAll, false, staleGen) {
+	if idx.publishAndSignal(staleAll, nil, staleGen) {
 		t.Fatal("a superseded publisher reported a change")
 	}
 	current, gen := idx.snapshot()
-	if idx.publishAndSignal(current, false, gen) {
+	if idx.publishAndSignal(current, nil, gen) {
 		t.Fatal("republishing the current snapshot reported a change: the stale publisher regressed the fingerprint")
 	}
 	if root := fires(); root != 1 {

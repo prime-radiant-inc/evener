@@ -661,6 +661,7 @@ export {
   notificationRoutingKey,
   notificationTargetsThread,
   notificationTouchesTranscript,
+  pendingProjectionKey,
   resolvePendingEscalation,
 } from "./reducer";
 export {
@@ -921,6 +922,7 @@ export {
   readFileSummary,
   shellCommand,
   shellSummary,
+  skillDocPath,
   skillName,
   stripRedundantCd,
   type ToolFamily,

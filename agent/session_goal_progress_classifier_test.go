@@ -105,6 +105,43 @@ func newGoalClassifierSession(t *testing.T, mainSteps []func(llm.Request) llm.Re
 	return newSession(t, opts...), evalAdapter
 }
 
+// armRetargetDuringAssessment seeds an active goal whose in-flight classifier
+// call retargets the goal, then returns a stale stalled verdict for the old
+// objective, with an intervention pre-armed so the stale verdict would block if
+// not dropped.
+func armRetargetDuringAssessment(t *testing.T, objective, replacement string) *Session {
+	t.Helper()
+	var sess *Session
+	var once sync.Once
+	evalSteps := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			once.Do(func() {
+				_, _ = sess.SetGoal(context.Background(), replacement)
+			})
+			return goalEvalResponse(goal.ProgressStalled, "stale stall for old goal", "", "old_stall")
+		},
+	}
+	sess, _ = newGoalClassifierSession(t, nil, evalSteps)
+	sess.getOrCreateGoalStore().Set(objective, time.Now())
+	store := sess.getOrCreateGoalStore()
+	store.RecordContinuation(false, time.Now())
+	store.ApplyProgressAssessment(goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "prior"}, time.Now())
+	store.RecordContinuation(false, time.Now())
+	return sess
+}
+
+// typedGoalDeliveries returns the texts of recorded goal-continuation steering
+// turns, in order.
+func typedGoalDeliveries(sess *Session) []string {
+	var typed []string
+	for _, turn := range budgetHistory(sess) {
+		if turn.Kind == schema.TurnSteering && turn.GoalContinuation != nil {
+			typed = append(typed, turn.Message.Text())
+		}
+	}
+	return typed
+}
+
 func goalReadFileCall(id, path string) llm.ToolCallData {
 	args, _ := json.Marshal(map[string]any{"file_path": path})
 	return llm.ToolCallData{ID: id, Name: "read_file", Arguments: args, Type: "function"}
@@ -112,7 +149,7 @@ func goalReadFileCall(id, path string) llm.ToolCallData {
 
 // wireGoalClassifier attaches a scripted cheap-model progress evaluator adapter
 // to sess so tests exercising stall blocking drive the real singlecall path.
-func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
+func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) *goalEvalDispatchAdapter {
 	steps := make([]func(llm.Request) llm.Response, len(verdicts))
 	for i, v := range verdicts {
 		verdict := v
@@ -120,10 +157,12 @@ func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
 			return goalEvalResponse(verdict.Status, verdict.Evidence, verdict.NextStep, verdict.ImpedimentKey)
 		}
 	}
-	sess.client.Register(&goalEvalDispatchAdapter{name: "goal-eval", steps: steps})
+	adapter := &goalEvalDispatchAdapter{name: "goal-eval", steps: steps}
+	sess.client.Register(adapter)
 	sess.mu.Lock()
 	sess.profile = WithCheapModel(sess.profile, "goal-eval/model")
 	sess.mu.Unlock()
+	return adapter
 }
 
 func TestParseGoalProgressVerdict(t *testing.T) {
@@ -989,31 +1028,41 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 
 	t.Run("retarget during in-flight classifier call drops stale stalled verdict", func(t *testing.T) {
 		t.Parallel()
-		var sess *Session
-		var once sync.Once
-		evalSteps := []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response {
-				once.Do(func() {
-					_, _ = sess.SetGoal(context.Background(), "brand new objective")
-				})
-				return goalEvalResponse(goal.ProgressStalled, "stale stall for old goal", "", "old_stall")
-			},
-		}
-		sess, _ = newGoalClassifierSession(t, nil, evalSteps)
-		sess.getOrCreateGoalStore().Set("old objective", time.Now())
-		// Pre-arm an intervention + EvalDue on the old goal so a stale stalled
-		// verdict would have blocked it if not dropped.
-		store := sess.getOrCreateGoalStore()
-		store.RecordContinuation(false, time.Now())
-		store.ApplyProgressAssessment(goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "prior"}, time.Now())
-		store.RecordContinuation(false, time.Now())
-
-		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "stale prompt")
+		sess := armRetargetDuringAssessment(t, "old objective", "brand new objective")
+		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), goal.Render("old objective"))
 		if err != nil {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}
-		if !proceed || !strings.Contains(prompt, "brand new objective") {
-			t.Fatalf("evaluateDueGoalProgressAtContinuationStart after concurrent retarget = (%q, %v), want active continuation for new objective", prompt, proceed)
+		if !proceed {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart after concurrent retarget = (%q, %v), want to proceed", prompt, proceed)
+		}
+		if !sess.acceptContinuationInput(context.Background(), prompt, "retarget-drive") {
+			t.Fatal("acceptContinuationInput after concurrent retarget = false, want the goal drive admitted")
+		}
+		if typed := typedGoalDeliveries(sess); len(typed) != 1 || typed[0] != goal.Render("brand new objective") {
+			t.Fatalf("typed goal delivery after concurrent retarget = %q, want exactly the replacement objective's render", typed)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Objective != "brand new objective" {
+			t.Fatalf("goal after concurrent retarget = %+v, want active brand new objective", snap)
+		}
+	})
+
+	t.Run("retarget during in-flight classifier call keeps a supplied nudge", func(t *testing.T) {
+		t.Parallel()
+		const nudge = "checkpoint-43-notes-attached-9c31f2"
+		sess := armRetargetDuringAssessment(t, "old objective", "brand new objective")
+		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), nudge)
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed || prompt != nudge {
+			t.Fatalf("supplied nudge after concurrent retarget = (%q, %v), want the nudge verbatim", prompt, proceed)
+		}
+		if !sess.acceptContinuationInput(context.Background(), prompt, "retarget-nudge") {
+			t.Fatal("acceptContinuationInput after concurrent retarget = false, want the nudge admitted")
+		}
+		if typed := typedGoalDeliveries(sess); len(typed) != 1 || typed[0] != nudge {
+			t.Fatalf("typed goal delivery after concurrent retarget = %q, want exactly the supplied nudge", typed)
 		}
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Objective != "brand new objective" {
 			t.Fatalf("goal after concurrent retarget = %+v, want active brand new objective", snap)

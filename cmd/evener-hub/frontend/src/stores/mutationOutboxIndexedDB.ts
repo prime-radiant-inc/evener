@@ -2,6 +2,8 @@ import { base64ByteLength, type ComposerMention, type ImageMarkerRange, type Inp
 import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
+  type MutationDiscoveryReason,
+  type MutationTargetScan,
   matchesQueuedMessageSnapshot,
   type WebQueuedMessageStorage,
 } from "@evener/appwire-client/state/mutation";
@@ -440,6 +442,48 @@ function isCancelableByStop(record: MutationOutboxRecord): boolean {
   return (record.state === "submitting" || record.state === "blockedUnknown") && record.attempted === false;
 }
 
+// Stop fences the attempted send, not the interrupt that follows it. Only
+// genuine delivery uncertainty closes the FIFO behind a blocked row.
+function holdsDispatchPosition(row: MutationOutboxRecord): boolean {
+  return row.state === "submitting" || (row.state === "blockedUnknown" && !row.stopFenced);
+}
+
+// A silent peer can add work to an existing ref, edit a recovery in place,
+// or move a row between stores. Keep only the identities and revisions that
+// change, never the message bodies or attachments. getAll supplies key order.
+function idleRecoveryKeys(
+  outbox: MutationOutboxRecord[],
+  optimistic: MutationOptimisticRecord[],
+  recovery: MutationRecoveryRecord[],
+): Map<string, string> {
+  const rows = new Map<string, unknown[][]>();
+  const add = (ref: string, parts: unknown[]) => {
+    const entries = rows.get(ref) ?? [];
+    entries.push(parts);
+    rows.set(ref, entries);
+  };
+  const addRow = (row: MutationOutboxRecord | MutationRecoveryRecord, parts: unknown[]) => {
+    add(row.targetRef, parts);
+    if (row.displayedRef) add(row.displayedRef, parts);
+  };
+  const heads = new Map<string, MutationOutboxRecord>();
+  for (const row of outbox) {
+    const head = heads.get(row.targetRef);
+    if (holdsDispatchPosition(row) && (!head || row.intentSequence < head.intentSequence))
+      heads.set(row.targetRef, row);
+    addRow(row, [row.clientMutationId, row.state, row.intentSequence, row.attempted, row.unresolvedAttempts]);
+  }
+  for (const row of optimistic) add(row.targetRef, [row.clientMutationId, row.state, row.queueEntryIds]);
+  for (const row of recovery) {
+    addRow(row, [row.clientMutationId, row.recoveryKind, row.compositionRevision ?? 0]);
+  }
+  const keys = new Map<string, string>();
+  for (const [ref, entries] of rows) {
+    if (heads.get(ref)?.state !== "submitting") keys.set(ref, JSON.stringify(entries));
+  }
+  return keys;
+}
+
 // The wire-uncertainty predicate, one home for both consumers: the edit
 // seam's stamping and the mint's wire-id inheritance must answer the same
 // question or a wire's editing recovery and its minted successor split
@@ -850,11 +894,25 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   // Canceled and superseded rows are retained for display - a canceled one
   // only until an explicit Retry - and can never move on their own, so their
   // refs stay discoverable while they answer no waiting work.
-  async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
-    const [outbox, optimistic] = await Promise.all([this.listOutbox(), this.listOptimistic()]);
-    const targetRefs = [...new Set([...outbox, ...optimistic].map((record) => record.targetRef))].sort();
-    const waiting = outbox.some((record) => record.state !== "canceled" && record.state !== "superseded");
-    return { targetRefs, hasWaitingWork: waiting || optimistic.length > 0 };
+  async scanTargetRefs(reason?: MutationDiscoveryReason): Promise<MutationTargetScan> {
+    const stores = [OUTBOX_STORE, OPTIMISTIC_STORE];
+    if (reason === "interval") stores.push(RECOVERY_STORE);
+    return this.#read(stores, async (transaction) => {
+      const [outbox, optimistic] = await Promise.all([
+        requestResult<MutationOutboxRecord[]>(transaction.objectStore(OUTBOX_STORE).getAll()),
+        requestResult<MutationOptimisticRecord[]>(transaction.objectStore(OPTIMISTIC_STORE).getAll()),
+      ]);
+      const targetRefs = [...new Set([...outbox, ...optimistic].map((record) => record.targetRef))].sort();
+      const waiting = outbox.some((record) => record.state !== "canceled" && record.state !== "superseded");
+      const scan: MutationTargetScan = { targetRefs, hasWaitingWork: waiting || optimistic.length > 0 };
+      if (reason === "interval" && outbox.some((row) => row.state === "blockedUnknown")) {
+        const recovery = await requestResult<MutationRecoveryRecord[]>(
+          transaction.objectStore(RECOVERY_STORE).getAll(),
+        );
+        scan.idleKeys = idleRecoveryKeys(outbox, optimistic, recovery);
+      }
+      return scan;
+    });
   }
 
   // R09: a store-driven resume can return a different identity, and the rows
@@ -2557,22 +2615,8 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   }
 
   async nextDispatchable(targetRef: string): Promise<MutationOutboxRecord | undefined> {
-    const records = await this.listOutbox(targetRef);
-    for (const record of records) {
-      if (record.state === "submitting") return record;
-      // A canceled row provably never left the client, so it cannot be
-      // reordered against the daemon and must not park what follows it —
-      // including the interrupt that canceled it. A blockedUnknown head
-      // stamped by the Stop fence is the same truth: the Stop is the reason
-      // the row is not delivering, and the fence stops the row's DELIVERY,
-      // not the queue — what follows it, most often the Stop's own
-      // interrupt, must still reach the daemon or the session keeps running
-      // past the Stop the user pressed. An unstamped blockedUnknown head is
-      // genuine delivery uncertainty: the daemon may already have applied
-      // it, so the FIFO stays closed behind it.
-      if (record.state === "blockedUnknown" && record.stopFenced !== true) return undefined;
-    }
-    return undefined;
+    const head = (await this.listOutbox(targetRef)).find(holdsDispatchPosition);
+    return head?.state === "submitting" ? head : undefined;
   }
 
   #upgrade(database: IDBDatabase): void {

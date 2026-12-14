@@ -117,10 +117,7 @@ func FuzzSessionNamerProgram(f *testing.F) {
 			t.Fatalf("scripted provider error = %v", err)
 		}
 
-		// GenerateObject validates the JSON schema before nameSession sanitizes the
-		// model output, so successful scripted values must satisfy maxLength first.
-		responseName := namerFuzzSchemaName(candidate)
-		wantName := sanitizeSessionName(responseName)
+		responseName := candidate
 		wantNameError := mode%5 == 4
 		if wantNameError {
 			responseName = "!!!"
@@ -144,8 +141,8 @@ func FuzzSessionNamerProgram(f *testing.F) {
 		if err != nil {
 			t.Fatalf("nameSession: %v", err)
 		}
-		if result.Name != wantName || result.Source != normalizeSessionNameSource(source) || result.Usage.TotalTokens != 7 {
-			t.Fatalf("name result = %#v, want name=%q source=%q usage=7", result, wantName, normalizeSessionNameSource(source))
+		if result.Name != clean || result.Source != normalizeSessionNameSource(source) || result.Usage.TotalTokens != 7 {
+			t.Fatalf("name result = %#v, want name=%q source=%q usage=7", result, clean, normalizeSessionNameSource(source))
 		}
 		requests := adapter.Requests()
 		if len(requests) != 1 {
@@ -159,7 +156,7 @@ func FuzzSessionNamerProgram(f *testing.F) {
 			t.Fatalf("namer request = provider=%q model=%q, want openai/%q", requests[0].Provider, requests[0].Model, wantModel)
 		}
 
-		namerFuzzSessionLifecycle(t, mode, text, wantName)
+		namerFuzzSessionLifecycle(t, mode, text, clean)
 	})
 }
 
@@ -172,14 +169,6 @@ func namerFuzzText(text string) string {
 		return "repair fuzz coverage"
 	}
 	return text
-}
-
-func namerFuzzSchemaName(name string) string {
-	runes := []rune(name)
-	if len(runes) > sessionNameMaxRunes {
-		return string(runes[:sessionNameMaxRunes])
-	}
-	return name
 }
 
 func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {

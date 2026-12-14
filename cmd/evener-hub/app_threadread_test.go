@@ -2568,3 +2568,47 @@ func TestPastEntryTurnsKeepsARecordedCommunicateOutOfALaterSteeringTurn(t *testi
 		t.Fatalf("replay items = %v, want the steering delivery's own single row", replayed)
 	}
 }
+
+// A saved row retains only its prompt's title projection, so a healthy full
+// read must derive Preview and Name from the metadata it already decoded. The
+// list projection keeps the row's bounded prefix: the roster never pays for a
+// second title source, and a row without readable metadata still serves one.
+func TestPastThreadDetailServesTheFullPromptTitle(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	id := hubtest.SessionID(t)
+	tail := "tail-beyond-the-title-prefix"
+	prompt := strings.Repeat("header ", 40) + tail
+	stateDir := filepath.Join(root, "projects", "project-detail-title-0000000000")
+	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	entry, ok := cfg.Past.Find(id)
+	if !ok {
+		t.Fatal("saved session is not indexed")
+	}
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := projectPastEntryThread(t.Context(), cfg, entry, meta, pastEntryThreadProjection{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.Preview, tail) || !strings.Contains(detail.Name, tail) {
+		t.Fatalf("detail title %q / %q lost the prompt beyond the row's title prefix", detail.Preview, detail.Name)
+	}
+	listed, err := pastEntryThreadForList(t.Context(), cfg, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(listed.Preview, tail) || strings.Contains(listed.Name, tail) {
+		t.Fatal("list projection served the full prompt instead of the row's bounded prefix")
+	}
+}

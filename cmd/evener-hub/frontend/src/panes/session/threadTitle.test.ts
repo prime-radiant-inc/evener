@@ -1,28 +1,20 @@
-import type { NavigationSessionSummary, ThreadModel } from "@evener/appwire-client";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { setNavigationTitle } from "./sessionTestUtils";
 import { resolveThreadName } from "./threadTitle";
 
-function summary(title: string): NavigationSessionSummary {
-  return {
-    ref: "ref_a",
-    host_id: "local",
-    session_id: "ref_a",
-    title,
-    project: "test-project",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
-  };
-}
+afterEach(resetNavigationStoreForTests);
 
 test("prefers the live thread name when hydrated", () => {
-  const threads = new Map<string, ThreadModel>([["ref_a", { name: "Live name" } as ThreadModel]]);
-  expect(resolveThreadName(threads, summary("Navigation title"), "ref_a")).toBe("Live name");
+  const live = crypto.randomUUID();
+  setNavigationTitle("ref_a", crypto.randomUUID());
+  expect(resolveThreadName("ref_a", live)).toBe(live);
 });
 test("falls back to the navigation location summary", () => {
-  expect(resolveThreadName(new Map(), summary("Navigation title"), "ref_a")).toBe("Navigation title");
+  const title = crypto.randomUUID();
+  setNavigationTitle("ref_a", title);
+  expect(resolveThreadName("ref_a", undefined)).toBe(title);
 });
 test("returns undefined when neither source has a name", () => {
-  expect(resolveThreadName(new Map(), null, "ref_a")).toBeUndefined();
+  expect(resolveThreadName("ref_a", undefined)).toBeUndefined();
 });

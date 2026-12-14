@@ -65,17 +65,18 @@ struct BoardRowList: View {
     }
 }
 
-/// Working: the sessions whose agents are at it, in the hub's order with any
-/// that may be stuck first, then the waiting sessions, newest finished turn
-/// first.
-struct BoardWorkingSection: View {
+/// Working or Waiting: one live band of sessions in the hub's order, the ones
+/// that may be stuck or finished last first.
+struct BoardBandSection: View {
     let hub: HubScope
+    let destination: BoardDestination
+    let rows: [BoardRow]
 
     var body: some View {
-        let rows = hub.board.bands.working
         if !rows.isEmpty {
             BoardSection(
-                name: "working", title: "Working", count: hub.board.live.remaining > 0 ? nil : rows.count,
+                name: destination.rawValue, title: destination.title,
+                count: hub.board.live.remaining > 0 ? nil : rows.count,
                 isLong: false, order: rows.map(\.id)
             ) {
                 BoardRowList(hub: hub, rows: rows)
@@ -101,7 +102,7 @@ struct BoardRecentSection: View {
         }
         if board.live.remaining > 0 {
             // The next page can hold the first recent session.
-            BoardPageEnd(loaded: board.live.rows.count) { await board.loadMoreLive() }
+            BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
         }
     }
 }
@@ -109,8 +110,8 @@ struct BoardRecentSection: View {
 /// The end of a list the hub has more of. It takes no room; coming into view
 /// is what reads the next page, and again after each page that lands.
 struct BoardPageEnd: View {
-    /// How many rows are loaded: the next page is asked for once per count.
-    let loaded: Int
+    /// Changes after each page, even when every new project belongs in the other view.
+    let progress: Int
     let more: () async -> Void
     @State private var isVisible = false
 
@@ -119,7 +120,7 @@ struct BoardPageEnd: View {
             .frame(height: 1)
             .accessibilityHidden(true)
             .onScrollVisibilityChange { isVisible = $0 }
-            .onChange(of: isVisible ? loaded : nil) { _, visibleEnd in
+            .onChange(of: isVisible ? progress : nil) { _, visibleEnd in
                 // Once requested, a page belongs to the Board. Scrolling
                 // away while it is in flight must not turn it into a failed read.
                 if visibleEnd != nil { Task { await more() } }
@@ -168,7 +169,7 @@ struct BoardProjectsSection: View {
         BoardSection(
             name: "projects", title: board.catalog.title, headerMenu: AnyView(Menu {
                 Picker("Show", selection: Binding(get: { board.catalog }, set: board.selectCatalog)) {
-                    ForEach([NavigationCatalog.projects, .testRuns, .archivedProjects], id: \.self) {
+                    ForEach([NavigationCatalog.projects, .archivedProjects], id: \.self) {
                         Text($0.title).tag($0)
                     }
                 }
@@ -207,7 +208,7 @@ struct BoardProjectsSection: View {
                         isLast: project.key == catalog.rows.last?.key, showHosts: multipleHosts)
                 }
             }
-            if catalog.loaded && catalog.rows.isEmpty {
+            if catalog.loaded, catalog.rows.isEmpty, !catalog.loading, !catalog.failed, catalog.remaining == 0 {
                 Text("No projects in this view.").textStyle(.supporting)
                     .accessibilityIdentifier("board.projects.empty")
                     .foregroundStyle(Theme.inkSecondary).padding(.horizontal, Metrics.pageMargin)
@@ -215,7 +216,7 @@ struct BoardProjectsSection: View {
                 Button("Retry loading projects") { board.retryProjectReads() }.padding(.horizontal, Metrics.pageMargin)
             }
             if catalog.loaded, catalog.remaining > 0 {
-                BoardPageEnd(loaded: catalog.rows.count) { await board.loadMoreProjects() }
+                BoardPageEnd(progress: catalog.remaining) { await board.loadMoreProjects() }
             }
         }
         // The catalog is read once the section is on the Board.
@@ -226,9 +227,8 @@ struct BoardProjectsSection: View {
 private extension NavigationCatalog {
     var title: LocalizedStringResource {
         switch self {
-        case .projects: "Projects"
-        case .testRuns: "Test runs"
-        case .archivedProjects: "Archived projects"
+        case .projects, .testRuns: "Projects"
+        case .archivedProjects: "Archived"
         }
     }
 }
@@ -271,7 +271,9 @@ struct BoardProjectRows: View {
             .buttonStyle(BoardRowButtonStyle(isSelected: false))
             .accessibilityIdentifier("board.project.\(project.key)")
             .contextMenu {
-                if project.key != "no-project" { Button("Manage project", systemImage: "folder") { managing = true } }
+                if board.wireProjectKey(project.key) != "no-project" {
+                    Button("Manage project", systemImage: "folder") { managing = true }
+                }
             }
             if board.launchHost(for: project, on: host) != nil {
                 Button {
@@ -314,18 +316,19 @@ struct BoardProjectRows: View {
                     .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
                     .accessibilityIdentifier("board.project.archive")
                 if showingArchive {
-                    BoardArchivedSessions(hub: hub, project: project, catalog: board.visibleCatalog, host: host)
-                        .id(board.visibleCatalog)
+                    let catalog = board.sourceCatalog(for: project)
+                    BoardArchivedSessions(hub: hub, project: project, catalog: catalog, host: host)
+                        .id(catalog)
                 }
             } else if sessions.isEmpty {
                 BoardProjectNote(group: group)
             }
             if group.current.loaded, group.current.remaining > 0 {
-                BoardPageEnd(loaded: group.current.rows.count) {
+                BoardPageEnd(progress: group.current.rows.count) {
                     await board.loadMoreSessions(projectKey: project.key, tier: .current)
                 }
             } else if group.recent.loaded, group.recent.remaining > 0 {
-                BoardPageEnd(loaded: group.recent.rows.count) {
+                BoardPageEnd(progress: group.recent.rows.count) {
                     await board.loadMoreSessions(projectKey: project.key, tier: .recent)
                 }
             }

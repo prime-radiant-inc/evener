@@ -193,8 +193,12 @@ func provisionRunResponse(record hostops.Record) (appwire.HostProvisionRunRespon
 }
 
 // provisionWork is what one run's worker carries from admission: the durable
-// record, the normalized selections, and the gate release the worker owns
-// until the record reaches a terminal state.
+// record, the normalized selections, and the gate release the worker owns.
+// The worker releases it before writing the record's terminal state: the
+// release must happen-before the write that makes the terminal record
+// observable, or a client that polls the record to its terminal state and
+// immediately starts the next run is refused with a spurious busy naming
+// this operation.
 type provisionWork struct {
 	record     hostops.Record
 	selections []appwire.ProvisionSelection
@@ -216,7 +220,8 @@ func (p *hubHostProvisioner) startProvisionWorker(work provisionWork) {
 // controller lifetime: the record moves `pending` to `running`, the six
 // ordered steps execute, a shutdown settles the record `interrupted` without
 // clearing any provision report already flushed, and the gate is released on
-// every path.
+// every path — before the terminal state is written, so a client that observes
+// a terminal record can never be refused busy by this run's teardown.
 func (p *hubHostProvisioner) runProvisionWork(ctx context.Context, work provisionWork) {
 	defer work.release()
 	ops := p.hosts.opsStore()
@@ -231,6 +236,7 @@ func (p *hubHostProvisioner) runProvisionWork(ctx context.Context, work provisio
 	p.hosts.recordProgress(work.record.ID, fmt.Sprintf("%d selected items", len(work.selections)))
 	if p.hosts.testOnlyProvisionWork != nil {
 		p.hosts.testOnlyProvisionWork(ctx, work.record.ID)
+		work.release()
 		if ctx.Err() != nil {
 			p.hosts.recordTerminal(work.record.ID, hostops.StateInterrupted, false, operationsShutdownNote)
 			return

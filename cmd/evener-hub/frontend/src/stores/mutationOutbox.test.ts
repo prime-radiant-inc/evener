@@ -3,7 +3,7 @@
 import type { ComposerMention, InputItem } from "@evener/appwire-client";
 import type { MutationOutboxRecord, MutationOutboxStorage } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { recoveryComposerDraft } from "../panes/session/composer/recovery/recoveryDraft";
 import { parseSkillDocument, skillAtomMentions } from "../panes/session/composer/skillDocument";
@@ -1458,19 +1458,23 @@ describe("MutationOutbox discovery", () => {
     const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
     await storage.enqueueIntent(intent("waiting work"));
     const { outbox, intervals, discoveries } = recordingOutbox(storage);
-    const listOutbox = vi.spyOn(storage, "listOutbox");
-    const listOptimistic = vi.spyOn(storage, "listOptimistic");
     await outbox.start();
-    // The startup scan's own reads must land before the spies are cleared, or
-    // they satisfy the interval assertion on the startup scan's behalf.
     await discovered(() => discoveries.length >= 1);
-    listOutbox.mockClear();
-    listOptimistic.mockClear();
-    intervals[0]?.();
-    await discovered(() => discoveries.length >= 2);
-    await outbox.stop();
-    expect(listOutbox).toHaveBeenCalledTimes(1);
-    expect(listOptimistic).toHaveBeenCalledTimes(1);
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    try {
+      intervals[0]?.();
+      await discovered(() => discoveries.length >= 2);
+      expect(reads.mock.contexts.map((store) => (store as IDBObjectStore).name).sort()).toEqual([
+        "optimistic",
+        "outbox",
+      ]);
+      expect(transactions).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+      transactions.mockRestore();
+      await outbox.stop();
+    }
   });
 
   // A Stop leaves the queued row canceled and retained for Retry, and that row

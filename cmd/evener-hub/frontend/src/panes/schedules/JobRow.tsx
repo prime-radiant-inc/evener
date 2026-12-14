@@ -1,5 +1,6 @@
 import type { ScheduleJobView, ScheduleRun } from "@evener/appwire-client";
 import { friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
+import { Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   Badge,
@@ -15,6 +16,7 @@ import {
   Timestamp,
   useToasts,
 } from "../../widgets";
+import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { RunsDisclosure, runStatusTone } from "./RunsDisclosure";
 import { SessionRefLink } from "./SessionRefLink";
 import styles from "./schedulesPane.module.css";
@@ -28,18 +30,7 @@ interface RowNotice {
 }
 
 function TrashIcon() {
-  return (
-    <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
-      <path
-        d="M2.5 3.5h9M5.25 3.5V2.25a.75.75 0 0 1 .75-.75h2a.75.75 0 0 1 .75.75V3.5M4 3.5l.5 8a1 1 0 0 0 1 .95h3a1 1 0 0 0 1-.95l.5-8"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <Trash2 size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
 }
 
 function targetModeFor(session: string): { label: string; isExplicitRef: boolean } {

@@ -78,8 +78,8 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	// explicit off only for rows that list an off level and omit it otherwise,
 	// so this is safe on every provider. The title budget itself is left
 	// uncapped for the same reason: a model that cannot disable reasoning must
-	// still be able to finish thinking and answer. The system prompt and the
-	// schema's maxLength bound the title; nothing else needs a token cap.
+	// still be able to finish thinking and answer. sanitizeSessionName caps
+	// titles locally because some providers reject schema length constraints.
 	reasoningOff := llm.ReasoningEffortNone
 	// Naming is best-effort decoration with its own short deadline. It opts out
 	// of the turn retry wall budget so a naming storm does not add load while a
@@ -280,8 +280,6 @@ func sessionNameSchema() map[string]any {
 			"name": map[string]any{
 				"type":        "string",
 				"description": "A short human-readable session title.",
-				"minLength":   1,
-				"maxLength":   sessionNameMaxRunes,
 			},
 		},
 		"required": []string{"name"},
@@ -305,7 +303,6 @@ func compactionSessionNameSchema() map[string]any {
 			"name": map[string]any{
 				"type":        "string",
 				"description": "Replacement title (2 to 6 words, Title Case, <=60 chars). Always present in the response; keep empty when changed is false.",
-				"maxLength":   sessionNameMaxRunes,
 			},
 		},
 		"required": []string{"changed", "name"},
@@ -703,7 +700,12 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 	s.naming.updated = s.sclock().Now().UTC()
 	s.naming.set = true
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: result.Name, Source: result.Source})
+	// The hub can reread metadata as soon as it sees the new name. A user
+	// rename during the save takes precedence over this announcement.
+	s.maybeAutoSave()
+	if s.currentSessionName() == result.Name {
+		s.emit(events.SessionNameChangedData{Name: result.Name, Source: result.Source})
+	}
 
 	s.appendSessionNamerLog(sessionlog.SessionLogEntry{
 		Kind:    "advisory",
@@ -711,7 +713,6 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 		Summary: fmt.Sprintf("Suggested %s-derived session name: %s", sessionNameSourceLabel(result.Source), result.Name),
 		Outcome: "success",
 	})
-	s.maybeAutoSave()
 	return nil
 }
 

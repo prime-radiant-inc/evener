@@ -175,8 +175,11 @@ func TestBuildBodyImageParts(t *testing.T) {
 	t.Parallel()
 	png := testPNG(t)
 	dir := t.TempDir()
+	// Opaque bytes: the mime_type on the wire can only come from the path
+	// or the part's claim, never from the bytes.
+	opaque := []byte("opaque image bytes")
 	localPNG := filepath.Join(dir, "shot.png")
-	if err := os.WriteFile(localPNG, png, 0o600); err != nil {
+	if err := os.WriteFile(localPNG, opaque, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	localNoExt := filepath.Join(dir, "shot")
@@ -212,8 +215,13 @@ func TestBuildBodyImageParts(t *testing.T) {
 	}
 
 	local := buildItem(t, &llm.ImageData{URL: localPNG})
-	if local["mime_type"] != "image/png" || local["data"] != base64.StdEncoding.EncodeToString(png) {
-		t.Fatalf("local read: %#v", local)
+	if local["mime_type"] != "image/png" || local["data"] != base64.StdEncoding.EncodeToString(opaque) {
+		t.Fatalf("local read infers the media type from the path: %#v", local)
+	}
+
+	claimed := buildItem(t, &llm.ImageData{URL: localPNG, MediaType: "image/jpeg"})
+	if claimed["mime_type"] != "image/jpeg" || claimed["data"] != base64.StdEncoding.EncodeToString(opaque) {
+		t.Fatalf("a claimed media type must win over the path: %#v", claimed)
 	}
 
 	noExt := buildItem(t, &llm.ImageData{URL: localNoExt})

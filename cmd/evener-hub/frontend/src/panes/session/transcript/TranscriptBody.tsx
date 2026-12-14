@@ -623,10 +623,13 @@ export function TranscriptBody({
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  const viewportWidth = () => {
-    const port = listRef?.current?.getScrollElement();
-    return port !== null && port !== undefined && port.clientWidth > 0 ? port.clientWidth : FALLBACK_VIEWPORT_WIDTH;
-  };
+  const portWidth = () => listRef?.current?.getScrollElement()?.clientWidth || undefined;
+  const viewportWidth = () => portWidth() ?? FALLBACK_VIEWPORT_WIDTH;
+  // The virtualizer can estimate the entire history in one render. Share that
+  // render's width only until the list commits: a resize can re-seed rows
+  // without rendering TranscriptBody again.
+  const renderWidth = useRef<number | undefined>(undefined);
+  renderWidth.current = portWidth();
 
   const heightContextFor = (row: TranscriptBodyRow, width: number) => {
     const disclosureId = rowDisclosureId(row, disclosureScopeId);
@@ -650,7 +653,7 @@ export function TranscriptBody({
         if (index === endInsetIndexRef.current) return ESTIMATED_END_INSET_HEIGHT;
         const row = rowsRef.current[index];
         if (row === undefined) return ESTIMATED_END_INSET_HEIGHT;
-        const context = heightContextFor(row, viewportWidth());
+        const context = heightContextFor(row, renderWidth.current ?? viewportWidth());
         return rowHeightCache.get(rowHeightCacheKey(row, context)) ?? estimateTranscriptRowHeight(row, context);
       },
     [heightContext.sessionKey, heightContext.configFingerprint, disclosureScopeId, rowHeightCache],
@@ -788,6 +791,7 @@ export function TranscriptBody({
           )
         }
         onChange={() => {
+          renderWidth.current = undefined;
           try {
             onMeasurementsChange?.();
           } finally {

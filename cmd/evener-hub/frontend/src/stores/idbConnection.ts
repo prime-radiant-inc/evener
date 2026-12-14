@@ -15,12 +15,24 @@ interface IDBConnectionOptions {
     open: () => Error;
     superseded: () => Error;
     timeout: () => Error;
-    // The outbox rejects blocked opens immediately. The cache only reports
-    // them and keeps waiting for success or its open watchdog.
+    // When supplied, a blocked open rejects without waiting for the watchdog.
     blocked?: () => Error;
   };
   reportDiagnostic: (path: OpenDiagnosticPath, versionchangeTransaction: boolean) => void;
   reportOpenError?: (error: Error) => void;
+}
+
+// Let the current task's promise continuations enqueue their transactions first.
+export function nextTask(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
 }
 
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {

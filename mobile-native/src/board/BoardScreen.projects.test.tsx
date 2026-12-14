@@ -37,12 +37,16 @@ import { expect, it, vi } from "vitest";
 import { alertRequests, settleMicrotasks, until } from "../renderNative.testkit";
 import { markers } from "../markerTestUtils";
 import { ACTIVITY_POLL_MS, STALE_AFTER_MS } from "./activityPoll";
+import { Chips } from "./BoardLeaves";
+import { BoardRow } from "./BoardRow";
+import { ProjectTreeRow } from "./ProjectTreeRow";
 import { SearchResults } from "./SearchResults";
 import { SwipeRow } from "./SwipeRow";
 import { boardHoldKey, type HeldRecord } from "./boardHold";
 import { PulseMeter } from "./PulseMeter";
 import { hubSeenMarks } from "./hubSeen";
 import { seenMarkers } from "./nativeBoardMemory";
+import type { ProjectTreeItem } from "./projectTree";
 import {
 	INCOMPATIBLE_TEXT,
 	boardAlone,
@@ -598,7 +602,7 @@ it("says nothing when the notice read fails, and doesn't retry the Board over it
 	act(() => tree.unmount());
 });
 
-// Projects, Test runs and Archived (spec 7.1).
+// Projects and Archived (spec 7.1).
 const laptopSource = { id: "local", label: "Laptop", kind: "local", online: true };
 
 const parkSource = { id: "paradise-park", label: "paradise-park", kind: "appwire", online: false };
@@ -623,11 +627,41 @@ const parkWork = session("paradise-park:pw", {
 	updated_at: minutesAgo(40),
 });
 
-/** The Projects, Test runs and Archived headers, in screen order. */
+/** The Projects and Archived headers, in screen order. */
 const sectionHeaders = (tree: ReactTestRenderer) =>
 	tree.root
 		.findAll((node) => typeof node.props.testID === "string" && node.props.testID.startsWith("project-section:"))
 		.map((node) => node.props.testID.slice("project-section:".length));
+
+/** A section's unfolding header, without depending on its label. */
+const foldProjectSection = (tree: ReactTestRenderer, section: string) => {
+	const title = projectSection(tree, section).find((node) => node.props.testID === "project-section-header");
+	act(() => title.parent?.props.onPress());
+};
+
+type MoreItem = Extract<ProjectTreeItem, { kind: "more" | "moreProjects" }>;
+
+const shownSessions = (tree: ReactTestRenderer) =>
+	tree.root.findAllByType(BoardRow).map(({ props }) => props.item.row.ref);
+const projectsByKey = (tree: ReactTestRenderer, key: string) =>
+	tree.root
+		.findAllByType(ProjectTreeRow)
+		.filter(({ props }) => props.item.kind === "project" && props.item.project.key === key);
+
+const pressProjectRow = (tree: ReactTestRenderer, section: string, projectKey: string) => {
+	const row = projectSection(tree, section).findAll(
+		(node) => node.props.item?.kind === "project" && node.props.item.project.key === projectKey,
+	)[0];
+	act(() => row.props.onPress());
+};
+
+const pressMoreRow = (tree: ReactTestRenderer, section: string, matches: (item: MoreItem) => boolean) => {
+	const row = projectSection(tree, section).findAll(
+		(node) =>
+			(node.props.item?.kind === "more" || node.props.item?.kind === "moreProjects") && matches(node.props.item),
+	)[0];
+	act(() => row.props.onPress());
+};
 
 const organizeControls = (tree: ReactTestRenderer) =>
 	tree.root.findAll(
@@ -649,10 +683,20 @@ const projectRows = (tree: ReactTestRenderer, label: string) =>
 const catalogReads = (fake: ReturnType<typeof hub>) =>
 	fake.requests.filter((read) => read.resource === "catalog").map((read) => read.catalog);
 
+/** Each catalog read with its offset. */
+const catalogPages = (fake: ReturnType<typeof hub>) =>
+	fake.requests.filter((read) => read.resource === "catalog").map((read) => `${read.catalog}@${read.offset ?? 0}`);
+
 const pageReads = (fake: ReturnType<typeof hub>) => [
 	...fake.requests.filter((read) => read.resource === "project_page").map((read) => `${read.tier}@${read.offset ?? 0}`),
 	...fake.archivedReads.map((read) => `archived list ${read.catalog}@${read.cursor ?? 0}`),
 ];
+
+/** A project's session-page reads with the catalog each one names. */
+const sessionPageReads = (fake: ReturnType<typeof hub>) =>
+	fake.requests
+		.filter((read) => read.resource === "project_page")
+		.map((read) => `${read.catalog ?? "unscoped"} ${read.tier}@${read.offset ?? 0}`);
 
 const rowOpacity = (node: ReactTestInstance) =>
 	(typeof node.props.style === "function" ? node.props.style({ pressed: false }) : node.props.style).opacity ?? 1;
@@ -1011,36 +1055,352 @@ it("lists no projects in search that the Board hasn't loaded", async () => {
 	act(() => tree.unmount());
 });
 
-it("starts Test runs and Archived folded, reading neither catalog until it is unfolded", async () => {
+it("recovers a legacy hub's first page while idle and shows its projects under Projects and Archived", async () => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
-	const fake = hub({
+	const shape = {
 		...fleet,
-		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 271, 3) }),
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(0, 0, 2) }),
+		catalogs: {
+			test_runs: [
+				evenerProject({ key: "hub-test-env", name: "hub-test-env", session_count: 1 }),
+				evenerProject({ key: "old-site", name: "old-site", is_archived: true, session_count: 1 }),
+			],
+		},
+		projectPages: {
+			"hub-test-env:current": [
+				session("local:legacy", {
+					title: "Legacy work",
+					project: "hub-test-env",
+					live: false,
+					updated_at: minutesAgo(30),
+				}),
+			],
+		},
+	};
+	let failLegacy = true;
+	const fake = hub(
+		shape,
+		undefined,
+		(read) => failLegacy && read.resource === "catalog" && read.catalog === "test_runs",
+	);
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	expect(catalogReads(fake)).toEqual(["test_runs"]);
+	expect(sectionHeaders(tree)).toEqual([]);
+	failLegacy = false;
+	await advance(1_000);
+	expect(sectionHeaders(tree)).toEqual(["projects", "archived"]);
+	expect(catalogReads(fake).filter((catalog) => catalog === "test_runs")).toHaveLength(2);
+	expect(projectsByKey(tree, "hub-test-env")).toHaveLength(1);
+	expect(projectsByKey(tree, "old-site")).toHaveLength(0);
+	foldProjectSection(tree, "archived");
+	await settleMicrotasks();
+	expect(projectsByKey(tree, "old-site")).toHaveLength(1);
+	expect(shownSessions(tree)).not.toContain("local:legacy");
+	pressProjectRow(tree, "projects", "hub-test-env");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:legacy");
+	expect(sessionPageReads(fake).sort()).toEqual(["unscoped current@0", "unscoped recent@0"]);
+	expect(fake.archivedReads.map((read) => [read.catalog, read.projectKey])).toEqual([["test_runs", "hub-test-env"]]);
+	act(() => tree.unmount());
+});
+
+it("keeps a legacy project's next page reachable after a reconnect", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const rows = Array.from({ length: 25 }, (_, index) =>
+		session(`local:legacy-${index + 1}`, {
+			title: `Legacy ${index + 1}`,
+			project: "hub-test-env",
+			live: false,
+			updated_at: minutesAgo(30 + index),
+		}),
+	);
+	const shape = {
+		...fleet,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 1, 2) }),
 		catalogs: {
 			projects: [evenerProject()],
-			test_runs: [{ key: "hub-test-env", name: "hub-test-env", session_count: 3 }],
 			archived_projects: [evenerProject({ key: "old-site", name: "old-site", is_archived: true })],
+			test_runs: [
+				evenerProject({ key: "hub-test-env", name: "hub-test-env", session_count: 25 }),
+				evenerProject({ key: "legacy-old", name: "legacy-old", is_archived: true }),
+			],
+		},
+		projectPages: { "hub-test-env:current": rows },
+	};
+	const first = hub(shape);
+	connect(id, first.client, "ready");
+	const nav = navigation();
+	const tree = await mount(nav);
+	expect(sectionHeaders(tree)).toEqual(["projects", "archived"]);
+	expect(projectsByKey(tree, "evener")).toHaveLength(1);
+	expect(projectsByKey(tree, "hub-test-env")).toHaveLength(1);
+	expect(projectsByKey(tree, "old-site")).toHaveLength(0);
+	pressProjectRow(tree, "projects", "hub-test-env");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[24].ref);
+	pressMoreRow(
+		tree,
+		"projects",
+		(item) => item.kind === "more" && item.projectKey === "hub-test-env" && item.tier === "current",
+	);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain(rows[24].ref);
+	expect(sessionPageReads(first)).toContain("unscoped current@20");
+	connect(id, null, "reconnecting");
+	rerender(tree, nav);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain(rows[24].ref);
+	let holding = true;
+	const next = hub(shape, () => holding);
+	connect(id, next.client, "ready");
+	rerender(tree, nav);
+	await settleMicrotasks();
+	expect(catalogReads(next)).toContain("test_runs");
+	expect(shownSessions(tree)).toContain(rows[0].ref);
+	holding = false;
+	next.release();
+	await settleMicrotasks();
+	expect(sessionPageReads(next)).toContain("unscoped current@0");
+	pressMoreRow(
+		tree,
+		"projects",
+		(item) => item.kind === "more" && item.projectKey === "hub-test-env" && item.tier === "current",
+	);
+	await settleMicrotasks();
+	expect(sessionPageReads(next)).toContain("unscoped current@20");
+	act(() => tree.unmount());
+});
+
+it("pages the archived unresolved folder separately from the active one", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const key = "no-project";
+	const rows = Array.from({ length: 51 }, (_, index) =>
+		session(`local:archived-${index}`, { project: key, live: false, updated_at: minutesAgo(20 + index) }),
+	);
+	const fake = hub({
+		...fleet,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 1, 0) }),
+		catalogs: {
+			projects: [evenerProject({ key, name: "active-directory" })],
+			archived_projects: [
+				evenerProject({ key, name: "archived-directory", is_archived: true, session_count: rows.length }),
+			],
+		},
+		projectPages: {
+			"no-project:current": [session("local:active", { project: key, live: false })],
+			"archived_projects:no-project:current": [],
+			"archived_projects:no-project:archived": rows,
 		},
 	});
 	connect(id, fake.client, "ready");
 	const tree = await mount(navigation());
-	expect(sectionHeaders(tree)).toEqual(["projects", "test-runs", "archived"]);
-	expect(catalogReads(fake)).toEqual(["projects"]);
-	expect(projectRows(tree, "hub-test-env")).toHaveLength(0);
-	pressLabel(tree, "Test runs, 3 projects");
+	foldProjectSection(tree, "archived");
 	await settleMicrotasks();
-	expect(catalogReads(fake)).toEqual(["projects", "test_runs"]);
-	expect(projectRows(tree, "hub-test-env")).toHaveLength(1);
-	pressLabel(tree, "Archived, 271 projects");
+	pressProjectRow(tree, "archived", key);
 	await settleMicrotasks();
-	expect(catalogReads(fake)).toEqual(["projects", "test_runs", "archived_projects"]);
-	expect(projectRows(tree, "old-site")).toHaveLength(1);
-	// Folded again and reopened, a section reads nothing more.
-	pressLabel(tree, "Test runs, 3 projects");
-	pressLabel(tree, "Test runs, 3 projects");
+	expect(shownSessions(tree)).not.toContain("local:active");
+	expect(shownSessions(tree)).toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[50].ref);
+	expect(sessionPageReads(fake)).toContain("archived_projects recent@0");
+	pressMoreRow(tree, "archived", (item) => item.kind === "more" && item.projectKey === key && item.tier === "archived");
 	await settleMicrotasks();
-	expect(catalogReads(fake)).toEqual(["projects", "test_runs", "archived_projects"]);
+	expect(fake.archivedReads).toEqual([
+		{ catalog: "archived_projects", projectKey: key },
+		{ catalog: "archived_projects", projectKey: key, cursor: "50" },
+	]);
+	expect(shownSessions(tree)).toContain(rows[50].ref);
+	pressProjectRow(tree, "projects", key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:active");
+	expect(shownSessions(tree)).toContain(rows[50].ref);
+	pressProjectRow(tree, "archived", key);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:active");
+	expect(shownSessions(tree)).not.toContain(rows[0].ref);
+	expect(shownSessions(tree)).not.toContain(rows[50].ref);
+	act(() => tree.unmount());
+});
+
+it("expands only the section whose project row was opened", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const active = evenerProject({ key: "shared", name: "shared", session_count: 1 });
+	const fake = hub({
+		...fleet,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(2, 1, 1) }),
+		catalogs: {
+			projects: [active, evenerProject({ key: "no-project", name: "ordinary-directory" })],
+			test_runs: [evenerProject({ key: "no-project", name: "other-directory", session_count: 21 })],
+			archived_projects: [evenerProject({ key: "shared", name: "shared", is_archived: true, session_count: 0 })],
+		},
+		projectPages: {
+			"shared:current": [
+				session("local:shared", {
+					title: "Shared work",
+					project: "shared",
+					live: false,
+					updated_at: minutesAgo(20),
+				}),
+			],
+			"no-project:current": [
+				session("local:ordinary-directory", {
+					title: "Ordinary directory work",
+					project: "no-project",
+					live: false,
+					updated_at: minutesAgo(20),
+				}),
+			],
+			"test_runs:no-project:current": Array.from({ length: 21 }, (_, index) =>
+				session(`local:legacy-directory-${index}`, {
+					project: "no-project",
+					live: false,
+					updated_at: minutesAgo(20 + index),
+				}),
+			),
+		},
+	});
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	foldProjectSection(tree, "archived");
+	await settleMicrotasks();
+	expect(fake.archivedReads).toEqual([]);
+	pressProjectRow(tree, "projects", "shared");
+	await settleMicrotasks();
+	expect(fake.archivedReads.map((read) => read.catalog).sort()).toEqual(["projects"]);
+	const folders = projectSection(tree, "projects")
+		.findAllByType(ProjectTreeRow)
+		.filter(({ props }) => props.item.kind === "project" && props.item.project.key !== active.key);
+	expect(folders).toHaveLength(2);
+	for (const folder of folders) expect(folder.props.onLongPress).toBeUndefined();
+	const legacyKey = folders[1].props.item.project.key;
+	pressProjectRow(tree, "projects", "no-project");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:ordinary-directory");
+	expect(shownSessions(tree)).not.toContain("local:legacy-directory-0");
+	expect(sessionPageReads(fake)).toContain("unscoped current@0");
+	pressProjectRow(tree, "projects", legacyKey);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
+	expect(sessionPageReads(fake)).toContain("test_runs current@0");
+	expect(sessionPageReads(fake)).toContain("test_runs recent@0");
+	pressMoreRow(tree, "projects", (item) => item.kind === "more" && item.projectKey === legacyKey);
+	await settleMicrotasks();
+	expect(sessionPageReads(fake)).toContain("test_runs current@20");
+	expect(shownSessions(tree)).toContain("local:legacy-directory-20");
+	pressProjectRow(tree, "projects", "no-project");
+	await settleMicrotasks();
+	expect(shownSessions(tree)).not.toContain("local:ordinary-directory");
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
+	pressProjectRow(tree, "projects", legacyKey);
+	await settleMicrotasks();
+	expect(shownSessions(tree)).not.toContain("local:legacy-directory-0");
+	const bar = searchField(tree);
+	bar.focus();
+	await bar.type("other-directory");
+	const result = tree.root.findByProps({ testID: "project-result" });
+	await act(async () => result.props.onPress());
+	await settleMicrotasks();
+	expect(shownSessions(tree)).toContain("local:legacy-directory-0");
+	act(() => tree.unmount());
+});
+
+it.each([
+	["projects", 0],
+	["projects", 10],
+	["projects", 50],
+	["archived", 49],
+	["archived", 50],
+] as const)("continues an older hub's project page in %s after %i opposite rows", async (section, opposite) => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const legacyProjects = Array.from({ length: 51 }, (_, index) =>
+		evenerProject({
+			key: `legacy-${index}`,
+			name: `legacy-${String(index).padStart(2, "0")}`,
+			is_archived: index < opposite ? section === "projects" : section === "archived",
+			session_count: 0,
+		}),
+	);
+	const fake = hub({
+		...fleet,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(0, 0, 51) }),
+		catalogs: { test_runs: legacyProjects },
+	});
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	expect(sectionHeaders(tree)).toContain(section);
+	if (section === "archived") {
+		foldProjectSection(tree, "projects");
+		foldProjectSection(tree, "archived");
+		await settleMicrotasks();
+	}
+	expect(projectsByKey(tree, "legacy-49")).toHaveLength(opposite === 50 ? 0 : 1);
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(0);
+	pressMoreRow(tree, section, (item) => item.kind === "moreProjects");
+	await settleMicrotasks();
+	expect(catalogPages(fake)).toContain("test_runs@50");
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(1);
+	act(() => tree.unmount());
+});
+
+const legacyProjectRows = (length: number) =>
+	Array.from({ length }, (_, index) =>
+		evenerProject({ key: `legacy-${index}`, name: `legacy-${index}`, session_count: 0 }),
+	);
+
+it("pages an older hub's healthy catalog after an ordinary continuation fails", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	let failContinuation = true;
+	const ordinaryProjects = Array.from({ length: 70 }, (_, index) =>
+		evenerProject({ key: `ordinary-${index}`, name: `ordinary-${index}`, session_count: 0 }),
+	);
+	const legacy = legacyProjectRows(51);
+	legacy[0].is_archived = true;
+	const fake = hub(
+		{
+			...fleet,
+			manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(70, 1, 51) }),
+			catalogs: {
+				projects: ordinaryProjects,
+				archived_projects: [evenerProject({ is_archived: true })],
+				test_runs: legacy,
+			},
+		},
+		undefined,
+		(read) => failContinuation && read.resource === "catalog" && read.catalog === "projects" && (read.offset ?? 0) > 0,
+	);
+	connect(id, fake.client, "ready");
+	const tree = await mount(navigation());
+	expect(projectsByKey(tree, "ordinary-49")).toHaveLength(1);
+	expect(projectsByKey(tree, "legacy-49")).toHaveLength(1);
+	const chips = () => tree.root.findByType(Chips).props.chips;
+	expect.soft(chips()).toContainEqual(expect.objectContaining({ key: "projects", count: 70 + 49 }));
+	expect.soft(chips()).toContainEqual(expect.objectContaining({ key: "archived", count: 1 + 1 }));
+	// The ordinary catalog has another page; its first continuation fails.
+	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
+	await settleMicrotasks();
+	expect(catalogPages(fake)).toContain("projects@50");
+	// The legacy catalog still has an unread active page. The section's More
+	// reads that healthy source instead of retrying the failed one.
+	pressMoreRow(tree, "projects", (item) => item.kind === "moreProjects");
+	await settleMicrotasks();
+	expect(catalogPages(fake)).toContain("test_runs@50");
+	expect(projectsByKey(tree, "legacy-50")).toHaveLength(1);
+	expect(chips()).toContainEqual(expect.objectContaining({ key: "projects", count: 70 + 50 }));
+	// The ordinary catalog's retry still works when the Board returns.
+	failContinuation = false;
+	setFocused(false);
+	await settleMicrotasks();
+	setFocused(true);
+	await settleMicrotasks();
+	expect(catalogPages(fake).filter((page) => page === "projects@50")).toHaveLength(2);
+	expect(projectsByKey(tree, "ordinary-50")).toHaveLength(1);
 	act(() => tree.unmount());
 });
 
@@ -1074,36 +1434,56 @@ it("omits the project section before its manifest lands and when its catalog is 
 	act(() => tree.unmount());
 });
 
-it("keeps every project row on screen from a dropped client until the new client's reads land", async () => {
+it.each([0, 51])("keeps project rows through reconnect until fresh reads replace %i legacy projects", async (count) => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
+	const legacy = legacyProjectRows(count);
+	const moved = legacy.slice(0, 1);
 	const shape = {
 		...fleet,
 		catalogs: { projects: [evenerProject({ default_expanded: true })] },
 		projectPages: { "evener:current": [localWork] },
 	};
-	connect(id, hub(shape).client, "ready");
+	const first = hub({
+		...shape,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 0, count) }),
+		catalogs: { ...shape.catalogs, test_runs: legacy },
+	});
+	connect(id, first.client, "ready");
 	const nav = navigation();
 	const tree = await mount(nav);
+	const more = () => tree.root.findAll((node) => node.props.item?.kind === "moreProjects");
 	expect(hasRow(tree, "Local work")).toBe(true);
 	connect(id, null, "reconnecting");
 	rerender(tree, nav);
 	await settleMicrotasks();
 	expect(projectRows(tree, "evener")).toHaveLength(1);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
+	expect(more()).toHaveLength(count ? 1 : 0);
 	let holding = true;
-	const next = hub(shape, () => holding);
+	const next = hub(
+		{ ...shape, catalogs: { projects: [...shape.catalogs.projects, ...moved] } },
+		() => holding,
+		(read) => read.resource === "catalog" && read.catalog === "test_runs",
+	);
 	connect(id, next.client, "ready");
 	rerender(tree, nav);
 	await settleMicrotasks();
-	expect(catalogReads(next)).toEqual(["projects"]);
+	expect(catalogReads(next).sort()).toEqual(count ? ["projects", "test_runs"] : ["projects"]);
 	expect(projectRows(tree, "evener")).toHaveLength(1);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
 	holding = false;
 	next.release();
 	await settleMicrotasks();
 	expect(pageReads(next).sort()).toEqual(["archived list projects@0", "current@0", "recent@0"]);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
+	expect(projectsByKey(tree, "legacy-1")).toHaveLength(0);
+	expect(more()).toHaveLength(0);
+	await advance(1_000);
+	expect(catalogReads(next).filter((catalog) => catalog === "test_runs")).toHaveLength(count ? 1 : 0);
 	act(() => tree.unmount());
 });
 

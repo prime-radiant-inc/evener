@@ -192,7 +192,7 @@ The [shared workspace design guide](../docs/web-ui/design-system.md) governs the
 
 This records the native iPhone implementation, not visual or release acceptance. For on-device work the Board orders live sessions by who needs you, followed by the user’s own organization. The settled direction is a quiet native instrument: neutral light/dark surfaces, SF interface text, familiar native navigation and touch-sized controls. The current visual direction is `docs/superpowers/specs/2026-10-19-native-apple-design.md`; the interaction foundation remains `docs/superpowers/specs/2026-09-25-mobile-app-redesign-design.md`.
 
-The Board is one native scrolling list: Live’s bands, then pinned categories and inline expandable Projects, Test runs and Archived sections when present. Category and project disclosures reveal their rows in place; they are not placeholder links to separate screens.
+The Board is one native scrolling list: Live’s bands, then pinned categories and inline expandable Projects and Archived sections when present. Category and project disclosures reveal their rows in place; they are not placeholder links to separate screens.
 
 A row opens the Session, one conversation with its agent, recorded in "The Session" below. The Board's hub button opens the Hub, and its New session button opens New session: two sheets recorded in "The Sheets: New session and the Hub" at the end. The colors, type and shapes that follow serve all three.
 
@@ -301,7 +301,7 @@ In Sessions, Hubs opens the saved connections sheet. A person can pair, switch, 
 ### Section rows
 - **Shape:** Open disclosure headers and indented rows, not cards. Project/host rows have 48-unit minimums; section disclosures and deeper branch/archive rows have 44-unit minimums. Nesting adds 16 units of indentation per level.
 - **Project tree:** Project, host and branch labels wrap above a 1.4 text scale. Their symbols stop scaling at 1.4, leaving room for the full name; 8pt vertical padding lets the row grow with it.
-- **Behavior:** Each pinned category expands inline, including an empty category as a place. Projects (or Hosts, with the alternate organization), Test runs and Archived expand their trees in the same scrolling Board when present. Project/host/archive folds reveal tier captions and quiet session rows; the fold state stays per device. A session row opens the conversation, not the enclosing category or project.
+- **Behavior:** Each pinned category expands inline, including an empty category as a place. Projects (or Hosts, with the alternate organization) and Archived expand their trees in the same scrolling Board when present. Project/host/archive folds reveal tier captions and quiet session rows; the fold state stays per device. A session row opens the conversation, not the enclosing category or project.
 
 ### The floating compose button
 - **Shape:** A 56-unit accent circle floating over the Board's end, 16 units in from the trailing edge and clear of the home indicator, with a centered `plus` in the fill's on-color. The Board insets and pads its end by the button's room (its circle, its edge and the home indicator), and the toast floats above it.

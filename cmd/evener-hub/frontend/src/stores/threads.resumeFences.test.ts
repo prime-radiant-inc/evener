@@ -608,30 +608,25 @@ test("a local session with a blockedUnknown row takes the Send-resumes face and 
   );
 });
 
-// RoboRev Medium: the dispatch gate exempted EVERY queued mutation once the
-// session matched resumeOnlyModel, but the hub's carve-out admits only
-// turn/start. A queued turn/queue/turn/steer/turn/interrupt from before the
-// fence would therefore dispatch into a refusal and be parked in recovery
-// instead of staying parked in the outbox. The dispatcher now names the
-// record's method (dispatcher.ts's method-aware lookup), and the gate exempts
-// only turn/start, so a queued non-send method never reaches the wire.
-test("a merely-resumable local session's queued non-send method stays parked", async () => {
+// Only turn/start can resume a session. Other queued methods wait for the hub's active status.
+test("a queued non-send stays parked until its local session resumes, then dispatches once", async () => {
+  const ref = "local:stopped-queued";
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => "queued-method" });
   await storage.enqueueIntent({
-    targetRef: "local:stopped-queued",
+    targetRef: ref,
     threadId: "thr_local:stopped-queued",
     method: "turn/queue",
-    payload: { ref: "local:stopped-queued", input: [{ type: "text", text: "queued before recovery" }] },
+    payload: { ref, input: [{ type: "text", text: "queued before recovery" }] },
     attachments: [],
     optimisticDisplay: { text: "queued before recovery" },
   });
   storage.close();
   const fake = connectFakeClient("connecting");
   fake.on("thread/read", () =>
-    readResponse("local:stopped-queued", {
+    readResponse(ref, {
       status: { type: "notLoaded" },
       evener: {
-        ref: "local:stopped-queued",
+        ref,
         capabilities: { ...CAPABILITIES, send: false },
         mutationStateAuthoritative: false,
         resumeRequired: true,
@@ -650,9 +645,19 @@ test("a merely-resumable local session's queued non-send method stays parked", a
   // window's dispatch pass run: the turn/queue must never leave the outbox.
   await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "thread/read"));
   await flushIndexedDBUntil(() => false);
-  expect(threadsStore.getState().restartBlockingObligations.has("local:stopped-queued")).toBe(true);
+  expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
+  expect(hasQueuedNonSend(ref)).toBe(true);
   expect(queued).toBe(0);
   expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+
+  fake.emitNotification({
+    method: "thread/status/changed",
+    params: { ref, threadId: "thr_local:stopped-queued", status: { type: "active" } },
+  });
+  expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(false);
+  await flushIndexedDBUntil(() => !hasQueuedNonSend(ref));
+  expect(hasQueuedNonSend(ref)).toBe(false);
+  expect(queued).toBe(1);
 });
 
 // RoboRev Medium: the queued-non-send fence was order-blind at dispatch. The

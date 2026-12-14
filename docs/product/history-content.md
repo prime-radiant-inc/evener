@@ -162,12 +162,14 @@ one aggregate record separating items excluded by type, withheld by the item
 cap, truncated beyond that cursor limit and elided by the content budget. The
 record names whether to continue within the same view or re-read a wider view.
 
+Clear keeps the workspace ref but starts a new session. When a local live read
+names only the ref, the hub uses the responding session's journal for saved
+titles and turns. An explicit thread ID still selects its own journal.
+
 Window and item cursors are hub-owned and bind the requested ref, source
-incarnation and projection. The requested ref is what a client sends with a
-cursor and what the binding check compares; it can outlive the session it was
-minted for, because Clear keeps the client's ref while the replacement session
-takes a new id, so a saved item's retained entry also records the session whose
-journal answered the read that minted its cursor. A local fetch opens that
+incarnation and projection. The client sends the requested ref with a cursor,
+and the hub checks that binding. A saved item's retained entry also records
+the session whose journal supplied the item. A local fetch opens that
 journal, a forwarded fetch names it to the owning hub, and the requested ref
 still selects the owner. A read that named no thread of its own records none, so
 its fetch stays ref-only and the owning hub resolves its stable ref itself —
@@ -294,6 +296,12 @@ reads see the new frontier, while existing subscribers retain their last full
 row until a full read or a later `ThreadStarted` row. That subscriber lag is a
 known cost, not evidence that the execution was unrecorded.
 
+For a full Live read that allows saved fallback, the [hub](../../cmd/evener-hub/session_tools.go)
+checks the returned turns for items without building a second page. No turns
+or only empty, identified turn shells qualify as empty. A missing turn ID or
+an unpositioned item stays on the normal validation path. An unchanged delta
+does not trigger saved fallback.
+
 On the versioned methods, live windows and normal saved browsing replace the
 items in their returned range. Saved fallback windows accumulate without
 erasing held history, including failed-live fallback whose daemonless identity
@@ -347,6 +355,30 @@ scope field means no recorded page authority.
 Every replacement bounds its own omissions by the highest entry ordinal the
 response reported: a held item recorded after that ordinal survives, while an
 item the response covered and did not return is omitted.
+
+## Live message handoff
+
+When a transcript entry replaces a live reply or communication preview, the
+daemon publishes that entry in `history/updated` before sending the round's
+`overlay/end`. Clients replace the preview by call ID or the stream by round
+ID, so the reader sees one copy throughout. Only the end waits for publication.
+New deltas and resets continue, and a round with no recorded replacement ends
+immediately. A history resync replaces the overlay along with the recorded view.
+
+The browser applies every `overlay/delta` as it arrives. For a Live session
+held only in the background, each fragment updates the in-memory reply or
+tool output. The first reader of the display turns gets all the fragments
+received so far in one projection, even before a pane claims the session.
+The browser reuses that projection for repeated reads of the same snapshot.
+
+The first delta starts a 60 ms window for notifying the view. Later deltas
+share that deadline; any other thread store change notifies the view
+immediately. A render or a command during the window reads the latest state.
+
+Offscreen rows share one scrollport width when the browser estimates their
+heights during a transcript render. A resize can change line wrapping without
+another transcript render, so later measurements and estimates use the live
+width.
 
 ## Live overlay notice placement
 
@@ -408,9 +440,12 @@ one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
-row. A folded shell row keeps the first line of its command, up to 120 UTF-8
-bytes, so it still identifies the command offline. Opening the tool can cache
-its full detail separately.
+row. A folded shell row keeps the first line of its command. When the browser
+receives the arguments, it keeps the skill name and optional companion document
+path for a skill call, or the scoped path for a memory read. Each label field
+holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
+omitted result still offers a disclosure. Opening it shows the cached detail
+if available, or fetches it when connected.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
@@ -450,6 +485,12 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
+Opening a conversation immediately protects it from local eviction. The lookup
+is read-only. On a hit from an earlier hour, the browser queues the preview's
+fence check before the separate last-access write. That write checks
+the ref, incarnation and original fences, then updates only the latest metadata.
+It has the same deadline as other cache writes.
+
 The browser targets **512 MiB per origin**. Growth schedules a check at least
 30 seconds later. Further writes share that pending check; normal checks run
 at most once an hour. Each check reads small per-session estimates and drops
@@ -461,17 +502,27 @@ If an outline write hits quota, its repair waits for that cleanup pass. The
 live transcript remains usable while storage recovers.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
-An online session open starts the hub read without waiting for disk. A cached
-page that arrives first can paint after a second fence check. A late page
-cannot displace newer history or cross a Clear or deletion. Only a window
-the client already holds can be a baseline for the hub request. An empty
-`deltaOnly` response confirms the held snapshot in place; a non-empty delta
-writes only the rows the hub names. A bounded window that confirms the same
-snapshot keeps older pages on disk. If those pages have painted, they and
-their scrollback cursor stay on screen. A saved-index fallback can add to that
-view. An authoritative replacement or a different snapshot starts a fresh
-outline on a cold open. A terminal history error over a readable preview leaves
-the conversation on screen and ends its automatic retry.
+On reconnect, an intact in-memory history supplies the snapshot immediately.
+Repair starts from the last committed version that history still covers.
+Otherwise the online read gives the cached outline up to 50 ms, including a
+second fence check for every alias. It uses the committed rows and their
+snapshot together. On a miss, error or timeout the browser asks the hub for
+the latest page without a snapshot. A validated hit before the reply can
+still fill an empty pane. Those rows stay visible if the connection drops.
+A late result can supply the original write fence but cannot replace newer
+history or cross a Clear or deletion.
+
+An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
+delta writes only the rows the hub names. Items can arrive before their turn
+metadata. They reopen in position order without implying that the turn has
+finished.
+
+Confirmation of the same snapshot preserves older pages on disk, plus any
+visible scrollback and its cursor. A compatible saved-index fallback adds to
+that view even if the online fence check timed out. An authoritative replacement
+or a different incarnation starts a fresh outline on a cold open. A terminal
+history error over a readable preview leaves the conversation on screen and
+ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
@@ -507,6 +558,16 @@ leaves the outline row readable and retries on the next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees.
 
+As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
+checks which recorded rows to show once per item list. Merging new items or
+reclaiming bodies replaces the list, so the next view reflects the change.
+The browser reuses unchanged turns and messages while their bodies stay
+resident. Reading the whole transcript to build the view
+doesn't promote every body in the eviction order. A new live fragment or a
+replacement body, even at the same version, takes effect on the next render.
+Folded groups keep their summaries and Find targets but build their detail
+rows only when opened.
+
 Reopen honors an explicit older-page demand. A caught-up pane may paint its
 cached outline while the hub supplies live session fields and confirms or
 extends the stored window. A reopen with missing older
@@ -518,7 +579,8 @@ recovery read is owed.
 
 ### Two-phase Find
 
-Find scans locally while the reader types. Phase 1 searches the loaded outline
+Find leaves the rows alone until the reader enters a query. It orders entries
+only to compare known matches with unread bodies. Phase 1 searches the loaded outline
 previews plus every body the hydrator holds, and it fires no item read for
 keystrokes, including when typing lands on an outlined row. A helper in
 `findHits.ts` names the searchable `bodyOmitted` items the active display

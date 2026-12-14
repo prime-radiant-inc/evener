@@ -195,12 +195,6 @@ type TreeProject struct {
 	// IsArchived is true when the project lives in the bottom Archived-projects
 	// group: manually archived, or no non-archived (Current/Recent) sessions.
 	IsArchived bool
-	// IsTestRun is true when the project has at least one session and every
-	// session in it carries Origin=="test" (EVENER_SESSION_ORIGIN=test): the
-	// whole project is agentic-testing output rather than real work. The hub
-	// routes such projects into a dedicated "Test runs" group, taking
-	// precedence over IsArchived.
-	IsTestRun bool
 	// LastActivity is the most recent last-touched moment (max last-activity,
 	// i.e. OrderUpdatedAt) across the project's top-level sessions. It drives
 	// the project's age; the project list is ordered by name.
@@ -499,13 +493,22 @@ func EffectiveWorkingDir(m schema.SessionMeta) string {
 	return m.HomeDir()
 }
 
-// projectName returns the sidebar project label for a session meta.
-func projectName(m schema.SessionMeta) string {
-	wd := EffectiveWorkingDir(m)
-	if wd == "" {
+// projectDisplayName returns the sidebar project label for a working
+// directory, preferring the resolved checkout root over the selected
+// directory's own leaf.
+func projectDisplayName(workingDir string, project identifier.Project) string {
+	if project.CanonicalPath != "" {
+		workingDir = project.CanonicalPath
+	}
+	if workingDir == "" {
 		return "(no project)"
 	}
-	return filepath.Base(wd)
+	return filepath.Base(workingDir)
+}
+
+// projectName returns the sidebar project label for a session meta.
+func projectName(m schema.SessionMeta) string {
+	return projectDisplayName(EffectiveWorkingDir(m), identifier.Project{})
 }
 
 // nodeTitle computes the display title for a tree node.
@@ -519,10 +522,7 @@ func projectName(m schema.SessionMeta) string {
 // The fallback triggers on SessionDisplayName having nothing better to offer
 // than the ID itself, not on it returning "" — returning the bare ID IS its
 // documented last resort, so an emptiness check could only ever fire for a
-// session with no ID at all. Testing for the ID also keeps this row agreeing
-// with the live tier, which renders ShortID directly while the past index
-// catches up: without it a freshly spawned session showed the short form for a
-// few seconds and then replaced it with the raw payload.
+// session with no ID at all. Live and indexed rows use the same fallback.
 func nodeTitle(m schema.SessionMeta, kind string) string {
 	base := truncateTitle(schema.SessionDisplayName(m))
 	if base == "" || base == strings.TrimSpace(m.ID) {
@@ -804,6 +804,7 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 		}
 		meta := schema.SessionMeta{
 			ID:        le.SessionID,
+			Name:      le.probedName,
 			CreatedAt: startedAt,
 			UpdatedAt: startedAt,
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: le.WorkingDir},
@@ -924,7 +925,7 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 		decisions:        decisions,
 		now:              now,
 		resolvedProjects: resolvedProjects,
-		lv:               newTreeLive(metas, live, sessionIsIndexed),
+		lv:               newTreeLive(metas, live, sessionIsIndexed, resolvedProjects),
 		roots:            roots,
 		// At most one entry per fork continuation, which is how many parents
 		// groupTopLevel can nest children under.
@@ -974,8 +975,6 @@ type projectAccum struct {
 	topLevel   []schema.SessionMeta
 	workingDir string          // the full grouping path ("" for no-project)
 	worktrees  map[string]bool // distinct WorktreePath set
-	count      int             // number of sessions seen for this project
-	anyNonTest bool            // true once any session's Origin != "test"
 	project    identifier.Project
 	path       string
 	// sources is the set of owning sources of this project's sessions, used
@@ -1059,15 +1058,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		}
 		acc := projects[groupKey]
 		if acc == nil {
-			displayPath := path
-			if project.CanonicalPath != "" {
-				displayPath = project.CanonicalPath
-			}
-			name := "(no project)"
-			if displayPath != "" {
-				name = filepath.Base(displayPath)
-			}
-			acc = &projectAccum{name: name, worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
+			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
 			projects[groupKey] = acc
 			projectOrder = append(projectOrder, acc)
 		}
@@ -1094,11 +1085,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		acc.count++
 		acc.sources[sessionSourceFromID(m.ID)] = true
-		if m.Origin != "test" {
-			acc.anyNonTest = true
-		}
 		switch {
 		case m.ForkLabel != "":
 			// This meta is the snapshotted original of a fork. The active
@@ -1301,7 +1288,6 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 		Recent:       recent,
 		Archived:     archived,
 		IsArchived:   isArchived,
-		IsTestRun:    acc.count > 0 && !acc.anyNonTest,
 		LastActivity: lastActivity,
 		RollupState:  rollup,
 		RollupLive:   rollupLive,
@@ -1359,7 +1345,7 @@ func (b *treeBuilder) liveTier() []TreeNode {
 			continue
 		}
 		kind := nodeKind(*metaValue)
-		node := b.buildNode(*metaValue, kind, &projectAccum{name: projectName(*metaValue)}, map[string]bool{})
+		node := b.buildNode(*metaValue, kind, &projectAccum{name: b.lv.projectName(*metaValue)}, map[string]bool{})
 		// buildNode attaches every child the metadata knows about, including
 		// non-live subagents and forks. The Live tier is only live sessions.
 		node = pruneLiveSubtree(node, b.lv.liveMap)

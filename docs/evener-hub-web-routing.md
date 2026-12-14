@@ -69,6 +69,14 @@ nested-owner path. Nested refs and callers without that fact keep the
 location-first path, so a nested session still opens beside its owner instead
 of landing in main.
 
+The route holds its [placement](product/browser-data-flows.md#finding-a-session)
+until the requested ref changes or the route unmounts. A visible session pane
+shares that placement without another read, so the parent's pin controls stay
+current when a child opens beside it. A rail reveal releases its claim when
+it finishes or the target changes. A pending mutation can keep
+the same placement active until the affected views agree with the hub. Once
+the last claim ends, a late reply cannot restore the old placement.
+
 For a remote alias, one bounded location read asks the owning source for its
 top-level placement. The controller preserves the source qualifier and uses its
 own indexed root and revision; it never substitutes a local session with the
@@ -141,6 +149,34 @@ fences the old epoch, and rejoining establishes a fresh snapshot and ordered
 live stream. These guarantees apply to every AppWire client, including browser
 tabs and background subscriptions and native clients. Reads alone
 never launch or stop a daemon.
+
+### Stalled reads
+
+If a connection waits 30 seconds for a slow-read slot, the [dispatcher](../internal/appserver/dispatch.go)
+reports the occupied slots once for that wait. It counts reads by method and
+current phase, plus queued outbound frames (`outbound`). `oldest_ms` measures
+the oldest slot from admission. Each `<phase>_max_ms` measures the longest
+uninterrupted stay in that phase among reads still there. The counts exclude
+the request waiting for a slot. The snapshot omits completed phases.
+
+`targets` counts distinct session addresses, including the source, across
+[thread reads](../cmd/evener-hub/session_tools.go), [turn lists](../cmd/evener-hub/app_rpc.go)
+and [item fetches](../cmd/evener-hub/app_threadread.go). `owners` counts
+distinct resolved relay roots. Unknown addresses and roots do not count.
+No request IDs, session refs or message content enter the summary.
+
+- `handler` covers work without a finer marker. `hub` covers remaining hub work.
+- `resolve` finds the source, `roster` refreshes local ownership, and `source`
+  reads directly from the source.
+- `relay` includes waiting for the relay's command gate, `daemon` covers the
+  upstream transfer, and `publish` covers route publication and acknowledgement.
+- `subscribe` starts a [source subscription](../cmd/evener-hub/app_relay_start.go).
+  `relay_ready` waits for an existing relay to finish starting. For example,
+  `targets=1 subscribe=1 relay_ready=15` can mean one subscription holds up
+  fifteen other reads of the same session.
+- `fallback` includes looking up saved history and capturing a subscription.
+  `saved` projects the saved history into a response.
+- `reply` includes queue admission and subscription finalization.
 
 ## Session document reads
 

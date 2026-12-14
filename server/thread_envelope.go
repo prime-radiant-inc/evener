@@ -386,6 +386,13 @@ func (s *Server) refreshThreadEnvelopeForEvent(ev events.SessionEvent) {
 	if !ok {
 		return
 	}
+	if data, ok := ev.Data.(events.TurnStartedData); ev.Kind == events.EventTurnStarted && ok && data.GoalResume {
+		// A silent goal resume opens a turn with no GOAL_CONTINUATION behind
+		// it, so the goal, queue, ask and frontier facets would ride stale
+		// until some later event sampled them. Only the goal-resume flavor
+		// broadens; an ordinary turn start keeps its facetWork-only row.
+		facets |= facetsByEvent[events.EventGoalContinuation]
+	}
 	s.refreshFacets(facets)
 }
 

@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { LIVE_BAND_ORDER, type ProjectSortKey } from "@evener/appwire-client/state/navigation";
+import { type ProjectSortKey, projectAddress } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -79,14 +79,14 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-import { holdLiveBands, liveBandNodes, railLiveBands, railUnreadClassifier } from "./liveBands";
+import { holdLiveBands, liveBandNodes, RAIL_BAND_ORDER, railLiveBands, railUnreadClassifier } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
 import { RailNavigationActions } from "./RailNavigationActions";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
 import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
 import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
 import { MoreIcon, SidebarIcon, TuneIcon } from "./railIcons";
@@ -298,7 +298,8 @@ function OverflowNavigationRailRow({
 }: Omit<NavigationRailRowProps, "projectRetryCallback"> & {
   node: OverflowRailNode;
 }) {
-  const pagesArchive = node.pages.some((page) => page.tier === "archived" || page.catalog === "archived_projects");
+  const pagesArchive =
+    node.inArchive || node.pages.some((page) => page.tier === "archived" || page.catalog === "archived_projects");
   const pageKey = pagesArchive ? JSON.stringify(node.pages) : "";
   const activateRef = useRef(info.activate);
   activateRef.current = info.activate;
@@ -386,8 +387,7 @@ function withCatalogOverflow(
 
 /** The Projects tier under the organize-by setting: ONE decision pairs the
  * section's title with its node shape, so they cannot drift apart (the same
- * one-decision doctrine as projectPlacement in useRailReveal). Test runs stay flat -
- * that tier is a catalog, not the work surface the setting addresses. */
+ * one-decision doctrine as projectPlacement in useRailReveal). */
 function projectsTierFor(
   mode: RailGroupingMode,
   projects: readonly RailProject[],
@@ -637,7 +637,8 @@ function NavigationRail({
     for (const project of allRailProjects(resources)) {
       if (!project.loaded || !project.catalog) continue;
       const total = project.archived_total ?? 0;
-      const key = archivedListKey(project.catalog, project.key);
+      const { projectKey } = projectAddress(project.key);
+      const key = archivedListKey(project.catalog, projectKey);
       const list = archivedLists[key];
       // A move seen while the list loads waits for the answer, which may carry
       // the old total.
@@ -645,9 +646,9 @@ function NavigationRail({
       const countMoved = archivedCountsSeen.current.get(key) !== total;
       archivedCountsSeen.current.set(key, total);
       if (!list) {
-        if (total > 0) void refreshArchivedList(project.catalog, project.key);
+        if (total > 0) void refreshArchivedList(project.catalog, projectKey);
       } else if (countMoved && (!list.loaded || list.total !== total)) {
-        void refreshArchivedList(project.catalog, project.key);
+        void refreshArchivedList(project.catalog, projectKey);
       }
     }
   }, [resources, archivedLists]);
@@ -699,7 +700,6 @@ function NavigationRail({
     return {
       ...resources,
       projects: holdProjectRows(shown.projects, resources.projects),
-      testRuns: holdProjectRows(shown.testRuns, resources.testRuns),
       archivedProjects: holdProjectRows(shown.archivedProjects, resources.archivedProjects),
     };
   }, [resources, dialogOpen]);
@@ -796,7 +796,7 @@ function NavigationRail({
   }
   async function loadOverflowPage(page: OverflowPage): Promise<void> {
     if (page.projectKey && page.tier === "archived" && page.catalog) {
-      await loadMoreArchivedList(page.catalog, page.projectKey);
+      await loadMoreArchivedList(page.catalog, projectAddress(page.projectKey).projectKey);
       return;
     }
     if (page.projectKey && page.tier) {
@@ -1096,7 +1096,7 @@ function NavigationRail({
   }
 
   const pinSections = [...resources.pinSections].sort(comparePinSections);
-  const unarchived = [...heldResources.projects, ...heldResources.testRuns];
+  const unarchived = heldResources.projects;
   const archivedNodes: RailNode[] = [
     ...archivedProjectNodes(
       heldResources.archivedProjects,
@@ -1117,12 +1117,19 @@ function NavigationRail({
     );
   }
   const projectsTier = projectsTierFor(groupingMode, heldResources.projects, displaySources, isExpanded, unreadOf);
-  const projectsSectionNodes = withCatalogOverflow(
+  let projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
     "catalog:projects",
     "projects",
   );
+  // Older hubs sort both kinds by name. Either fold can need the next page.
+  const legacy = resources.catalogOverflow?.test_runs;
+  if (legacy) {
+    const more = catalogOverflowNode("catalog:test_runs", "test_runs", legacy.remaining, legacy.offset, legacy.limit);
+    projectsSectionNodes = [...projectsSectionNodes, ...more];
+    archivedNodes.push(...more.map((node) => ({ ...node, id: `archived:${node.id}`, inArchive: true })));
+  }
   // A host-grouping fold born mid-session opens itself: a project-first
   // host branch, or a host-first copy that just gained rows. Left closed,
   // the branch hides rows that were visible a render ago (the project's
@@ -1208,19 +1215,11 @@ function NavigationRail({
       })
     : pinSections.map((section) => ({ section, nodes: undefined as RailNode[] | undefined }));
   const visibleProjectsNodes = filterNodes(projectsSectionNodes);
-  const visibleTestRunNodes = filterNodes(
-    withCatalogOverflow(
-      projectNodes(heldResources.testRuns, isExpanded, displaySources, unreadOf),
-      resources.catalogOverflow?.test_runs,
-      "catalog:test_runs",
-      "test_runs",
-    ),
-  );
   const visibleArchivedNodes = filterNodes(archivedNodes);
   const hasFilteredMatches =
     !filtering ||
     visiblePinSections.length > 0 ||
-    [visibleLiveNodes, visibleProjectsNodes, visibleTestRunNodes, visibleArchivedNodes].some((list) => list.length > 0);
+    [visibleLiveNodes, visibleProjectsNodes, visibleArchivedNodes].some((list) => list.length > 0);
   const sectionOpen = (key: string, defaultOpen: boolean) =>
     filtering ? (filterExpanded.get(key) ?? true) : isExpanded(key, defaultOpen);
   const resourceLoading = [...resourcesState.values()].some((resource) => resource.loading);
@@ -1234,7 +1233,7 @@ function NavigationRail({
     (navigationMode === "error" ? "Navigation resources are unavailable" : null);
   // A row the bands are holding for its open dialog keeps the tree mounted
   // even when it was the last thing the sections supplied.
-  const displayed = nonEmpty(resources) || LIVE_BAND_ORDER.some((band) => liveBands[band].length > 0);
+  const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;
@@ -1386,17 +1385,6 @@ function NavigationRail({
                 nodes={visibleProjectsNodes}
                 open={sectionOpen(PROJECTS_SECTION_KEY, true)}
                 onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
-                onToggle={handleToggle}
-                onActivate={handleActivate}
-                actions={rowActions}
-                isRowSelected={isRowSelected}
-                projectRetryCallback={projectRetryCallback}
-              />
-              <RailSection
-                title="Test runs"
-                nodes={visibleTestRunNodes}
-                open={sectionOpen(TEST_RUNS_SECTION_KEY, true)}
-                onToggleOpen={() => toggleSection(TEST_RUNS_SECTION_KEY, true)}
                 onToggle={handleToggle}
                 onActivate={handleActivate}
                 actions={rowActions}

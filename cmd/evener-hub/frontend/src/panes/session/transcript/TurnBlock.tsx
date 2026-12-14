@@ -181,24 +181,25 @@ export function ProjectedIntentGroup({
         >
           <div className={transcriptStyles.intentGroupItems}>
             <div className={transcriptStyles.intentGroupRows}>
-              {entries.map((entry) => (
-                <div key={entryDisplayKey(entry)} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
-                  <ToolCallItem
-                    item={entry.item}
-                    turn={{ id: entry.turnId, status: "completed", items: [entry.item] }}
-                    live={entry.item.status === "inProgress"}
-                    sessionRef={sessionRef}
-                    projectedSummary={statedIntentOf(entry.item) === undefined ? entry.rationale : undefined}
-                    renderContext={renderContext ?? context}
-                    thread={thread}
-                    threadFingerprint={threadFingerprintForItem(
-                      entry.item,
-                      thread,
-                      toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-                    )}
-                  />
-                </div>
-              ))}
+              {open &&
+                entries.map((entry) => (
+                  <div key={entryDisplayKey(entry)} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
+                    <ToolCallItem
+                      item={entry.item}
+                      turn={{ id: entry.turnId, status: "completed", items: [entry.item] }}
+                      live={entry.item.status === "inProgress"}
+                      sessionRef={sessionRef}
+                      projectedSummary={statedIntentOf(entry.item) === undefined ? entry.rationale : undefined}
+                      renderContext={renderContext ?? context}
+                      thread={thread}
+                      threadFingerprint={threadFingerprintForItem(
+                        entry.item,
+                        thread,
+                        toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
+                      )}
+                    />
+                  </div>
+                ))}
             </div>
           </div>
         </Disclosure>
@@ -244,7 +245,7 @@ export function ProjectedQuietYieldGroup({
     quietCount ?? entries.filter((entry) => entry.item.type === "systemMessage" && isQuietYield(entry.item)).length;
   const first = entries[0];
   const closedAnchor =
-    first && viewAnchorIndex !== undefined
+    !open && first && viewAnchorIndex !== undefined
       ? {
           ...projectedEntryAnchor(first, viewAnchorIndex),
           "data-view-anchor-members": entries.map((entry) => stableEntryKey(entry)).join(","),
@@ -257,7 +258,7 @@ export function ProjectedQuietYieldGroup({
         className={CLASS.turn}
         data-transcript-row-id={rowId}
         data-transcript-source-turn-ids={sourceTurnIds.join(",") || undefined}
-        {...(open ? undefined : closedAnchor)}
+        {...closedAnchor}
       >
         <div className={CLASS.runContent}>
           <Disclosure
@@ -269,33 +270,34 @@ export function ProjectedQuietYieldGroup({
             summary={<span data-count={count}>{count} quiet yields</span>}
           >
             <div className={CLASS.quietYieldGroupBody} data-testid="quiet-yield-group-body" data-message-body="">
-              {entries.map((entry, idx) => {
-                const ItemRenderer = itemRendererFor(entry.item.type);
-                // The same identity the row, its anchor, Find's `opens`, and
-                // settlement migration use: a nested thought's disclosure is
-                // keyed by the display key it is handed.
-                const memberKey = stableEntryKey(entry);
-                const turn = turns[idx]?.source;
-                const isTurnEnd = turn !== undefined && turns[idx + 1]?.id !== turns[idx]?.id;
-                return (
-                  <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
-                    <ItemRenderer
-                      item={entry.item}
-                      turn={turn ?? { id: entry.turnId, status: "completed", items: [entry.item] }}
-                      live={false}
-                      sessionRef={sessionRef}
-                      displayKey={memberKey}
-                      projectedSummary={entry.kind === "critical" ? entry.summary : undefined}
-                      contentFree={entry.kind === "thinking"}
-                      contentFreeLive={entry.kind === "thinking" ? entry.live : undefined}
-                      redacted={entry.kind === "critical" && entry.redacted}
-                      renderContext={itemRenderContext}
-                      thread={thread}
-                    />
-                    {isTurnEnd && <TurnSeparator turn={turn} />}
-                  </div>
-                );
-              })}
+              {open &&
+                entries.map((entry, idx) => {
+                  const ItemRenderer = itemRendererFor(entry.item.type);
+                  // The same identity the row, its anchor, Find's `opens`, and
+                  // settlement migration use: a nested thought's disclosure is
+                  // keyed by the display key it is handed.
+                  const memberKey = stableEntryKey(entry);
+                  const turn = turns[idx]?.source;
+                  const isTurnEnd = turn !== undefined && turns[idx + 1]?.id !== turns[idx]?.id;
+                  return (
+                    <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
+                      <ItemRenderer
+                        item={entry.item}
+                        turn={turn ?? { id: entry.turnId, status: "completed", items: [entry.item] }}
+                        live={false}
+                        sessionRef={sessionRef}
+                        displayKey={memberKey}
+                        projectedSummary={entry.kind === "critical" ? entry.summary : undefined}
+                        contentFree={entry.kind === "thinking"}
+                        contentFreeLive={entry.kind === "thinking" ? entry.live : undefined}
+                        redacted={entry.kind === "critical" && entry.redacted}
+                        renderContext={itemRenderContext}
+                        thread={thread}
+                      />
+                      {isTurnEnd && <TurnSeparator turn={turn} />}
+                    </div>
+                  );
+                })}
             </div>
           </Disclosure>
         </div>

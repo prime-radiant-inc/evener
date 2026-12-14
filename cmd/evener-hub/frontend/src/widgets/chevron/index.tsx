@@ -9,7 +9,7 @@
 // 6px across - a reviewer auditing a session for correctness had already
 // flagged it as easy to miss when deciding whether a collapsed row had more to
 // inspect (see toolcallitem.module.css's own note). This draws a stroked
-// chevron on the app's 16x16 icon grid (the same grammar as CloseIcon,
+// chevron from the icon family's 24-unit grid (the same grammar as CloseIcon,
 // BackIcon and openbutton's OpenIcon), at a size that is a design decision rather
 // than a font's.
 //
@@ -30,9 +30,11 @@
 // reduced-motion-gated transition in chevron.module.css. Callers no longer
 // reach into `> svg` to turn it, and every rotation targets the same square
 // element. Consumers with a fixed direction (a dropdown caret, a tree row's
-// current state) pass `direction` and get a different PATH - no transform to
-// collide with.
+// current state) pass `direction` and get a different glyph of the family - no
+// transform to collide with.
 
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, type LucideIcon } from "lucide-react";
+import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./chevron.module.css";
 
@@ -42,14 +44,13 @@ const CLASS = {
 
 export type ChevronDirection = "right" | "down" | "left" | "up";
 
-// Drawn on a 16x16 grid, apex on the centre line, arms of equal length, so
-// each direction is the same glyph seen from a different side and the four
-// read as one family rather than four drawings.
-const PATHS: Record<ChevronDirection, string> = {
-  right: "M6 3.5 L10.5 8 L6 12.5",
-  down: "M3.5 6 L8 10.5 L12.5 6",
-  left: "M10 3.5 L5.5 8 L10 12.5",
-  up: "M3.5 10 L8 5.5 L12.5 10",
+// Each direction is the family's glyph for that side, so the four read as one
+// caret seen from four sides rather than as four drawings.
+const GLYPHS: Record<ChevronDirection, LucideIcon> = {
+  right: ChevronRight,
+  down: ChevronDown,
+  left: ChevronLeft,
+  up: ChevronUp,
 };
 
 export interface ChevronProps {
@@ -67,12 +68,13 @@ export interface ChevronProps {
 const DEFAULT_SIZE = 14;
 
 export function Chevron({ direction = "right", size = DEFAULT_SIZE, open }: ChevronProps = {}) {
+  const Glyph = GLYPHS[direction];
   return (
-    <svg
+    <Glyph
       className={CLASS.chevron}
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
+      size={size}
+      strokeWidth={ICON_STROKE}
+      nonScalingStroke
       aria-hidden="true"
       focusable="false"
       data-open={open === undefined ? undefined : open ? "true" : "false"}
@@ -81,15 +83,6 @@ export function Chevron({ direction = "right", size = DEFAULT_SIZE, open }: Chev
       // above), not styling a consumer should be able to override. The class
       // carries only the open rotation in chevron.module.css.
       style={{ display: "block" }}
-    >
-      <path
-        d={PATHS[direction]}
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-    </svg>
+    />
   );
 }

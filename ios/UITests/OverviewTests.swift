@@ -199,6 +199,24 @@ final class OverviewTests: EvenerUITestCase {
         waitFor("overview.watch.detail")
     }
 
+    /// A tree delete whose cleanup failed for one child also kept its parent,
+    /// so Session info stays open and names both targets the hub left in place.
+    func testPartialTreeDeleteKeepsSkippedTargetsVisible() {
+        launch("-demo", "partial-delete", "-session", "local:partial-parent")
+        waitFor("transcript")
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        scrollTo("overview.info.actions").tap()
+        tap("overview.info.action.delete")
+        waitFor("overview.info.confirm.delete").tap()
+
+        let cleanup = waitFor("overview.info.skipped.partial-cleanup-child")
+        XCTAssertEqual(cleanup.value as? String, "simulated cleanup failure")
+        let parent = waitFor("overview.info.skipped.partial-parent")
+        XCTAssertEqual(parent.value as? String, "a child target was not removed")
+        XCTAssertTrue(element("overview.info.actions").exists)
+    }
+
     func testAJobOpensItsLog() {
         openOverview("jobs")
         scrollTo("overview.job").tap()

@@ -58,7 +58,7 @@ To start a conversation from the web or phone, open a new session, select the wo
 evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 ```
 
-When the selected harness advertises select-type config options, the web's New Session offers a Model row for the option in the `model` category and an Effort row for the one in the `thought_level` category. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no rows. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
+When the selected harness advertises select-type config options, the web's New Session offers the option in the `model` category through the same model picker Evener sessions use, in the same slot at the end of the composer's control row, with the option in the `thought_level` category beside it in the same quiet effort control. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no controls. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
 
 ### Launch recipes and observed results
 
@@ -236,9 +236,12 @@ settles it `cancelled` with reason `parent_interrupt` and leaves the child
 resident for a later follow-up. Ending the child permanently cancels its run,
 closes its process and closes its resumability within one five-second stop
 budget. A worker restart keeps a resumable child re-enterable: the resumed owner
-reopens the child's archive, and a follow-up re-establishes the vendor session
-only when the child advertised resume. A child a crash left inside a run settles
-as failed/unavailable instead, and closes when its harness cannot resume.
+reaps the child's recorded vendor process group before reopening its archive,
+and a follow-up re-establishes the vendor session only when the child advertised
+resume. A child with a durable deletion tombstone stays deleted: reconciliation
+ends any vendor group it still claims and recreates no archive or metadata. A
+child a crash left inside a run settles as failed/unavailable instead, and
+closes when its harness cannot resume.
 
 Deleting a session tree that holds ACP children marks the tree deleting first,
 reaps each child's recorded vendor process group, and requires that reaping to be
