@@ -284,12 +284,16 @@ function turnPosition(turn: TurnModel): ThreadItemPosition | undefined {
 // carry no position at all, where comparePositions reads every such pair as
 // equal — inserts after every item already at that position, preserving
 // arrival order, rather than jumping to the front of the tied run.
-function itemsBefore(items: readonly ItemModel[], position: ThreadItemPosition | undefined): number {
+function itemsBefore(
+  items: readonly ItemModel[],
+  position: ThreadItemPosition | undefined,
+  order?: readonly number[],
+): number {
   let low = 0;
   let high = items.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (comparePositions(items[mid]?.position, position) <= 0) low = mid + 1;
+    if (comparePositions(items[order?.[mid] ?? mid]?.position, position) <= 0) low = mid + 1;
     else high = mid;
   }
   return low;
@@ -332,6 +336,14 @@ export function wireFragment(
   };
 }
 
+// Slots stay stable through inserts. Only a middle insert needs a separate
+// order, so an ordered read can append directly to the turn's items.
+interface TurnItemMerge {
+  slots: Map<string, number>;
+  order?: number[];
+  writable?: TurnModel;
+}
+
 // Merges a fragment into recorded turns by version. A turn or item history
 // does not hold is added, unless heldOnly (a daemonless read's `changes`,
 // which refresh held items and never add pages the client did not load).
@@ -344,7 +356,7 @@ export function mergeHistory(
   fullBodyView = true,
 ): TurnModel[] {
   const byId = new Map(turns.map((turn) => [turn.id, turn]));
-  const ownedItems = new Set<string>();
+  const itemMerges = new Map<string, TurnItemMerge>();
   let changed = false;
   for (const incoming of fragment.turns) {
     if (incoming.id === "") continue;
@@ -359,8 +371,18 @@ export function mergeHistory(
     const held = byId.get(incoming.turnId);
     if (!held && heldOnly) continue;
     const turn = held ?? { id: incoming.turnId, status: "inProgress", items: [] };
+    let edit = itemMerges.get(turn.id);
+    if (!edit) {
+      const slots = new Map<string, number>();
+      turn.items.forEach((item, index) => {
+        const key = itemIdentity(item);
+        if (!slots.has(key)) slots.set(key, index);
+      });
+      edit = { slots };
+      itemMerges.set(turn.id, edit);
+    }
     const identity = itemIdentity(incoming);
-    const index = turn.items.findIndex((item) => itemIdentity(item) === identity);
+    const index = edit.slots.get(identity) ?? -1;
     const heldItem = turn.items[index];
     // One decision, not two. The same function the entry-cache merge uses
     // resolves version precedence, an identity upgrade and the same-version
@@ -378,14 +400,25 @@ export function mergeHistory(
         : mergeTranscriptItemVersioned(heldItem, heldItem.version, incoming, incoming.version ?? 0, fullBodyView);
     if (index === -1 ? heldOnly : merged === heldItem) continue;
     // Copy a turn's items once per merge, then edit the copy in place.
-    const writable = ownedItems.has(turn.id) ? turn : { ...turn, items: [...turn.items] };
-    ownedItems.add(turn.id);
-    if (index === -1) writable.items.splice(itemsBefore(writable.items, incoming.position), 0, incoming);
-    else writable.items[index] = merged;
-    byId.set(turn.id, writable);
-    changed = true;
+    if (!edit.writable) {
+      edit.writable = { ...turn, items: [...turn.items] };
+      byId.set(turn.id, edit.writable);
+      changed = true;
+    }
+    const items = edit.writable.items;
+    if (index === -1) {
+      const slot = items.length;
+      const at = itemsBefore(items, incoming.position, edit.order);
+      if (at !== slot) edit.order ??= [...items.keys()];
+      edit.order?.splice(at, 0, slot);
+      edit.slots.set(identity, slot);
+      items.push(incoming);
+    } else items[index] = merged;
   }
   if (!changed) return turns;
+  for (const { writable, order } of itemMerges.values()) {
+    if (writable && order) writable.items = order.map((slot) => writable.items[slot] as ItemModel);
+  }
   return [...byId.values()].sort((left, right) => comparePositions(turnPosition(left), turnPosition(right)));
 }
 
