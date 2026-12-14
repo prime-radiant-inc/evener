@@ -2329,8 +2329,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 	}
 
-	// The silent cut requires a live goal that the next admission resumes;
-	// a supervision continuation with no goal is an ordinary round limit.
+	// The silent cut requires a live goal that the next admission resumes; a
+	// supervision continuation with no goal is an ordinary round limit.
 	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
 	if goalControlsCap && goalLive {
 		// The goal engine's own round cap is a scheduling cut, not a worker
@@ -2343,6 +2343,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
 	s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
 	s.finishProcessingAtFailureBoundary(ctx)
+	if goalControlsCap {
+		// A clamped continuation with no live goal keeps the pre-branch exit:
+		// the diagnostics above and no exhaustion error.
+		return lastText, progressed, nil
+	}
 	return lastText, progressed, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
 		Limit:     s.cfg.MaxToolRoundsPerInput,

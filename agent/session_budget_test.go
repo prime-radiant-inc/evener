@@ -519,7 +519,7 @@ func TestGoalRoundCapHonorsSmallerLimit(t *testing.T) {
 // TestGoalRoundCapWithoutActiveGoalStillReportsLimit pins that the silent
 // round-cap cut belongs to a real goal scheduling cut: a supervision-style
 // continuation with no active goal keeps the ordinary round-limit diagnostics
-// — one notice, one event, a resumable exhaustion.
+// — one notice, one event — with the pre-branch nil-error exit.
 func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
 	t.Parallel()
 	configured := goal.GoalTurnMaxRounds
@@ -535,7 +535,9 @@ func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
 	if out == "" {
 		t.Fatal("exhaustion output = empty, want the final partial")
 	}
-	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, configured, true)
+	if err != nil {
+		t.Fatalf("processOneInput error = %v, want nil", err)
+	}
 	if got := len(adapter.Requests()); got != configured {
 		t.Fatalf("model requests = %d, want %d", got, configured)
 	}
