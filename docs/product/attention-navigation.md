@@ -74,6 +74,16 @@ so the newest activity appears first across cursor pages. The web archive
 keeps its creation order. When a hub does not confirm the requested archive
 order, the iPhone identifies its creation-ordered pages in the archive.
 
+When a session's project is known, archiving or restoring the session
+refreshes the navigation resources that changed. If the hub cannot place
+the session, a publication also asks clients to refresh every loaded
+project. A decision that changes no resources needs no publication.
+
+For favorites, the hub indexes [remote membership](../../cmd/evener-hub/web_api_tree.go)
+once per navigation snapshot. A remote session must belong to its complete
+source. A row in the combined list alone cannot prove ownership, and
+conflicting or incomplete evidence stays inconclusive.
+
 Search scoped to top-level sessions follows the navigation tree's lineage
 rules. It excludes nested fork originals and children reported by the live
 roster before limiting title or message results.

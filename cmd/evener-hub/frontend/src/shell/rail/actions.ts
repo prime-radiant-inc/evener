@@ -1,12 +1,13 @@
 // actions.ts wraps the application mutations the rail's row menu drives.
 // Navigation pinning, favorite, archive, project deletion, and session
-// deletion use the typed AppWire client. No optimistic UI: callers await the
-// response's exact navigation targets before removing their overlay.
+// deletion use the typed AppWire client.
 
 import type {
   AppwireClientLike,
   FavoriteSetResponse,
   NavigationMutation,
+  NavigationSessionLocation,
+  NavigationSessionSummary,
   PinSectionDeleteResponse,
   PinSectionRenameResponse,
   ProjectDeleteResponse,
@@ -15,9 +16,13 @@ import type {
   SessionPinUnpinResponse,
 } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
+import { NAVIGATION_INVALIDATION_TIMEOUT_MS, type NavigationStoreState } from "@evener/appwire-client/state/navigation";
 import { refreshLoadedArchivedLists } from "../../stores/archivedList";
 import { connectionStore } from "../../stores/connection";
-import type { NavigationPinSectionSummary } from "../../stores/navigation/selectors";
+import { type NavigationPinSectionSummary, selectLocation } from "../../stores/navigation/selectors";
+import { navigationStore } from "../../stores/navigation/store";
+import { syncOutlineCacheArchived } from "../../stores/outlineTranscriptSync";
+import { withDeadline } from "../../stores/withDeadline";
 import { markDeletedSessionCaches } from "../deletedSessionPanes";
 
 export type PinSectionSummary = NavigationPinSectionSummary;
@@ -291,6 +296,75 @@ export async function setArchived(
   if (!settled.receipt) throw fanOutFailure(settled.failures);
   void refreshLoadedArchivedLists();
   return { ...settled.receipt, failedSources: settled.failures.map((failure) => ownerName(failure.owner)) };
+}
+
+/** Only a rejected write fails the action. A failed read stays in navigation for normal recovery. */
+export async function setSessionArchived(
+  ref: string,
+  archived: boolean,
+  notify: (kind: "info", message: string) => void,
+  id = ref,
+): Promise<void> {
+  const client = connectionStore.getState().client;
+  const { navigation } = await setArchived("session", id, archived);
+  const current = () =>
+    client === connectionStore.getState().client &&
+    navigationStore.getState().clientGenerationID === navigation.generation_id;
+  if (!current()) return;
+  const state = navigationStore.getState();
+  const release = state.retainLocation(ref);
+  const location = selectLocation(ref);
+  let expired = false;
+  let unsubscribe: (() => void) | undefined;
+  const confirm = async () => {
+    await state.applyNavigationMutation(navigation);
+    // A deferred receipt predates the rebuild, so even a settled location may be old.
+    if (expired || !current() || navigation.deferred) return false;
+    const existing = location(navigationStore.getState());
+    if (!existing || existing.loading) {
+      await state.lookupLocation(ref, "retained");
+      if (expired || !current()) return false;
+    }
+    if (navigation.targets.length) return true;
+    // A broadcast can start refreshing the row on either side of an empty receipt.
+    // Join only its visible owners, without refetching or waiting on unrelated locations.
+    const latest = navigationStore.getState();
+    const owners = [...latest.visibleResourceKeys].filter((id) => {
+      const page = latest.resources.get(id);
+      if (!page?.normalized || page.key.kind === "location" || !(page.loading || page.stale || page.error))
+        return false;
+      return [...page.normalized.graph.entities.values()].some(
+        (entity) => entity.kind === "session" && (entity.value as NavigationSessionSummary).ref === ref,
+      );
+    });
+    if (!owners.length) return true;
+    return new Promise<boolean>((resolve) => {
+      const check = ({ resources, visibleResourceKeys }: NavigationStoreState) => {
+        const pages = owners.filter((id) => visibleResourceKeys.has(id)).map((id) => resources.get(id));
+        if (!pages.some((page) => page?.loading)) resolve(pages.every((page) => !page?.error && !page?.stale));
+      };
+      unsubscribe = navigationStore.subscribe(check);
+      check(navigationStore.getState());
+    });
+  };
+  try {
+    if (await withDeadline(confirm(), NAVIGATION_INVALIDATION_TIMEOUT_MS)) {
+      const settled = location(navigationStore.getState());
+      const placement = settled?.data as NavigationSessionLocation | undefined;
+      const known = placement?.session || (placement?.top_level && placement.tier !== undefined);
+      if (current() && known && settled && !settled.error && !settled.loading && !settled.stale) {
+        void syncOutlineCacheArchived(ref, archived);
+        return;
+      }
+    }
+  } catch {
+    // The archive decision is already durable. Never replay it to repair a read.
+  } finally {
+    expired = true;
+    unsubscribe?.();
+    release();
+  }
+  if (current()) notify("info", "Archive change saved. The sidebar is still updating.");
 }
 
 /** Deletes every removable session in a path-validated local project through
