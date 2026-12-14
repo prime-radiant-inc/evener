@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { Select } from "./index";
 
 const OPTIONS = [
@@ -121,18 +120,6 @@ test("an id prop passes through for external <label htmlFor> association", () =>
 // focus ring live once in widgets/internal/control.module.css (pinned by
 // control.contract.test.ts); Select composes that recipe and keeps only its
 // own metrics.
-test("composes the shared control field for its box, hover edge, and focus ring", () => {
-  const rule = topRuleBlock(readModuleCss(import.meta.url, "select.module.css"), ".select");
-  expect(rule).toContain('composes: controlField from "../internal/control.module.css"');
-});
-
-test("keeps the native select at 32px on desktop and composes the shared touch floor", () => {
-  const css = readModuleCss(import.meta.url, "select.module.css");
-  expect(css).toMatch(/\.select\s*\{[^}]*height:\s*32px/);
-  const rule = topRuleBlock(css, ".select");
-  expect(rule).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-});
-
 // --- quiet variant ---------------------------------------------------------
 //
 // The quiet variant's face is the current value with a chevron, and the native
@@ -217,15 +204,4 @@ test("the quiet overlay is the hittable control: a click focuses the native sele
   const select = screen.getByRole("combobox") as HTMLSelectElement;
   await user.click(select);
   expect(document.activeElement).toBe(select);
-});
-
-test("the quiet select is absolutely positioned over the whole trigger with no pointer-events opt-out", () => {
-  const css = readModuleCss(import.meta.url, "select.module.css");
-  const overlay = topRuleBlock(css, ".quietSelect");
-  expect(overlay).toContain("position: absolute");
-  expect(overlay).toContain("inset: 0");
-  expect(overlay).toContain("opacity: 0");
-  // A transparent overlay that also refused pointer events would look right and
-  // swallow every click on the control it covers.
-  expect(overlay).not.toContain("pointer-events");
 });

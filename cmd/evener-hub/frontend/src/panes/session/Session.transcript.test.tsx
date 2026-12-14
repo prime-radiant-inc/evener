@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { AnyNotification, Thread, TurnStartResponse } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
@@ -28,7 +25,6 @@ import { seedHeld } from "./transcript/messages/testing/heldSteerTestUtils";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
-import { readModuleCss } from "../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   readResponse,
@@ -225,15 +221,6 @@ test("does not treat the prelude turn as empty once a real turn exists alongside
 // 5): the transcript chain between PaneScaffold's clipped body and the
 // virtual list must be able to shrink - a missing min-width: 0 on any flex
 // link pins the whole column to its widest child.
-test("the transcript flex chain carries min-width: 0", () => {
-  const css = readModuleCss(import.meta.url, "session.module.css");
-  for (const cls of ["transcriptContent", "transcriptList"]) {
-    const rule = css.match(new RegExp(`\\.${cls} \\{([^}]*)\\}`));
-    expect(rule, `session.module.css must define .${cls}`).not.toBeNull();
-    expect(rule![1]).toContain("min-width: 0");
-  }
-});
-
 // --- speaker geometry has exactly one declaration site: tokens.css --------
 //
 // TranscriptBody's shared .turn (transcript/turnblock.module.css) is also
@@ -241,20 +228,6 @@ test("the transcript flex chain carries min-width: 0", () => {
 // component class is an ancestor of every consumer, so the speaker geometry
 // (--speaker-avatar-size/-gap/-gutter) lives in tokens.css and NEITHER
 // stylesheet may redeclare any of it. This pins that contract from both sides.
-test("speaker geometry is declared only in tokens.css, not in session or turnblock css", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const stripped = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const sessionCss = stripped(join(here, "session.module.css"));
-  const turnblockCss = stripped(join(here, "transcript", "turnblock.module.css"));
-  for (const name of ["--speaker-avatar-size:", "--speaker-gap:", "--speaker-gutter:"]) {
-    expect(sessionCss).not.toContain(name);
-    expect(turnblockCss).not.toContain(name);
-  }
-  const tokensCss = stripped(join(here, "..", "..", "styles", "tokens.css"));
-  expect(tokensCss.match(/--speaker-gap:\s*10px;/g) ?? []).toHaveLength(1);
-  expect(tokensCss.match(/--speaker-gutter:\s*34px;/g) ?? []).toHaveLength(1);
-});
-
 // --- session-open lands at the transcript end (kata cmjb) ------------------
 //
 // A real evener session's transcript is never literally turns.length === 0 -

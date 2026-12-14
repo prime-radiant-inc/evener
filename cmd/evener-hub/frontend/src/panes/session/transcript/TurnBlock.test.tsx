@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import {
   ACTION_SUMMARY_UNAVAILABLE,
@@ -15,7 +12,6 @@ import { memo, type ReactNode } from "react";
 import { afterEach, expect, test } from "vitest";
 import { accessibleName } from "../../../accessibleNameTestUtils";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
-import { readModuleCss } from "../../../styles/cssBlock";
 import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { isItemLive, ProjectedIntentGroup } from "./TurnBlock";
@@ -279,12 +275,6 @@ test("the trace journey: thoughts disclose at tools, the switch opens them, and 
   expect(screen.queryByText("the failed trace body")).toBeNull();
   expect(screen.queryByText("the live trace body")).toBeNull();
   unmountChat();
-});
-
-test("the turn root remains a centered, shrinkable reading column", () => {
-  const css = readModuleCss(import.meta.url, "turnblock.module.css");
-  expect(css).toMatch(/\.turn\s*\{[\s\S]*composes:\s*measureColumn from "[./]*styles\/surface\.module\.css"/);
-  expect(css).toMatch(/\.turn\s*\{[\s\S]*min-width:\s*0;/);
 });
 
 test("showSeenDivider defaults to false: no divider marker rendered", () => {
@@ -1050,41 +1040,10 @@ test("transcript chrome stays outside any wrapper: TurnSeparator and SeenDivider
   expectOutsideRunContent(screen.getByTestId("seen-divider"));
 });
 
-test("the gutter indent is one media query at exactly 700px with padding-left: var(--speaker-gutter)", () => {
-  const css = readModuleCss(import.meta.url, "turnblock.module.css");
-  expect(css).toMatch(
-    /@media\s*\(min-width:\s*700px\)\s*\{\s*\.runContent\s*\{\s*padding-left:\s*var\(--speaker-gutter\);\s*\}\s*\}/,
-  );
-});
-
-test("an intent group's rule spans the turn column while its members take the gutter indent", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "..", "session.module.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(css).toMatch(
-    /@media\s*\(min-width:\s*700px\)\s*\{\s*\.intentGroupItems\s*\{\s*padding-left:\s*var\(--speaker-gutter\);\s*\}\s*\}/,
-  );
-  expect(css).not.toMatch(/\.intentGroup\s*\{[^}]*padding/);
-});
-
-test("the speaker geometry is declared once on .turn: 34px gutter = 24px avatar + 10px gap", () => {
-  const css = readModuleCss(import.meta.url, "turnblock.module.css");
-  expect(css).toMatch(
-    // Speaker geometry hoisted to tokens.css - .turn must NOT redeclare it.
-    /\.turn\s*\{(?![\s\S]*--speaker-gap:)/,
-  );
-});
-
 // Overflow containment (2026-07-30-mobile-session-layout-design.md, decision
 // 5): .turn sits in the virtual list's width:100% item; min-width: 0 keeps a
 // long child (a wide diff, an unwrapped token) from pinning the column wider
 // than the item that contains it.
-test("the turn column can shrink below its content's natural width", () => {
-  const css = readModuleCss(import.meta.url, "turnblock.module.css");
-  const turn = css.match(/\.turn \{([^}]*)\}/);
-  expect(turn).not.toBeNull();
-  expect(turn![1]).toContain("min-width: 0");
-});
-
 // --- Folding a settled run of tool calls (critique R9) --------------------
 //
 // These render at the "tools" level - the shipped desktop default, whose

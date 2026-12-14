@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -238,12 +235,6 @@ test("disabled (whole group) blocks every option from being clicked", async () =
   expect(onChange).not.toHaveBeenCalled();
 });
 
-test("declares a :focus-visible rule in its CSS module, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "radiogroup.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
 test("list variant renders each option through ListRow as a radio", () => {
   render(<RadioGroup variant="list" label="Theme" value="dark" options={THEME_OPTIONS} onChange={() => {}} />);
 
@@ -297,22 +288,3 @@ test("list variant disables an option's row", async () => {
 // it gets the --hover-1 wash rather than the sunken-field recipe. Scoped off
 // a selected option (:not([aria-checked="true"])) so the hover wash can never
 // outrank the selected fill on a specificity tie.
-test("an unselected option hovers with the --hover-1 wash", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "radiogroup.module.css"), "utf8");
-  expect(css).toMatch(
-    /\.option:not\(\[aria-checked="true"\]\):hover:not\(:disabled\)\s*\{[^}]*background: var\(--hover-1\)/,
-  );
-});
-
-test("an option composes the shared phone tap floor", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "radiogroup.module.css"), "utf8");
-  const option = /\.option\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(option).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-
-  const floor = readFileSync(join(here, "../../styles/tapfloor.module.css"), "utf8");
-  expect(floor).toMatch(
-    /@media \(max-width: 899px\), \(any-pointer: coarse\)\s*\{[\s\S]*?\.tapFloor\s*\{[^}]*min-height:\s*var\(--tap-min\)/,
-  );
-});

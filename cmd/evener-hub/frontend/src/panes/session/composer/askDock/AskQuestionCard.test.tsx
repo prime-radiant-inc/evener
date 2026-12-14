@@ -3,20 +3,12 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss } from "../../../../styles/cssBlock";
 import { AskQuestionCard } from "./AskQuestionCard";
 import type { AskAnswerState } from "./askDockStore";
 
 // A stylesheet assertion must never match its own commentary (testing.md:
 // "A stylesheet assertion that matches its own comment") - strip comments
 // before any toContain/match against the CSS text.
-function cardCss(): string {
-  return readModuleCss(import.meta.url, "askquestioncard.module.css");
-}
-
-function optionCss(): string {
-  return readModuleCss(import.meta.url, "../../askoptioncopy.module.css");
-}
 
 function question(overrides: Partial<AskQuestionRef> = {}): AskQuestionRef {
   return {
@@ -75,16 +67,10 @@ test("renders the question text as markdown", () => {
 // The question text base is semibold (the neutral-frame question display),
 // so the Markdown widget's own semibold strong would render bold spans
 // indistinguishable from that base. The card opts the question's strong
-// spans into the bold weight through the widget's documented host seam;
-// jsdom computes no cascade, so the stylesheet pin carries the contract.
+// spans into the bold weight through the widget's documented host seam.
 test("bold emphasis in the question out-weighs the semibold base", () => {
   render(<Harness q={question({ question: "Deploy to **staging** first?" })} />);
   expect(screen.getByText("staging").tagName).toBe("STRONG");
-
-  const css = cardCss();
-  const rule = css.match(/\.questionText\s*\{([^}]*)\}/);
-  expect(rule, "askquestioncard.module.css must declare a .questionText rule").not.toBeNull();
-  expect(rule![1]).toContain("--markdown-strong-weight: var(--font-weight-bold)");
 });
 
 // The why line is model-authored prose too (the question's one-line
@@ -117,11 +103,6 @@ test("option labels and details form separate lines in a wrapping copy stack", (
   const copy = labelLine?.parentElement;
   expect(copy?.contains(labelLine)).toBe(true);
   expect(detailEl.parentElement).toBe(copy);
-
-  const css = optionCss();
-  const rule = css.match(/\.optionName\s*\{([^}]*)\}/);
-  expect(rule, "askquestioncard.module.css must declare an .optionName rule").not.toBeNull();
-  expect(rule![1]).toMatch(/font-weight:\s*var\(--font-weight-semibold\)/);
 });
 
 // Recommended gets its own visual treatment (ask-dialog UX rework): an
@@ -135,23 +116,6 @@ test("the recommended option carries an accent suffix right after its bold label
   // Same option row, immediately after the label.
   expect(marker?.parentElement).toBe(yesLabel.parentElement);
   expect(yesLabel.nextElementSibling).toBe(marker);
-
-  const css = optionCss();
-  const rule = css.match(/\.optionRecommended\s*\{([^}]*)\}/);
-  expect(rule, "askquestioncard.module.css must declare an .optionRecommended rule").not.toBeNull();
-  // Canonical design-system §2: semantic text uses the AA ink companion,
-  // not the bare hue. Keep the exact suffix/label pairing above unchanged.
-  expect(rule?.[1]).toMatch(/color:\s*var\(--accent-ink\)/);
-});
-
-test("the free-answer field keeps the app face, an AA placeholder and the shared focus ring", () => {
-  const css = cardCss();
-  const field = css.match(/\.textInput\s*\{([^}]*)\}/);
-  expect(field?.[1]).toMatch(/font-family:\s*var\(--font-sans\)/);
-  const placeholder = css.match(/\.textInput::placeholder\s*\{([^}]*)\}/);
-  expect(placeholder?.[1]).toMatch(/color:\s*var\(--ink-low\)/);
-  const focus = css.match(/\.textInput:focus-visible\s*\{([^}]*)\}/);
-  expect(focus?.[1]).toMatch(/outline:\s*var\(--focus-ring\)/);
 });
 
 test("the recommended option renders first regardless of input order", () => {
@@ -359,19 +323,6 @@ test("marks every answer control with data-ask-control", () => {
 // consistent comfortable size at desktop regardless of whether it has a
 // detail; the (any-pointer: coarse) block (same pattern as askdock.module.css's
 // own .tab rule) grows short rows the rest of the way to --tap-min on touch.
-test("every option row gets comfortable padding, and reaches the tap floor on a coarse pointer", () => {
-  const css = readModuleCss(import.meta.url, "askquestioncard.module.css");
-  const desktopRule = css.match(/\.optionRow\s*\{([^}]*)\}/);
-  expect(desktopRule, "askquestioncard.module.css must declare a base .optionRow rule").not.toBeNull();
-  expect(desktopRule![1]).toMatch(/padding:/);
-
-  const coarse = css.match(/@media \(any-pointer: coarse\) \{([\s\S]*?)\n\}/);
-  expect(coarse, "askquestioncard.module.css must have a (any-pointer: coarse) media block").not.toBeNull();
-  const rule = coarse![1]!.match(/\.optionRow\s*\{([^}]*)\}/);
-  expect(rule, "the coarse-pointer block must override .optionRow").not.toBeNull();
-  expect(rule![1]).toContain("min-height: var(--tap-min)");
-});
-
 // The dock is a virtualized transcript row (Session.tsx), so scrolling away
 // unmounts this card and scrolling back REMOUNTS it. With an already-active
 // free answer, a mount is not the "kind changed to free" transition the

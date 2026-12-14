@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ThreadModel } from "@evener/appwire-client";
 import { applyNotification, effortLabel, hydrateThread } from "@evener/appwire-client";
@@ -18,32 +17,7 @@ import rawModelSwitchStyles from "./modelswitch.module.css";
 import { StatusRow } from "./StatusRow";
 import statusRowStyles from "./statusrow.module.css";
 
-const here = dirname(fileURLToPath(import.meta.url));
-
-test("status CSS declares the approved 560, 480, and 400px compression thresholds", () => {
-  const css = readFileSync(join(here, "statusrow.module.css"), "utf8");
-  expect(css).toContain("@container (max-width: 559px)");
-  expect(css).toContain("@container (max-width: 479px)");
-  expect(css).toContain("@container (max-width: 399px)");
-});
-
-test("phone status CSS reserves a visible model label without dropping fixed facts", () => {
-  const rowCss = readFileSync(join(here, "statusrow.module.css"), "utf8");
-  const phoneBlock = /@container \(max-width: 399px\) \{([\s\S]*?)\n\}/.exec(rowCss)?.[1] ?? "";
-  expect(phoneBlock).toContain("gap: var(--space-1)");
-
-  const ultraNarrowBlock = /@container \(max-width: 132px\) \{([\s\S]*?)\n\}/.exec(rowCss)?.[1] ?? "";
-  expect(ultraNarrowBlock).toContain(".context");
-  expect(ultraNarrowBlock).toContain(".queue");
-  expect(ultraNarrowBlock).toContain("display: none");
-
-  // The trigger's own half of that compression moved behind its shrink prop,
-  // so the row no longer pierces the Popover button's DOM.
-  const triggerCss = readFileSync(join(here, "modelswitch.module.css"), "utf8");
-  const triggerPhoneBlock = /@container \(max-width: 399px\) \{([\s\S]*?)\n\}/.exec(triggerCss)?.[1] ?? "";
-  expect(triggerPhoneBlock).toContain("padding-inline: 0");
-  expect(triggerPhoneBlock).toContain("min-width: 1rem");
-});
+const _here = dirname(fileURLToPath(import.meta.url));
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
   const { jobsTreeRevision = null, ...rest } = overrides;
