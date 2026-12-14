@@ -80,12 +80,12 @@ function read(tokens: readonly Token[], into: string[]): void {
  * a link's label without its address, code and authored HTML kept as written.
  * Shared with the palette and with thought summaries, which render Markdown
  * too. */
-export function markdownAsRead(source: string, live = false): string {
+export function markdownAsRead(source: string, live = false, breaks = false): string {
   const into: string[] = [];
   const closed = live ? closeOpenMarkdown(source) : source;
   // The renderer segments closed diagrams while keeping an unfinished live
   // Mermaid fence as code: the synthetic closer is not a finished diagram.
-  for (const segment of splitMarkdownSegments(closed, live ? source : null)) {
+  for (const segment of splitMarkdownSegments(closed, live ? source : null, breaks)) {
     // A diagram that failed to render falls back to a code block holding its
     // source under the fence's language header, so those words are on screen
     // and must be searchable.
@@ -105,7 +105,7 @@ export function messageAsShown(item: ItemModel): string | null {
     return source ? markdownAsRead(source, live) : null;
   }
   if (item.type === "userMessage") {
-    return item.text ? markdownAsRead(item.text) : null;
+    return item.text ? markdownAsRead(item.text, false, true) : null;
   }
   return null;
 }

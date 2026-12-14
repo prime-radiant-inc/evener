@@ -71,6 +71,20 @@ test("renders a paragraph", () => {
   expect(screen.getByText("Some prose here.")).toBeTruthy();
 });
 
+test("renders a single newline as a line break only when breaks is enabled", () => {
+  const plain = render(<Markdown source={"first line\nsecond line"} />);
+  expect(plain.container.querySelector("br")).toBeNull();
+  const broken = render(<Markdown source={"first line\nsecond line"} breaks />);
+  expect(broken.container.querySelector("br")).not.toBeNull();
+});
+
+test("breaks applies to prose around a mermaid fence", () => {
+  const source = "first line\nsecond line\n\n```mermaid\ngraph TD; A-->B\n```\n";
+  const { container } = render(<Markdown source={source} breaks />);
+  expect(container.querySelectorAll("[data-mermaid-diagram]")).toHaveLength(1);
+  expect(container.querySelector("p br")).not.toBeNull();
+});
+
 test("renders bold and italic emphasis", () => {
   const { container } = render(<Markdown source="**bold** and _italic_" />);
   expect(container.querySelector("strong")?.textContent).toBe("bold");

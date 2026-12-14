@@ -14,7 +14,7 @@
 // not suffix-match the source (verified).
 import { fenceTokenTerminated, isMermaidCodeToken, MERMAID_FENCE, mermaidText } from "@evener/appwire-client";
 import type { Token } from "marked";
-import { markdownLexer } from "./lexer";
+import { markdownBreaksLexer, markdownLexer } from "./lexer";
 import { closeOpenMarkdown } from "./streaming";
 
 // A markdown segment is a token slice. `closedWindow`, when set, is the part of
@@ -361,8 +361,12 @@ export function splitLiveWindow(source: string, gateCache: { current: HeadGateVe
   return { head: split.head, tail: split.tail, closedTail: closeOpenMarkdown(split.tail) };
 }
 
-export function splitMarkdownSegments(closedSource: string, realSource: string | null): MarkdownSegment[] {
-  const tokens = markdownLexer.lexer(closedSource);
+export function splitMarkdownSegments(
+  closedSource: string,
+  realSource: string | null,
+  breaks = false,
+): MarkdownSegment[] {
+  const tokens = (breaks ? markdownBreaksLexer : markdownLexer).lexer(closedSource);
   const segments: MarkdownSegment[] = [];
   let markdownRun: Token[] = [];
   const flush = () => {
@@ -502,6 +506,7 @@ function lastClosedMermaidFenceEnd(source: string): number {
 export function splitLiveMarkdownSegments(
   realSource: string,
   cache: { current: LiveSegmentsCache | null },
+  breaks = false,
 ): MarkdownSegment[] {
   const end = lastClosedMermaidFenceEnd(realSource);
   const candidate = realSource.slice(0, end);
@@ -516,7 +521,7 @@ export function splitLiveMarkdownSegments(
     entry = {
       key: candidate,
       headSource,
-      headSegments: headSource === "" ? [] : splitMarkdownSegments(headSource, null),
+      headSegments: headSource === "" ? [] : splitMarkdownSegments(headSource, null, breaks),
       headHasDef: headSource !== "" && containsLinkDefinition(headSource),
       tailKey: "",
       tailTokens: [],
@@ -531,7 +536,7 @@ export function splitLiveMarkdownSegments(
   // head and tail separately. The tail's own definitions are caught by the
   // window gate below (or, for a short tail, by the whole-tail check).
   if (entry.headHasDef) {
-    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
+    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
   }
   if (tailSource === "") {
     return entry.headSegments;
@@ -543,16 +548,16 @@ export function splitLiveMarkdownSegments(
       // across the boundary), or a mermaid fence inside the window, which
       // would render as a code block while live: whole-source, exactly the
       // pre-throttle fallback.
-      return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
+      return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
     }
     if (entry.tailKey !== split.head) {
-      const prefixSegments = splitMarkdownSegments(split.head, split.head);
+      const prefixSegments = splitMarkdownSegments(split.head, split.head, breaks);
       // The frozen head is empty whenever it was rejected (a nested
       // list-continuation fence), so the tail is the whole source and the
       // settled prefix can still carry an earlier top-level closed diagram.
       // Windowing keeps only markdown tokens; decline rather than drop it.
       if (prefixSegments.some((segment) => segment.kind !== "markdown")) {
-        return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
+        return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
       }
       entry.tailKey = split.head;
       entry.tailTokens = prefixSegments.flatMap((segment) => (segment.kind === "markdown" ? segment.tokens : []));
@@ -571,10 +576,10 @@ export function splitLiveMarkdownSegments(
     return [...entry.headSegments, windowSegment];
   }
   if (containsLinkDefinition(tailSource)) {
-    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
+    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
   }
 
-  const tailSegments = splitMarkdownSegments(closeOpenMarkdown(tailSource), tailSource);
+  const tailSegments = splitMarkdownSegments(closeOpenMarkdown(tailSource), tailSource, breaks);
   if (entry.headSegments.length === 0) return tailSegments;
   return [...entry.headSegments, ...tailSegments];
 }

@@ -197,7 +197,7 @@ function computeDividerSpans(item: ItemModel): readonly ShownSpan[] | null {
     // The human-note kind routes before source: it renders the labeled divider.
     if (item.steeringKind === "human-note") return item.text ? [{ text: item.text, divider: item.id }] : [];
     // A steer the human typed renders as a Markdown prompt bubble.
-    if (item.source === "user") return item.text ? [{ text: markdownAsRead(item.text) }] : [];
+    if (item.source === "user") return item.text ? [{ text: markdownAsRead(item.text, false, true) }] : [];
     if (!item.text || isSuppressedSteeringKind(item.steeringKind)) return [];
     // A parent's message is conversation: quoted notification tags in it are
     // text, never cards. Any other steer renders one divider per interstitial

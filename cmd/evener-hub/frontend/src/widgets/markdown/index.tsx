@@ -30,6 +30,10 @@ export interface MarkdownProps {
    * showing literal marker source. Settled renders must NOT pass this - a
    * genuinely unterminated final source stays honestly literal. */
   live?: boolean;
+  /** Render a single newline inside a paragraph as a line break. Off by
+   * default; user-authored message bubbles opt in while rendered markdown
+   * elsewhere keeps CommonMark/GFM rules. */
+  breaks?: boolean;
 }
 
 const CLASS = {
@@ -284,16 +288,18 @@ const SANITIZE_CONFIG = {
 // closing it here too walked the window's lines twice per frame (issue #6669).
 const MarkdownSlice = memo(function MarkdownSlice({
   segment,
+  breaks,
 }: {
   segment: { kind: "markdown"; tokens: Token[]; closedWindow?: string };
+  breaks: boolean;
 }) {
   const html = useMemo(() => DOMPurify.sanitize(md.parser(segment.tokens), SANITIZE_CONFIG), [segment.tokens]);
   const windowHtml = useMemo(
     () =>
       segment.closedWindow === undefined
         ? ""
-        : DOMPurify.sanitize(md.parse(segment.closedWindow, { async: false }), SANITIZE_CONFIG),
-    [segment.closedWindow],
+        : DOMPurify.sanitize(md.parse(segment.closedWindow, { async: false, breaks }), SANITIZE_CONFIG),
+    [segment.closedWindow, breaks],
   );
   // biome-ignore lint/security/noDangerouslySetInnerHtml: same sanitized pipeline as the single-root path, see above
   return <div className={CLASS.root} dangerouslySetInnerHTML={{ __html: html + windowHtml }} />;
@@ -308,7 +314,7 @@ const MarkdownSlice = memo(function MarkdownSlice({
  * source is treated as a truncated stream and its open constructs are
  * closed before parsing (see streaming.ts).
  */
-export function Markdown({ source, live = false, ref }: MarkdownProps) {
+export function Markdown({ source, live = false, breaks = false, ref }: MarkdownProps) {
   // Branch to the segmented path only when the source may carry a mermaid
   // fence; every other message takes the single-root path byte-identically.
   const segmented = messageMayContainMermaid(source);
@@ -323,32 +329,32 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   // and that fallback below is exactly the pre-throttle full parse. Settled
   // renders (live=false) always take the settled full-parse path unchanged, so
   // the final HTML is byte-identical with or without this throttle.
-  const headCacheRef = useRef<{ headSource: string; headHtml: string } | null>(null);
+  const headCacheRef = useRef<{ breaks: boolean; headSource: string; headHtml: string } | null>(null);
   // Backs the head-side gate verdicts splitLiveWindow caches: keyed on the
   // head's own exact text, never stale, misses evaluate once.
   const headGateCacheRef = useRef<HeadGateVerdict | null>(null);
   const rendered = useMemo<WindowedHtml>(() => {
     if (segmented) return { kind: "single", html: "" };
     if (!live || source.length <= LIVE_WINDOWED_MIN_LENGTH) {
-      const rawHtml = md.parse(live ? closeOpenMarkdown(source) : source, { async: false });
+      const rawHtml = md.parse(live ? closeOpenMarkdown(source) : source, { async: false, breaks });
       return { kind: "single", html: DOMPurify.sanitize(rawHtml, SANITIZE_CONFIG) };
     }
     const split = splitLiveWindow(source, headGateCacheRef);
     if (split === null) {
-      const rawHtml = md.parse(closeOpenMarkdown(source), { async: false });
+      const rawHtml = md.parse(closeOpenMarkdown(source), { async: false, breaks });
       return { kind: "single", html: DOMPurify.sanitize(rawHtml, SANITIZE_CONFIG) };
     }
     const cached = headCacheRef.current;
     const headHtml =
-      cached !== null && cached.headSource === split.head
+      cached !== null && cached.breaks === breaks && cached.headSource === split.head
         ? cached.headHtml
-        : DOMPurify.sanitize(md.parse(split.head, { async: false }), SANITIZE_CONFIG);
-    if (cached === null || cached.headSource !== split.head) {
-      headCacheRef.current = { headSource: split.head, headHtml };
+        : DOMPurify.sanitize(md.parse(split.head, { async: false, breaks }), SANITIZE_CONFIG);
+    if (cached === null || cached.breaks !== breaks || cached.headSource !== split.head) {
+      headCacheRef.current = { breaks, headSource: split.head, headHtml };
     }
-    const tailHtml = DOMPurify.sanitize(md.parse(split.closedTail, { async: false }), SANITIZE_CONFIG);
+    const tailHtml = DOMPurify.sanitize(md.parse(split.closedTail, { async: false, breaks }), SANITIZE_CONFIG);
     return { kind: "split", headHtml, tailHtml };
-  }, [source, live, segmented]);
+  }, [source, live, segmented, breaks]);
 
   // Segmented path (a mermaid fence is present). Live mode caches the segmentation
   // of the frozen head (the source through the last CLOSED mermaid fence, keyed on
@@ -365,10 +371,10 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
     () =>
       segmented
         ? live
-          ? splitLiveMarkdownSegments(source, liveSegmentCacheRef)
-          : splitMarkdownSegments(source, null)
+          ? splitLiveMarkdownSegments(source, liveSegmentCacheRef, breaks)
+          : splitMarkdownSegments(source, null, breaks)
         : null,
-    [source, live, segmented],
+    [source, live, segmented, breaks],
   );
 
   // Reviewed: this is the narrow, legitimate case for dangerouslySetInnerHTML
@@ -409,6 +415,7 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
           <MarkdownSlice
             key={`markdown-${sequence}-${segment.tokens.length}-${segment.tokens[0]?.raw.length ?? 0}`}
             segment={segment}
+            breaks={breaks}
           />
         );
       })}

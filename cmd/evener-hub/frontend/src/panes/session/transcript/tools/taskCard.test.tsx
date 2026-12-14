@@ -172,8 +172,6 @@ test.each(["raw", "argumentsJSON"] as const)(
         outlineMeta: { taskMutation: true, taskSummary: "fifth · in_progress", summaryTarget: "task_list" },
       },
     );
-    // A server-pruned row reaches the client without that input, so it never
-    // earns a summary from a body the client did not have.
     const prunedItem =
       pruned === "raw"
         ? { ...item, raw: undefined, bodyOmitted: true }
@@ -181,13 +179,40 @@ test.each(["raw", "argumentsJSON"] as const)(
     const partial = normalizeItemToOutline(prunedItem);
     expect(partial[pruned]).toBe(pruned === "raw" ? undefined : "");
     const online = foldedSummary(partial);
-    // Without raw, online has already lost the marker distinguishing a reassertion.
-    expect(online !== undefined).toBe(pruned === "raw");
+    expect(online).toBeDefined();
     const disk = normalizeItemToOutline(partial, "on-demand");
     expect(foldedSummary(disk)).toBe(online);
     expect(normalizeItemToOutline(disk, "on-demand")).toEqual(disk);
   },
 );
+
+test("an omitted large task mutation keeps its outline summary and expandable disclosure", () => {
+  const outlineSummary = "TASK_8220 · in_progress";
+  const omitted = taskItem({}, "", {
+    argumentsJSON: "",
+    output: "",
+    bodyOmitted: true,
+    outlineMeta: { summaryTarget: "task_list", taskMutation: true, taskSummary: outlineSummary },
+  });
+  renderItem(omitted);
+  expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(outlineSummary);
+  expect(rowIsOpen()).toBe(false);
+  openRow();
+  expect(rowIsOpen()).toBe(true);
+});
+
+test("an omitted task mutation outline without the mutation flag stays suppressed", () => {
+  renderItem(
+    taskItem({}, "", {
+      argumentsJSON: "",
+      output: "",
+      bodyOmitted: true,
+      outlineMeta: { summaryTarget: "task_list", taskMutation: false, taskSummary: "TASK_8220 · in_progress" },
+    }),
+  );
+  expect(screen.queryByTestId("tool-call-item")).toBeNull();
+});
 
 test("a long folded task summary reopens at a UTF-8 character boundary", () => {
   const item = taskItem({ add: [{ description: "💡".repeat(150) }] });
