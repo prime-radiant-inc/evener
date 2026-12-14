@@ -101,8 +101,23 @@ if [ ! -O "$root" ]; then
 fi
 root_mode=$(stat -c '%a' "$root" 2>/dev/null || stat -f '%Lp' "$root" 2>/dev/null)
 if [ "$root_mode" != 700 ]; then
-	echo "agent-chrome: refusing $root: mode is ${root_mode:-unknown}, want 700" >&2
-	exit 1
+	# The previous helper created $root under the caller's umask, usually
+	# 0755. Recover that legacy shape only when no other user could write
+	# it; a directory other users could modify may hold planted state.
+	case "$root_mode" in
+	'' | *[!0-7]* | ?????*)
+		echo "agent-chrome: refusing $root: mode is ${root_mode:-unknown}, want 700" >&2
+		exit 1
+		;;
+	esac
+	if [ $((8#$root_mode & 8#022)) -ne 0 ]; then
+		echo "agent-chrome: refusing $root: mode is $root_mode, want 700" >&2
+		exit 1
+	fi
+	chmod 0700 "$root" || {
+		echo "agent-chrome: cannot tighten $root to 0700" >&2
+		exit 1
+	}
 fi
 
 if [ "$kill_mode" = 1 ]; then

@@ -4,6 +4,7 @@ package evener_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,16 +141,63 @@ func TestAgentChromeCreatesStateDir0700(t *testing.T) {
 	}
 }
 
-func TestAgentChromeRefusesStateDirNot0700(t *testing.T) {
-	state := newAgentChromeState(t, "u15-mode")
+func TestAgentChromeTightensLegacyStateDir(t *testing.T) {
+	state := newAgentChromeState(t, "u15-legacy")
 	state.mkdir(t, 0o755)
 	state.stageLiveReuse(t, "43210")
-	stdout, _, code := state.run(t, "u15-mode")
-	if code == 0 {
-		t.Fatalf("exit code = 0, want refusal; stdout = %q", stdout)
+	stdout, stderr, code := state.run(t, "u15-legacy")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
-	if strings.Contains(stdout, "AGENT_CHROME_PORT") {
-		t.Fatalf("stdout carries a port from an insecure state dir: %q", stdout)
+	if want := "export AGENT_CHROME_PORT=43210\n"; stdout != want {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
+	}
+	info, err := os.Stat(state.root)
+	if err != nil {
+		t.Fatalf("stat state dir: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("state dir mode = %04o, want 0700", perm)
+	}
+}
+
+func TestAgentChromeTightensLegacyStateDirForShutdown(t *testing.T) {
+	state := newAgentChromeState(t, "u15-legacy-kill")
+	state.mkdir(t, 0o755)
+	_, stderr, code := state.run(t, "--kill", "u15-legacy-kill")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	info, err := os.Stat(state.root)
+	if err != nil {
+		t.Fatalf("stat state dir: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("state dir mode = %04o, want 0700", perm)
+	}
+}
+
+func TestAgentChromeRefusesGroupOrWorldWritableStateDir(t *testing.T) {
+	for _, mode := range []os.FileMode{0o775, 0o757, 0o777} {
+		t.Run(fmt.Sprintf("%04o", mode), func(t *testing.T) {
+			state := newAgentChromeState(t, "u15-mode")
+			state.mkdir(t, mode)
+			state.stageLiveReuse(t, "43210")
+			stdout, _, code := state.run(t, "u15-mode")
+			if code == 0 {
+				t.Fatalf("exit code = 0, want refusal; stdout = %q", stdout)
+			}
+			if strings.Contains(stdout, "AGENT_CHROME_PORT") {
+				t.Fatalf("stdout carries a port from a group/world-writable state dir: %q", stdout)
+			}
+			info, err := os.Stat(state.root)
+			if err != nil {
+				t.Fatalf("stat state dir: %v", err)
+			}
+			if perm := info.Mode().Perm(); perm != mode {
+				t.Fatalf("state dir mode = %04o, want unchanged %04o", perm, mode)
+			}
+		})
 	}
 }
 
