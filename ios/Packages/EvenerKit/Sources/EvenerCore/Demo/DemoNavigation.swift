@@ -261,8 +261,7 @@ extension DemoWorld {
     }
 
     private func catalogOfProject(_ key: String) -> String {
-        if archivedProjects.contains(key) { return DemoNavigationName.archivedProjects }
-        return key == DemoProjects.smokeTest.key ? DemoNavigationName.testRuns : DemoNavigationName.projects
+        archivedProjects.contains(key) ? DemoNavigationName.archivedProjects : DemoNavigationName.projects
     }
 
     func isArchived(_ session: DemoSession) -> Bool {

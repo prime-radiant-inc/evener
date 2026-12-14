@@ -174,12 +174,14 @@ enum NavFixture {
             etag: "location-\(revision)", data: json(snapshot))
     }
 
-    static func manifestResponse(revision: UInt = 1, generation: String = generation, live: Int = 0, sources: [Source] = [])
-        -> NavigationReadResponse
+    static func manifestResponse(
+        revision: UInt = 1, generation: String = generation, live: Int = 0, sources: [Source] = [], testRuns: Int = 0
+    ) -> NavigationReadResponse
     {
         var manifest = NavigationManifest(generationId: generation, revision: revision)
         manifest.sources = sources
         manifest.sections.live.count = live
+        manifest.catalogs.testRuns.count = testRuns
         let slot = NavigationResourceKey.manifest.rootSlot
         let root = NavigationOrderContainer(
             key: NavigationResourceKey.manifest.rootContainerKey(slot: slot),

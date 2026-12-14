@@ -169,7 +169,7 @@ struct BoardProjectsSection: View {
         BoardSection(
             name: "projects", title: board.catalog.title, headerMenu: AnyView(Menu {
                 Picker("Show", selection: Binding(get: { board.catalog }, set: board.selectCatalog)) {
-                    ForEach([NavigationCatalog.projects, .testRuns, .archivedProjects], id: \.self) {
+                    ForEach([NavigationCatalog.projects, .archivedProjects], id: \.self) {
                         Text($0.title).tag($0)
                     }
                 }
@@ -227,9 +227,8 @@ struct BoardProjectsSection: View {
 private extension NavigationCatalog {
     var title: LocalizedStringResource {
         switch self {
-        case .projects: "Projects"
-        case .testRuns: "Test runs"
-        case .archivedProjects: "Archived projects"
+        case .projects, .testRuns: "Projects"
+        case .archivedProjects: "Archived"
         }
     }
 }
@@ -315,8 +314,9 @@ struct BoardProjectRows: View {
                     .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
                     .accessibilityIdentifier("board.project.archive")
                 if showingArchive {
-                    BoardArchivedSessions(hub: hub, project: project, catalog: board.visibleCatalog, host: host)
-                        .id(board.visibleCatalog)
+                    let catalog = board.sourceCatalog(for: project)
+                    BoardArchivedSessions(hub: hub, project: project, catalog: catalog, host: host)
+                        .id(catalog)
                 }
             } else if sessions.isEmpty {
                 BoardProjectNote(group: group)
