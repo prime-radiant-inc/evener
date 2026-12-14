@@ -40,12 +40,13 @@ public struct HubOrigin: Sendable, Hashable, CustomStringConvertible {
     /// loopback, RFC 1918, link-local, carrier-grade NAT (Tailscale), a
     /// single-label name, or a `.local`, `.localhost` or `.ts.net` name.
     public var isLocal: Bool {
-        if let address = IPv4Address(dotted: Substring(host)) { return address.isLocal }
+        // Only explicit local checks may ignore one DNS root dot; "myhost." stays a DNS name.
+        let explicit = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if let address = IPv4Address(dotted: Substring(explicit)) { return address.isLocal }
         if host.contains(":") { return IPv6Address.isLocalCanonical(host) }
-        if host == "localhost" || host.hasSuffix(".localhost") { return true }
-        // A single-label name resolves through the local network's search domain.
+        if explicit == "localhost" || explicit.hasSuffix(".localhost") { return true }
         if !host.contains(".") { return true }
-        return host.hasSuffix(".local") || host.hasSuffix(".ts.net")
+        return explicit.hasSuffix(".local") || explicit.hasSuffix(".ts.net")
     }
 
     /// Whether a credential may travel this origin's transport: HTTPS, or
@@ -193,6 +194,12 @@ public struct HubOrigin: Sendable, Hashable, CustomStringConvertible {
         }
         if ascii.isEmpty || ascii.unicodeScalars.contains(where: \.isForbiddenInDomain) { throw .host }
         let numeric = ascii.hasSuffix(".") ? ascii.dropLast() : Substring(ascii)
+        // A literal canonical dotted IPv4 keeps its one DNS root dot only
+        // as spelling. Mapped or percent-spelled numeric hosts stay refused.
+        if literal == ascii, let address = IPv4Address(dotted: numeric) {
+            if address.isUnspecified { throw .wildcard }
+            return String(numeric)
+        }
         if IPv4Address(dotted: numeric)?.isUnspecified == true { throw .wildcard }
         if endsInNumber(numeric) { throw .host }
         return ascii

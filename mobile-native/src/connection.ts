@@ -114,7 +114,7 @@ export class HubProfiles {
 	async savedIds(): Promise<string[] | null> {
 		return parseSavedIds(await this.storage.getItemAsync(INDEX));
 	}
-	private async read(id: string): Promise<(HubProfile & { token: string }) | null> {
+	private async read(id: string, metadataOnly = false): Promise<(HubProfile & { token: string }) | null> {
 		const raw = await this.storage.getItemAsync(key(id));
 		if (!raw) return null;
 		// A record is a single hub the caller asked for by id, so an unreadable
@@ -138,7 +138,8 @@ export class HubProfiles {
 			typeof value.token !== "string"
 		)
 			throw new Error("Saved hub could not be read.");
-		connectionTarget(value.origin);
+		if (metadataOnly) parseHubOrigin(value.origin);
+		else connectionTarget(value.origin);
 		return {
 			id: value.id,
 			name: value.name,
@@ -150,7 +151,7 @@ export class HubProfiles {
 		const values = await Promise.all(
 			(await this.ids()).map(async (id) => {
 				try {
-					return await this.read(id);
+					return await this.read(id, true);
 				} catch {
 					return null;
 				}

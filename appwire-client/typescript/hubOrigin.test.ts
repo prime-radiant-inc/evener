@@ -2,7 +2,14 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { HubOriginError, HubTransportError, hubRPCURL, parseHubOrigin, requireSecureHubOrigin } from "./hubOrigin";
+import {
+  HubOriginError,
+  HubTransportError,
+  hubRPCURL,
+  isLocalHubHostname,
+  parseHubOrigin,
+  requireSecureHubOrigin,
+} from "./hubOrigin";
 
 type Case = {
   name: string;
@@ -70,6 +77,28 @@ describe("hub credential transport", () => {
     ]) {
       expect(requireSecureHubOrigin(origin)).toBe(parseHubOrigin(origin));
     }
+  });
+
+  it("ignores one DNS root dot only for explicit local names", () => {
+    for (const origin of [
+      "http://hub.tailnet.ts.net.:9180",
+      "http://printer.local.:9180",
+      "http://localhost.:9180",
+      "http://192.168.1.20.:9180",
+    ]) {
+      expect(requireSecureHubOrigin(origin)).toBe(parseHubOrigin(origin));
+    }
+    let thrown: unknown;
+    try {
+      requireSecureHubOrigin("http://myhost.:9180");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(HubTransportError);
+    expect(isLocalHubHostname("hub.tailnet.ts.net.")).toBe(true);
+    expect(isLocalHubHostname("192.168.1.20.")).toBe(true);
+    expect(isLocalHubHostname("192.168.1.20")).toBe(true);
+    expect(isLocalHubHostname("myhost.")).toBe(false);
   });
 
   it("refuses a credential on a public plain-HTTP origin", () => {

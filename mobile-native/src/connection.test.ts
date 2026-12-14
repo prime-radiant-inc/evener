@@ -69,8 +69,11 @@ describe("hub connections", () => {
 			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example", token: "secret" })],
 		]);
 		const profiles = profilesBackedBy(data);
-		expect(await profiles.list()).toEqual([]);
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example" }]);
 		await expect(profiles.token("a")).rejects.toThrow(HubTransportError);
+		await profiles.remove("a");
+		expect(await profiles.list()).toEqual([]);
+		expect(data.has("evener.hub.a")).toBe(false);
 	});
 	it("never attaches a token to a public plain-HTTP socket", () => {
 		expect(() =>

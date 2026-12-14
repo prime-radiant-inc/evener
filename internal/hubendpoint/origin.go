@@ -201,8 +201,13 @@ func canonicalOriginHost(host string) (string, error) {
 		return "", invalid("host", "host")
 	}
 	numericHost := strings.TrimSuffix(ascii, ".")
-	if addr, parseErr := netip.ParseAddr(numericHost); parseErr == nil && addr.IsUnspecified() {
-		return "", invalid("wildcard", "host")
+	if addr, parseErr := netip.ParseAddr(numericHost); parseErr == nil {
+		if addr.IsUnspecified() {
+			return "", invalid("wildcard", "host")
+		}
+		if host == numericHost+"." {
+			return canonicalIPLiteral(addr), nil
+		}
 	}
 	if hasNumericHostSuffix(ascii) {
 		return "", invalid("host", "host")

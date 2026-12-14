@@ -77,11 +77,11 @@ export function parseHubOrigin(raw: string): string {
     /^(?:[0-9]+|0[xX][0-9a-fA-F]+)$/.test(numeric.slice(numeric.lastIndexOf(".") + 1))
   ) {
     if (
-      numeric !== rawHost ||
-      !/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(rawHost)
+      (rawHost !== numeric && rawHost !== `${numeric}.`) ||
+      !/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(numeric)
     )
       invalid("host", "host");
-    if (rawHost.split(".").some((part) => Number(part) > 255)) invalid("host", "host");
+    if (numeric.split(".").some((part) => Number(part) > 255)) invalid("host", "host");
   }
 
   let url: URL;
@@ -94,7 +94,7 @@ export function parseHubOrigin(raw: string): string {
   // IDNA can turn Unicode digits into IPv4 after the raw-host checks. Only
   // a literal canonical dotted IPv4 address may normalize to an IPv4 host.
   if (url.hostname === "0.0.0.0") invalid("wildcard", "host");
-  if (!authority.startsWith("[") && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) && url.hostname !== rawHost)
+  if (!authority.startsWith("[") && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) && url.hostname !== numeric)
     invalid("host", "host");
   if (url.hostname === "[::]") invalid("wildcard", "host");
   // URL.hostname includes IPv6 brackets; WHATWG keeps mapped IPv6 in hex form.
@@ -119,11 +119,12 @@ export class HubTransportError extends Error {
 export function isLocalHubHostname(hostname: string): boolean {
   const host = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
   if (host.includes(":")) return isLocalIPv6(host);
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  // A single-label name resolves through the local network's search domain.
+  // Only explicit local checks may ignore one DNS root dot; "myhost." stays a DNS name.
+  const explicit = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (explicit === "localhost" || explicit.endsWith(".localhost")) return true;
   if (!host.includes(".")) return true;
-  if (host.endsWith(".local") || host.endsWith(".ts.net")) return true;
-  const parts = host.split(".");
+  if (explicit.endsWith(".local") || explicit.endsWith(".ts.net")) return true;
+  const parts = explicit.split(".");
   if (parts.length !== 4 || !parts.every((part) => /^[0-9]{1,3}$/.test(part))) return false;
   return isLocalIPv4(Number(parts[0]), Number(parts[1]));
 }

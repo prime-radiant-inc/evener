@@ -91,6 +91,12 @@ public final class AppModel {
     /// The scope of the hub in use; nil while there is none, which is when
     /// the first-run screen shows.
     public private(set) var hub: HubScope?
+    /// The saved hub whose plain-HTTP address the app will not send its
+    /// credential to, while that hub remains saved.
+    public var transportBlockedHub: SavedHub? {
+        transportBlockedID.flatMap { id in hubs.hubs.first { $0.id == id } }
+    }
+    private var transportBlockedID: UUID?
 
     /// Opens a hub search result through the normal session selection.
     public func openSearchResult(ref: String, hit: SearchHit?, query: String) {
@@ -410,12 +416,17 @@ public final class AppModel {
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
         visiting.removeValue(forKey: saved.id)?.shutDown()
-        guard let session = try? dependencies.connect(saved, dependencies.client) else {
+        let session: HubSession
+        do {
+            session = try dependencies.connect(saved, dependencies.client)
+        } catch {
+            transportBlockedID = error is InsecureHubTransportError ? saved.id : nil
             // A notification that led here has nowhere to open.
             if pendingTarget?.hub == saved.id { pendingTarget = nil }
             replaceHub(with: nil)
             return
         }
+        transportBlockedID = nil
         let scope = HubScope(
             hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
             settings: settings, conversationCache: conversationCache,

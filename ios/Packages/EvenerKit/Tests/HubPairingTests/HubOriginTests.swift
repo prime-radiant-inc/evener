@@ -215,6 +215,10 @@ let repositoryRoot = URL(fileURLWithPath: #filePath)
             "http://magic-kingdom:9180",
             "http://printer.local",
             "http://hub.tailnet.ts.net",
+            "http://hub.tailnet.ts.net.:9180",
+            "http://printer.local.:9180",
+            "http://localhost.:9180",
+            "http://192.168.1.20.:9180",
             "http://[::1]:9180",
             "http://[fd7a:115c:a1e0::1]:9180",
             "http://[fe80::1]:9180",
@@ -231,6 +235,7 @@ let repositoryRoot = URL(fileURLWithPath: #filePath)
             "http://172.32.0.1",
             "http://[2606:4700:4700::1111]",
             "http://[::ffff:8.8.8.8]",
+            "http://myhost.:9180",
         ]
         for raw in remote {
             #expect(try !HubOrigin(raw).isLocal, "expected remote: \(raw)")
