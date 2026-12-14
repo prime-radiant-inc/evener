@@ -282,7 +282,7 @@ communicate: end_turn=false posts an update into the delegate's ordered
 delivery queue, and end_turn=true settles its report. delegate_send(to="caller")
 is rejected, at the root as well.
 
-job_status accepts target=job_... or target=dlg_.... A delegate result is
+job_status accepts job_id=job_... or job_id=dlg_.... A delegate result is
 metadata-only:
 
 ~~~json
@@ -302,7 +302,7 @@ metadata-only:
 job_status does not return full terminal result content and does not
 acknowledge terminal delivery.
 
-job_stop accepts target=job_... or target=dlg_..., include_children, and
+job_stop accepts job_id=job_... or job_id=dlg_..., include_children, and
 max_wait_ms. Shell behavior remains unchanged. A delegate target always means
 stable-resource subtree stop. include_children has no effect for a delegate:
 both values perform mandatory recursive stop.

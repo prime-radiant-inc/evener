@@ -421,7 +421,7 @@ The model-facing API must not expose two competing job handles such as `owner_jo
 
 Job-control tools accept purpose-specific handles, not `transcript_ref`.
 `delegate_send` accepts `dlg_...`; `job_status` and `job_stop` accept typed
-`target` values (`job_...` or `dlg_...`); `job_watch(operation="create")`
+`job_id` values (`job_...` or `dlg_...`); `job_watch(operation="create")`
 accepts `self`, granted `parent`, `job_...`, or `dlg_...`; inspect/clear accepts
 `watch_id`. Transcript tools accept refs, with `job:<job_id>` reserved for shell
 output.
@@ -2078,7 +2078,7 @@ flowchart TD
     ChildShellJob -->|shell event forwarded| ParentVisible
     ParentVisible -->|read_transcript job:job_id| ParentCanRead
     ParentVisible -->|job_watch stable dlg or shell job| ParentCanWatch
-    StableDelegate -->|job_stop target=dlg recursively fences| ParentCanStop
+    StableDelegate -->|job_stop job_id=dlg recursively fences| ParentCanStop
 ```
 
 ## Observer and sidecar composition
