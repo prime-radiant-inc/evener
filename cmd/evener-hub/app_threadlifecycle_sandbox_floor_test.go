@@ -27,6 +27,8 @@ func TestHostSandboxFloor(t *testing.T) {
 		{"launch tightens writes", "workspace-write", "read-only", true},
 		{"incomparable modes", "read-only", "restricted", false},
 		{"launch tightens", "workspace-write", "restricted", true},
+		{"invalid host mode keeps spawn diagnostics", "restrcted", "off", true},
+		{"invalid launch mode keeps spawn diagnostics", "restricted", "restrcted", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved := launchconfig.Resolved{Layers: map[launchconfig.LayerName]launchconfig.Layer{
