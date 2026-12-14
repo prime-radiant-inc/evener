@@ -23,7 +23,6 @@ func TestInertSnapshot(t *testing.T) {
 }
 
 func TestViewerAllowlistHeader(t *testing.T) {
-	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
 	w := httptest.NewRecorder()
 	Serve(w, httptest.NewRequest(http.MethodGet, "/display?viewer=1", nil), []byte(counter))
 	if got := w.Header().Get("Connection-Allowlist"); got != "();report-to=evener-audit" {
@@ -47,7 +46,6 @@ func TestBrowserPolicies(t *testing.T) {
 	mux.HandleFunc("GET /receiver-hits", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, receiverHits.Load())
 	})
-	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
 	// The author document probes the hub receiver that the chat page reaches
 	// through its benign control, so a working receiver and a denied child are
 	// the same observation.
@@ -104,22 +102,31 @@ func TestBrowserPolicies(t *testing.T) {
 	}
 }
 
-func TestOperatorOptIn(t *testing.T) {
-	for _, mode := range []string{"", "0", "1"} {
-		t.Setenv("EVENER_HTML_INTERACTIVE", mode)
-		for _, path := range []string{"/display", "/display?viewer=1"} {
-			w := httptest.NewRecorder()
-			Serve(w, httptest.NewRequest(http.MethodGet, path, nil), []byte(counter))
-			active := mode == "1" && path != "/display"
-			if active == bytes.Equal(w.Body.Bytes(), []byte(counter)) || (w.Header().Get("X-Evener-HTML-Interactive") == "1") != (mode == "1" && !active) {
-				t.Fatalf("unexpected response mode %q %s", mode, path)
-			}
+// TestViewerNegotiation keeps the authorized source as the default plain-text
+// read and serves the viewer only for an explicit viewer request.
+func TestViewerNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		viewer bool
+	}{
+		{path: "/display"},
+		{path: "/display?viewer=1", viewer: true},
+	} {
+		w := httptest.NewRecorder()
+		Serve(w, httptest.NewRequest(http.MethodGet, tc.path, nil), []byte(counter))
+		if inert := bytes.Equal(w.Body.Bytes(), []byte(counter)); inert == tc.viewer {
+			t.Fatalf("%s served inert source = %v", tc.path, inert)
+		}
+		if contentType := w.Header().Get("Content-Type"); (contentType == "text/html; charset=utf-8") != tc.viewer {
+			t.Fatalf("%s Content-Type = %q", tc.path, contentType)
+		}
+		if advertised := w.Header().Get("X-Evener-HTML-Interactive") == "1"; advertised == tc.viewer {
+			t.Fatalf("%s interactive header = %q", tc.path, w.Header().Get("X-Evener-HTML-Interactive"))
 		}
 	}
 }
 
 func TestNativeWrapperRemainsInert(t *testing.T) {
-	t.Setenv("EVENER_HTML_INTERACTIVE", "1")
 	for _, path := range []string{"/display", "/display?viewer=1"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("User-Agent", "Mobile EvenerNative/1")
