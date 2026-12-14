@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"strings"
+
 	"cmp"
 	"errors"
 	"fmt"
@@ -124,12 +126,18 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 
 func stableShellAttentionContent(storePath string, descriptor delegatestore.Descriptor, record *jobstore.JobRecord) string {
 	notification := jobNotificationFromRecord(record)
-	// The descriptor does not persist the child's tool mode, so this path
-	// cannot tell a nested reader from a direct one; it words the pointer as
-	// the direct call the ceiling names.
+	// The descriptor persists the child's code-mode settings: a
+	// code_mode_only delegate reads through run_code's tools.read_transcript,
+	// and the replay must stay byte-identical to the live path's wording or
+	// the durable append refuses the conflicting body under the same
+	// attention ID and the restore cannot resume.
 	reader := transcriptReaderAbsent
 	if hasString(descriptor.ToolNameCeiling, "read_transcript") {
 		reader = transcriptReaderDirect
+		if hasString(descriptor.ToolNameCeiling, "run_code") &&
+			strings.EqualFold(strings.TrimSpace(descriptor.Config.ToolMode), ToolModeCodeModeOnly) {
+			reader = transcriptReaderNested
+		}
 	}
 	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, reader)
 	return formatJobNotificationBlock(notification, excerpt, reader)

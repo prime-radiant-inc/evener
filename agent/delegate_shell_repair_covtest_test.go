@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 )
 
 // ---------------------------------------------------------------------------
@@ -209,6 +210,23 @@ func TestStableShellAttentionContent(t *testing.T) {
 	}
 	if !contains(largeGot, `read_transcript(transcript_ref="job:j2", offset_bytes=2048)`) {
 		t.Fatalf("expected offset_bytes=2048 continuation in large stable shell attention, got %q", largeGot)
+	}
+
+	// A code_mode_only delegate reads through run_code's bridge; its replay
+	// must stay byte-identical to the live path's nested wording, since a
+	// differing body under the same attention ID makes the durable append
+	// refuse and blocks resume.
+	codeDesc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript", "run_code"},
+		Config:          schema.ConfigSnapshot{CodeMode: true, ToolMode: ToolModeCodeModeOnly},
+	}
+	codeGot := stableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
+	if !contains(codeGot, "tools.read_transcript") {
+		t.Fatalf("a code_mode_only delegate's stable shell attention must route through run_code's bridge: %q", codeGot)
+	}
+	if contains(codeGot, "inspect with read_transcript(") {
+		t.Fatalf("the repair must not teach a direct call a code_mode_only delegate rejects: %q", codeGot)
 	}
 }
 

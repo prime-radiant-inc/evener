@@ -266,16 +266,33 @@ func ShellModeProperty(detachAvailable bool) map[string]any {
 // execenv.DetachSupportReporter reports detachAvailable, worded for whether
 // the session serves read_transcript.
 func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinition {
-	modeHint := "`background`"
-	if detachAvailable {
-		modeHint = "`background`/`detached`"
-	}
 	// The retained-output recipe names a tool, and the steering-tool-gate
 	// ruling forbids prescribing one the session cannot call: a session
 	// without read_transcript gets the retention fact without the recipe.
 	retention := "retaining the output on disk"
 	if canReadTranscript {
 		retention = "retaining the output on disk for `read_transcript(output_match=...)`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+// DefShellNestedReader is the shell description the run_code catalog serves
+// on the code_mode_only surface: the registry seed's recipe names the direct
+// read_transcript call that surface rejects, so the catalog words the
+// bridge route instead. readerInCatalog=false keeps the bare retention fact
+// for a session with no reader at all.
+func DefShellNestedReader(detachAvailable, readerInCatalog bool) llm.ToolDefinition {
+	retention := "retaining the output on disk"
+	if readerInCatalog {
+		retention = "retaining the output on disk for `tools.read_transcript(output_match=...)`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+func defShell(detachAvailable bool, retention string) llm.ToolDefinition {
+	modeHint := "`background`"
+	if detachAvailable {
+		modeHint = "`background`/`detached`"
 	}
 	return llm.ToolDefinition{
 		Name:        "shell",

@@ -117,9 +117,20 @@ func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 	}
 
 	basePrompt, _, _ := baseSess.renderSystemPrompt(baseSess.currentEnv())
+	baseStripped := stripScratchLine(basePrompt)
+	// The reader sentence is the one sanctioned difference: a code_mode_only
+	// session rejects the plain read_transcript call, so its bullet words the
+	// run_code route instead. Every other byte must match the base prompt,
+	// and the swap must never grow the prompt.
+	directReader := "retains the output for `read_transcript(output_match=..., context_lines=N)`"
+	nestedReader := "retains the output for run_code's `tools.read_transcript`"
 	for label, sess := range map[string]*Session{"hybrid": hybridSess, "code_mode_only": cmSess, "direct": directSess} {
 		gotPrompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
-		if stripScratchLine(gotPrompt) != stripScratchLine(basePrompt) {
+		gotStripped := stripScratchLine(gotPrompt)
+		if len(gotStripped) > len(baseStripped) {
+			t.Errorf("%s Turn-1 system prompt grew over CodeMode=false (base=%d B, %s=%d B)", label, len(baseStripped), label, len(gotStripped))
+		}
+		if strings.Replace(gotStripped, nestedReader, directReader, 1) != baseStripped {
 			t.Errorf("%s Turn-1 system prompt differed from CodeMode=false (base=%d B, %s=%d B)", label, len(basePrompt), label, len(gotPrompt))
 		}
 	}
@@ -128,6 +139,38 @@ func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 		if toolNameSetFromDefinitions(req.Tools)["run_code"] {
 			t.Errorf("%s session unexpectedly advertised run_code", label)
 		}
+	}
+}
+
+// The code catalog serves the nested surface: the registry's shell seed
+// carries the direct read_transcript recipe, which the code_mode_only
+// interface rejects, so the catalog's shell entry words the bridge route
+// instead — and a session with no reader keeps the bare fact.
+func TestCodeCatalogShellSummaryRoutesTheNestedReader(t *testing.T) {
+	t.Parallel()
+	codeMode := newSession(t, withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	entry, ok := codeMode.buildCodeCatalog().Resolve("shell")
+	if !ok {
+		t.Fatal("code_mode_only catalog must list shell")
+	}
+	if !strings.Contains(entry.Summary, "tools.read_transcript") {
+		t.Errorf("the nested surface's shell summary must route the reader through run_code: %q", entry.Summary)
+	}
+	if strings.Contains(entry.Summary, "`read_transcript(output_match=...)`") {
+		t.Errorf("the nested surface's summary must not teach the direct call the surface rejects: %q", entry.Summary)
+	}
+
+	codeMode.reg.Remove("read_transcript")
+	entry, ok = codeMode.buildCodeCatalog().Resolve("shell")
+	if !ok {
+		t.Fatal("code_mode_only catalog must still list shell without the reader")
+	}
+	if strings.Contains(entry.Summary, "read_transcript") {
+		t.Errorf("a session with no reader must get the bare retention fact: %q", entry.Summary)
 	}
 }
 

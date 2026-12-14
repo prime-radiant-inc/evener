@@ -573,12 +573,15 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 		case transcriptReaderNested:
 			// The code_mode_only surface rejects a plain read_transcript call;
 			// its reader is served inside run_code as tools.read_transcript.
+			// The pattern rides in a JavaScript string literal, where an
+			// unescaped \b is a backspace, so it is quoted for the bridge and
+			// the reader receives the same regex the evidence block matched.
 			instruction = "Output is available through run_code's tools.read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
 				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
 					instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, ", ref) +
-						`output_match: "` + failureMarkerRe.String() + `", context_lines: 5}) instead of paging the whole log.`
+						`output_match: ` + strconv.Quote(failureMarkerRe.String()) + `, context_lines: 5}) instead of paging the whole log.`
 				}
 			}
 		}

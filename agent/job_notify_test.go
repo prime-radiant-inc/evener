@@ -931,6 +931,20 @@ func TestTerminalNotificationFailedShellJobNestedReaderRoutesThroughRunCode(t *t
 	if strings.Contains(text, "search failures with read_transcript(") {
 		t.Errorf("the cue must not teach a direct read_transcript call the session rejects:\n%s", text)
 	}
+	// The pattern rides inside a JavaScript string literal: "\b" is a
+	// backspace in JS, so the recipe must escape its backslashes and the
+	// reader receives the same pattern the evidence block matched.
+	if !strings.Contains(text, `\\bFAILED\\b`) {
+		t.Errorf("the nested cue must double the pattern's backslashes for the JS string literal:\n%s", text)
+	}
+	_, rest, ok := strings.Cut(text, `output_match: "`)
+	if !ok {
+		t.Fatalf("the nested cue must carry an output_match pattern:\n%s", text)
+	}
+	value, _, _ := strings.Cut(rest, `"`)
+	if got := strings.ReplaceAll(value, `\\`, `\`); got != failureMarkerRe.String() {
+		t.Errorf("the nested cue's pattern must unescape to the evidence pattern:\n got: %s\nwant: %s", got, failureMarkerRe.String())
+	}
 }
 
 func TestTerminalNotificationShellExcerptHeadAndTail(t *testing.T) {
