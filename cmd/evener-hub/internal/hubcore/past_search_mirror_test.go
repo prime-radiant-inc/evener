@@ -269,11 +269,12 @@ func TestFTSDeferredRefreshTracksThePromptActuallyMirrored(t *testing.T) {
 			// Disk changes after the roster read but before search decodes the prompt.
 			want := header + "второй"
 			writeMeta(t, entry.StateDir, schema.SessionMeta{ID: id, OriginalPrompt: want})
-			if path == "repair" {
+			switch path {
+			case "repair":
 				if err := os.Remove(idx.dbPath); err != nil {
 					t.Fatal(err)
 				}
-			} else if path == "prefix" {
+			case "prefix":
 				if err := os.Remove(schema.SessionMetaPath(entry.StateDir, id)); err != nil {
 					t.Fatal(err)
 				}
