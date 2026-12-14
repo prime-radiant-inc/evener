@@ -181,7 +181,13 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	c.mu.Lock()
 	aggregate := c.durable[delegateID]
 	_, resolved := aggregate.ResolvedAttention[attentionID]
-	pending := aggregateHasPendingAttention(aggregate, attentionID)
+	pending := false
+	for _, row := range aggregate.PendingAttention {
+		if row.AttentionID == attentionID {
+			pending = true
+			break
+		}
+	}
 	needsAttention := aggregate.NeedsAttention
 	generation = aggregate.Generation
 	c.mu.Unlock()
@@ -875,65 +881,9 @@ func TestHeldDelegateAttentionStaysOutOfTheFinalizationDrain(t *testing.T) {
 	}
 }
 
-// Legacy read-only compatibility: a delegates.jsonl written before Slice 2
-// still opens and folds, and a transcript holding a child TurnAttentionResolution
-// still loads.
-func TestLegacyDelegateAttentionJournalAndTranscriptStillRead(t *testing.T) {
+func TestDelegateAttentionTranscriptResolutionStillReads(t *testing.T) {
 	t.Parallel()
-	t.Run("legacy journal", func(t *testing.T) {
-		dir := t.TempDir()
-		journalPath := filepath.Join(dir, "delegates.jsonl")
-		store, err := delegatestore.Open(journalPath)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		state := delegatestore.State{}
-		created := delegateControllerCreatedEvent("dlg_legacy", "")
-		created.Created.Descriptor.OwnerSessionID = "root-session"
-		started := delegateControllerRunStartedEvent("dlg_legacy", 1, delegatestore.TriggerAttention, time.Unix(100, 0).UTC())
-		finished := delegatestore.Event{
-			Kind:       delegatestore.EventDelegateRunFinished,
-			DelegateID: "dlg_legacy",
-			RunFinished: &delegatestore.RunFinished{
-				Generation:  1,
-				Outcome:     delegatestore.Outcome{Status: delegatestore.OutcomeCompleted, EndedAt: time.Unix(101, 0).UTC()},
-				Disposition: delegatestore.DispositionCompletedNoAction,
-			},
-		}
-		for _, event := range []delegatestore.Event{
-			created,
-			started,
-			finished,
-			{
-				Kind:       delegatestore.EventDelegateAttentionChanged,
-				DelegateID: "dlg_legacy",
-				AttentionChanged: &delegatestore.DelegateAttentionChanged{
-					NeedsAttention: true,
-				},
-			},
-			{
-				Kind:       delegatestore.EventDelegateAttentionHoldReleased,
-				DelegateID: "dlg_legacy",
-				AttentionHoldReleased: &delegatestore.AttentionHoldReleased{
-					Generation: 1,
-				},
-			},
-		} {
-			_, state, err = store.Append(state, event)
-			if err != nil {
-				t.Fatalf("append legacy %q: %v", event.Kind, err)
-			}
-		}
-		if err := store.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		reopened := reopenDelegateControllerForTest(t, journalPath)
-		if !needsAttentionForTest(t, reopened, "dlg_legacy") {
-			t.Fatal("legacy EventDelegateAttentionChanged no longer folds NeedsAttention true")
-		}
-	})
-
-	t.Run("legacy transcript resolution", func(t *testing.T) {
+	t.Run("transcript resolution", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "legacy-child.jsonl")
 		const sessionID = "child-legacy"

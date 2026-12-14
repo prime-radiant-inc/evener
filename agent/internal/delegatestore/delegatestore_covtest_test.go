@@ -90,38 +90,3 @@ func TestCovApplyDeliveryAcknowledged(t *testing.T) {
 		t.Fatalf("after acknowledgement: pending = %+v, want %+v", state["dlg_1"].PendingDeliveries, want)
 	}
 }
-
-func TestCovApplyAttentionChanged(t *testing.T) {
-	state := State{}
-
-	err := applyAttentionChanged(state, Event{
-		DelegateID:       "dlg_1",
-		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
-	})
-	if !errors.Is(err, ErrDelegateNotFound) {
-		t.Fatalf("missing aggregate error = %v", err)
-	}
-
-	state["dlg_1"] = &Aggregate{DelegateID: "dlg_1", NeedsAttention: false}
-	err = applyAttentionChanged(state, Event{
-		DelegateID:       "dlg_1",
-		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !state["dlg_1"].NeedsAttention {
-		t.Fatal("NeedsAttention should be true")
-	}
-
-	err = applyAttentionChanged(state, Event{
-		DelegateID:       "dlg_1",
-		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: false},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if state["dlg_1"].NeedsAttention {
-		t.Fatal("NeedsAttention should be false")
-	}
-}

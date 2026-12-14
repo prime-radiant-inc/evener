@@ -14,19 +14,19 @@ import (
 	"primeradiant.com/evener/agent/task"
 )
 
-func TestCloneEventAttentionChangedIsolated(t *testing.T) {
+func TestCloneEventAttentionHeldIsolated(t *testing.T) {
 	original := Event{
-		Kind:             EventDelegateAttentionChanged,
-		DelegateID:       "dlg_alpha",
-		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
+		Kind:          EventDelegateAttentionHeld,
+		DelegateID:    "dlg_alpha",
+		AttentionHeld: &AttentionHeld{AttentionID: "att_alpha", Generation: 1},
 	}
 	clone := cloneEvent(original)
-	if clone.AttentionChanged == original.AttentionChanged {
-		t.Fatal("clone aliased AttentionChanged payload")
+	if clone.AttentionHeld == original.AttentionHeld {
+		t.Fatal("clone aliased AttentionHeld payload")
 	}
-	clone.AttentionChanged.NeedsAttention = false
-	if !original.AttentionChanged.NeedsAttention {
-		t.Fatal("mutating clone changed original AttentionChanged payload")
+	clone.AttentionHeld.Generation = 2
+	if original.AttentionHeld.Generation != 1 {
+		t.Fatal("mutating clone changed original AttentionHeld payload")
 	}
 }
 

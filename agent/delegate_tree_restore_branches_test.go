@@ -328,51 +328,6 @@ func TestDelegateReconcileEvidenceMatchesState(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// takeOwedAttentionAdmission
-// ---------------------------------------------------------------------------
-
-func TestTakeOwedAttentionAdmissionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	if c.takeOwedAttentionAdmission() {
-		t.Fatalf("expected false for nil controller")
-	}
-}
-
-func TestTakeOwedAttentionAdmissionFalse(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{owedAdmission: false}
-	if c.takeOwedAttentionAdmission() {
-		t.Fatalf("expected false when owedAdmission is false")
-	}
-}
-
-func TestTakeOwedAttentionAdmissionTrue(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{owedAdmission: true}
-	if !c.takeOwedAttentionAdmission() {
-		t.Fatalf("expected true when owedAdmission is true")
-	}
-	// Should be consumed
-	if c.owedAdmission {
-		t.Fatalf("expected owedAdmission to be consumed (set to false)")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// owedAttentionStartsFromTranscripts nil controller
-// ---------------------------------------------------------------------------
-
-func TestOwedAttentionStartsFromTranscriptsNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	_, err := c.owedAttentionStartsFromTranscripts()
-	if err == nil || err.Error() != "delegate controller is nil" {
-		t.Fatalf("expected nil controller error, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // repairPermanentlyUnreachableDelegateAttention nil controller
 // ---------------------------------------------------------------------------
 

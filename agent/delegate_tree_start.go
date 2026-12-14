@@ -45,17 +45,11 @@ type delegateStartRecord struct {
 	worktreePath   string
 	runtime        *Session
 	attentionID    string
-	// queueAttentionOnCommit marks a recovered legacy owed attention claim
-	// whose identity a pre-queue journal never carried. The start commit queues
-	// it in the same batch that opens the generation, so the journal governs
-	// its later resolution, hold, or transient-failure retry even though the
-	// transcript still carries the old consumed marker.
-	queueAttentionOnCommit bool
-	waiter                 *delegateInlineWaiter
-	inlineOnly             bool
-	ownerCellID            string
-	ownerCallID            string
-	done                   chan struct{}
+	waiter         *delegateInlineWaiter
+	inlineOnly     bool
+	ownerCellID    string
+	ownerCallID    string
+	done           chan struct{}
 }
 
 type delegateStartCommit struct {
@@ -272,57 +266,6 @@ func (c *delegateTreeController) ReserveAttention(runtime *Session, attentionID 
 		return nil, errDelegateTargetBusy
 	}
 	return c.reserveAttentionStartLocked(aggregate, attentionID, aggregate.Generation+1, runtime)
-}
-
-// reserveOwedAttentionStart is bootstrap-only admission for a consumed marker
-// whose nonzero generation is absent from the delegate journal. The transcript
-// has already made the acceptance durable, so the reservation launches the
-// generation that presents the report; the store row is queued by the ordinary
-// drive when the resumed run settles.
-func (c *delegateTreeController) reserveOwedAttentionStart(delegateID, attentionID string, generation uint64) (*delegateStartReservation, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closing || delegateID == "" || attentionID == "" || generation == 0 || c.stop != nil || c.reclamationCoversLocked(delegateID) {
-		return nil, errDelegateTargetBusy
-	}
-	aggregate := c.durable[delegateID]
-	if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Generation+1 != generation {
-		return nil, errDelegateTargetBusy
-	}
-	if blocked, _ := c.ancestorFenceLocked(aggregate.Descriptor.ParentDelegateID); blocked {
-		return nil, errDelegateTargetBusy
-	}
-	if c.laneHandoffCoversLocked(delegateID) {
-		return nil, errDelegateTargetBusy
-	}
-	for _, record := range c.reservations {
-		if record.delegateID == delegateID {
-			return nil, errDelegateTargetBusy
-		}
-	}
-	if c.hasDeliveryWorkForOwnerLocked(delegateID) {
-		return nil, errDelegateTargetBusy
-	}
-	reservation, err := c.reserveAttentionStartLocked(aggregate, attentionID, generation, nil)
-	if err != nil {
-		return nil, err
-	}
-	if record, recordErr := c.reservationRecordLocked(reservation); recordErr == nil && record != nil {
-		record.queueAttentionOnCommit = !aggregateHasPendingAttention(aggregate, attentionID)
-	}
-	return reservation, nil
-}
-
-func aggregateHasPendingAttention(aggregate *delegatestore.Aggregate, attentionID string) bool {
-	if aggregate == nil {
-		return false
-	}
-	for _, row := range aggregate.PendingAttention {
-		if row.AttentionID == attentionID {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *delegateTreeController) reserveAttentionStartLocked(aggregate *delegatestore.Aggregate, attentionID string, generation uint64, runtime *Session) (*delegateStartReservation, error) {
@@ -786,9 +729,6 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 		runStartedEv.RunStarted.OwnerCallID = record.ownerCallID
 	}
 	events = append(events, runStartedEv)
-	if record.queueAttentionOnCommit && record.attentionID != "" {
-		events = append(events, attentionQueuedEvent(record.delegateID, record.attentionID, true))
-	}
 	if record.create {
 		events = append([]delegatestore.Event{{
 			Kind:       delegatestore.EventDelegateCreated,

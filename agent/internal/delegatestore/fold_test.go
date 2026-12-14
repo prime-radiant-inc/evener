@@ -374,79 +374,6 @@ func TestApplyRejectsStaleGeneration(t *testing.T) {
 	}
 }
 
-// A wake admitted while the delegate's successor run is open is newer evidence
-// than the generation before that run, so its release names that settled
-// generation. The open generation stays outside the record: a stop that settles
-// it afterwards is newer evidence still, and its quiet must stand.
-func TestApplyAttentionHoldReleasedNamesThePrecedingSettledGeneration(t *testing.T) {
-	state := applyEvents(t,
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerOwnerInput),
-		finishedEvent("dlg_alpha", 1, OutcomeCompleted, DispositionTerminalError, "dlg_alpha/delivery/1", stoppedPacket()),
-		startedEvent("dlg_alpha", 2, TriggerAttention),
-	)
-	release := func(generation uint64) error {
-		return Apply(state, Event{
-			Kind:                  EventDelegateAttentionHoldReleased,
-			DelegateID:            "dlg_alpha",
-			AttentionHoldReleased: &AttentionHoldReleased{Generation: generation},
-		})
-	}
-	if got := state["dlg_alpha"]; got.Generation != 2 || !got.CurrentRunOpen {
-		t.Fatalf("premise broken: generation %d open = %t, want generation 2 open", got.Generation, got.CurrentRunOpen)
-	}
-	if err := release(0); err == nil {
-		t.Fatal("a release naming no generation was accepted")
-	}
-	if err := release(2); err == nil {
-		t.Fatal("a release named the open generation: the stop that settles it afterwards would lose its quiet")
-	}
-	if err := release(1); err != nil {
-		t.Fatalf("release the settled generation the open run supersedes: %v", err)
-	}
-	if got := state["dlg_alpha"].AttentionHoldReleasedGeneration; got != 1 {
-		t.Fatalf("released generation = %d, want 1", got)
-	}
-
-	// A delivery's claim carries the generation it was admitted in, and a
-	// successor run can settle before its acknowledgment lands. The release then
-	// names a settled generation behind the newest one, which is accepted: the
-	// monotone field keeps the newer stop's quiet outside the record, and only a
-	// release newer than the settled generation is refused.
-	reported := reportedPacket("done")
-	if err := Apply(state, finishedEvent("dlg_alpha", 2, OutcomeCompleted, DispositionReported, "dlg_alpha/delivery/2", &reported)); err != nil {
-		t.Fatalf("settle generation 2: %v", err)
-	}
-	if got := state["dlg_alpha"].SettledGeneration(); got != 2 {
-		t.Fatalf("premise broken: settled generation %d, want 2", got)
-	}
-	if err := release(1); err != nil {
-		t.Fatalf("release the settled generation a delivery was admitted in after generation 2 settled: %v", err)
-	}
-	if got := state["dlg_alpha"].AttentionHoldReleasedGeneration; got != 1 {
-		t.Fatalf("released generation = %d, want 1: a replayed older release moved the floor", got)
-	}
-	if err := release(3); err == nil {
-		t.Fatal("a release newer than the settled generation was accepted")
-	}
-	if err := release(2); err != nil {
-		t.Fatalf("release the newest settled generation: %v", err)
-	}
-	if got := state["dlg_alpha"].AttentionHoldReleasedGeneration; got != 2 {
-		t.Fatalf("released generation = %d, want 2", got)
-	}
-
-	// A delegate with no settled generation has no quiet a wake can release.
-	never := applyEvents(t, createdEvent("dlg_beta", ""))
-	if err := Apply(never, Event{
-		Kind:                  EventDelegateAttentionHoldReleased,
-		DelegateID:            "dlg_beta",
-		AttentionHoldReleased: &AttentionHoldReleased{Generation: 1},
-	}); err == nil {
-		t.Fatal("a release on a delegate with no settled generation was accepted")
-	}
-}
-
 func TestApplyStopWinsOverPreparedNormalFinish(t *testing.T) {
 	state := applyEvents(t,
 		createdEvent("dlg_alpha", ""),
@@ -475,20 +402,15 @@ func TestApplyStopWinsOverPreparedNormalFinish(t *testing.T) {
 func TestApplyStopCompletionDiscardsInternalDeliveriesAndRetainsExternal(t *testing.T) {
 	state := applyEvents(t,
 		createdEvent("dlg_parent", ""),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_parent", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
 		startedEvent("dlg_parent", 1, TriggerOwnerInput),
 		preparedEvent("dlg_parent", 1, reportedPacket("for root")),
 		finishedEvent("dlg_parent", 1, OutcomeCompleted, DispositionReported, "dlg_parent/delivery/1", nil),
 		createdEvent("dlg_child", "dlg_parent"),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
 		startedEvent("dlg_child", 1, TriggerOwnerInput),
 		preparedEvent("dlg_child", 1, reportedPacket("for parent")),
 		finishedEvent("dlg_child", 1, OutcomeCompleted, DispositionReported, "dlg_child/delivery/1", nil),
 		stopRequestedEvent("dlg_parent"),
 	)
-	if state["dlg_parent"].NeedsAttention || state["dlg_child"].NeedsAttention {
-		t.Fatalf("subtree stop request retained attention: parent=%t child=%t", state["dlg_parent"].NeedsAttention, state["dlg_child"].NeedsAttention)
-	}
 	requestSeq := state["dlg_parent"].PendingStopSeq
 	if err := Apply(state, Event{
 		Kind:                 EventDelegateSubtreeStopCompleted,
@@ -504,17 +426,14 @@ func TestApplyStopCompletionDiscardsInternalDeliveriesAndRetainsExternal(t *test
 	if got := state["dlg_child"].PendingDeliveries; len(got) != 0 {
 		t.Fatalf("internal deliveries = %#v, want discarded", got)
 	}
-	if state["dlg_parent"].NeedsAttention || state["dlg_child"].NeedsAttention {
-		t.Fatalf("subtree stop completion retained attention: parent=%t child=%t", state["dlg_parent"].NeedsAttention, state["dlg_child"].NeedsAttention)
-	}
 }
 
 func TestApplyResumabilityClosureIsMonotonic(t *testing.T) {
 	state := applyEvents(t,
 		createdEvent("dlg_alpha", ""),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_alpha", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+		attentionQueuedEvent("dlg_alpha", "att_alpha", true),
 		createdEvent("dlg_child", "dlg_alpha"),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+		attentionQueuedEvent("dlg_child", "att_child", true),
 	)
 	childRevision := state["dlg_child"].ProjectionRevision
 	if err := Apply(state, Event{
@@ -724,24 +643,21 @@ func TestApplyProjectionRevisionIncrementsOnlyAffectedDelegate(t *testing.T) {
 	)
 	attentionRevision := state["dlg_other"].ProjectionRevision
 	for _, tc := range []struct {
-		name           string
-		needsAttention bool
-		wantRevision   uint64
+		name         string
+		event        Event
+		wantRevision uint64
 	}{
-		{name: "false to true", needsAttention: true, wantRevision: attentionRevision + 1},
-		{name: "repeated true", needsAttention: true, wantRevision: attentionRevision + 1},
-		{name: "true to false", needsAttention: false, wantRevision: attentionRevision + 2},
+		{name: "false to true", event: attentionQueuedEvent("dlg_other", "att_other", true), wantRevision: attentionRevision + 1},
+		{name: "repeated true", event: attentionQueuedEvent("dlg_other", "att_other", true), wantRevision: attentionRevision + 1},
+		{name: "true to false", event: attentionResolvedEvent("dlg_other", "att_other"), wantRevision: attentionRevision + 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := Apply(state, Event{
-				Kind:             EventDelegateAttentionChanged,
-				DelegateID:       "dlg_other",
-				AttentionChanged: &DelegateAttentionChanged{NeedsAttention: tc.needsAttention},
-			}); err != nil {
+			if err := Apply(state, tc.event); err != nil {
 				t.Fatalf("Apply attention change: %v", err)
 			}
-			if got := state["dlg_other"].NeedsAttention; got != tc.needsAttention {
-				t.Fatalf("needs attention = %t, want %t", got, tc.needsAttention)
+			wantAttention := tc.name != "true to false"
+			if got := state["dlg_other"].NeedsAttention; got != wantAttention {
+				t.Fatalf("needs attention = %t, want %t", got, wantAttention)
 			}
 			if got := state["dlg_other"].ProjectionRevision; got != tc.wantRevision {
 				t.Fatalf("attention revision = %d, want %d", got, tc.wantRevision)
@@ -1070,7 +986,7 @@ func TestApplyLeavesUntouchedAggregatesShared(t *testing.T) {
 		startedEvent("dlg_child", 1, TriggerInitial),
 		startedEvent("dlg_other", 1, TriggerInitial),
 		preparedEvent("dlg_child", 1, reportedPacket("done")),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_other", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+		attentionQueuedEvent("dlg_other", "att_other", true),
 	)
 	stopped := applyEvents(t,
 		createdEvent("dlg_parent", ""),
@@ -1094,9 +1010,9 @@ func TestApplyLeavesUntouchedAggregatesShared(t *testing.T) {
 			wantShared: []string{"dlg_parent", "dlg_child", "dlg_other"},
 		},
 		{
-			name:       "attention change touches only its delegate",
+			name:       "attention queue touches only its delegate",
 			prior:      base,
-			event:      Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+			event:      attentionQueuedEvent("dlg_child", "att_child", true),
 			wantShared: []string{"dlg_parent", "dlg_other"},
 		},
 		{
@@ -1159,7 +1075,7 @@ func TestApplyRestoresStateWhenEventIsRejected(t *testing.T) {
 		createdEvent("dlg_parent", ""),
 		createdEvent("dlg_child", "dlg_parent"),
 		startedEvent("dlg_child", 1, TriggerInitial),
-		Event{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+		attentionQueuedEvent("dlg_child", "att_child", true),
 		Event{Kind: EventDelegateSubtreeStopRequested, DelegateID: "dlg_child", Seq: 5, SubtreeStopRequested: &SubtreeStopRequested{TargetDelegateID: "dlg_child"}},
 	)
 	before := stateJSON(t, state)

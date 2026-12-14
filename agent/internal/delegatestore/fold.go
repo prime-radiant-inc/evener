@@ -271,12 +271,6 @@ var eventKindSpecs = []eventKindSpec{
 		apply:   applyDeliveryAcknowledged,
 	},
 	{
-		kind:    EventDelegateAttentionChanged,
-		present: func(event *Event) bool { return event.AttentionChanged != nil },
-		clone:   func(dst, src *Event) { clonePointee(&dst.AttentionChanged, &src.AttentionChanged) },
-		apply:   applyAttentionChanged,
-	},
-	{
 		kind:    EventDelegateUpdatePosted,
 		present: func(event *Event) bool { return event.UpdatePosted != nil },
 		clone:   func(dst, src *Event) { clonePointee(&dst.UpdatePosted, &src.UpdatePosted) },
@@ -287,12 +281,6 @@ var eventKindSpecs = []eventKindSpec{
 		present: func(event *Event) bool { return event.IntentStated != nil },
 		clone:   func(dst, src *Event) { clonePointee(&dst.IntentStated, &src.IntentStated) },
 		apply:   applyIntentStated,
-	},
-	{
-		kind:    EventDelegateAttentionHoldReleased,
-		present: func(event *Event) bool { return event.AttentionHoldReleased != nil },
-		clone:   func(dst, src *Event) { clonePointee(&dst.AttentionHoldReleased, &src.AttentionHoldReleased) },
-		apply:   applyAttentionHoldReleased,
 	},
 	{
 		kind:    EventDelegateAttentionQueued,
@@ -417,9 +405,7 @@ func applyRunStarted(state State, event Event) error {
 		// hold this delegate carried ends with the send.
 		releaseAttentionHolds(aggregate)
 	}
-	// The start itself settles the projection the queue derives: a generation
-	// that carries no rows presents what the transcript already resolved, so a
-	// stale boolean from a pre-queue journal cannot outlive its start.
+	// The start itself settles the projection the queue derives.
 	recomputeNeedsAttention(state, event.DelegateID)
 	return nil
 }
@@ -644,45 +630,6 @@ func applyDeliveryAcknowledged(state State, event Event) error {
 		return fmt.Errorf("delegate %q delivery %q is not the pending head", event.DelegateID, deliveryID)
 	}
 	aggregate.PendingDeliveries = append([]PendingDelivery(nil), aggregate.PendingDeliveries[1:]...)
-	return nil
-}
-
-func applyAttentionChanged(state State, event Event) error {
-	aggregate, err := requireAggregate(state, event.DelegateID)
-	if err != nil {
-		return err
-	}
-	aggregate.NeedsAttention = event.AttentionChanged.NeedsAttention
-	return nil
-}
-
-// applyAttentionHoldReleased records that a newer event ended the quiet a
-// settled stop at payload.Generation held. The record names a settled
-// generation, never one an open run is still writing or one that has not
-// settled yet. A wake admitted while a successor run is open supersedes the
-// generation before that run, so that generation is accepted and the open one
-// is refused. A delivery's claim also carries the generation it was admitted
-// in, and a later run can settle before the acknowledgment lands, so an older
-// settled generation is accepted too: the field is monotonic, so every newer
-// stop's quiet stays outside the record and stands. A stop that settles the
-// open generation afterwards is still newer evidence than the wake, and its
-// quiet must stand.
-func applyAttentionHoldReleased(state State, event Event) error {
-	payload := event.AttentionHoldReleased
-	aggregate, err := requireAggregate(state, event.DelegateID)
-	if err != nil {
-		return err
-	}
-	settled := aggregate.SettledGeneration()
-	if payload.Generation == 0 || settled == 0 {
-		return fmt.Errorf("delegate %q attention hold release names no generation", event.DelegateID)
-	}
-	if payload.Generation > settled {
-		return fmt.Errorf("delegate %q attention hold release names generation %d, which is newer than the settled generation", event.DelegateID, payload.Generation)
-	}
-	if payload.Generation > aggregate.AttentionHoldReleasedGeneration {
-		aggregate.AttentionHoldReleasedGeneration = payload.Generation
-	}
 	return nil
 }
 

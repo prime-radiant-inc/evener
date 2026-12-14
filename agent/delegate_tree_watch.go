@@ -343,7 +343,7 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
 		}
-		if err := repairStableWatchStoreForBootstrap(snapshot, storePath); err != nil {
+		if err := repairStableWatchStoreForBootstrap(c, snapshot, storePath); err != nil {
 			return err
 		}
 	}
@@ -384,7 +384,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 	}
 }
 
-func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
+func repairStableWatchStoreForBootstrap(c *delegateTreeController, snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
 	store, err := jobstore.Open(storePath)
 	if err != nil {
 		return err
@@ -473,8 +473,18 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		if open == nil {
 			open = transcript.OpenWriterForSession
 		}
-		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open); err != nil {
+		attentionID := stableWatchAttentionID(state)
+		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, stableWatchNotificationContent(state.Frame), now, open); err != nil {
 			return err
+		}
+		// The transcript row is the receiver's durable queue entry; the root
+		// projects pending child attention from its own journal, so a child
+		// receiver's cold row is queued there in the same step. The root's own
+		// attention stays on its transcript rail.
+		if state.ReceiverDelegateID != "" {
+			if err := c.ensureDelegateAttentionQueuedIfUnresolved(state.ReceiverDelegateID, attentionID); err != nil {
+				return err
+			}
 		}
 		if err := store.Append(jobstore.Event{
 			Kind:      jobstore.EventWatchSendDelivered,

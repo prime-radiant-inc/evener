@@ -36,7 +36,7 @@ func replayRegressionEvents() []Event {
 		preparedEvent("dlg_parent", 1, packet),
 		finishedEvent("dlg_parent", 1, OutcomeCompleted, DispositionReported, "dlg_parent/delivery/1", nil),
 		{Kind: EventDelegateDeliveryAcknowledged, DelegateID: "dlg_parent", DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: "dlg_parent/delivery/1"}},
-		{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
+		attentionQueuedEvent("dlg_child", "att_child", true),
 		startedEvent("dlg_child", 1, TriggerOwnerInput),
 		stopRequestedEvent("dlg_parent"),
 		finishedEvent("dlg_child", 1, OutcomeStopped, DispositionTerminalError, "", stoppedPacket()),
@@ -177,7 +177,8 @@ func TestApplyProjectionRevisionUsesOriginalState(t *testing.T) {
 	got["dlg_target"].Descriptor.FrozenSkillNames = []string{}
 	want["dlg_target"].Descriptor.FrozenSkillNames = []string{}
 	beforeRevision := want["dlg_target"].ProjectionRevision
-	event := Event{Seq: 2, Kind: EventDelegateAttentionChanged, DelegateID: "dlg_target", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: false}}
+	event := attentionQueuedEvent("dlg_target", "att_target", true)
+	event.Seq = 2
 	if err := Apply(want, event); err != nil {
 		t.Fatal(err)
 	}

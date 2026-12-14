@@ -838,13 +838,10 @@ func delegateAttentionDeliveryBacked(attentionID string) bool {
 }
 
 // isDelegateUpdateAttentionID reports whether attentionID names a delegate
-// update's delivery rather than a generation's report. A pre-upgrade transcript
-// can carry a consumed row under a reopened identity, so the reopen chain is
-// stripped first: a reopened update row must keep the update's classification,
-// or the finalization drain stops waking a turn for the child's question.
+// update's delivery rather than a generation's report.
 func isDelegateUpdateAttentionID(attentionID string) bool {
 	deliveryID, ok := strings.CutPrefix(attentionID, delegateAttentionID(""))
-	return ok && delegatestore.IsUpdateDeliveryID(stripDelegateAttentionReopenSegments(deliveryID))
+	return ok && delegatestore.IsUpdateDeliveryID(deliveryID)
 }
 
 // completeDelegateDeliveryCommits acknowledges one tool call's delivery
@@ -1509,15 +1506,6 @@ func (s *Session) flushPendingDelegateDeliveries() error {
 			s.delegateDeliveryWake = false
 			s.resetDelegateDeliveryRetryLocked()
 			s.delegateDeliveryMu.Unlock()
-			// Restore reaches this empty boundary after prepared delivery replay has
-			// drained and after the root runtime, tools, and transcript are ready,
-			// but before the Session is returned to its caller.
-			if s.isRootDelegateAttentionReceiver() && s.delegateController.takeOwedAttentionAdmission() {
-				if err := s.admitOwedDelegateAttentionStarts(); err != nil {
-					return fmt.Errorf("admit owed delegate attention: %w", err)
-				}
-				continue
-			}
 			return nil
 		}
 		plan := s.pendingDelegateDeliveries[0]

@@ -201,11 +201,7 @@ func TestDelegateTools_StatusReadsMetadataWithoutPacketOrAck(t *testing.T) {
 	id := "dlg_status_metadata"
 	seedStableToolDelegate(t, s, id, "", time.Unix(10, 0).UTC(), time.Unix(20, 0).UTC())
 	s.delegateController.mu.Lock()
-	_, err := s.delegateController.appendLocked(delegatestore.Event{
-		Kind:             delegatestore.EventDelegateAttentionChanged,
-		DelegateID:       id,
-		AttentionChanged: &delegatestore.DelegateAttentionChanged{NeedsAttention: true},
-	})
+	_, err := s.delegateController.appendLocked(attentionQueuedEvent(id, "attention-"+id, true))
 	s.delegateController.mu.Unlock()
 	if err != nil {
 		t.Fatalf("seed stable delegate attention: %v", err)

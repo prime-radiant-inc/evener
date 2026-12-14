@@ -513,19 +513,6 @@ func TestNoteDelegateAttentionNil(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// reconcileDelegateAttentionFromTranscripts nil controller
-// ---------------------------------------------------------------------------
-
-func TestReconcileDelegateAttentionFromTranscriptsNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	err := c.reconcileDelegateAttentionFromTranscripts()
-	if err == nil || err.Error() != "delegate attention controller is nil" {
-		t.Fatalf("expected nil controller error, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // tryOpenDelegateAttention nil/empty
 // ---------------------------------------------------------------------------
 

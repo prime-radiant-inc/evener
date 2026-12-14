@@ -14,7 +14,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -83,121 +82,6 @@ type delegateAttentionTransferPlan struct {
 	sourceRef        string
 	targetDelegateID string
 	targetRef        string
-}
-
-type delegateOwedAttentionStart struct {
-	delegateID  string
-	parentID    string
-	attentionID string
-	generation  uint64
-	// turns are the durable turns behind the trigger and the pending items,
-	// read by the same scan that found the generation, so recovery needs no
-	// transcript read after the start commits.
-	turns []schema.Turn
-}
-
-func (c *delegateTreeController) takeOwedAttentionAdmission() bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.owedAdmission {
-		return false
-	}
-	c.owedAdmission = false
-	return true
-}
-
-// owedAttentionStartsFromTranscripts finds accepted attention generations that
-// survived in a child transcript but not in the delegate journal. A zero
-// generation is historical resolution metadata and never creates work.
-func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegateOwedAttentionStart, error) {
-	if c == nil {
-		return nil, errors.New("delegate controller is nil")
-	}
-	c.mu.Lock()
-	refs := make([]coldDelegateAttentionRef, 0, len(c.durable))
-	generations := make(map[string]uint64, len(c.durable))
-	parents := make(map[string]string, len(c.durable))
-	runStarts := make(map[delegateLease]delegatestore.RunTrigger, len(c.runStarts))
-	maps.Copy(runStarts, c.runStarts)
-	stateDir := c.stateDir
-	for id, aggregate := range c.durable {
-		if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || !delegatestore.AttentionProjectionEligible(c.durable, id) {
-			continue
-		}
-		refs = append(refs, coldDelegateAttentionRef{delegateID: id, transcriptRef: aggregate.Descriptor.TranscriptRef})
-		generations[id] = aggregate.Generation
-		parents[id] = aggregate.Descriptor.ParentDelegateID
-	}
-	c.mu.Unlock()
-	slices.SortFunc(refs, func(a, b coldDelegateAttentionRef) int { return cmp.Compare(a.delegateID, b.delegateID) })
-
-	owed := make([]delegateOwedAttentionStart, 0)
-	for _, ref := range refs {
-		path, sessionID, err := delegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
-		if err != nil {
-			return nil, err
-		}
-		fold, err := readExistingDelegateAttentionFold(path, sessionID)
-		if err != nil {
-			return nil, fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
-		}
-		type owedResume struct {
-			attentionID string
-			generation  uint64
-		}
-		resumes := make([]owedResume, 0, len(fold.resumeGenerations))
-		for attentionID, generation := range fold.resumeGenerations {
-			if generation != 0 {
-				resumes = append(resumes, owedResume{attentionID: attentionID, generation: generation})
-			}
-		}
-		slices.SortFunc(resumes, func(a, b owedResume) int {
-			if a.generation != b.generation {
-				return cmp.Compare(a.generation, b.generation)
-			}
-			return cmp.Compare(a.attentionID, b.attentionID)
-		})
-		journalGeneration := generations[ref.delegateID]
-		for _, resume := range resumes {
-			// A claim superseded by its own reopen owes nothing: the failed
-			// start re-delivered the same report under the fresh identity the
-			// reopen minted, and that pending row reaches its presentation
-			// through the ordinary pending path. Admitting the superseded
-			// claim instead would double-present the report, and a chained
-			// refusal's next claim would read as a second owed generation for
-			// one delegate.
-			if _, reopened := fold.content[delegateAttentionReopenID(resume.attentionID, resume.generation)]; reopened {
-				continue
-			}
-			lease := delegateLease{delegateID: ref.delegateID, generation: resume.generation}
-			if trigger, exists := runStarts[lease]; exists {
-				if trigger != delegatestore.TriggerAttention {
-					return nil, fmt.Errorf("delegate %s attention %q resume generation %d matches run trigger %q, want %q", ref.delegateID, resume.attentionID, resume.generation, trigger, delegatestore.TriggerAttention)
-				}
-				continue
-			}
-			if resume.generation <= journalGeneration {
-				return nil, fmt.Errorf("delegate %s attention %q resume generation %d has no exact RunStarted at journal generation %d", ref.delegateID, resume.attentionID, resume.generation, journalGeneration)
-			}
-			if resume.generation != journalGeneration+1 {
-				return nil, fmt.Errorf("delegate %s attention %q owes generation %d after journal generation %d", ref.delegateID, resume.attentionID, resume.generation, journalGeneration)
-			}
-			if len(owed) != 0 && owed[len(owed)-1].delegateID == ref.delegateID {
-				return nil, fmt.Errorf("delegate %s owes multiple attention generations", ref.delegateID)
-			}
-			owed = append(owed, delegateOwedAttentionStart{
-				delegateID:  ref.delegateID,
-				parentID:    parents[ref.delegateID],
-				attentionID: resume.attentionID,
-				generation:  resume.generation,
-				turns:       fold.pendingTurns(resume.attentionID),
-			})
-		}
-	}
-	return owed, nil
 }
 
 func delegateRunStartIndex(events []delegatestore.Event) map[delegateLease]delegatestore.RunTrigger {
@@ -932,6 +816,14 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 			message := fold.content[attentionID]
 			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
 				return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
+			}
+			// Queue the transferred row for the root before the source forgets
+			// it: a crash in between must still leave a row to recover. The
+			// root target keeps its own transcript rail.
+			if plan.targetDelegateID != "" {
+				if err := c.ensureDelegateAttentionQueuedIfUnresolved(plan.targetDelegateID, attentionID); err != nil {
+					return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
+				}
 			}
 			// The source is resolved in the journal alone: its transcript keeps
 			// the rendered message, and a read-only source still transfers.

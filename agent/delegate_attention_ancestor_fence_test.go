@@ -256,12 +256,10 @@ func newFencedGrandchildAttention(t *testing.T) fencedGrandchildAttention {
 			Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
 		},
 		{
-			Kind:       delegatestore.EventDelegateAttentionChanged,
-			TS:         time.Unix(1_700_000_301, 0).UTC(),
-			DelegateID: grandchildDelegateID,
-			AttentionChanged: &delegatestore.DelegateAttentionChanged{
-				NeedsAttention: true,
-			},
+			Kind:            delegatestore.EventDelegateAttentionQueued,
+			TS:              time.Unix(1_700_000_301, 0).UTC(),
+			DelegateID:      grandchildDelegateID,
+			AttentionQueued: &delegatestore.AttentionQueued{AttentionID: "delegate:undeliverable-under-closed-parent", Committed: true},
 		},
 	})
 	if closeErr := store.Close(); err == nil {

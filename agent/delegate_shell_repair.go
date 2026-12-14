@@ -65,14 +65,14 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("stable shell source journal %s is not a regular file", target.storePath)
 		}
-		if err := repairStableShellAttentionTarget(target, stateDir, now, open); err != nil {
+		if err := repairStableShellAttentionTarget(c, target, stateDir, now, open); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
+func repairStableShellAttentionTarget(c *delegateTreeController, target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
 	store, err := jobstore.Open(target.storePath)
 	if err != nil {
 		return err
@@ -108,6 +108,13 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
 		content := stableShellAttentionContent(target.storePath, target.descriptor, record)
 		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now(), open); err != nil {
+			return err
+		}
+		// The transcript row is the child's durable queue entry; the root
+		// projects pending child attention from its own journal, so the row is
+		// queued there in the same step. A warm delivery queues it in the append
+		// that makes the message durable.
+		if err := c.ensureDelegateAttentionQueuedIfUnresolved(target.delegateID, attentionID); err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{

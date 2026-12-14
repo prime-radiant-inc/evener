@@ -178,13 +178,7 @@ func startDelegateAttentionEvidenceGeneration(t *testing.T, c *delegateTreeContr
 func startDelegateAttentionEvidenceGenerationFor(t *testing.T, c *delegateTreeController, delegateID string, runtime *Session) delegateLease {
 	t.Helper()
 	c.mu.Lock()
-	if _, err := c.appendLocked(delegatestore.Event{
-		Kind:       delegatestore.EventDelegateAttentionChanged,
-		DelegateID: delegateID,
-		AttentionChanged: &delegatestore.DelegateAttentionChanged{
-			NeedsAttention: true,
-		},
-	}); err != nil {
+	if _, err := c.appendLocked(attentionQueuedEvent(delegateID, "attention-"+delegateID, true)); err != nil {
 		c.mu.Unlock()
 		t.Fatalf("append attention projection: %v", err)
 	}

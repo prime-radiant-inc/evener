@@ -153,7 +153,6 @@ type delegateTreeController struct {
 	closing         bool
 	reconcileOrder  []delegateLease
 	runStarts       map[delegateLease]delegatestore.RunTrigger
-	owedAdmission   bool
 	emitUpdate      func(delegateUpdatePlan)
 	// appendFault, when set, fails appendLocked's durable append before it
 	// reaches the store. Tests inject a chosen append error; nil in
@@ -527,7 +526,6 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		releasing:           make(map[string]*Session),
 		reconcileOrder:      delegateOpenRunOrder(events, durable),
 		runStarts:           runStarts,
-		owedAdmission:       true,
 	}
 	for _, event := range events {
 		if event.Created != nil {

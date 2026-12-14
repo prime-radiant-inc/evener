@@ -212,7 +212,7 @@ func TestIntentEventEnvelopeValidation(t *testing.T) {
 		t.Fatal("envelope accepted an event whose payload was missing")
 	}
 	overfull := intentEvent("dlg_alpha", 1, "Reading the board's row tests.")
-	overfull.AttentionChanged = &DelegateAttentionChanged{NeedsAttention: true}
+	overfull.AttentionHeld = &AttentionHeld{AttentionID: "att_alpha", Generation: 1}
 	if err := validateEventEnvelope(overfull); err == nil {
 		t.Fatal("envelope accepted an event carrying two payloads")
 	}

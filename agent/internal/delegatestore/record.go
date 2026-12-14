@@ -181,32 +181,26 @@ type SandboxSnapshot struct {
 
 type Aggregate struct {
 	// CreatedAt is immutable membership order, independent of later run updates.
-	CreatedAt          time.Time       `json:"created_at,omitzero"`
-	DelegateID         string          `json:"delegate_id"`
-	Descriptor         Descriptor      `json:"descriptor"`
-	Generation         uint64          `json:"generation"`
-	Trigger            RunTrigger      `json:"trigger,omitempty"`
-	Phase              Phase           `json:"phase"`
-	CurrentRunOpen     bool            `json:"current_run_open"`
-	InlineOnly         bool            `json:"inline_only,omitempty"`
-	OwnerCellID        string          `json:"owner_cell_id,omitempty"`
-	OwnerCallID        string          `json:"owner_call_id,omitempty"`
-	PreparedTerminal   *TerminalPacket `json:"prepared_terminal,omitempty"`
-	Resumable          bool            `json:"resumable"`
-	NotResumableReason string          `json:"not_resumable_reason,omitempty"`
-	NeedsAttention     bool            `json:"needs_attention"`
-	// AttentionHoldReleasedGeneration is the newest generation whose settled
-	// user-stop quiet a later event released. It is monotonic and zero when no
-	// release was ever journaled, and it is deliberately not part of
-	// publicProjection: it orders the quiet against its release for a cold
-	// restore, and no client reads it.
-	AttentionHoldReleasedGeneration uint64            `json:"attention_hold_released_generation,omitempty"`
-	RunStartedAt                    time.Time         `json:"run_started_at,omitzero"`
-	LatestActivityAt                time.Time         `json:"latest_activity_at,omitzero"`
-	LatestIntent                    string            `json:"latest_intent,omitempty"`
-	LatestOutcome                   *Outcome          `json:"latest_outcome,omitempty"`
-	LatestPacket                    *TerminalPacket   `json:"latest_packet,omitempty"`
-	PendingDeliveries               []PendingDelivery `json:"pending_deliveries,omitempty"`
+	CreatedAt          time.Time         `json:"created_at,omitzero"`
+	DelegateID         string            `json:"delegate_id"`
+	Descriptor         Descriptor        `json:"descriptor"`
+	Generation         uint64            `json:"generation"`
+	Trigger            RunTrigger        `json:"trigger,omitempty"`
+	Phase              Phase             `json:"phase"`
+	CurrentRunOpen     bool              `json:"current_run_open"`
+	InlineOnly         bool              `json:"inline_only,omitempty"`
+	OwnerCellID        string            `json:"owner_cell_id,omitempty"`
+	OwnerCallID        string            `json:"owner_call_id,omitempty"`
+	PreparedTerminal   *TerminalPacket   `json:"prepared_terminal,omitempty"`
+	Resumable          bool              `json:"resumable"`
+	NotResumableReason string            `json:"not_resumable_reason,omitempty"`
+	NeedsAttention     bool              `json:"needs_attention"`
+	RunStartedAt       time.Time         `json:"run_started_at,omitzero"`
+	LatestActivityAt   time.Time         `json:"latest_activity_at,omitzero"`
+	LatestIntent       string            `json:"latest_intent,omitempty"`
+	LatestOutcome      *Outcome          `json:"latest_outcome,omitempty"`
+	LatestPacket       *TerminalPacket   `json:"latest_packet,omitempty"`
+	PendingDeliveries  []PendingDelivery `json:"pending_deliveries,omitempty"`
 	// PendingAttention is the delegate's durable queue of attention rows: the
 	// reports, updates and notices the delegate still owes a presentation.
 	// NeedsAttention is a projection of this queue, recomputed by the same

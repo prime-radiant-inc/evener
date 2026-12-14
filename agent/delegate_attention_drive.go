@@ -254,9 +254,8 @@ func (s *Session) launchAcceptedDelegateAttention(sub *subagent, started delegat
 	resetSubagentForRunLocked(sub, runCancel, started.startedAt)
 	// Hand the start claim over to the run under one hold, so the child never
 	// reads idle between the committed start and the run that owns it. The
-	// clear is unconditional: the owed-attention bootstrap reaches here
-	// without having taken the claim, and clearing a flag it never set is
-	// harmless because running is already true under this same hold.
+	// clear is unconditional: clearing a flag already false is harmless
+	// because running is already true under this same hold.
 	sub.driving = false
 	sub.mu.Unlock()
 	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
@@ -265,7 +264,7 @@ func (s *Session) launchAcceptedDelegateAttention(sub *subagent, started delegat
 	return nil
 }
 
-func (s *Session) restoreColdDelegateAttentionRuntime(delegateID string, gates ...*owedBootstrapRestore) (*Session, *subagent, error) {
+func (s *Session) restoreColdDelegateAttentionRuntime(delegateID string) (*Session, *subagent, error) {
 	if s == nil || s.delegateController == nil || delegateID == "" {
 		return nil, nil, errors.New("cold delegate attention restore identity is incomplete")
 	}
@@ -288,16 +287,16 @@ func (s *Session) restoreColdDelegateAttentionRuntime(delegateID string, gates .
 	if observer := s.delegateRestoreAfterCommit; observer != nil {
 		observer(delegateID)
 	}
-	owner, err := s.restoreColdDelegateOwnerRuntime(parentID, gates...)
+	owner, err := s.restoreColdDelegateOwnerRuntime(parentID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	sub, err := s.reconstructDelegateAttentionRuntime(owner, started, delegateRuntimeAttachIdle, gates...)
+	sub, err := s.reconstructDelegateAttentionRuntime(owner, started)
 	return owner, sub, err
 }
 
-func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started delegateStartCommit, mode delegateRuntimeAttachMode, gates ...*owedBootstrapRestore) (*subagent, error) {
+func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started delegateStartCommit) (*subagent, error) {
 	runtime := delegateRuntime{owner: owner}
 	sub, restored, finishRestore, err := runtime.restoreIdleForSend(started)
 	if err != nil {
@@ -309,27 +308,17 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 		finishRestore(nil, err)
 		return nil, err
 	}
-	var installation *delegateIdleRuntimeInstallation
-	if mode == delegateRuntimeAttachIdle {
-		installation, err = s.delegateController.beginIdleRuntimeInstallation(started.lease.delegateID)
-		if err != nil {
-			if restored {
-				sub.sess.discardRestoredCandidate()
-			}
-			finishRestore(nil, err)
-			return nil, err
+	installation, err := s.delegateController.beginIdleRuntimeInstallation(started.lease.delegateID)
+	if err != nil {
+		if restored {
+			sub.sess.discardRestoredCandidate()
 		}
-		defer installation.release()
+		finishRestore(nil, err)
+		return nil, err
 	}
+	defer installation.release()
 	attach := func(selected *subagent) error {
-		switch mode {
-		case delegateRuntimeAttachIdle:
-			return installation.attach(selected.sess)
-		case delegateRuntimeAttachStarted:
-			return s.delegateController.AttachRuntime(started.lease, selected.sess)
-		default:
-			return errDelegateTargetBusy
-		}
+		return installation.attach(selected.sess)
 	}
 	if restored {
 		candidate := sub
@@ -352,12 +341,7 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 		owner.delegateRestoreBeforeSideEffects(sub.sess)
 	}
 	bindDelegateActivityToOwner(sub.sess, s.delegateController, started.lease, owner)
-	if restored && len(gates) != 0 {
-		if err := gates[0].add(owner, sub, started); err != nil {
-			finishRestore(nil, err)
-			return nil, err
-		}
-	} else if restored {
+	if restored {
 		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
 			sub.sess.emit(warningDataFromError("restored delegate side effects incomplete", err))
 		}
@@ -365,14 +349,14 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	finishRestore(sub, nil)
 	return sub, nil
 }
-func (s *Session) restoreColdDelegateOwnerRuntime(parentID string, gates ...*owedBootstrapRestore) (*Session, error) {
+func (s *Session) restoreColdDelegateOwnerRuntime(parentID string) (*Session, error) {
 	if parentID == "" {
 		return s, nil
 	}
 	if resident := s.delegateController.residentDelegateRuntime(parentID); resident != nil {
 		return resident, nil
 	}
-	_, parent, err := s.restoreColdDelegateAttentionRuntime(parentID, gates...)
+	_, parent, err := s.restoreColdDelegateAttentionRuntime(parentID)
 	if err != nil {
 		return nil, err
 	}

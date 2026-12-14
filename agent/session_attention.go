@@ -12,7 +12,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -285,10 +284,9 @@ func extendDelegateAttention(prior delegateAttentionFold, entries []transcript.E
 // generation presents one report, so two ids cannot both claim it. A claim
 // is live until its own reopen row exists: the failed start re-delivered
 // the same report under the fresh identity, so the claim it left binds
-// nothing and any pending row may take the generation over — the same
-// liveness the restore read applies to owed starts, so the two cannot
-// disagree about which claims still bind. Map order cannot change the
-// verdict: the scan visits every claim and conflicts on the first live one.
+// nothing and any pending row may take the generation over. Map order
+// cannot change the verdict: the scan visits every claim and conflicts on
+// the first live one.
 func delegateAttentionResumeClaimConflict(fold delegateAttentionFold, attentionID string, generation uint64) (string, bool) {
 	if generation == 0 {
 		return "", false
@@ -845,39 +843,6 @@ func delegateAttentionReopenSuffix(generation uint64) string {
 	return fmt.Sprintf("%s%d", delegateAttentionReopenMarker, generation)
 }
 
-// stripDelegateAttentionReopenSegments reduces id to the identity its reopen
-// chain was minted from: reopen segments are only ever appended, so trimming
-// every trailing marker+generation segment leaves the original row's id. An
-// id that does not end in a well-formed segment is returned unchanged.
-func stripDelegateAttentionReopenSegments(id string) string {
-	for {
-		source, _, ok := cutDelegateAttentionReopenSegment(id)
-		if !ok {
-			return id
-		}
-		id = source
-	}
-}
-
-// cutDelegateAttentionReopenSegment trims one trailing reopen segment off id,
-// reporting the source identity the segment was minted from and the failed
-// start's generation it keyed. An id that does not end in a well-formed
-// segment reports itself whole with ok false — the one definition of the
-// segment's shape, shared by the id stripper, which loops cuts down to the
-// base, and the cold restore's derived hold, which keys the immediate
-// source's resume claim.
-func cutDelegateAttentionReopenSegment(id string) (source string, generation uint64, ok bool) {
-	base, segment, found := strings.CutLast(id, delegateAttentionReopenMarker)
-	if !found {
-		return id, 0, false
-	}
-	generation, err := strconv.ParseUint(segment, 10, 64)
-	if err != nil {
-		return id, 0, false
-	}
-	return base, generation, true
-}
-
 // pendingDelegateAttentionIDsLocked lists the attention rows still owed by this
 // session. The root keeps its transcript rail; a child delegate reads the
 // unheld rows of its durable queue, which is the single authority for what it
@@ -1119,15 +1084,6 @@ func (s *Session) holdAcceptedTrigger(attentionID string) {
 	s.attentionAcceptedID = attentionID
 	s.attentionAcceptedCause = cause
 	s.attentionMu.Unlock()
-}
-
-// restoreAcceptedTrigger latches the trigger of a restarted owed generation
-// and puts its turn and the pending items' turns (turns, in arrival order)
-// back into the resumed history, which a compaction marker after them would
-// have cut.
-func (s *Session) restoreAcceptedTrigger(attentionID string, turns []schema.Turn) error {
-	s.holdAcceptedTrigger(attentionID)
-	return s.restoreAttentionTurns(turns, nil)
 }
 
 // clearAcceptedDelegateTrigger drops the accepted trigger a generation latched
