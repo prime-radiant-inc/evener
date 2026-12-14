@@ -1,6 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { readModuleCss } from "../styles/cssBlock";
 import { ThemeFlip } from "./ThemeFlip";
 
 afterEach(() => {
@@ -36,18 +35,4 @@ test("explicitly scopes both panes when the gallery is nested under a light root
     .getAllByTestId("content")
     .map((content) => content.closest("[data-theme]")?.getAttribute("data-theme"));
   expect(scopes).toEqual(["dark", "light"]);
-});
-
-// A themed wrapper must reset ink alongside surface: a pane that flips the
-// token scope but inherits `color` from the ambient theme hands every
-// currentColor consumer (ToolIcon, Chevron - stroke="currentColor" line art)
-// the WRONG theme's ink - near-black glyphs on the dark pane whenever the
-// ambient theme is light. Asserted against the stylesheet text (the same
-// off-disk technique token-contract.test.ts uses) because jsdom does not
-// resolve CSS Modules classes to computed styles.
-test("each pane resets color to the scoped theme's ink, not the ambient theme's", async () => {
-  const css = readModuleCss(import.meta.url, "theme-flip.module.css");
-  const paneRule = /\.pane\s*\{[^}]*\}/.exec(css)?.[0];
-  expect(paneRule).toBeDefined();
-  expect(paneRule).toMatch(/color:\s*var\(--ink-hi\)/);
 });

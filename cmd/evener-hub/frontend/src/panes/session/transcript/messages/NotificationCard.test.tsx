@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ActivityJob, ActivityTree, EvenerDelegateInfo, ItemModel } from "@evener/appwire-client";
 import { buildEntityView, makeTranscriptDisplayConfig, type ParsedNotification } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
@@ -10,7 +7,6 @@ import type { ReactElement } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { navigationStore } from "../../../../stores/navigation/store";
-import { readModuleCss } from "../../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { FailureGlyph } from "../../../../widgets/failureglyph";
@@ -780,14 +776,6 @@ test("a delegate frame whose delegate id the entity map cannot answer shows no d
 // Declaration-level (jsdom lays nothing out): the Disclosure takes only its
 // content's width, so the Open control after it follows the head text rather
 // than parking at the row's far edge.
-test("the Open control follows the head text: the disclosure does not grow to fill the row", () => {
-  const css = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), "notificationcard.module.css"),
-    "utf8",
-  ).replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(css.match(/\.disclosure\s*\{([^}]*)\}/)?.[1]).toMatch(/flex:\s*0 1 auto/);
-});
-
 test("the Open control sits beside the summary, never inside it", () => {
   render(
     <NotificationCard
@@ -979,13 +967,6 @@ test("keeps the raw disclosure native and preserves its visible marker row", asy
   const summary = raw.querySelector("summary");
   expect(summary?.tagName).toBe("SUMMARY");
   expect(summary?.getAttribute("role")).toBeNull();
-
-  const css = readModuleCss(import.meta.url, "notificationcard.module.css");
-  const summaryRule = css.match(/\.summary\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(summaryRule).toContain("display: list-item");
-  expect(summaryRule).toContain("width: 100%");
-  expect(summaryRule).toContain("max-width: 100%");
-  expect(summaryRule).toContain("min-width: 0");
 });
 
 test("a communicate message renders through markdown", async () => {

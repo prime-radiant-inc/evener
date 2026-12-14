@@ -36,7 +36,6 @@ const CLASS = {
   root: requireClass(styles.root, "markdown.module.css", "root"),
   inlineCode: requireClass(styles.inlineCode, "markdown.module.css", "inlineCode"),
   bubble: requireClass(styles.markdownBubble, "markdown.module.css", "markdownBubble"),
-  bubbleCompact: requireClass(styles.markdownBubbleCompact, "markdown.module.css", "markdownBubbleCompact"),
   tableWrap: requireClass(styles.tableWrap, "markdown.module.css", "tableWrap"),
   tableReflow: requireClass(styles.tableReflow, "markdown.module.css", "tableReflow"),
   cellValue: requireClass(styles.cellValue, "markdown.module.css", "cellValue"),
@@ -417,20 +416,9 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   );
 }
 
-export function MarkdownBubble({
-  source,
-  density = "default",
-  dataTestId,
-}: {
-  source: string;
-  density?: "default" | "compact";
-  dataTestId?: string;
-}) {
+export function MarkdownBubble({ source, dataTestId }: { source: string; dataTestId?: string }) {
   return (
-    <div
-      className={`${CLASS.bubble}${density === "compact" ? ` ${CLASS.bubbleCompact}` : ""}`}
-      data-testid={dataTestId}
-    >
+    <div className={CLASS.bubble} data-testid={dataTestId}>
       <Markdown source={source} />
     </div>
   );

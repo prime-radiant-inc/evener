@@ -20,7 +20,57 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
+
+// bootDelegationRoot boots the fixture's serve process, starts the held parent
+// turn, launches the MCP helper bound to that turn and initializes it. The
+// returned close tears those down in the same order a test that spelled the
+// steps out deferred them, so the caller uses it as `defer closeRoot()`. A
+// mutation id may name the held turn; the default matches startHeldTurn.
+// Each step's teardown is deferred until the whole sequence succeeds, so a
+// fatal anywhere in it unwinds exactly the steps that already ran, in the
+// reverse order the tests used to defer them. A defer is required rather than
+// t.Cleanup because Go cancels t.Context() before running cleanups, and the
+// turn interrupt needs the live context. The returned close owns teardown on
+// the success path, so the failure-only defers never run there.
+func bootDelegationRoot(t *testing.T, f *acpMCPFixture, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	mutationID := "mcp-hold"
+	if len(mutationIDs) > 0 {
+		mutationID = mutationIDs[0]
+	}
+	var ok bool
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer func() {
+		if !ok {
+			closeOwner()
+		}
+	}()
+
+	held := f.startHeldTurnAs(client, entry, mutationID)
+	defer func() {
+		if !ok {
+			f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+		}
+	}()
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer func() {
+		if !ok {
+			session.close()
+		}
+	}()
+
+	initializeMCPHelper(t, session)
+	ok = true
+	return client, entry, session, func() {
+		defer closeOwner()
+		defer f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+		session.close()
+	}
+}
 
 const (
 	// delegationReportPageBytes is the largest report page a delegate_read
@@ -1024,15 +1074,8 @@ func TestServeACPDelegationStartAndReadReport(t *testing.T) {
 func TestServeACPDelegationSendAndStopDispatch(t *testing.T) {
 	f := newACPMCPFixture(t)
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"child-alpha\"]\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	held := f.startHeldTurn(client, entry)
-	defer f.cancelHeldTurn(client, entry, held.Turn)
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
 
 	for id, tool := range map[int]string{10: "delegate_send", 11: "delegate_stop"} {
 		if code := delegationToolErrorCode(t, session, id, tool, map[string]any{}); code != "invalid_arguments" {
@@ -1087,4 +1130,199 @@ func delegationToolErrorCode(t *testing.T, session *mcpSession, id int, tool str
 		t.Fatalf("%s refusal envelope = %+v, want a code and a reason line", tool, envelope)
 	}
 	return envelope.Code
+}
+
+// wantDelegationInputRefusalCode is the typed refusal a delegate_start argument
+// violation answers: the same input-validation code the harness gate already
+// uses, never the retryable-looking unavailable.
+const wantDelegationInputRefusalCode = "invalid_arguments"
+
+// delegationStartRequiredInputs is the argument set delegate_start's advertised
+// schema must mark required: every field its dispatcher reads.
+var delegationStartRequiredInputs = []string{"harness", "name", "brief", "request_id"}
+
+// bootDelegationInputRoot boots a delegation-enabled root with one child peer
+// and returns the launched helper beside its parent session. The caller defers
+// the returned close, which interrupts the held turn and tears the root down
+// while the fixture context is still live.
+func bootDelegationInputRoot(t *testing.T) (*acpMCPFixture, rendezvous.Entry, *mcpSession, func()) {
+	t.Helper()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness("child-input", t.TempDir(), "end-turn") +
+		"\n[mcp.fixture]\nchildren = [\"child-input\"]\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	held := f.startHeldTurn(client, entry)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	initializeMCPHelper(t, session)
+	return f, entry, session, func() {
+		f.cancelHeldTurn(client, entry, held.Turn)
+		session.close()
+		closeOwner()
+	}
+}
+
+// TestServeACPDelegationStartAdvertisesRequiredInputs pins the advertised
+// argument contract: delegate_start marks all four mandatory inputs required.
+func TestServeACPDelegationStartAdvertisesRequiredInputs(t *testing.T) {
+	_, _, session, closeRoot := bootDelegationInputRoot(t)
+	defer closeRoot()
+
+	raw, class, code := session.call(2, "tools/list", map[string]any{}, mcpHelperCallWait)
+	if class != mcpReplyResult {
+		t.Fatalf("tools/list outcome = %q with code %d, want a result", class, code)
+	}
+	var listed struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Required []string `json:"required"`
+			} `json:"inputSchema"` //nolint:tagliatelle // the MCP tools/list wire key is camelCase
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("tools/list is not a tool list: %v", err)
+	}
+	schema, found := struct {
+		Required []string `json:"required"`
+	}{}, false
+	for _, tool := range listed.Tools {
+		if tool.Name == "delegate_start" {
+			schema, found = tool.InputSchema, true
+		}
+	}
+	if !found {
+		t.Fatalf("tools/list advertises no delegate_start input schema")
+	}
+	sortedGot := slices.Clone(schema.Required)
+	sortedWant := slices.Clone(delegationStartRequiredInputs)
+	slices.Sort(sortedGot)
+	slices.Sort(sortedWant)
+	if !slices.Equal(sortedGot, sortedWant) {
+		t.Fatalf("delegate_start required inputs = %v, want exactly %v", schema.Required, delegationStartRequiredInputs)
+	}
+}
+
+// TestServeACPDelegationStartRefusesInvalidInputs pins the input-validation
+// refusal: a missing brief, a missing request_id and an oversized brief all
+// answer the typed input code and journal nothing.
+func TestServeACPDelegationStartRefusesInvalidInputs(t *testing.T) {
+	f, entry, session, closeRoot := bootDelegationInputRoot(t)
+	defer closeRoot()
+
+	for i, tc := range []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"missing brief", map[string]any{
+			"harness": "child-input", "name": "no-brief", "request_id": "req-input-1",
+		}},
+		{"missing request id", map[string]any{
+			"harness": "child-input", "name": "no-request", "brief": "a brief",
+		}},
+		{"oversized brief", map[string]any{
+			"harness": "child-input", "name": "huge-brief",
+			"brief": strings.Repeat("b", 16<<10+1), "request_id": "req-input-3",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := delegationToolErrorCode(t, session, 10+i, "delegate_start", tc.arguments)
+			if got != wantDelegationInputRefusalCode {
+				t.Fatalf("delegate_start %s refusal code = %q, want the input-validation code %q",
+					tc.name, got, wantDelegationInputRefusalCode)
+			}
+			assertDelegationJournalEmpty(t, f.state, entry.SessionID)
+		})
+	}
+}
+
+// delegationSettlementKinds is the order a normal settlement batch commits in:
+// the prepared terminal packet, the run finish, the optional resumability
+// closure, and the delivery acknowledgement.
+var delegationSettlementKinds = []string{
+	"delegate_terminal_prepared",
+	"delegate_run_finished",
+	"delegate_resumability_closed",
+	"delegate_delivery_acknowledged",
+}
+
+// delegationEventGeneration returns one settlement event's nested generation.
+func delegationEventGeneration(t *testing.T, event map[string]any, field string) uint64 {
+	t.Helper()
+	generation, ok := journalObject(t, event, field)["generation"].(float64)
+	if !ok {
+		t.Fatalf("journal %s carries no numeric generation: %v", field, event[field])
+	}
+	return uint64(generation)
+}
+
+// TestServeACPDelegationSettlementJournalsThePacketOnce pins the division of
+// labour inside one normal settlement batch: the terminal packet belongs to
+// delegate_terminal_prepared alone, delegate_run_finished carries none, and
+// the batch commits prepared, finished, [closed], acknowledged in that order.
+func TestServeACPDelegationSettlementJournalsThePacketOnce(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness("child-settlement", t.TempDir(), "reset-text") +
+		"\n[mcp.fixture]\nchildren = [\"child-settlement\"]\n")
+	_, entry, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	receipt := startDelegation(t, session, 10, map[string]any{
+		"harness": "child-settlement", "name": "settlement",
+		"brief": "report once", "request_id": "req-settlement-1",
+	})
+	settled := waitDelegationSettled(t, session, 20, receipt.Run)
+	if settled.Text != delegationChildTrailingText {
+		t.Fatalf("delegate_read text = %q, want the trailing report %q", settled.Text, delegationChildTrailingText)
+	}
+
+	events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+
+	prepared := journalEventsOfKind(events, receipt.ChildID, "delegate_terminal_prepared")
+	if len(prepared) != 1 {
+		t.Fatalf("journal carries %d delegate_terminal_prepared events for %s, want exactly 1",
+			len(prepared), receipt.ChildID)
+	}
+	if got := delegationEventGeneration(t, prepared[0], "terminal_prepared"); got != settled.Generation {
+		t.Fatalf("terminal_prepared generation = %d, want the settled run's %d", got, settled.Generation)
+	}
+	packet := journalObject(t, journalObject(t, prepared[0], "terminal_prepared"), "packet")
+	if got := journalString(t, packet, "message"); got != delegationChildTrailingText {
+		t.Fatalf("terminal_prepared packet message = %q, want the report %q", got, delegationChildTrailingText)
+	}
+
+	finished := journalEventsOfKind(events, receipt.ChildID, "delegate_run_finished")
+	if len(finished) != 1 {
+		t.Fatalf("journal carries %d delegate_run_finished events for %s, want exactly 1",
+			len(finished), receipt.ChildID)
+	}
+	if got := delegationEventGeneration(t, finished[0], "run_finished"); got != settled.Generation {
+		t.Fatalf("run_finished generation = %d, want the settled run's %d", got, settled.Generation)
+	}
+	committed := []string{}
+	for _, event := range events {
+		if journalOptionalString(event, "delegate_id") != receipt.ChildID {
+			continue
+		}
+		if kind := journalOptionalString(event, "kind"); slices.Contains(delegationSettlementKinds, kind) {
+			committed = append(committed, kind)
+		}
+	}
+	want := []string{"delegate_terminal_prepared", "delegate_run_finished"}
+	if slices.Contains(committed, "delegate_resumability_closed") {
+		want = append(want, "delegate_resumability_closed")
+	}
+	want = append(want, "delegate_delivery_acknowledged")
+	if !slices.Equal(committed, want) {
+		t.Fatalf("settlement batch commits %v, want exactly %v", committed, want)
+	}
+
+	runFinished := journalObject(t, finished[0], "run_finished")
+	if runPacket, present := runFinished["packet"]; present && runPacket != nil {
+		t.Fatalf("delegate_run_finished carries the packet %v, want the terminal packet only in delegate_terminal_prepared",
+			runPacket)
+	}
 }

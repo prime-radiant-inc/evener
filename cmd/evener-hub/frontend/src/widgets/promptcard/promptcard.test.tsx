@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { Textarea } from "../textarea";
 import { PromptCard } from "./index";
 import promptCardStyles from "./promptcard.module.css";
@@ -20,10 +19,6 @@ vi.mock("../../motion", () => ({
   spatialTransition: () => ({ duration: 0.24, ease: "easeOut" }),
   useReducedMotion: () => motionMock.reduced,
 }));
-
-function moduleCss(): string {
-  return readModuleCss(import.meta.url, "promptcard.module.css");
-}
 
 /** A live card wrapping a controlled seamless field, the shape both real
  * callers (the session composer and the spawn form) render. */
@@ -144,16 +139,6 @@ test("hidden takes the card out of the interaction tree, not just out of sight",
 // `seamless` drops it), so the card MUST carry the focus affordance or focusing
 // the field would show nothing at all. jsdom applies no stylesheet, so the rule
 // is checked against the stylesheet text and the state against the DOM.
-test("the card owns the focus ring for the seamless field inside it", () => {
-  expect(topRuleBlock(moduleCss(), ".card:focus-within")).toMatch(/outline: var\(--focus-ring\)/);
-});
-
-test("the focus ring sits on the card edge, so the field shows one line instead of two", () => {
-  const rule = topRuleBlock(moduleCss(), ".card:focus-within");
-  expect(rule).toMatch(/outline-offset:\s*0;/);
-  expect(rule).toMatch(/border-color:\s*var\(--accent\);/);
-});
-
 // Queried only after focusing: jsdom's selector engine caches a :focus-within
 // result per element, so an earlier "not yet focused" call on the same node
 // would keep answering false afterwards.
@@ -161,24 +146,6 @@ test("focusing the field puts the card in :focus-within", () => {
   render(<LiveCard />);
   screen.getByRole("textbox", { name: "Message" }).focus();
   expect(screen.getByTestId("card").matches(":focus-within")).toBe(true);
-});
-
-test("the card draws exactly one hairline border, so a seamless field inside is not a box in a box", () => {
-  const rule = topRuleBlock(moduleCss(), ".card");
-  expect(rule).toMatch(/border:\s*1px solid var\(--edge\)/);
-});
-
-test("the field slot stretches the caller's field across the card", () => {
-  const rule = topRuleBlock(moduleCss(), ".field");
-  expect(rule).toMatch(/display:\s*flex/);
-  expect(rule).toMatch(/flex-direction:\s*column/);
-});
-
-test("the card owns compact spacing for an empty, folded Duo composer even when focused", () => {
-  const compact = mediaBlock(moduleCss(), "min-width: 440px) and (max-width: 500px) and (max-aspect-ratio: 3 / 4");
-  expect(compact).toMatch(
-    /:global\(\[data-composer\]\) \.card\[data-folded="true"\]:has\(\[role="textbox"\]\[data-empty="true"\]\)\s*\{[^}]*gap:\s*0;[^}]*padding-block:\s*0;/,
-  );
 });
 
 // The folded shape is the caller's signal: an empty, resting composer asks

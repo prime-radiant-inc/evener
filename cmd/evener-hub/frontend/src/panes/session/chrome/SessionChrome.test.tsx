@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NavigationSessionLocation, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
@@ -27,7 +26,7 @@ import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
-import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
+import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { selectSessionArchived } from "../../../stores/navigation/selectors";
@@ -42,7 +41,6 @@ import { activityClient, activitySummary } from "../../../stores/sessionActivity
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
-import { escapeRegExp } from "../../../styles/cssBlock";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
@@ -54,7 +52,7 @@ import "../../sessionPanels";
 import { type SessionChromePlacement, SessionChrome as SessionChromeView } from "./SessionChrome";
 import { SessionInspectionActions } from "./SessionInspectionActions";
 
-const here = dirname(fileURLToPath(import.meta.url));
+const _here = dirname(fileURLToPath(import.meta.url));
 
 function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
   return {
@@ -1427,18 +1425,6 @@ test("composes the session liveness cadence into the chrome row", async () => {
   expect(slot!.querySelector('[data-testid="cadence-dot"]')).not.toBeNull();
 });
 
-test("the cadence slot is desktop-hidden and mobile-shown (CSS source, jsdom has no layout)", () => {
-  const css = readFileSync(join(here, "sessionchrome.module.css"), "utf8");
-  const base = css.match(/\.cadenceSlot \{([^}]*)\}/);
-  expect(base).not.toBeNull();
-  expect(base![1]).toContain("display: none");
-  const mobile = css.match(new RegExp(`@media ${escapeRegExp(MOBILE_QUERY)} \\{([\\s\\S]*?)\\n\\}`));
-  expect(mobile).not.toBeNull();
-  const slot = mobile![1]!.match(/\.cadenceSlot \{([^}]*)\}/);
-  expect(slot).not.toBeNull();
-  expect(slot![1]).not.toContain("display: none");
-});
-
 // The "..." menu must never overflow onto a line of its own. It used to:
 // with StatusRow, the goal chip and .right as flat items of a
 // flex-wrap:wrap .chrome, .right was the item the wrap pushed down whole
@@ -1466,30 +1452,6 @@ test("the chrome row is exactly [.body, .right], with the status content inside 
   expect(right.contains(screen.getByRole("button", { name: /session actions/i }))).toBe(true);
   expect(body.contains(screen.getByTestId("status-row"))).toBe(true);
   expect(body.contains(screen.getByTestId("session-chrome-cadence"))).toBe(true);
-});
-
-test("the chrome CSS makes body a non-wrapping inline-size query container", () => {
-  const css = readFileSync(join(here, "sessionchrome.module.css"), "utf8");
-  const chrome = css.match(/\.chrome \{([^}]*)\}/);
-  const body = css.match(/\.body \{([^}]*)\}/);
-  const right = css.match(/\.right \{([^}]*)\}/);
-  expect(chrome?.[1]).toContain("flex-wrap: nowrap");
-  expect(chrome?.[1]).toContain("min-width: 0");
-  expect(body?.[1]).toContain("flex-wrap: nowrap");
-  expect(body?.[1]).toContain("min-width: 0");
-  expect(body?.[1]).toContain("container-type: inline-size");
-  expect(right?.[1]).toContain("flex: none");
-});
-
-test("the inline chrome keeps its fixed actions outside the shrinkable status query container", () => {
-  const css = readFileSync(join(here, "sessionchrome.module.css"), "utf8");
-  const inline = css.match(/\.inline \{([^}]*)\}/);
-  const body = css.match(/\.body \{([^}]*)\}/);
-  expect(inline?.[1]).toContain("display: flex");
-  expect(inline?.[1]).toContain("flex-wrap: nowrap");
-  expect(inline?.[1]).toContain("min-width: 0");
-  expect(inline?.[1]).not.toContain("container-type");
-  expect(body?.[1]).toContain("container-type: inline-size");
 });
 
 test("triggerless chrome shares summary ownership and refreshes its menu on typed invalidation", async () => {

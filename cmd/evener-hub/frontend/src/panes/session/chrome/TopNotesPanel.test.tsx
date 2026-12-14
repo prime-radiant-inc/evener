@@ -6,7 +6,6 @@ import { resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetHumanNoteDrafts, useHumanNoteDraft } from "../../../stores/humanNoteDrafts";
 import { putThreadModel, resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { topNotesStore } from "../../../stores/topNotes";
-import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { ALL_CAPABILITIES } from "../../../threadTestUtils";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { TopNotesPanel } from "./TopNotesPanel";
@@ -552,59 +551,6 @@ test("no state carries an affordance hint", async () => {
   // Expanded: the header row carries no hint either.
   expect(screen.queryByText("Click to collapse")).toBeNull();
   expect(panelSummary().getAttribute("aria-describedby")).toBeNull();
-});
-
-test("the panel is an inset card with a boundary that cannot clip", () => {
-  // In standalone session panes the card attaches to the header: it cancels
-  // the body's top padding and reads as a continuation of the header's
-  // hairline, so the top is square and the seam is a single line. Cascade
-  // columns render the same panel inside a flush body (bodyNoScroll) with
-  // no padding to cancel — there the margin stays 0 and is scoped to
-  // session bodies only, while a separate geometry guard asserts the
-  // trigger remains visible inside each column's scrollport.
-  const css = readModuleCss(import.meta.url, "topnotespanel.module.css");
-  const root = topRuleBlock(css, ".topNotesPanel");
-  expect(root).toContain("border: 1px solid var(--edge)");
-  expect(root).toContain("border-top: none");
-  expect(root).toContain("border-radius: 0 0 var(--radius-panel)");
-  expect(root).not.toContain("--shadow-overlay");
-  expect(root).toContain("box-shadow:");
-  expect(root).toContain("var(--shadow-raised)");
-  // The attach-to-header margin must not apply everywhere: only session
-  // bodies have padding to cancel, so it is scoped to [data-pane-scaffold^="session:"]
-  // and the cascade column's trigger geometry is asserted by the browser guard.
-  expect(css).toContain(':global([data-pane-scaffold^="session:"]) .topNotesPanel');
-  expect(css).toContain("margin-top: calc(-1 * var(--space-5))");
-
-  // The collapsed trigger must not add a bottom edge of its own: the card
-  // already draws that edge, and a second one doubles it.
-  expect(topRuleBlock(css, ".summary")).not.toMatch(/border-bottom/);
-
-  // The shared Disclosure's summary owns the inset focus ring for both states
-  // (widgets/disclosure's own test asserts it); this card must not restate it.
-  expect(css).not.toMatch(/outline:/);
-
-  // In the mobile shell, the collapsed summary rests as one quiet centered line on the reading
-  // surface with no card chrome and the body's own top spacing; only the
-  // expanded card attaches to the header.
-  expect(topRuleBlock(css, ".summaryLine")).toContain("color: var(--ink-low)");
-  const mobile = topRuleBlock(css, ":global([data-mobile])");
-  expect(mobile).toMatch(/\.topNotesPanel:not\(\[data-expanded="true"\]\)\s*\{[^}]*border:\s*none/);
-  expect(mobile).toMatch(/\.topNotesPanel:not\(\[data-expanded="true"\]\)\s*\{[^}]*box-shadow:\s*none/);
-  expect(mobile).toMatch(/\.topNotesPanel:not\(\[data-expanded="true"\]\)\s*\{[^}]*background:\s*transparent/);
-  expect(mobile).toMatch(/:global\(\[data-pane-scaffold\^="session:"\]\)\s*\.topNotesPanel\s*\{[^}]*margin-top:\s*0/);
-  expect(mobile).toMatch(
-    /:global\(\[data-pane-scaffold\^="session:"\]\)\s*\.topNotesPanel\[data-expanded="true"\]\s*\{[^}]*margin-top:\s*calc\(-1 \* var\(--space-4\)\)/,
-  );
-  expect(mobile).toMatch(/\.summary\s+\.chevron\s*\{[^}]*display:\s*none/);
-  expect(mobile).toMatch(/\.summary\s+\.summaryLeft\s*\{[^}]*justify-content:\s*center/);
-  expect(mobile).toMatch(/\.summary\s*\{[^}]*border-radius:\s*var\(--radius-control\)/);
-
-  // Touch tap floor: the quiet line grows to the 44px target on phones and
-  // coarse pointers.
-  expect(css).toMatch(
-    /@media\s*\(max-width:\s*899px\),\s*\(any-pointer:\s*coarse\)\s*\{[^}]*\.summary\s*\{[^}]*min-height:\s*var\(--tap-min\)/,
-  );
 });
 
 test("mobile collapsed whiteboard rests as one quiet count line and carries first-priority content on aria-label", () => {

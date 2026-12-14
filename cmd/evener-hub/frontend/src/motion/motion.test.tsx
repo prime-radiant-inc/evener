@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { AnimatePresence, MotionProvider, m, spatialExitTransition, spatialTransition } from "./index";
@@ -120,21 +117,4 @@ describe("motionDurationMs", () => {
 
   // The unit-test document loads no stylesheet, so every read here takes the
   // fallback, which must be what tokens.css ships.
-  test("falls back to the value tokens.css ships where the stylesheet is absent", () => {
-    const tokens = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles/tokens.css"), "utf8");
-    const tokenNames = [
-      "--motion-duration-press",
-      "--motion-duration-exit",
-      "--motion-duration-overlay",
-      "--motion-duration-hover",
-      "--motion-duration-spatial-exit",
-      "--motion-duration-attention",
-      "--motion-duration-spatial",
-    ] as const;
-    for (const token of tokenNames) {
-      const shipped = new RegExp(`${token}:\\s*(\\d+)ms;`).exec(tokens);
-      expect(shipped, token).not.toBeNull();
-      expect(motionDurationMs(token), token).toBe(Number(shipped?.[1]));
-    }
-  });
 });

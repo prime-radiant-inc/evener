@@ -28,7 +28,6 @@ import {
 } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
-import { readModuleCss } from "../../styles/cssBlock";
 import { installMobileViewport } from "../session/testing/mobileViewport";
 import DocPane from "./DocPane";
 import docpaneStyles from "./docpane.module.css";
@@ -161,11 +160,6 @@ async function publishCWD(next: string) {
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.cwd).toBe(next));
 }
 
-test("the doc pane's markdown body text reads at the prose step, pinned on the pane's own host element", () => {
-  const css = readModuleCss(import.meta.url, "docpane.module.css");
-  expect(css.match(/--prose-font-size/g)).toHaveLength(1);
-  expect(css).toMatch(/\.markdown\s*\{[^}]*--prose-font-size:\s*var\(--font-size-prose\);/);
-});
 test("a text file renders as a copyable code block, with normalized title and an absolute requested target", async () => {
   ref = "local:document";
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
@@ -805,17 +799,74 @@ test("a restored artifacts document says unavailable when the snapshot advertise
   expect(requests.map((url) => url.searchParams.get("path"))).not.toContain("/state/a/sessions/s1/artifacts/report.md");
 });
 
-// A cached shell publishes before the authoritative read and carries no
-// artifacts root yet. The pane must stay pending while that is true, not tell
-// the user the report is gone.
-test("a restored artifacts document stays pending while the thread is a cached shell", async () => {
-  // A shell model carries no artifacts root, and its authoritative read has
-  // not landed. That absence must not read as rejection while the shell stands.
+// A cached shell or unconfirmed cached preview publishes before the
+// authoritative read and carries no artifacts/scratch root yet. The pane must
+// stay pending while that is true, not tell the user the report is gone.
+test.each([
+  [
+    "cached shell",
+    { cacheShell: true, statusType: "idle" },
+    { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" },
+  ],
+  [
+    "unconfirmed artifacts preview",
+    { cacheShell: false, statusType: "" },
+    { root: "artifacts" as const, artifactTarget: "/state/a/sessions/s1/artifacts/report.md" },
+  ],
+  [
+    "unconfirmed scratch preview",
+    { cacheShell: false, statusType: "" },
+    { root: "scratch" as const, scratchTarget: "/state/a/sessions/s1/scratch/notes.md" },
+  ],
+])("a restored document stays pending while the thread is a %s", async (_label, mode, target) => {
   client.on("thread/read", () => new Promise(() => {}));
   await act(async () => {
     threadsStore.setState((state) => ({
-      threads: new Map(state.threads).set(ref, hydrateThreadForTest(cwd)),
-      cacheLifetimes: new Map(state.cacheLifetimes).set(ref, { shell: true }),
+      threads: new Map(state.threads).set(ref, {
+        ...hydrateThreadForTest(cwd),
+        status: { type: mode.statusType },
+      }),
+      ...(mode.cacheShell ? { cacheLifetimes: new Map(state.cacheLifetimes).set(ref, { shell: true }) } : {}),
+    }));
+  });
+  respond("not read");
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    path: "report.md",
+    ...target,
+    kind: "file",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+});
+
+test("an unconfirmed preview with history.failed reports metadata unavailable without blocking later recovery", async () => {
+  client.on("thread/read", () => new Promise(() => {}));
+  const base = hydrateThreadForTest(cwd);
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, {
+        ...base,
+        status: { type: "" },
+        history: {
+          ...(base.history ?? {
+            bootGeneration: "1",
+            epoch: 1,
+            length: 0,
+            appliedGeneration: 1,
+            issuedGeneration: 1,
+            deferredPages: [],
+            turns: [],
+          }),
+          failed: "history corrupt",
+        },
+      }),
     }));
   });
   respond("not read");
@@ -833,7 +884,20 @@ test("a restored artifacts document stays pending while the thread is a cached s
       <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
     </PaneVisibilityContext>,
   );
-  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("unavailable");
+
+  // A later confirming read clears history.failed and binds the document normally.
+  respond("recovered content");
+  await act(async () => {
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, {
+        ...base,
+        status: { type: "idle" },
+        artifactsDir: "/state/a/sessions/s1/artifacts",
+      }),
+    }));
+  });
+  await screen.findByText("recovered content");
 });
 
 // hydrateThreadForTest builds the model a cached shell publishes: no

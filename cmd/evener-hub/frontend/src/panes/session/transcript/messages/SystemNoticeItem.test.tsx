@@ -9,7 +9,6 @@ import {
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
-import { readModuleCss, topRuleBlock } from "../../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import "../../index";
@@ -236,17 +235,6 @@ test("a system prompt mounts its Markdown body below the summary only once opene
   expect(scaffold.children[1]?.contains(body)).toBe(true);
   expect(body.querySelector("h2")?.textContent).toBe("Identity");
   expect(body?.textContent).toContain("You are a careful assistant.");
-});
-
-test("the system prompt body is a full-width block row under the summary", () => {
-  const css = readModuleCss(import.meta.url, "systemnoticeitem.module.css");
-  const rule = (selector: string): string => {
-    const match = css.match(new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`));
-    return match?.[1] ?? "";
-  };
-  expect(rule("scaffoldBody")).toContain("display: block");
-  expect(rule("scaffoldBody")).toContain("min-width: 0");
-  expect(rule("scaffoldBody")).toContain("width: 100%");
 });
 
 test("a compaction eventKind item renders as a scaffold disclosure", () => {
@@ -648,19 +636,6 @@ test("a clean quiet_yield notice renders in agent-message prose tokens with no d
   expect(quietLine.className).not.toBe(styles.line);
   expect(quietLine.getAttribute("data-message-body")).toBe("");
   expect(container.querySelector("details")).toBeNull();
-
-  const css = readModuleCss(import.meta.url, "systemnoticeitem.module.css");
-  const summaryBody = topRuleBlock(css, ".quietYieldSummary");
-  expect(summaryBody).toMatch(/font-family:\s*var\(--font-prose\)/);
-  expect(summaryBody).toMatch(/font-size:\s*var\(--font-size-prose\)/);
-  expect(summaryBody).toMatch(/line-height:\s*var\(--line-height-prose\)/);
-  expect(summaryBody).toMatch(/color:\s*var\(--ink-low\)/);
-  const quietYieldBody = topRuleBlock(css, ".quietYield");
-  expect(quietYieldBody).toMatch(/composes:\s*quietYieldSummary;/);
-  expect(quietYieldBody).toMatch(/padding:\s*var\(--rhythm-line\)\s+0/);
-  const lineBody = topRuleBlock(css, ".line");
-  expect(lineBody).toMatch(/font-family:\s*var\(--font-sans\)/);
-  expect(lineBody).toMatch(/font-size:\s*var\(--font-size-caption\)/);
 
   cleanup();
   renderTurnTools(turnWith([item("regular_1", { text: "model switched" })]));

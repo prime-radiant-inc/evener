@@ -424,12 +424,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	prov := &scheduleScriptedProvider{
-		handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
-			return activityRelayTool("communicate", map[string]any{"message": "manual run ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleRPCWebFixture(t, prov)
+	f := newScheduleRPCWebFixture(t, nil)
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "No Sub Leak", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionSticky,
 		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "run now without subscribing browser",

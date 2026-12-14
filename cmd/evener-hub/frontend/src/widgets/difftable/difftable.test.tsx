@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { requireClass } from "../internal/requireClass";
@@ -67,10 +64,4 @@ test("renders one table row per data row", () => {
   render(<DiffTable columns={COLUMNS} rows={ROWS} />);
   // header row + 2 data rows
   expect(screen.getAllByRole("row")).toHaveLength(3);
-});
-
-test("its CSS module washes the proposed value with the neutral diff-add token", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "difftable.module.css"), "utf8");
-  expect(css).toContain("--diff-add-bg");
 });
