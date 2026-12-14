@@ -291,10 +291,10 @@ func ReleaseSession(ctx context.Context, root, session string) error {
 	return deleteDisplayRefs(ctx, repo, "refs/evener/displays/"+session+"/", nil)
 }
 
-// deleteDisplayRefs drops refs under prefix that keep selects, all of them
-// when keep is nil, and only while each still points at the listed object, so
-// a concurrent publication survives a stale list.
-func deleteDisplayRefs(ctx context.Context, repo, prefix string, keep func(string) bool) error {
+// deleteDisplayRefs drops the refs under prefix that shouldDelete selects, all
+// of them when shouldDelete is nil, and only while each still points at the
+// listed object, so a concurrent publication survives a stale list.
+func deleteDisplayRefs(ctx context.Context, repo, prefix string, shouldDelete func(string) bool) error {
 	out, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
 	if err != nil {
 		return ErrStorage
@@ -302,7 +302,7 @@ func deleteDisplayRefs(ctx context.Context, repo, prefix string, keep func(strin
 	var commands bytes.Buffer
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		ref, oid, ok := strings.Cut(line, " ")
-		if ok && (keep == nil || keep(ref)) {
+		if ok && (shouldDelete == nil || shouldDelete(ref)) {
 			fmt.Fprintf(&commands, "delete %s %s\n", ref, oid)
 		}
 	}

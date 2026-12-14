@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -137,12 +138,9 @@ func freshSpawnSkillAvailability(eff launchconfig.Layer) skill.SessionAvailabili
 
 // freshSpawnDisplayHTMLAvailable reports whether the root session a spawn
 // catalog describes would have the HTML authoring tools. Only an interactive,
-// project-bound launch binds them, and "project-bound" follows the child's own
-// rule: a launch whose effective env names any directory other than the
-// project's default bucket starts unbound, even though the catalog still
-// resolved a project for the directory. The child normalizes the explicit
-// directory before binding it, so an equivalent spelling of the default still
-// binds.
+// project-bound launch binds them, following the child's own normalization
+// rule: a state directory that is not the project's default bucket starts
+// unbound, even though the catalog resolved a project for the directory.
 func freshSpawnDisplayHTMLAvailable(resolved launchconfig.Resolved) bool {
 	eff := resolved.Effective
 	if resolved.Project.ID == "" || (eff.NonInteractive != nil && *eff.NonInteractive) {
@@ -156,5 +154,16 @@ func freshSpawnDisplayHTMLAvailable(resolved launchconfig.Resolved) bool {
 	if err != nil {
 		return false
 	}
-	return cmdutil.ProjectForExplicitStateDir(resolved.Project.CanonicalPath, stateDir).ID == resolved.Project.ID
+	// The child applies the launch overlay to the hub's environment before resolving its state root.
+	lookup := func(name string) (string, bool) {
+		if value, ok := eff.Env[name]; ok {
+			return value, true
+		}
+		return os.LookupEnv(name)
+	}
+	root, err := cmdutil.StateRootFromLookup(runtime.GOOS, lookup)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(stateDir) == filepath.Join(root, "projects", resolved.Project.ID)
 }

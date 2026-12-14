@@ -151,6 +151,9 @@ func TestHubSpawnSlashCatalogOffersHTMLGuideForInteractiveProjectLaunch(t *testi
 			}
 			return map[string]string{envvars.EVENERStateDir.Name: bucket + string(os.PathSeparator)}
 		}},
+		{"launch state home", func(t *testing.T, cwd string) map[string]string {
+			return map[string]string{envvars.XDGStateHome.Name: t.TempDir()}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
@@ -182,17 +185,42 @@ func TestHubSpawnSlashCatalogHidesHTMLGuideForIneligibleLaunches(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, tc := range []struct {
 		name      string
-		overrides *appwire.LaunchConfigLayer
+		overrides func(t *testing.T, cwd string) *appwire.LaunchConfigLayer
 	}{
-		{"unattended", &appwire.LaunchConfigLayer{NonInteractive: new(true)}},
-		{"custom state directory", &appwire.LaunchConfigLayer{Env: map[string]string{envvars.EVENERStateDir.Name: t.TempDir()}}},
+		{"unattended", func(*testing.T, string) *appwire.LaunchConfigLayer {
+			return &appwire.LaunchConfigLayer{NonInteractive: new(true)}
+		}},
+		{"custom state directory", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			return &appwire.LaunchConfigLayer{Env: map[string]string{envvars.EVENERStateDir.Name: t.TempDir()}}
+		}},
+		{"launch state home with the hub default bucket", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			_, bucket, err := cmdutil.DefaultProjectStateDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &appwire.LaunchConfigLayer{Env: map[string]string{
+				envvars.XDGStateHome.Name:   t.TempDir(),
+				envvars.EVENERStateDir.Name: bucket,
+			}}
+		}},
+		{"launch home fallback with the hub default bucket", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			_, bucket, err := cmdutil.DefaultProjectStateDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &appwire.LaunchConfigLayer{Env: map[string]string{
+				envvars.XDGStateHome.Name:   "",
+				"HOME":                      t.TempDir(),
+				envvars.EVENERStateDir.Name: bucket,
+			}}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
 			writeSlashCatalogSkill(t, filepath.Join(cwd, "skills"), "project-skill", "project-skill", "Project skill")
 			resp, err := hubSpawnSlashCatalog(context.Background(), hubcore.WebConfig{}, appwire.SpawnSlashCatalogParams{
 				CWD:             cwd,
-				LaunchOverrides: tc.overrides,
+				LaunchOverrides: tc.overrides(t, cwd),
 			})
 			if err != nil {
 				t.Fatalf("hubSpawnSlashCatalog: %v", err)
