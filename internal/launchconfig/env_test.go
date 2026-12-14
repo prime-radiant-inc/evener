@@ -42,6 +42,32 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 	}
 }
 
+func checkToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
+	got := ToEnv(EnvInputs{
+		Resolved: Resolved{Effective: Layer{Env: map[string]string{
+			"EVENER_HUB_STATE_ROOT": "/launch",
+			"UNRELATED":             "kept",
+		}}},
+		ParentEnv: []string{
+			"EVENER_HUB_STATE_ROOT=/parent-a",
+			"EVENER_HUB_STATE_ROOT=/parent-b",
+		},
+		HubStateRoot: "/hub",
+	})
+	var hubRoots []string
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "EVENER_HUB_STATE_ROOT=") {
+			hubRoots = append(hubRoots, kv)
+		}
+	}
+	if len(hubRoots) != 1 || hubRoots[0] != "EVENER_HUB_STATE_ROOT=/hub" {
+		t.Errorf("hub state root entries = %q, want only the hub-selected value", hubRoots)
+	}
+	if !slices.Contains(got, "UNRELATED=kept") {
+		t.Errorf("unrelated launch env override was not preserved: %q", got)
+	}
+}
+
 func checkToEnv_PerLaunchEnvBeatsParentEnv(t *testing.T) {
 	r := Resolved{Effective: Layer{Env: map[string]string{"ANTHROPIC_API_KEY": "from-overrides"}}}
 	got := envSliceToMap(ToEnv(EnvInputs{

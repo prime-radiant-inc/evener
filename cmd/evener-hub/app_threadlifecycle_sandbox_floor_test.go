@@ -29,6 +29,7 @@ func TestHostSandboxFloor(t *testing.T) {
 		{"launch tightens", "workspace-write", "restricted", true},
 		{"invalid host mode keeps spawn diagnostics", "restrcted", "off", true},
 		{"invalid launch mode", "restricted", "restrcted", false},
+		{"whitespace launch mode", "restricted", "   ", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved := launchconfig.Resolved{Layers: map[launchconfig.LayerName]launchconfig.Layer{
@@ -53,6 +54,7 @@ func TestThreadStartRefusesLaunchSandboxWeakerThanHost(t *testing.T) {
 	}{
 		{"weaker mode", "off"},
 		{"unparseable mode", "restrcted"},
+		{"whitespace-only mode", "   "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolve := hubResolveLaunch

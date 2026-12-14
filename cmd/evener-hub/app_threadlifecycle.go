@@ -627,10 +627,11 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 // sandboxed session cannot waive with launchOverrides.
 func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
 	hostName := strings.TrimSpace(resolved.Layers[launchconfig.LayerGlobal].Sandbox)
-	launchName := strings.TrimSpace(resolved.Layers[launchconfig.LayerLaunch].Sandbox)
-	if launchName == "" || launchconfig.SandboxIsOff(hostName) {
+	launchRaw := resolved.Layers[launchconfig.LayerLaunch].Sandbox
+	if launchRaw == "" || launchconfig.SandboxIsOff(hostName) {
 		return nil
 	}
+	launchName := strings.TrimSpace(launchRaw)
 	host, hostOK := parseHostSandboxFloorMode(hostName)
 	if !hostOK {
 		// The host's own launch-config diagnostic reports a bad global mode.

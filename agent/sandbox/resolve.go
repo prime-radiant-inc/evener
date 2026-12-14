@@ -1189,16 +1189,29 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	return out
 }
 
-// withEvenerHubStateMask adds the hub state root the hub passed to this
-// spawned session. It is independent of the XDG state root the session's own
-// resolution would name, so the hub names it explicitly; it holds the hub
-// capability token and the hub's durable indexes.
+// withEvenerHubStateMask adds the hub-owned credential and runtime paths
+// under the hub state root the hub passed to this spawned session. The root
+// is independent of the XDG state root the session's own resolution would
+// name, so the hub names it explicitly. Managed worktrees live under the
+// root's projects/ directory and stay subject to the session's normal
+// grants; only these credential paths are masked.
 func withEvenerHubStateMask(masked []string, host HostFacts) []string {
-	root := filepath.Clean(strings.TrimSpace(host.EvenerHubStateRoot))
-	if root == "" || root == "." || !filepath.IsAbs(root) || slices.Contains(masked, root) {
+	raw := host.EvenerHubStateRoot
+	if strings.TrimSpace(raw) == "" {
 		return masked
 	}
-	return append(slices.Clone(masked), root)
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return masked
+	}
+	out := slices.Clone(masked)
+	for _, name := range []string{"auth-token", "auth", "run"} {
+		p := filepath.Join(root, name)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // withEvenerConfigMask returns the masked set with Evener's own config root in
