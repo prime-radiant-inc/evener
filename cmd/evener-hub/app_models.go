@@ -41,7 +41,7 @@ func hubModelList(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	if err != nil {
 		return resp, err
 	}
-	if cfg.Registry != nil {
+	if cfg.Registry != nil && !foreignHarness(params.Harness) {
 		// Cached model inventory may predate a registry generation. Availability
 		// is cheap current registry state, so stamp it at the response boundary.
 		resp.Data = slices.Clone(resp.Data)

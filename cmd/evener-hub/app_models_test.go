@@ -1345,6 +1345,33 @@ func TestValidateEvenerLaunchModelUsesCachedLaunchModels(t *testing.T) {
 	})
 }
 
+type availabilityModelSource struct {
+	*scriptedAppSource
+	response appwire.ModelListResponse
+}
+
+func (s *availabilityModelSource) ListModels(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
+	return s.response, nil
+}
+
+func TestHubModelListDoesNotApplyControllerAvailabilityToForwardedSources(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte("[providers.openai]\napi_key = \"sk\"\ndisabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder := newTestRegistry(t, t.TempDir(), tomlPath, nil, nil)
+	sources := appsource.NewRegistry()
+	sources.Add(&availabilityModelSource{
+		scriptedAppSource: &scriptedAppSource{id: "remote-a"},
+		response:          appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.6"}}},
+	})
+	resp, err := hubModelList(t.Context(), hubcore.WebConfig{Registry: holder}, sources, appwire.ModelListParams{Harness: "remote-a"})
+	if err != nil || len(resp.Data) != 1 || resp.Data[0].InstanceDisabled {
+		t.Fatalf("forwarded listing = %+v, %v, want the selected host's enabled row", resp.Data, err)
+	}
+}
+
 func TestHubModelListUsesCurrentAvailabilityWithStaleCachedMarkers(t *testing.T) {
 	dir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
