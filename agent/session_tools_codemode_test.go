@@ -109,12 +109,24 @@ func spawnAgentTestCodeWorker(buildID string, script func(epoch uint64, eval cod
 		Stdin:  hostToWorkerW,
 		Stdout: workerToHostR,
 		Stderr: stderrR,
-		PID:    2001,
+		PID:    0,
 		Wait: func() (int, error) {
 			<-exited
 			return 0, nil
 		},
 		Kill: kill,
+	}
+}
+
+// The worker above runs on goroutines and pipes, so it owns no OS process.
+// Reporting a positive PID would make the RSS watchdog probe /proc/<pid> and
+// charge an unrelated host process's memory to this fixture.
+func TestAgentTestCodeWorkerHasNoHostPID(t *testing.T) {
+	t.Parallel()
+	handle := spawnAgentTestCodeWorker("fixture-pid-test", func(uint64, codemodewire.Frame, *codemodewire.FrameReader, func(codemodewire.Frame) error) {})
+	defer handle.Kill()
+	if handle.PID > 0 {
+		t.Fatalf("in-process code worker reports PID %d; the RSS watchdog would probe that host process", handle.PID)
 	}
 }
 
