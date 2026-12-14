@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -29,36 +28,48 @@ import (
 // returned close tears those down in the same order a test that spelled the
 // steps out deferred them, so the caller uses it as `defer closeRoot()`. A
 // mutation id may name the held turn; the default matches startHeldTurn.
-// Each setup step registers its own idempotent teardown before the next step
-// runs, so a fatal anywhere in the sequence unwinds exactly the steps that
-// already succeeded, in the reverse order the tests used to defer them.
+// Each step's teardown is deferred until the whole sequence succeeds, so a
+// fatal anywhere in it unwinds exactly the steps that already ran, in the
+// reverse order the tests used to defer them. A defer is required rather than
+// t.Cleanup because Go cancels t.Context() before running cleanups, and the
+// turn interrupt needs the live context. The returned close owns teardown on
+// the success path, so the failure-only defers never run there.
 func bootDelegationRoot(t *testing.T, f *acpMCPFixture, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
 	t.Helper()
 	mutationID := "mcp-hold"
 	if len(mutationIDs) > 0 {
 		mutationID = mutationIDs[0]
 	}
-	var ownerOnce, turnOnce, helperOnce sync.Once
+	var ok bool
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	stopOwner := func() { ownerOnce.Do(closeOwner) }
-	t.Cleanup(stopOwner)
+	defer func() {
+		if !ok {
+			closeOwner()
+		}
+	}()
 
 	held := f.startHeldTurnAs(client, entry, mutationID)
-	stopTurn := func() { turnOnce.Do(func() { f.cancelHeldTurnAs(client, entry, held.Turn, mutationID) }) }
-	t.Cleanup(stopTurn)
+	defer func() {
+		if !ok {
+			f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+		}
+	}()
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
-	stopHelper := func() { helperOnce.Do(session.close) }
-	t.Cleanup(stopHelper)
+	defer func() {
+		if !ok {
+			session.close()
+		}
+	}()
 
 	initializeMCPHelper(t, session)
-	closeRoot := func() {
-		defer stopOwner()
-		defer stopTurn()
-		stopHelper()
+	ok = true
+	return client, entry, session, func() {
+		defer closeOwner()
+		defer f.cancelHeldTurnAs(client, entry, held.Turn, mutationID)
+		session.close()
 	}
-	return client, entry, session, closeRoot
 }
 
 const (
