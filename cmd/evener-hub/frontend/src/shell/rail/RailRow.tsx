@@ -1132,7 +1132,7 @@ function ProjectRow({
   const attentionCount = project.rollup_attn ?? 0;
   // The project-wide rollup is an aggregate fact, so it reads ONCE: on the
   // rows that own the project's aggregate facts - every single-copy tier's
-  // canonical row (flat, test runs, archived) or a hostless row (the
+  // canonical row (flat, archived) or a hostless row (the
   // no-sources builder contract) - or on the one aggregate row the grouped
   // modes mark (the project-first project row, or the canonical host-first
   // copy - the first host in rail order with loaded rows, the same copy
