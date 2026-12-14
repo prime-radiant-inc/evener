@@ -219,8 +219,8 @@ struct BoardManagementTests {
         let board = BoardStore(session: harness.session)
         board.start()
         try await harness.connect()
-        await harness.answerBoot(testRuns: 1)
-        await until { board.manifest?.catalogs.testRuns.count == 1 }
+        await harness.answerBoot(testRuns: 2)
+        await until { board.manifest?.catalogs.testRuns.count == 2 }
         board.showProjects()
 
         let limit = BoardStore.projectCatalogLimit
@@ -230,12 +230,26 @@ struct BoardManagementTests {
         other.name = "Other"
         harness.reply(await harness.read(projects), NavFixture.response(projects, projects: [ordinary]))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
-        harness.reply(await sentRead(harness, legacy), NavFixture.response(legacy, projects: [other]))
+        harness.reply(await harness.read(legacy), NavFixture.response(legacy, projects: [other], remaining: 1))
         try await settled("both catalogs settle with the shown project placed by its archive status") {
             board.projects.loaded && !board.projects.loading
         }
         let sources = board.projects.rows.map { board.sourceCatalog(for: $0) }
         #expect(sources == (legacyArchived ? [.projects] : [.projects, .testRuns]))
+        #expect(board.projects.remaining == 1)
+
+        harness.notify(
+            .evenerNavigationInvalidated,
+            NavFixture.invalidated(
+                sequence: 1,
+                NavigationInvalidationTarget(kind: .manifest, revision: 2),
+                NavigationInvalidationTarget(kind: .catalog, catalog: NavigationCatalog.testRuns.rawValue, revision: 2)))
+        try #require(await harness.read(legacy) != nil)
+        harness.reply(await harness.read(.manifest), NavFixture.manifestResponse(revision: 2, testRuns: 0))
+        try await settled("the manifest reports no legacy projects") { board.manifest?.revision == 2 }
+        #expect(board.projects.rows == [ordinary])
+        #expect(board.projects.remaining == 0)
+        #expect(!board.projects.stale)
         board.stop()
         await harness.close()
     }

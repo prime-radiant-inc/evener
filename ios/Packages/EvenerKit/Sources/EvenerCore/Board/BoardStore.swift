@@ -984,7 +984,7 @@ public final class BoardStore {
     }
 
     private func derive() {
-        guard let readers else {
+        guard let manifestState = readers?.manifest.state else {
             // Before the first connection binds, only kept rows can show:
             // those a relaunch restored.
             if let keptLive = kept.live {
@@ -995,8 +995,10 @@ public final class BoardStore {
             retained = !kept.isEmpty
             return
         }
-        let manifest = readers.manifest.state.loaded ? readers.manifest.state.manifest : kept.manifest
+        let manifest = manifestState.loaded ? manifestState.manifest : kept.manifest
         followLegacyCatalog(manifest)
+        // Capture the readers after the manifest adds or removes the legacy catalog.
+        guard let readers else { return }
         let classifier = deriveLists(
             live: shown(readers.live, kept.live), needsYou: shown(readers.needsYou, kept.needsYou), manifest: manifest)
 
