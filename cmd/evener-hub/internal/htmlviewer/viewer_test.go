@@ -3,6 +3,7 @@ package htmlviewer
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,9 +59,7 @@ func TestBrowserPolicies(t *testing.T) {
 	serveVariant := func(w http.ResponseWriter, r *http.Request, edit func(http.Header)) {
 		rec := httptest.NewRecorder()
 		Serve(rec, r, probe(r.Host))
-		for name, values := range rec.Header() {
-			w.Header()[name] = values
-		}
+		maps.Copy(w.Header(), rec.Header())
 		edit(w.Header())
 		_, _ = w.Write(rec.Body.Bytes())
 	}

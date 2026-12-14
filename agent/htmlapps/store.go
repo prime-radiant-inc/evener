@@ -346,17 +346,18 @@ func releaseConfirmedDeleted(ctx context.Context, repo string) error {
 	sessionsDir := schema.SessionsDir(filepath.Dir(repo))
 	// Deletion evidence must come from this bucket. A sessions directory that
 	// resolves somewhere else describes other sessions, so it proves nothing.
-	if fi, err := os.Lstat(sessionsDir); err != nil || !fi.IsDir() {
-		return nil
+	fi, err := os.Lstat(sessionsDir)
+	if err == nil && fi.IsDir() {
+		return deleteDisplayRefs(ctx, repo, "refs/evener/displays/", func(ref string) bool {
+			session, ok := strings.CutPrefix(ref, "refs/evener/displays/")
+			if !ok {
+				return false
+			}
+			session, _, ok = strings.Cut(session, "/")
+			return ok && schema.ValidateSessionID(session) == nil && confirmedDeleted(sessionsDir, session)
+		})
 	}
-	return deleteDisplayRefs(ctx, repo, "refs/evener/displays/", func(ref string) bool {
-		session, ok := strings.CutPrefix(ref, "refs/evener/displays/")
-		if !ok {
-			return false
-		}
-		session, _, ok = strings.Cut(session, "/")
-		return ok && schema.ValidateSessionID(session) == nil && confirmedDeleted(sessionsDir, session)
-	})
+	return nil
 }
 
 func confirmedDeleted(sessionsDir, session string) bool {
