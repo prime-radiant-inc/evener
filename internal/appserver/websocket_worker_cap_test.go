@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -334,6 +336,41 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 	waitFor(t, "parked read to start", started)
 	testwait.Until(t, "all slots and observations released", func() bool {
 		return len(conn.slowReadSlots) == 0 && !strings.Contains(conn.inflightSlowReads(), appwire.MethodThreadRead)
+	})
+}
+
+func TestSlowReadPhaseAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _ := captureLogfServer()
+		conn := server.NewConnection("test")
+		conn.setInitialized()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan context.Context)
+		HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			started <- ctx
+			<-ctx.Done()
+			return appwire.ThreadReadResponse{}, ctx.Err()
+		})
+		for id := range int64(2) {
+			conn.executeOrdered(ctx, rawRequest(t, id+1, appwire.MethodThreadRead, appwire.ThreadReadParams{}))
+		}
+		first, second := <-started, <-started
+		time.Sleep(5 * time.Second)
+		if got := conn.inflightSlowReads(); !strings.Contains(got, "handler_max_ms=5000;") {
+			t.Errorf("unexpected initial phase age: %s", got)
+		}
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		MarkSlowRead(first, "relay", appwire.Ref{})
+		MarkSlowRead(second, "relay", appwire.Ref{})
+		time.Sleep(time.Second)
+		fields := strings.Fields(strings.ReplaceAll(conn.inflightSlowReads(), ";", ""))
+		for _, want := range []string{"oldest_ms=7000", "relay=2", "relay_max_ms=2000", "targets=0"} {
+			if !slices.Contains(fields, want) {
+				t.Errorf("missing %s in %v", want, fields)
+			}
+		}
 	})
 }
 

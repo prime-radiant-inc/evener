@@ -159,6 +159,8 @@ func unavailableThreadReadResponseOwned(
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, false, err
 	}
+	appserver.MarkSlowRead(ctx, "fallback", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	var entry hubcore.PastEntry
 	var hasPast bool
 	if params.Subscribe {
@@ -462,6 +464,8 @@ func pastThreadItemReadResponseOwned(
 	params appwire.ThreadReadParams,
 	configureWindow func(*transcriptWindowPackOptions),
 ) (appwire.ThreadReadResponse, bool, error) {
+	appserver.MarkSlowRead(ctx, "fallback", appwire.Ref{})
+	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	entry, ok := pastEntryForRead(cfg, params)
 	if !ok {
 		return appwire.ThreadReadResponse{}, false, nil
