@@ -387,6 +387,7 @@ func TestRunServeResidualCoverage(t *testing.T) {
 	}
 
 	t.Run("callbacks and input", func(t *testing.T) {
+		t.Setenv("EVENER_HUB_TOKEN", "residual-fixture-token")
 		d, args := base(t)
 		adapter := &shutdownBlockingAdapter{
 			entered:   make(chan struct{}, 1),

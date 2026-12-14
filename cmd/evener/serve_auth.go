@@ -16,11 +16,7 @@ func checkServeTokenAddress(addr, configured string) error {
 	if strings.TrimSpace(configured) != "" {
 		return nil
 	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil
-	}
-	if serveHostExposed(host) {
+	if host, _, err := net.SplitHostPort(addr); err == nil && serveHostExposed(host) {
 		return errServeTokenRequired
 	}
 	return nil
