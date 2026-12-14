@@ -1152,6 +1152,15 @@ func TestMarshalConfig_RoundTripsProviderDisabledSparsely(t *testing.T) {
 	}
 }
 
+func TestProviderDisabledShadowKeepsImplicitInstance(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, nil, "[providers.ollama]\ndisabled = true\n")
+	inst, ok := r.Instance("ollama")
+	if !ok || !inst.Implicit || !inst.Disabled {
+		t.Fatalf("availability shadow = %+v, ok=%v, want an implicit hub-off instance", inst, ok)
+	}
+}
+
 func TestProviderDisabled_SkipsDiscoveryButResolvesExplicitly(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, nil, "default = \"work\"\n[providers.work]\nbase = \"openai\"\napi_key = \"work-key\"\ndefault_model = \"gpt-5.6\"\ndisabled = true\n[providers.other]\nbase = \"openai\"\napi_key = \"other-key\"\ndefault_model = \"gpt-5.6\"\n")

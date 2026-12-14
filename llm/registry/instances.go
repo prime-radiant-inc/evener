@@ -1198,7 +1198,7 @@ func (r *Registry) computeInstances() {
 			pos = custom
 		}
 		t := r.connectionTransport(rec)
-		r.instances[name] = &instance{name: name, rec: rec, rank: pos, autoSelectable: r.authReadyToLaunch(name, t)}
+		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: r.authReadyToLaunch(name, t)}
 	}
 	for id, rec := range r.curated {
 		if rec.head.Implicit == nil || !*rec.head.Implicit || rec.head.Hidden {

@@ -311,7 +311,7 @@ func TestInstances_SetDisabledShadowsImplicitInstance(t *testing.T) {
 		t.Fatalf("implicit shadow = %+v, want only disabled=true", p)
 	}
 	got := entry(t, f.ctl.List(), "openai")
-	if !got.Disabled || !got.BaseURLIsDefault {
+	if !got.Disabled || !got.BaseURLIsDefault || !got.Implicit {
 		t.Fatalf("entry = %+v, want hub-off with default endpoint metadata", got)
 	}
 	if _, err := f.ctl.reg.Get().Resolve("openai/gpt-5.6"); err != nil {
@@ -322,6 +322,9 @@ func TestInstances_SetDisabledShadowsImplicitInstance(t *testing.T) {
 	}
 	if p := authoredEntry(t, f.tomlPath, "openai"); p.Disabled == nil || *p.Disabled {
 		t.Fatalf("re-enabled shadow disabled = %v, want explicit false", p.Disabled)
+	}
+	if got := entry(t, f.ctl.List(), "openai"); got.Disabled || !got.Implicit {
+		t.Fatalf("re-enabled row = %+v, want an enabled implicit instance", got)
 	}
 }
 
