@@ -8,11 +8,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("fetches the given URL with the auth cookie (same-origin credentials)", async () => {
+test("fetches the given URL with same-origin credentials and the bearer token", async () => {
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("x"));
   await browserDocPort.fetch("/doc/file?format=raw&session=s1&path=notes.txt");
   expect(spy).toHaveBeenCalledWith("/doc/file?format=raw&session=s1&path=notes.txt", {
     credentials: "same-origin",
+    headers: {},
   });
 });
 

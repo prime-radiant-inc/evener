@@ -5,7 +5,9 @@
 package hubedge
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
@@ -22,14 +24,6 @@ import (
 )
 
 // Capability-URL authentication for the hub web edge.
-//
-// The hub generates (or loads) a long-lived random token at startup and
-// prints an auth URL with the token as a path segment. A user visits
-// the URL once per browser; the /auth/<token> handler validates the token
-// and sets a httpOnly + SameSite=Lax cookie, named per-hub (cookieName) so
-// hubs sharing a host don't clobber each other's cookie. Every subsequent
-// request must carry the cookie (or an "Authorization: Bearer" header for
-// scripted clients).
 //
 // The token rides in the path, not a query parameter, because the iOS
 // system QR-code scanner truncates a scanned URL's query string before
@@ -53,6 +47,11 @@ const (
 	// own slot in the browser's by-name jar.
 	authCookiePrefix = "evener_hub_auth"
 
+	// authTokenFragment is the URL-fragment key that carries the capability
+	// token from /auth to the SPA. Fragments are never sent to another
+	// origin, so a co-located port cannot read this credential.
+	authTokenFragment = "evener_auth"
+
 	// TokenFileName is the basename inside hub_state_root for the token.
 	TokenFileName = "auth-token"
 
@@ -61,19 +60,22 @@ const (
 	authCookieMaxAgeSeconds = 365 * 24 * 60 * 60
 )
 
-// cookieName is the auth cookie's per-hub name: authCookiePrefix plus a short
-// hash of the hub's token. Distinct tokens yield distinct names, so hubs on
-// the same host never clobber each other's cookie. The name is only a jar-slot
-// key, never an authentication input — the guard still compares the cookie
-// *value* against the expected token in constant time (tokensEqual). So a
-// fast non-cryptographic hash (fnv, as hubcore/roster.go and past.go already
-// use for namespacing) is right-sized here; the suffix is a hash, never the
-// token itself, and reveals no more than the token value it sits beside in
-// the Cookie header.
 func cookieName(token string) string {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(token))
 	return authCookiePrefix + "_" + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+// derivedCredential keeps the raw capability token out of cookies. Values
+// issued by older versions, which stored the token itself, no longer authenticate.
+func derivedCredential(token, purpose string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte(purpose))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func cookieCredential(token string) string {
+	return derivedCredential(token, "evener-hub-cookie-v1")
 }
 
 // LoadOrCreateAuthToken returns the existing token at
@@ -111,18 +113,76 @@ func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error
 	return tok, nil
 }
 
-// tokenFromRequest extracts the presented token for the hub whose token is
-// `expected`, from that hub's own cookie (cookieName) or an Authorization:
-// Bearer header. Empty string means "not presented." The cookie name is
-// per-hub so a co-located hub's cookie is never mistaken for this one's.
+// tokenFromRequest extracts a valid capability credential from the hub's
+// own cookie (cookieName) or an Authorization: Bearer header. The cookie
+// value is a derived credential, never the raw token, and a stale cookie
+// must not mask a valid bearer token. Empty string means "not presented."
 func tokenFromRequest(r *http.Request, expected string) string {
-	if c, err := r.Cookie(cookieName(expected)); err == nil {
-		return c.Value
-	}
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		if presented := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); tokensEqual(presented, expected) {
+			return expected
+		}
+	}
+	if c, err := r.Cookie(cookieName(expected)); err == nil && tokensEqual(c.Value, cookieCredential(expected)) {
+		return expected
 	}
 	return ""
+}
+
+// isPublicShellRequest reports whether a request only needs the static SPA
+// shell. The shell carries no user data; every data route requires the
+// capability credential. Unknown paths stay gated.
+func isPublicShellRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	path := r.URL.Path
+	switch path {
+	case "/", "/new", "/schedules", "/settings", "/credentials", "/popout.html":
+		return true
+	}
+	if strings.HasPrefix(path, "/settings/") || strings.HasPrefix(path, "/thread/") ||
+		strings.HasPrefix(path, "/webassets/") || strings.HasPrefix(path, "/assets/") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/s/")
+	return ok && rest != "" && !strings.Contains(rest, "/")
+}
+
+// isBrowserRequest reports whether the request came from a browser context.
+// Sec-Fetch-* is set by every modern browser on navigations and subresource
+// requests; the Accept fallback covers older ones.
+func isBrowserRequest(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Dest") != "" ||
+		strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// isDocumentNavigation reports whether the request is a top-level (or frame)
+// document load, which can follow the fragment bootstrap redirect.
+func isDocumentNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
+		return dest == "document" || dest == "iframe" || dest == "frame"
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// authBootstrapURL hands the capability token to the SPA in a fragment on
+// the shell root. Fragments never reach the server or another origin; the
+// SPA moves the token into origin-scoped storage before opening next.
+func authBootstrapURL(next, token string) string {
+	return "/#" + authTokenFragment + "=" + url.QueryEscape(token) + "&next=" + url.QueryEscape(next)
+}
+
+// cleanRequestURI is the request URI with the capability token removed.
+func cleanRequestURI(r *http.Request) string {
+	q := r.URL.Query()
+	q.Del("token")
+	clean := *r.URL
+	clean.RawQuery = q.Encode()
+	return clean.RequestURI()
 }
 
 // tokensEqual compares in constant time. Both empty returns false.
@@ -153,82 +213,71 @@ func isAuthExempt(path string) bool {
 	return false
 }
 
-// AuthGuard returns middleware that requires a valid token (via cookie
-// or bearer header) for every route except /auth/<token> and /api/health.
-//
 // An empty token disables the guard entirely. This is a testing-only
 // escape hatch — main.go always calls LoadOrCreateAuthToken before
 // constructing the WebConfig, so a live hub never sees an empty token.
 func AuthGuard(token string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if token == "" {
+			if token == "" || isAuthExempt(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if isAuthExempt(r.URL.Path) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if !tokensEqual(tokenFromRequest(r, token), token) {
-				// Self-heal: accept the capability token in the query string on
-				// any GET other than /auth itself, set the cookie, and redirect
-				// with the token stripped. An iOS standalone (home-screen)
-				// relaunch restores the last-viewed URL into a cookie jar that
-				// may have lost the cookie; this lets any other tokened URL
-				// recover. /auth is excluded deliberately: its own token now
-				// lives in the path (see HandleAuth), and JESSE'S RULING
-				// (2026-09-01) replaces the query form outright, with no
-				// backward compatibility — accepting ?token= here for /auth
-				// would resurrect exactly the form that was removed.
-				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
+			if tokensEqual(tokenFromRequest(r, token), token) {
+				// Slide the non-JS cookie's expiry forward on every
+				// cookie-authed request. Bearer clients get no cookie.
+				if c, err := r.Cookie(cookieName(token)); err == nil && tokensEqual(c.Value, cookieCredential(token)) {
 					setAuthCookie(w, token)
-					q := r.URL.Query()
-					q.Del("token")
-					clean := *r.URL
-					clean.RawQuery = q.Encode()
-					// This redirect processes a capability URL. Never let a
-					// shared or browser cache retain either the redirect or its
-					// token-bearing request context.
-					w.Header().Set("Cache-Control", "no-store")
-					http.Redirect(w, r, clean.RequestURI(), http.StatusFound)
-					return
 				}
-				// A cached 401 wall would keep a re-authorized client stuck.
-				w.Header().Set("Cache-Control", "no-store")
-				if strings.Contains(r.Header.Get("Accept"), "text/html") {
-					http.Error(w,
-						"Unauthorized.\n\n"+
-							"This browser hasn't been authorized for this hub. Get the\n"+
-							"auth URL from the hub operator (logged at startup) or read\n"+
-							"the auth token from "+TokenFileName+" in the hub state\n"+
-							"directory, then visit /auth/<value>.",
-						http.StatusUnauthorized)
-					return
-				}
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				next.ServeHTTP(w, r)
 				return
 			}
-			// Slide the cookie's expiry forward on every cookie-authed
-			// request so an installed PWA's jar never ages out while the
-			// app is in use. Bearer (scripted) clients get no cookie.
-			if c, err := r.Cookie(cookieName(token)); err == nil && tokensEqual(c.Value, token) {
-				setAuthCookie(w, token)
+			// A capability URL may bootstrap the SPA or a subresource. Document
+			// navigations get the fragment bootstrap so the token lands in
+			// origin-scoped storage; subresources and WebSockets are served
+			// directly because they cannot follow a bootstrap redirect. /auth
+			// is excluded: its token lives in the path (see HandleAuth), and
+			// accepting ?token= there would resurrect the removed query form.
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
+				// This redirect processes a capability URL. Never let a shared
+				// or browser cache retain either the redirect or its
+				// token-bearing request context.
+				w.Header().Set("Cache-Control", "no-store")
+				if isDocumentNavigation(r) {
+					http.Redirect(w, r, authBootstrapURL(cleanRequestURI(r), token), http.StatusFound)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
 			}
-			next.ServeHTTP(w, r)
+			// The static SPA shell carries no user data, so it is public. Every
+			// data route stays behind the capability credential above.
+			if isPublicShellRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			// A cached 401 wall would keep a re-authorized client stuck.
+			w.Header().Set("Cache-Control", "no-store")
+			if strings.Contains(r.Header.Get("Accept"), "text/html") {
+				http.Error(w,
+					"Unauthorized.\n\n"+
+						"This browser hasn't been authorized for this hub. Get the\n"+
+						"auth URL from the hub operator (logged at startup) or read\n"+
+						"the auth token from "+TokenFileName+" in the hub state\n"+
+						"directory, then visit /auth/<value>.",
+					http.StatusUnauthorized)
+				return
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		})
 	}
 }
 
-// setAuthCookie writes the long-lived auth cookie. SameSite=Lax, not Strict:
-// iOS treats a standalone (home-screen) web-app launch as an externally
-// initiated top-level navigation and omits Strict cookies on it, which sent
-// every PWA relaunch to the 401 wall. Lax still withholds the cookie from
-// cross-site subresource and POST requests.
 func setAuthCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName(token),
-		Value:    token,
+		Value:    cookieCredential(token),
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -240,13 +289,6 @@ func setAuthCookie(w http.ResponseWriter, token string) {
 	})
 }
 
-// HandleAuth implements GET /auth/<t>: validates the token carried in the
-// path (mounted as a subtree, e.g. "/auth/", so the full remainder of the
-// path after the prefix is the token — matching the existing /s/ and
-// /thread/ prefix-route convention), sets the auth cookie, and redirects
-// to /. The token lives in the path, not a query parameter, because the
-// iOS system QR-code scanner truncates a scanned URL's query string before
-// handoff to Safari, silently dropping a query-string token.
 func HandleAuth(token string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		presented := strings.TrimPrefix(r.URL.Path, "/auth/")
@@ -254,7 +296,6 @@ func HandleAuth(token string) http.HandlerFunc {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
-		setAuthCookie(w, token)
 		next := r.URL.Query().Get("next")
 		if !isLocalNextPath(next) {
 			next = "/"
@@ -263,6 +304,15 @@ func HandleAuth(token string) http.HandlerFunc {
 		// browser cache retain either the redirect or its token-bearing
 		// request context.
 		w.Header().Set("Cache-Control", "no-store")
+		if isBrowserRequest(r) {
+			// A browser must not keep the capability token in a cookie:
+			// cookies are host-scoped, so co-located ports would receive it.
+			// Hand the token to the SPA in the fragment for origin-scoped
+			// storage instead.
+			http.Redirect(w, r, authBootstrapURL(next, token), http.StatusFound)
+			return
+		}
+		setAuthCookie(w, token)
 		http.Redirect(w, r, next, http.StatusFound)
 	}
 }

@@ -31,6 +31,19 @@ func okHandler() http.Handler {
 	})
 }
 
+// authCookieForTest drives the non-browser /auth flow, which is the only
+// place the hub still issues its capability cookie.
+func authCookieForTest(t *testing.T) *http.Cookie {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	HandleAuth("secret")(rec, httptest.NewRequest(http.MethodGet, "/auth/secret", nil))
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("non-browser /auth cookies = %+v, want exactly one", cookies)
+	}
+	return cookies[0]
+}
+
 func checkLoadOrCreateAuthToken_PersistsAndReloads(t *testing.T) {
 	root := t.TempDir()
 	a, err := LoadOrCreateAuthToken(root)
@@ -77,7 +90,7 @@ func checkAuthGuard_ReloadSurvivesAnotherSameHostHub(t *testing.T) {
 	authorize("token-hub-B")
 
 	// Now reload hub A, presenting every cookie the shared jar holds.
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	for _, c := range jar {
 		req.AddCookie(c)
 	}
@@ -145,8 +158,92 @@ func checkAuthGuard_PathFormAuthenticatesEndToEnd(t *testing.T) {
 		t.Fatalf("code = %d, want 302", rec.Code)
 	}
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != cookieName("secret") || cookies[0].Value != "secret" {
+	if len(cookies) != 1 || cookies[0].Name != cookieName("secret") {
 		t.Errorf("path-form auth should set the auth cookie, got %+v", cookies)
+	}
+	if cookies[0].Value == "secret" {
+		t.Errorf("cookie must not carry the raw capability token")
+	}
+}
+
+// A browser visiting /auth/<token> must not receive the capability token in
+// a cookie: RFC 6265 scopes cookies by host, not port, so every co-located
+// origin would receive it. The browser gets a non-capability shell cookie and
+// the token in the URL fragment, which only this origin's SPA can read.
+func checkHandleAuth_BrowserBootstrapUsesOriginScopedCredential(t *testing.T) {
+	h := HandleAuth("secret")
+	req := httptest.NewRequest(http.MethodGet, "/auth/secret?next=/settings", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("code = %d, want 302", rec.Code)
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("Location: %v", err)
+	}
+	if loc.Path != "/" {
+		t.Errorf("Location path = %q, want the SPA bootstrap at /", loc.Path)
+	}
+	if loc.Query().Get("token") != "" {
+		t.Errorf("Location query must not carry the token: %q", loc.RawQuery)
+	}
+	fragment, err := url.ParseQuery(loc.Fragment)
+	if err != nil {
+		t.Fatalf("fragment: %v", err)
+	}
+	if fragment.Get("evener_auth") != "secret" {
+		t.Errorf("fragment must carry the token for the SPA, got %q", loc.Fragment)
+	}
+	if fragment.Get("next") != "/settings" {
+		t.Errorf("fragment next = %q, want /settings", fragment.Get("next"))
+	}
+	if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+		t.Errorf("browser bootstrap must not set any cookie, got %+v", cookies)
+	}
+}
+
+// The static SPA shell carries no user data, so it is public. Every data
+// route still requires the capability credential.
+func checkAuthGuard_PublicShellNeedsNoCredential(t *testing.T) {
+	h := AuthGuard("secret")(okHandler())
+	for _, path := range []string{
+		"/", "/new", "/schedules", "/settings", "/settings/launch",
+		"/credentials", "/s/abc123", "/thread/abc123", "/popout.html",
+		"/webassets/app.js", "/assets/icon.svg",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("shell %s: code = %d, want 200", path, rec.Code)
+		}
+	}
+	for _, path := range []string{
+		"/api/debug/subscriptions", "/manifest.webmanifest", "/rpc",
+		"/s/abc123/images/deadbeef", "/doc/file?path=x", "/doc/image?path=x",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("data %s: code = %d, want 401", path, rec.Code)
+		}
+	}
+}
+
+// Cookies issued before the credential split stored the raw token. They must
+// stop authenticating so an already-exposed browser cookie cannot be replayed.
+func checkAuthGuard_RejectsLegacyRawTokenCookie(t *testing.T) {
+	h := AuthGuard("secret")(okHandler())
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("code = %d, want 401", rec.Code)
 	}
 }
 
@@ -172,7 +269,7 @@ func checkAuthGuard_RejectsQueryFormOnAuthEndpoint(t *testing.T) {
 func checkAuthGuard_RejectsMissingToken(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -183,8 +280,8 @@ func checkAuthGuard_RejectsMissingToken(t *testing.T) {
 func checkAuthGuard_AcceptsCookie(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	req.AddCookie(authCookieForTest(t))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -207,7 +304,7 @@ func checkAuthGuard_AcceptsBearer(t *testing.T) {
 func checkAuthGuard_RejectsWrongToken(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "nope"})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -220,7 +317,7 @@ func checkAuthGuard_EmptyTokenBypassesAuth(t *testing.T) {
 	// Empty token is the documented testing escape hatch.
 	guard := AuthGuard("")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -237,8 +334,11 @@ func checkHandleAuth_ValidatesAndSetsCookie(t *testing.T) {
 		t.Errorf("code = %d, want 302", rec.Code)
 	}
 	got := rec.Result().Cookies()
-	if len(got) != 1 || got[0].Name != cookieName("secret") || got[0].Value != "secret" {
+	if len(got) != 1 || got[0].Name != cookieName("secret") {
 		t.Errorf("cookie = %+v", got)
+	}
+	if got[0].Value == "secret" {
+		t.Errorf("cookie must not carry the raw capability token")
 	}
 	// Lax, not Strict: iOS standalone (home-screen) launches are treated as
 	// externally initiated navigations by WebKit, and Strict cookies are not
@@ -485,7 +585,7 @@ func checkLoadOrCreateAuthToken_DoesNotFollowSymlinkAtTempName(t *testing.T) {
 func checkAuthGuard_ReturnsHTMLForBrowser(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	req.Header.Set("Accept", "text/html")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -498,16 +598,16 @@ func checkAuthGuard_ReturnsHTMLForBrowser(t *testing.T) {
 	}
 }
 
-// A GET to any guarded route with the capability token in the query must
-// self-authenticate: set the cookie and redirect to the same URL with the
-// token stripped. This is the self-heal for an iOS standalone relaunch that
-// restores a deep URL (e.g. /s/<id>) into a cookie jar that lost the cookie.
-// /auth itself is excluded from this self-heal (checkAuthGuard_RejectsQueryFormOnAuthEndpoint)
-// since its own token now lives in the path.
-func checkAuthGuard_AcceptsQueryTokenOnAnyGET(t *testing.T) {
+// A document navigation carrying the capability token in the query must hand
+// the token to the SPA through the URL fragment, never a cookie: cookies are
+// host-scoped, so a co-located port would receive the capability. The token
+// must also be stripped from the query the SPA finally opens.
+func checkAuthGuard_QueryTokenBootstrapsDocumentWithoutCookie(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/s/abc123?token=secret&pane=details", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Sec-Fetch-Dest", "document")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound {
@@ -516,22 +616,56 @@ func checkAuthGuard_AcceptsQueryTokenOnAnyGET(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", cc)
 	}
-	loc := rec.Header().Get("Location")
-	if strings.Contains(loc, "secret") {
-		t.Errorf("redirect Location leaks the token: %q", loc)
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("Location: %v", err)
 	}
-	if !strings.HasPrefix(loc, "/s/abc123") || !strings.Contains(loc, "pane=details") {
-		t.Errorf("Location = %q, want same path with token stripped and other params kept", loc)
+	if loc.Path != "/" {
+		t.Errorf("Location path = %q, want the SPA bootstrap at /", loc.Path)
 	}
-	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != cookieName("secret") || cookies[0].Value != "secret" {
-		t.Errorf("query-token auth should set the auth cookie, got %+v", cookies)
+	if loc.Query().Get("token") != "" {
+		t.Errorf("Location query still carries the token: %q", loc.RawQuery)
+	}
+	fragment, err := url.ParseQuery(loc.Fragment)
+	if err != nil {
+		t.Fatalf("fragment: %v", err)
+	}
+	if fragment.Get("evener_auth") != "secret" {
+		t.Errorf("fragment must carry the token for the SPA, got %q", loc.Fragment)
+	}
+	if fragment.Get("next") != "/s/abc123?pane=details" {
+		t.Errorf("fragment next = %q, want the clean deep link", fragment.Get("next"))
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Errorf("document bootstrap must not set a cookie, got %+v", rec.Result().Cookies())
+	}
+}
+
+// Subresource and WebSocket requests cannot follow a bootstrap redirect, so a
+// valid query token authenticates them directly without setting a cookie.
+func checkAuthGuard_QueryTokenDirectForSubresource(t *testing.T) {
+	h := AuthGuard("secret")(okHandler())
+	for _, path := range []string{
+		"/rpc?token=secret",
+		"/s/abc123/images/deadbeef?token=secret",
+		"/manifest.webmanifest?token=secret",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: code = %d, want 200", path, rec.Code)
+		}
+		if len(rec.Result().Cookies()) != 0 {
+			t.Errorf("%s: query-token auth must not set a cookie, got %+v", path, rec.Result().Cookies())
+		}
 	}
 }
 
 func TestAuthGuard_QueryTokenRedirectIsNoStore(t *testing.T) {
 	guard := AuthGuard("secret")
 	req := httptest.NewRequest(http.MethodGet, "/settings?token=secret", nil)
+	req.Header.Set("Accept", "text/html")
 	rec := httptest.NewRecorder()
 	guard(okHandler()).ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound {
@@ -545,7 +679,7 @@ func TestAuthGuard_QueryTokenRedirectIsNoStore(t *testing.T) {
 func checkAuthGuard_RejectsWrongQueryToken(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/s/abc123?token=nope", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions?token=nope", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -573,7 +707,7 @@ func checkAuthGuard_401IsNoStore(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
 	for _, accept := range []string{"text/html", "application/json"} {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 		req.Header.Set("Accept", accept)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -591,8 +725,8 @@ func checkAuthGuard_401IsNoStore(t *testing.T) {
 func checkAuthGuard_RefreshesCookieOnAuthenticatedRequest(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	req.AddCookie(authCookieForTest(t))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -608,7 +742,7 @@ func checkAuthGuard_RefreshesCookieOnAuthenticatedRequest(t *testing.T) {
 func checkAuthGuard_NoCookieRefreshForBearer(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

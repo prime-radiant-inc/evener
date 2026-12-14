@@ -14,6 +14,7 @@ import {
 } from "@evener/appwire-client/docContent";
 import { Upload } from "lucide-react";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
+import { withAuthToken } from "../../authToken";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
@@ -198,7 +199,9 @@ function BoundDocument({
   // serves the whole file even when only a preview was read here.
   const local = hostIdOf(params.session) === LOCAL_HOST;
   const canShare = hasContent && (local || read.imageGeneration !== undefined);
-  const downloadURL = docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path);
+  const downloadURL = withAuthToken(
+    docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path),
+  );
   let body: ReactNode;
   if (params.kind === "image" && read.imageGeneration) {
     body = (
@@ -207,7 +210,9 @@ function BoundDocument({
         <DocImageView
           key={JSON.stringify([params.session, reference])}
           path={reference.path}
-          src={docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration)}
+          src={withAuthToken(
+            docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration),
+          )}
         />
       </>
     );

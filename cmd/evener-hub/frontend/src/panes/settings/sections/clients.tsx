@@ -1,6 +1,7 @@
 import type { AppwireClientLike } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { Component, lazy, type ReactNode, Suspense, useState } from "react";
+import { withAuthToken } from "../../../authToken";
 import { useClient } from "../../../shell/clientContext";
 import {
   detectInstallPlatform,
@@ -394,7 +395,9 @@ async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> 
  * unreachable, because a phone resolves a loopback address to itself. */
 async function loadSameOriginLink(): Promise<HubLink | null> {
   try {
-    const response = await fetch("/manifest.webmanifest", { headers: { Accept: "application/manifest+json" } });
+    const response = await fetch(withAuthToken("/manifest.webmanifest"), {
+      headers: { Accept: "application/manifest+json" },
+    });
     if (!response.ok) return null;
     const manifest = (await response.json()) as { start_url?: unknown };
     if (typeof manifest.start_url !== "string" || manifest.start_url === "/") return null;

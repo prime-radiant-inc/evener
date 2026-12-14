@@ -31,16 +31,22 @@ describe("checkAuthStatus", () => {
     await expect(checkAuthStatus(fetchImpl)).resolves.toBe("unknown");
   });
 
-  test('fetches "/" with same-origin credentials, so the auth cookie actually rides along', async () => {
+  test("probes the capability-gated endpoint with same-origin credentials and the bearer token", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     await checkAuthStatus(fetchImpl);
-    expect(fetchImpl).toHaveBeenCalledWith("/", { credentials: "same-origin" });
+    expect(fetchImpl).toHaveBeenCalledWith("/api/debug/subscriptions", {
+      credentials: "same-origin",
+      headers: {},
+    });
   });
 
   test("defaults to the global fetch when no override is given", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
     await expect(checkAuthStatus()).resolves.toBe("authenticated");
-    expect(fetchSpy).toHaveBeenCalledWith("/", { credentials: "same-origin" });
+    expect(fetchSpy).toHaveBeenCalledWith("/api/debug/subscriptions", {
+      credentials: "same-origin",
+      headers: {},
+    });
   });
 });
 

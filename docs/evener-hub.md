@@ -32,9 +32,10 @@ output directly on an interactive terminal, the hub prints an authorization URL:
 Routine logs contain only a safe browser address. To request the credential-bearing
 URL explicitly, use `evener hub login-url` with the running hub's config and environment.
 
-A browser authorizes by visiting that URL once; the hub sets a long-lived
-`SameSite=Lax` cookie and slides its expiry forward on each visit. Scripted
-clients pass the token as `Authorization: Bearer`. Treat the token as a
+A browser authorizes by visiting that URL once. The hub redirects with the
+token in the URL fragment, and the SPA keeps it in origin-scoped storage
+(scheme, host, and port), sending it as `Authorization: Bearer`. Non-browser
+clients may use a derived `SameSite=Lax` cookie instead. Treat the token as a
 credential: anyone holding it has full hub access.
 
 Daemons spawned by the hub authenticate to it with a separate per-hub bearer
@@ -107,7 +108,7 @@ itself is compromised, isolate and recover it before issuing a replacement.
    privately with `evener hub login-url` using that service's config and environment.
    Supervisor output does not contain the private sign-in link.
 5. **Verify revocation before distributing the replacement.** Existing clients
-   must disconnect. In a browser still holding only the old cookie, open the
+   must disconnect. In a browser that authorized before the restart, open the
    plain `/api/debug/subscriptions` URL and require HTTP 401. Do not visit the
    new authorization URL first. Check old and new bearer access with this
    Python 3 probe; its arguments are paths, never credentials. Set `hub_origin`
@@ -817,7 +818,7 @@ correlate an `open` record, its frames, and the final `close` record.
 
 ## Check the running hub
 
-Visit the private authorization URL once in your browser. It sets the cookie; afterward, open the plain hub origin without the token path.
+Visit the private authorization URL once in your browser. It hands the token to the SPA; afterward, open the plain hub origin without the token path.
 
 This unauthenticated health check requires only `curl`:
 

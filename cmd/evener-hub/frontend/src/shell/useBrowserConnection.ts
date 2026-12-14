@@ -1,6 +1,7 @@
 import type { AppwireClientLike } from "@evener/appwire-client";
 import { AppwireClient, rpcURLFromLocation } from "@evener/appwire-client";
 import { useCallback, useEffect, useState } from "react";
+import { withAuthToken } from "../authToken";
 import { connectionStore } from "../stores/connection";
 import { bindNavigationConnection } from "../stores/navigation/binding";
 
@@ -9,7 +10,7 @@ type ClientSlot = { client: AppwireClientLike; owned: AppwireClient | null };
 
 function createClientSlot(injected: AppwireClientLike | undefined): ClientSlot {
   if (injected) return { client: injected, owned: null };
-  const real = new AppwireClient({ url: rpcURLFromLocation(window.location) });
+  const real = new AppwireClient({ url: withAuthToken(rpcURLFromLocation(window.location)) });
   return { client: real, owned: real };
 }
 

@@ -8,6 +8,7 @@ import {
   resolveFileLink,
   type ServedRoots,
 } from "@evener/appwire-client/docContent";
+import { withAuthToken } from "../../../../authToken";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { browserDocPort } from "../../../doc/browserDocPort";
 import { type DocumentOpenRequest, openDocBeside } from "../../../doc/openDoc";
@@ -48,9 +49,11 @@ export function enhanceFileReferences(
 
   function activate(link: HTMLAnchorElement, request: DocumentOpenRequest) {
     const href = link.getAttribute("href");
-    link.href = isImagePath(request.reference.path)
-      ? docImageURL(browserDocPort.origin, request.session, request.reference.readTarget)
-      : docFileRawURL(browserDocPort.origin, request.session, request.reference.readTarget);
+    link.href = withAuthToken(
+      isImagePath(request.reference.path)
+        ? docImageURL(browserDocPort.origin, request.session, request.reference.readTarget)
+        : docFileRawURL(browserDocPort.origin, request.session, request.reference.readTarget),
+    );
     const onClick = (event: MouseEvent) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();

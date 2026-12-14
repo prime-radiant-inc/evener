@@ -24,6 +24,7 @@
 
 import type { ItemImage } from "@evener/appwire-client";
 import { useCallback, useEffect, useState } from "react";
+import { withAuthToken } from "../../../../authToken";
 import { Button, ImageThumbnail, MediaLightbox } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./imagegallery.module.css";
@@ -80,7 +81,9 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
   const markUnloadable = useCallback((src: string) => {
     setUnloadable((current) => (current.has(src) ? current : new Set(current).add(src)));
   }, []);
-  const images = supplied?.filter((image) => !unloadable.has(image.src));
+  const images = supplied
+    ?.map((image) => ({ ...image, src: withAuthToken(image.src) }))
+    .filter((image) => !unloadable.has(image.src));
   // Computed before the `images` early return below, and hooks ordered
   // ahead of it too (Rules of Hooks: every hook here must run on every
   // render, regardless of whether this instance ends up rendering nothing).

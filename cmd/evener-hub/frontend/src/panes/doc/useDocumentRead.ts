@@ -12,6 +12,7 @@ import {
   readDocFile,
 } from "@evener/appwire-client/docContent";
 import { useLayoutEffect, useRef, useState } from "react";
+import { withAuthToken } from "../../authToken";
 import { connectionStore, onConnectionNotification, readyConnectionTransition } from "../../stores/connection";
 import { browserDocPort } from "./browserDocPort";
 
@@ -146,11 +147,8 @@ export function useDocumentRead(
           };
           image.onload = () => finish(true);
           image.onerror = () => finish(false);
-          image.src = docImageReadURL(
-            captured.port.origin,
-            captured.session,
-            captured.reference.readTarget,
-            attempt.generation,
+          image.src = withAuthToken(
+            docImageReadURL(captured.port.origin, captured.session, captured.reference.readTarget, attempt.generation),
           );
         });
       }
