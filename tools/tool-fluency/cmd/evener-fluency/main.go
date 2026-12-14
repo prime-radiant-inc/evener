@@ -1009,6 +1009,19 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
+	// Outcome checks execute code the model wrote in the work dir, so they run
+	// under the probe's own sandbox and a scrubbed environment. Set the runner
+	// up before the probe so a host that cannot confine the checks fails closed
+	// here instead of after the probe has already run.
+	checks, cerr := newCheckRunner(cfg, probe, workDir)
+	if cerr != nil {
+		res.Status = "blocked_infra"
+		res.Error = cerr.Error()
+		res.Findings = append(res.Findings, finding{Category: "infra", Title: "check sandbox setup failed", Detail: cerr.Error()})
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+	defer checks.Close()
 	// timeout <= 0 means no per-probe deadline: deterministic offline tests
 	// run under go test's own -timeout as the hang backstop instead of a
 	// wall-clock budget that load spikes can breach (supersedes the
@@ -1059,7 +1072,7 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		}
 		res.Findings = append(res.Findings, finding{Category: category, Title: "probe command failed", Detail: err.Error()})
 	}
-	res.Findings = append(res.Findings, evaluateExpectations(workDir, probe, res)...)
+	res.Findings = append(res.Findings, evaluateExpectations(checks, workDir, probe, res)...)
 	if len(res.Findings) == 0 {
 		res.Status = "passed"
 	} else if res.Status == "failed" {
@@ -1586,9 +1599,10 @@ func commitFixture(workDir string) error {
 }
 
 // fixtureEnv is the environment for anything that acts on a fixture: the
-// agent's evener process and the task checks. It cuts the fixture off from any
-// Go workspace or git repository above it, so results that land inside a
-// repository, such as evener's own, still run each fixture as its own project.
+// agent's evener process and, with credential-named variables scrubbed, the
+// task checks. It cuts the fixture off from any Go workspace or git repository
+// above it, so results that land inside a repository, such as evener's own,
+// still run each fixture as its own project.
 func fixtureEnv(workDir string) []string {
 	env := append(os.Environ(), "GOWORK=off")
 	if parent, err := filepath.Abs(filepath.Dir(workDir)); err == nil {
@@ -1698,7 +1712,7 @@ func callCount(res probeResult, name string) int {
 	return max(res.CanonicalToolCounts[name], res.ModelToolCounts[name])
 }
 
-func evaluateExpectations(workDir string, probe probeFile, res probeResult) []finding {
+func evaluateExpectations(checks *checkRunner, workDir string, probe probeFile, res probeResult) []finding {
 	var out []finding
 	for _, call := range probe.Expect.Calls {
 		minCalls := call.Min
@@ -1759,7 +1773,7 @@ func evaluateExpectations(workDir string, probe probeFile, res probeResult) []fi
 		}
 	}
 	for _, check := range probe.Expect.Checks {
-		if ok, detail := runCheck(workDir, check, checkTimeout); !ok {
+		if ok, detail := runCheck(checks, workDir, check, checkTimeout); !ok {
 			out = append(out, finding{
 				Category: "outcome",
 				Title:    "check failed: " + check.Name,
@@ -1806,14 +1820,71 @@ func resultContains(res probeResult, want string) bool {
 // terminal or on a child process cannot stall a run.
 const checkTimeout = 2 * time.Minute
 
+// checkRunner runs a probe's outcome checks. A check executes whatever the
+// model under test wrote in the work dir, so it runs under the probe's own
+// sandbox policy and a credential-scrubbed environment rather than the
+// operator's. A nil wrapper means the operator chose --sandbox off; the
+// environment scrub still applies.
+type checkRunner struct {
+	wrapper *sandbox.Wrapper
+	tmp     *sandbox.SessionTmp
+}
+
+// newCheckRunner resolves the same sandbox mode and network the probe runs
+// under (probeSandbox) for the probe's work dir, so a check is confined
+// exactly as the probe was. Off returns a runner with no kernel wrapper.
+func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunner, error) {
+	mode, net, err := parseSandboxFlags(probeSandbox(cfg, probe), cfg.sandboxNet)
+	if err != nil {
+		return nil, err
+	}
+	if mode == sandbox.ModeOff {
+		return &checkRunner{}, nil
+	}
+	rp, err := sandbox.ResolveNamed(mode.String(), &net, liveProbeSandboxHost(workDir), workDir, nil)
+	if err != nil {
+		return nil, err
+	}
+	if rp == nil {
+		return &checkRunner{}, nil
+	}
+	binPath := rp.HostBinaryPath()
+	if binPath == "" {
+		return nil, &sandbox.RefusalError{
+			Mode: rp.Mode, Net: rp.Network, RequiredBackend: rp.Backend.String(),
+			Reason: fmt.Sprintf("--sandbox %s: no %s backend binary is available to confine outcome checks", rp.Mode, rp.Backend),
+		}
+	}
+	tmp, err := sandbox.NewSessionTmp()
+	if err != nil {
+		return nil, err
+	}
+	wrapper, err := sandbox.NewWrapper(*rp, binPath, tmp.Dir)
+	if err != nil {
+		_ = tmp.Remove()
+		return nil, err
+	}
+	return &checkRunner{wrapper: wrapper, tmp: tmp}, nil
+}
+
+// Close releases the per-run scratch the check sandbox used.
+func (r *checkRunner) Close() {
+	if r == nil || r.tmp == nil {
+		return
+	}
+	_ = r.tmp.Remove()
+}
+
 // runCheck runs one check in workDir with no stdin. It reports whether the
-// check passed and, when it failed, why.
-func runCheck(workDir string, check checkSpec, timeout time.Duration) (bool, string) {
+// check passed and, when it failed, why. The check runs under the probe's
+// sandbox (when the probe had one) and with credential-named environment
+// variables removed, because the command executes code the model wrote.
+func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time.Duration) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
 	cmd.Dir = workDir
-	cmd.Env = fixtureEnv(workDir)
+	cmd.Env = sandbox.ScrubSecretEnv(fixtureEnv(workDir))
 	// The check runs in its own process group, so the kill at the deadline
 	// reaches everything it started, such as a go test binary stuck in a loop.
 	// The cost: a Ctrl-C of the runner no longer reaches a running check.
@@ -1827,6 +1898,13 @@ func runCheck(workDir string, check checkSpec, timeout time.Duration) (bool, str
 	// A descendant that left the group can still hold the output pipe; stop
 	// waiting for it shortly after the kill.
 	cmd.WaitDelay = 5 * time.Second
+	if checks != nil && checks.wrapper != nil {
+		if err := checks.wrapper.Confirm(ctx); err != nil {
+			return false, fmt.Sprintf("sandbox: %v", err)
+		}
+		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, checks.wrapper.Policy(), checks.wrapper.SessionTmp(), workDir)
+		checks.wrapper.Confine(cmd, workDir)
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return true, ""

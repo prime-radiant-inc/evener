@@ -218,12 +218,12 @@ func FuzzFluencyCoverage(f *testing.F) {
 			FinalContains: []string{"absent", "done"},
 		}}
 		expectRes := probeResult{FinalOutput: "final", CommunicateMessages: []string{"done via message"}, CanonicalToolCounts: map[string]int{"read": 1, "shell": 1}, ModelToolCounts: map[string]int{"read": 3}, ToolErrors: map[string]int{"read": 1, "zero": 0}}
-		_ = evaluateExpectations(expectWork, expectProbe, expectRes)
+		_ = evaluateExpectations(nil, expectWork, expectProbe, expectRes)
 		_ = resultContains(expectRes, "final")
 		_ = resultContains(expectRes, "done")
 		_ = resultContains(expectRes, "never")
-		_ = evaluateExpectations(expectWork, probeFile{Expect: expectSpec{Artifacts: []artifactExpect{{Path: "artifact.txt", Contains: "world"}}}}, probeResult{})
-		_ = evaluateExpectations(expectWork, probeFile{Expect: expectSpec{Artifacts: []artifactExpect{{Path: "artifact.txt", Exists: &no}}}}, probeResult{})
+		_ = evaluateExpectations(nil, expectWork, probeFile{Expect: expectSpec{Artifacts: []artifactExpect{{Path: "artifact.txt", Contains: "world"}}}}, probeResult{})
+		_ = evaluateExpectations(nil, expectWork, probeFile{Expect: expectSpec{Artifacts: []artifactExpect{{Path: "artifact.txt", Exists: &no}}}}, probeResult{})
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()

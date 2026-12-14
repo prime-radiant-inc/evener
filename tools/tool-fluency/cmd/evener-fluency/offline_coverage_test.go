@@ -133,7 +133,7 @@ func TestParseEventsAndExpectations(t *testing.T) {
 		ModelToolCounts:     map[string]int{"read": 3},
 		ToolErrors:          map[string]int{"read": 1, "zero": 0},
 	}
-	findings := evaluateExpectations(work, probe, res)
+	findings := evaluateExpectations(nil, work, probe, res)
 	if len(findings) != 5 {
 		t.Fatalf("findings = %#v", findings)
 	}

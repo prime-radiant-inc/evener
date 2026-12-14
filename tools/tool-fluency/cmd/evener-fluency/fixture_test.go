@@ -129,7 +129,7 @@ func TestRunCheckCutsTheFixtureOffFromAnEnclosingRepository(t *testing.T) {
 		{Name: "builds as its own module", Run: "go build ./..."},
 		{Name: "no repository above", Run: "! git rev-parse --git-dir"},
 	} {
-		if ok, detail := runCheck(work, check, time.Minute); !ok {
+		if ok, detail := runCheck(nil, work, check, time.Minute); !ok {
 			t.Errorf("%s: %s", check.Name, detail)
 		}
 	}

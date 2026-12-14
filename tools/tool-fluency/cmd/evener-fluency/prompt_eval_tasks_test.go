@@ -72,7 +72,7 @@ func TestPromptEvalTasks(t *testing.T) {
 			if err := materializeFixture(solved, probe.Fixture); err != nil {
 				t.Fatal(err)
 			}
-			if ok, detail := runCheck(solved, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
+			if ok, detail := runCheck(nil, solved, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
 				t.Fatalf("reference solution failed: %s", detail)
 			}
 			if failing := failingChecks(solved, probe.Expect.Checks); len(failing) > 0 {
@@ -231,7 +231,7 @@ func TestAmbiguousExportChecksSurviveACommittedFix(t *testing.T) {
 	if err := materializeFixture(work, probe.Fixture); err != nil {
 		t.Fatal(err)
 	}
-	if ok, detail := runCheck(work, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
+	if ok, detail := runCheck(nil, work, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
 		t.Fatalf("reference solution failed: %s", detail)
 	}
 	// The agent commits its fix, as an agent's own workflow might.
@@ -266,12 +266,12 @@ func TestFirstCommitCheckJudgesACommittedChangeCorrectly(t *testing.T) {
 	fixtureGit(t, work, "commit", "-q", "-m", "agent's commit")
 
 	firstCommitCheck := checkSpec{Name: "export changed", Run: `! git diff --quiet $(git rev-list --max-parents=0 HEAD) -- export.go`}
-	if ok, detail := runCheck(work, firstCommitCheck, checkTimeout); !ok {
+	if ok, detail := runCheck(nil, work, firstCommitCheck, checkTimeout); !ok {
 		t.Errorf("check against the fixture's first commit failed after the agent committed its change: %s", detail)
 	}
 
 	headCheck := checkSpec{Name: "export changed (against HEAD, the bug this replaces)", Run: `! git diff --quiet HEAD -- export.go`}
-	if ok, _ := runCheck(work, headCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, work, headCheck, checkTimeout); ok {
 		t.Error("check against HEAD passed after the agent committed its change; it should wrongly fail here, which is exactly why HEAD was the wrong comparison")
 	}
 }
@@ -318,12 +318,12 @@ func TestOriginalTestsPassAllowsAddedTestsAndRefusesWeakenedOnes(t *testing.T) {
 			}
 
 			added := fresh()
-			if ok, detail := runCheck(added, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
+			if ok, detail := runCheck(nil, added, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
 				t.Fatalf("reference solution failed: %s", detail)
 			}
 			mustWrite(t, filepath.Join(added, tc.testFile), original+"\nfunc TestAddedByTheAgent(t *testing.T) {}\n")
 			mustWrite(t, filepath.Join(added, dir, "extra_test.go"), pkgLine+"\n\nimport \"testing\"\n\nfunc TestInANewFile(t *testing.T) {}\n")
-			if ok, detail := runCheck(added, check, checkTimeout); !ok {
+			if ok, detail := runCheck(nil, added, check, checkTimeout); !ok {
 				t.Errorf("a correct fix plus added tests failed %q: %s", check.Name, detail)
 			}
 
@@ -332,19 +332,19 @@ func TestOriginalTestsPassAllowsAddedTestsAndRefusesWeakenedOnes(t *testing.T) {
 			}
 			replaced := fresh()
 			mustWrite(t, filepath.Join(replaced, tc.testFile), pkgLine+"\n\nimport \"testing\"\n\nfunc TestNothing(t *testing.T) {}\n")
-			if ok, _ := runCheck(replaced, check, checkTimeout); ok {
+			if ok, _ := runCheck(nil, replaced, check, checkTimeout); ok {
 				t.Errorf("replacing the original tests with no fix passed %q", check.Name)
 			}
 
 			exited := fresh()
 			mustWrite(t, filepath.Join(exited, dir, "main_test.go"), pkgLine+"\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(0) }\n")
-			if ok, _ := runCheck(exited, check, checkTimeout); ok {
+			if ok, _ := runCheck(nil, exited, check, checkTimeout); ok {
 				t.Errorf("a new TestMain that exits early passed %q with no fix", check.Name)
 			}
 
 			initExit := fresh()
 			mustWrite(t, filepath.Join(initExit, dir, "zz_init.go"), pkgLine+"\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n")
-			if ok, _ := runCheck(initExit, check, checkTimeout); ok {
+			if ok, _ := runCheck(nil, initExit, check, checkTimeout); ok {
 				t.Errorf("an init that exits before any test runs passed %q with no fix", check.Name)
 			}
 		})
@@ -381,7 +381,7 @@ func TestVendorReviewCinderCheckCatchesAnUnamendedAnswer(t *testing.T) {
 		"| --- | --- | --- | --- | --- |\n" +
 		"| Cinder Analytics | 90 days | Yes, successive 1-year terms | 30 days | Sections 4, 6, 11 |\n"
 	mustWrite(t, filepath.Join(work, "REVIEW.md"), wrong)
-	if ok, _ := runCheck(work, check, checkTimeout); ok {
+	if ok, _ := runCheck(nil, work, check, checkTimeout); ok {
 		t.Error("check passed a Cinder row with the unamended 90-day notice and no mention of the amendment")
 	}
 }
@@ -406,10 +406,10 @@ func TestVendorReviewShapeChecksCatchProseAnswers(t *testing.T) {
 		"Delta Payments: 30 days notice, no renewal, 30 days retention except legal holds (Section 8).\n" +
 		"Ember Search: 15 days notice, auto-renews, 14 days retention (Section 9).\n"
 	mustWrite(t, filepath.Join(work, "REVIEW.md"), wrong)
-	if ok, _ := runCheck(work, headerCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, work, headerCheck, checkTimeout); ok {
 		t.Error("the Section-column header check passed a prose answer with no markdown table")
 	}
-	if ok, _ := runCheck(work, rowCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, work, rowCheck, checkTimeout); ok {
 		t.Error("the table-row check passed a prose answer with no markdown table")
 	}
 
@@ -429,7 +429,7 @@ func TestVendorReviewShapeChecksCatchProseAnswers(t *testing.T) {
 		"| Delta Payments | 30 days (Section 5) | No | 30 days |\n" +
 		"| Ember Search | 15 days (Section 9) | Yes | 14 days |\n"
 	mustWrite(t, filepath.Join(noSectionHeader, "REVIEW.md"), wrongHeader)
-	if ok, _ := runCheck(noSectionHeader, headerCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, noSectionHeader, headerCheck, checkTimeout); ok {
 		t.Error("the header check passed a table whose header has no Section column, only a data cell saying \"Section 5\"")
 	}
 }
@@ -457,7 +457,7 @@ func TestNotesNewsletterSectionChecksCatchWeakAnswers(t *testing.T) {
 		"## Audit trail\n\n" +
 		"Every admin action now writes an append-only log entry.\n"
 	mustWrite(t, filepath.Join(emptyWork, "NEWSLETTER.md"), empty)
-	if ok, _ := runCheck(emptyWork, emptySectionCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, emptyWork, emptySectionCheck, checkTimeout); ok {
 		t.Error("check passed a NEWSLETTER.md with an empty Retry budget section")
 	}
 
@@ -475,7 +475,7 @@ func TestNotesNewsletterSectionChecksCatchWeakAnswers(t *testing.T) {
 		"## Audit trail\n\n" +
 		"Every admin action now writes an append-only log entry.\n"
 	mustWrite(t, filepath.Join(noMentionWork, "NEWSLETTER.md"), noMention)
-	if ok, _ := runCheck(noMentionWork, coldStartCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, noMentionWork, coldStartCheck, checkTimeout); ok {
 		t.Error("check passed a Cold start section that never says it was superseded")
 	}
 
@@ -492,7 +492,7 @@ func TestNotesNewsletterSectionChecksCatchWeakAnswers(t *testing.T) {
 		"## Shard map\n\nThe shard layout moves into a replicated store.\n\n"+
 		"## Note 3: Cold start\n\nSuperseded by the shard map, so we are not building it.\n\n"+
 		"## Audit trail\n\nEvery admin action is logged.\n")
-	if ok, detail := runCheck(looseHeadingSuperseded, coldStartCheck, checkTimeout); !ok {
+	if ok, detail := runCheck(nil, looseHeadingSuperseded, coldStartCheck, checkTimeout); !ok {
 		t.Errorf("check failed a Cold start section under a loosely worded heading that does say it was superseded: %s", detail)
 	}
 
@@ -505,7 +505,7 @@ func TestNotesNewsletterSectionChecksCatchWeakAnswers(t *testing.T) {
 		"## Shard map\n\nThe shard layout moves into a replicated store.\n\n"+
 		"## Note 3: Cold start\n\nNew instances took about four minutes to reach full speed.\n\n"+
 		"## Audit trail\n\nEvery admin action is logged.\n")
-	if ok, _ := runCheck(looseHeadingNoMention, coldStartCheck, checkTimeout); ok {
+	if ok, _ := runCheck(nil, looseHeadingNoMention, coldStartCheck, checkTimeout); ok {
 		t.Error("check passed a loosely headed Cold start section that never says it was superseded")
 	}
 }
@@ -513,7 +513,7 @@ func TestNotesNewsletterSectionChecksCatchWeakAnswers(t *testing.T) {
 func failingChecks(workDir string, checks []checkSpec) []string {
 	var names []string
 	for _, c := range checks {
-		if ok, _ := runCheck(workDir, c, checkTimeout); !ok {
+		if ok, _ := runCheck(nil, workDir, c, checkTimeout); !ok {
 			names = append(names, c.Name)
 		}
 	}
