@@ -218,6 +218,37 @@ func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
 	}
 }
 
+// The retired target spelling is refused during preparation for both job
+// tools, before generic repair can drop it: a call carrying both target and
+// job_id would otherwise run the job_id while the transcript still names the
+// old target — a mismatch between what was asked and what ran.
+func TestPrepareToolCall_JobToolsRefuseRetiredTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		def  llm.ToolDefinition
+		args string
+	}{
+		{name: "job_status target beside job_id", def: tool.DefJobStatus(), args: `{"target":"job_a","job_id":"job_b"}`},
+		{name: "job_stop target alone", def: tool.DefJobStop(), args: `{"target":"job_a"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(tc.def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "retired-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			if res.PrevalErr == "" {
+				t.Fatalf("retired target ran instead of refusing: %+v", res.Changes)
+			}
+			if !strings.Contains(res.PrevalErr, "uses job_id, not target") {
+				t.Fatalf("refusal does not teach the new name: %s", res.PrevalErr)
+			}
+		})
+	}
+}
+
 // Array-valued arguments can never be healed by a key rename — the renamed
 // value still fails the string schema — so the alias table deliberately has
 // no entries for the plural names below. Those calls must stay refused with

@@ -208,7 +208,7 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
 - Arm (c) must wait for the arm-(a) run to be terminal before sending.
   Creation is asynchronous, so nothing about turn 1 proves it: DLG1 is
   terminal once its notification frame has rendered, which is what turn 2
-  establishes. `job_status(target=<DLG1>)` orients you (`type`, lifecycle
+  establishes. `job_status(job_id=<DLG1>)` orients you (`type`, lifecycle
   `status`, `transcript_ref`) but is NOT the way to learn a result — its own
   description says delegate status "never returns terminal packet contents"
   and "Completion is notification-driven; do not poll this waiting for

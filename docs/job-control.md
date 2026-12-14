@@ -85,7 +85,7 @@ flowchart LR
   Notice --> Check[Inspect outcome and evidence]
 ```
 
-Stopping uses `job_stop(target=...)`. A delegate stop includes its subtree;
+Stopping uses `job_stop(job_id=...)`. A delegate stop includes its subtree;
 shell child stopping is controlled separately. A stop request and terminal
 settlement are different observations: use a bounded wait when you need to know
 that stopping finished. Never substitute a shell job ID for a delegate ID.
@@ -236,7 +236,7 @@ The default model-facing posture is:
 > no such mode and uses a session-owned background job instead.
 > `delegate` creates one durable `dlg_...` and returns after its metadata and
 > initial input are durable; creation has no `max_wait_ms`. Rely on typed
-> notifications plus one-off `job_status(target=...)` / `job_list` orientation.
+> notifications plus one-off `job_status(job_id=...)` / `job_list` orientation.
 > Read shell bytes with `job:<job_id>` and delegate history with its session
 > `transcript_ref`. Do not poll.
 
@@ -256,7 +256,7 @@ The shipped model intentionally does **not** expose:
 - `close_agent`
 - external `agent_id`
 
-Stopping is handled by `job_stop(target=...)`. Retention is policy-based, not
+Stopping is handled by `job_stop(job_id=...)`. Retention is policy-based, not
 model-acknowledgement-based. Waiting, when needed, is bounded —
 `max_wait_ms` on `delegate_send` / `job_stop`, or `mode` on shell — not a
 separate wait tool. Reads never wait.
@@ -304,7 +304,7 @@ This reference contract is not itself the runtime system prompt, but the followi
   `self`, granted `parent`, a stable `dlg_...`, or a visible shell `job_...`.
   Delivery is implicit to the creating session. Use output/progress triggers for
   shell sources and event filters for session/delegate sources.
-- Use `job_status(target=...)` for metadata-only orientation. A shell target
+- Use `job_status(job_id=...)` for metadata-only orientation. A shell target
   reports process/job fields and `job:<job_id>`; a delegate target reports the
   stable aggregate and child session `transcript_ref` without terminal packet
   contents or notification acknowledgement.
@@ -1154,7 +1154,7 @@ stateDiagram-v2
 
 ### `job_status`
 
-`job_status` inspects one typed resource by required `target`: shell `job_...`
+`job_status` inspects one typed resource by required `job_id`: shell `job_...`
 or stable delegate `dlg_...`. It is metadata-only orientation: identity,
 lifecycle, timing, resumability, and the transcript ref that names evidence. It
 does not return a delegate terminal packet or acknowledge delegate attention.
@@ -1369,7 +1369,7 @@ Return shape:
 
 Rows are lean for scanning: inapplicable fields are omitted,
 `visible_to_session_id` stays internal, and `owner_session_id` matters mostly in
-tree walks. Detail comes from `job_status(target=...)`, then the typed transcript
+tree walks. Detail comes from `job_status(job_id=...)`, then the typed transcript
 ref (`job:` for shell, session ref for delegate).
 
 - `delegation_allowance` reports the calling session's current recursive-delegation budget: the largest value it may grant a child is one less (see Delegation allowance). It is reported exactly when some legal grant lets the child delegate — the default grant `max(0, own-1)` is positive — and omitted otherwise (a leaf with no `delegate` tool, or a budget that can only grant `0`, a no-op knob), so an agent sees a meaningful budget without re-reading its system prompt and the field's presence matches the roster and the delegate schema.
@@ -1389,19 +1389,19 @@ fresh activity, which is the signal the quiet watchdog acts on. A per-action
 
 `exit_code` is the process's own exit status only for a job that exited on its own (`completed`/`command_exited_nonzero`). A `command_killed`, `cancelled`, `stopped`, or `run_timeout` job was signalled rather than exiting cleanly, so it has no real exit status: `exit_code` is `-1` (a sentinel, not a shell code). Interpret a job that did not exit on its own from its `status` + `reason`, never from `exit_code`.
 
-`job_list` returns a collection. Status/stop operate on one typed `target` (`job_...` or `dlg_...`). Both shell and delegate `job_status` results provide consistent top-level `id` and `type` fields (alongside legacy `job_id` and `kind` on shell targets), plus observable `phase` on delegates.
+`job_list` returns a collection. Status/stop operate on one typed `job_id` (`job_...` or `dlg_...`). Both shell and delegate `job_status` results provide consistent top-level `id` and `type` fields (alongside legacy `job_id` and `kind` on shell targets), plus observable `phase` on delegates.
 
 ### `job_stop`
 
 `job_stop` requests cancellation of a shell job or stable delegate by typed
-`target`. Use it only when the desired outcome is to stop work; it does not
+`job_id`. Use it only when the desired outcome is to stop work; it does not
 acknowledge results, delete history, or free retained output.
 
 Target shape:
 
 ```json
 {
-  "target": "job_... or dlg_...",
+  "job_id": "job_... or dlg_...",
   "max_wait_ms": 5000,
   "include_children": false
 }
@@ -1441,7 +1441,7 @@ Delegate stop (always cascades into the stable subtree):
 
 ```json
 {
-  "target": "dlg_coordinator"
+  "job_id": "dlg_coordinator"
 }
 ```
 
@@ -1453,7 +1453,7 @@ Shell stop with `include_children`:
 
 ```json
 {
-  "target": "job_parent_shell",
+  "job_id": "job_parent_shell",
   "include_children": true
 }
 ```
@@ -1583,7 +1583,7 @@ Replacement mapping:
 | `spawn_agent(blocking=true)` | `delegate`, then await its automatic completion notification | creation has no inline-wait option |
 | `resume_agent` / `send_input` | `delegate_send(to=<delegate_id>, message=...)` | steers if running; starts or resumes the delegate's next job automatically when idle; model-facing footer elides status when equal to action (e.g. `[delegate_id <id> · completed]`) |
 | `wait` / `wait_job` | no direct replacement; wait for the automatic terminal notification | no read blocks; `job_watch` is the only way to be told about a condition |
-| `cancel_agent` / `job_kill` | `job_stop(target=<delegate_id>)` | recursively stops current work while retaining the delegate resource |
+| `cancel_agent` / `job_kill` | `job_stop(job_id=<delegate_id>)` | recursively stops current work while retaining the delegate resource |
 | `close_agent` | none | retention automatic; transcript remains accessible |
 | `subagent_output` | `read_transcript(transcript_ref=<delegate transcript_ref>)` | the conversation is the durable evidence |
 | `list_agents` | `job_list(type=["delegate"])` | one row per stable delegate, never per generation |
@@ -2043,7 +2043,7 @@ Rules:
 - If routing is unavailable after restart, Evener reports terminal `stopped/runtime_lost` according to restart reconciliation.
 - If routing fails while the owner runtime is believed live, an active control attempt may fail or finalize according to the status matrix by failing synchronously with `not_controllable`.
 - For a shell job, `job_stop` is not recursive by default; `job_stop(shell_job_id, include_children=true)` recursively stops visible active nested jobs.
-- `job_stop(target=dlg_...)` always cascades into the stable delegate subtree;
+- `job_stop(job_id=dlg_...)` always cascades into the stable delegate subtree;
   `include_children` has no effect. The controller fences that subtree before
   signalling runtimes, owned shells, watch/delivery work, and exact receipts.
   Delegates remain retained and resumable after the stop unless a separate
@@ -2066,8 +2066,8 @@ Example flow:
 2. Delegate dlg_A starts shell job job_B.
 3. Parent sees job_B in job_list(include_nested=true) with parent_delegate_id="dlg_A".
 4. Parent reads shell output with read_transcript(transcript_ref="job:job_B").
-5. Parent stops just job_B with job_stop(target="job_B"), or stops the stable
-   subtree with job_stop(target="dlg_A").
+5. Parent stops just job_B with job_stop(job_id="job_B"), or stops the stable
+   subtree with job_stop(job_id="dlg_A").
 6. Stopping dlg_A fences the delegate and recursively stops job_B and all live
    descendant work before the subtree-stop operation completes.
 ```
