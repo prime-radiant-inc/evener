@@ -1,7 +1,5 @@
-// The reads behind the Board's Projects, Test runs and Archived sections
-// (spec 7.1): one project browser per section and ready connection, paused
-// while the Board is out of view, and what each section shows, kept across a
-// reconnect so a section never blanks while the new reads are out.
+// The reads behind the Board's Projects and Archived sections (spec 7.1). An
+// older hub's test-run catalog has its own browser; its rows show by archive status.
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useConnection } from "../ConnectionProvider";
@@ -13,12 +11,13 @@ import {
 } from "../projectBrowser";
 import { type ProjectSection, type ProjectsView, projectsView } from "./projectTree";
 
-export const PROJECT_SECTIONS: readonly ProjectSection[] = ["projects", "test-runs", "archived"];
+export const PROJECT_SECTIONS: readonly ProjectSection[] = ["projects", "archived"];
 const CATALOGS: Record<ProjectSection, ProjectCatalog> = {
 	projects: "projects",
-	"test-runs": "test_runs",
 	archived: "archived_projects",
 };
+/** Older hubs still list test-run projects here. It is not a section. */
+const LEGACY_CATALOG: ProjectCatalog = "test_runs";
 const TIERS: readonly ProjectSessionTier[] = ["current", "recent", "archived"];
 const EMPTY_VIEW: ProjectsView = { projects: [], loaded: false, remaining: 0, pages: new Map() };
 const noSnapshot = () => null;
@@ -30,9 +29,12 @@ export interface ProjectSectionData {
 	controller: ProjectBrowserController | null;
 	/** Reads the section's catalog, unless it has loaded or is loading. */
 	open(): void;
+	/** Reads the next project page from the section's catalog, or the older
+	 * hub's catalog while that is what the section's more row counts. */
+	loadMoreProjects(): void;
 }
 
-export function useProjectSections(hubId: string): Record<ProjectSection, ProjectSectionData> {
+export function useProjectSections(hubId: string) {
 	const { client, activeProfile, state } = useConnection();
 	const focused = useIsFocused();
 	// A client rejects every request until it is ready, so only a ready one
@@ -41,9 +43,11 @@ export function useProjectSections(hubId: string): Record<ProjectSection, Projec
 	const controllers = useMemo(
 		() =>
 			ready
-				? (Object.fromEntries(
-						PROJECT_SECTIONS.map((section) => [section, createProjectBrowserController(ready, CATALOGS[section])]),
-					) as Record<ProjectSection, ProjectBrowserController>)
+				? {
+						projects: createProjectBrowserController(ready, CATALOGS.projects),
+						archived: createProjectBrowserController(ready, CATALOGS.archived),
+						legacy: createProjectBrowserController(ready, LEGACY_CATALOG),
+					}
 				: null,
 		[ready],
 	);
@@ -66,14 +70,62 @@ export function useProjectSections(hubId: string): Record<ProjectSection, Projec
 
 	const views: Record<ProjectSection, ProjectsView> = {
 		projects: useSectionView(hubId, controllers?.projects ?? null),
-		"test-runs": useSectionView(hubId, controllers?.["test-runs"] ?? null),
 		archived: useSectionView(hubId, controllers?.archived ?? null),
 	};
+	const legacy = useSectionView(hubId, controllers?.legacy ?? null);
+	// The older catalog's next page shows under the section its rows do.
+	const legacyCarrier = legacy.projects.some((project) => !project.is_archived) ? "projects" : "archived";
+	const merged = useMemo(
+		() => ({
+			projects: withLegacy(views.projects, legacy, false, legacyCarrier === "projects"),
+			archived: withLegacy(views.archived, legacy, true, legacyCarrier === "archived"),
+		}),
+		[views.projects, views.archived, legacy, legacyCarrier],
+	);
 	const section = (name: ProjectSection): ProjectSectionData => {
 		const controller = controllers?.[name] ?? null;
-		return { view: views[name], controller, open: () => void controller?.initialLoad() };
+		return {
+			view: merged[name],
+			controller,
+			open: () => void controller?.initialLoad(),
+			loadMoreProjects: () => {
+				if (views[name].remaining > 0) void controller?.loadMoreProjects();
+				else if (merged[name].remaining > views[name].remaining) void controllers?.legacy?.loadMoreProjects();
+			},
+		};
 	};
-	return { projects: section("projects"), "test-runs": section("test-runs"), archived: section("archived") };
+	return {
+		projects: section("projects"),
+		archived: section("archived"),
+		legacy: {
+			view: legacy,
+			controller: controllers?.legacy ?? null,
+			open: () => void controllers?.legacy?.initialLoad(),
+		},
+	};
+}
+
+/** A section's projects plus the legacy rows for its archive status and pages. */
+function withLegacy(
+	view: ProjectsView,
+	legacy: ProjectsView,
+	archived: boolean,
+	carriesRemaining: boolean,
+): ProjectsView {
+	const rows = legacy.projects.filter((project) => !!project.is_archived === archived);
+	if (rows.length === 0 && !(carriesRemaining && legacy.remaining > 0)) return view;
+	const keys = new Set(rows.map((project) => project.key));
+	const pages = new Map(view.pages);
+	for (const key of keys) {
+		const fromLegacy = legacy.pages.get(key);
+		if (fromLegacy) pages.set(key, fromLegacy);
+	}
+	return {
+		...view,
+		projects: [...view.projects.filter((project) => !keys.has(project.key)), ...rows],
+		remaining: view.remaining + (carriesRemaining ? legacy.remaining : 0),
+		pages,
+	};
 }
 
 /** What one section shows: its browser's reads where they have landed, and

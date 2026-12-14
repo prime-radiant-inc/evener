@@ -167,8 +167,8 @@ const SWARM_NAMES = [
 
 type ProtoHost = "magic-kingdom" | "paradise-park";
 // The prototype's own state vocabulary (data.js sessions[].state), mapped to
-// the wire's below. "shutdown" covers every non-live session (shut down,
-// test-run and archived alike -- data.js sets `live: false` on all of them).
+// the wire's below. "shutdown" covers every non-live session (shut down and
+// archived alike -- data.js sets `live: false` on all of them).
 export type ProtoState = "failed" | "question" | "approval" | "restart" | "yourmove" | "working" | "idle" | "shutdown";
 
 // A subagent as data.js's swarms name it, with the detail the Subagents
@@ -184,7 +184,6 @@ interface RawSession {
 	ago: number; // seconds before startup, data.js's "ago"
 	category?: "release" | "research"; // pin category, from data.js's `category`
 	archived?: boolean;
-	test?: boolean;
 	activity?: string; // data.js's `activity`; a "Running <cmd>" one becomes a running job
 	// The scripted quiet gap evener/activity/read reports while this session is
 	// working with no subagent running, in minutes at startup (the read adds the
@@ -608,14 +607,13 @@ const SESSIONS: RawSession[] = [
 		ago: 2 * D,
 	},
 
-	// Test runs (3)
+	// A test environment's runs (3)
 	{
 		id: "s-test1",
 		title: "Live Stack Smoke: Session on Host",
 		project: "hub-test-env",
 		state: "shutdown",
 		ago: 20 * H,
-		test: true,
 	},
 	{
 		id: "s-test2",
@@ -623,7 +621,6 @@ const SESSIONS: RawSession[] = [
 		project: "hub-test-env",
 		state: "shutdown",
 		ago: 26 * H,
-		test: true,
 	},
 	{
 		id: "s-test3",
@@ -631,7 +628,6 @@ const SESSIONS: RawSession[] = [
 		project: "hub-test-env",
 		state: "shutdown",
 		ago: 30 * H,
-		test: true,
 	},
 
 	// Archived (5)
@@ -661,10 +657,10 @@ const SESSIONS: RawSession[] = [
 	})),
 ];
 
-// The prototype's known projects (data.js's `projects`), plus the synthetic
-// "hub-test-env" project data.js's comment says test-run sessions belong to.
-// working_dir mirrors magic-kingdom's root ("/home/jesse/git") plus data.js's
-// path for each; "home" is the bare root.
+// The prototype's known projects (data.js's `projects`), plus the
+// "hub-test-env" project its test-environment sessions belong to. working_dir
+// mirrors magic-kingdom's root ("/home/jesse/git") plus data.js's path for
+// each; "home" is the bare root.
 export const PROJECT_META: { key: string; workingDir: string }[] = [
 	{ key: "evener", workingDir: "/home/jesse/git/prime-radiant-inc/evener" },
 	{ key: "c-to-wasm", workingDir: "/home/jesse/git/c-to-wasm" },
@@ -675,6 +671,7 @@ export const PROJECT_META: { key: string; workingDir: string }[] = [
 	{ key: "shepherd-pr", workingDir: "/home/jesse/git/shepherd-pr" },
 	{ key: "house", workingDir: "/home/jesse/git/house" },
 	{ key: "copy-writing", workingDir: "/home/jesse/git/copy-writing" },
+	{ key: "hub-test-env", workingDir: "/home/jesse/git/hub-test-env" },
 	{ key: "home", workingDir: "/home/jesse" },
 ];
 
@@ -858,7 +855,6 @@ export function fleetSessions(toolFamilies = false): FleetSession[] {
 			hostId: hostId(raw.host),
 			title: raw.title,
 			state: raw.state,
-			// hub-test-env is the one project PROJECT_META leaves without a folder.
 			workingDir:
 				PROJECT_META.find((project) => project.key === projectKey)?.workingDir ?? `/home/jesse/git/${projectKey}`,
 			ago: raw.ago,
@@ -909,11 +905,10 @@ function toRow(
 	};
 }
 
-// A project's sessions appear under Projects only when they're neither
-// archived nor a test run (those get their own catalogs), split "today"
+// A project's sessions appear under Projects unless archived, split "today"
 // (current) from "recent" the way the web does (spec 7.1), using the same
 // `ago` the row's age already carries.
-const underProjects = (raw: RawSession) => !raw.archived && !raw.test;
+const underProjects = (raw: RawSession) => !raw.archived;
 
 function projectSessionsRaw(sessions: RawSession[], projectKey: string): RawSession[] {
 	return sessions.filter((raw) => underProjects(raw) && projectKeyOf(raw) === projectKey);
@@ -1352,7 +1347,7 @@ function fleetAnswers(
 	// The real hub moves a project whose every session is archived into
 	// Archived projects (cmd/evener-hub/internal/hubcore/tree.go's Tree).
 	const allArchived = (key: string) => {
-		const sessions = sessionsList.filter((raw) => projectKeyOf(raw) === key && !raw.test);
+		const sessions = sessionsList.filter((raw) => projectKeyOf(raw) === key);
 		return sessions.length > 0 && sessions.every((raw) => raw.archived);
 	};
 	// An active project counts only its unarchived sessions, unlike the real
@@ -1366,25 +1361,19 @@ function fleetAnswers(
 	const archivedProjects: NavigationProjectSummary[] = projectKeys
 		.filter((key) => archivedIn(key).length > 0 && (key === "evener" || allArchived(key)))
 		.map((key) => projectSummary(sessionsList, key, archivedIn(key).length));
-	const testRunRaw = sessionsList.filter((raw) => raw.test);
-	const testRunProjects: NavigationProjectSummary[] =
-		testRunRaw.length > 0 ? [{ key: "hub-test-env", name: "hub-test-env", session_count: testRunRaw.length }] : [];
-
 	function knownProjectKey(params: NavigationReadParams): string {
 		const projectKey = params.projectKey as string;
-		if (!projectKeys.includes(projectKey) && projectKey !== "hub-test-env")
-			throw new Error(`Unknown demonstration project: ${projectKey}`);
+		if (!projectKeys.includes(projectKey)) throw new Error(`Unknown demonstration project: ${projectKey}`);
 		return projectKey;
 	}
 
 	// The tier a row is served under, in one place: the location branch reports
 	// this tier and a reveal then reads that tier's rows (an archived row's
 	// from the archived list), so the two must come from one computation. An
-	// archived row's is "archived", a hub-test-env test-run row's is "current"
-	// (test runs are never split by age), every other row's current or recent
-	// by the same 24h boundary.
+	// archived row's is "archived", every other row's current or recent by the
+	// same 24h boundary.
 	function servedTier(raw: RawSession): "current" | "recent" | "archived" {
-		return raw.archived ? "archived" : raw.test || raw.ago < D ? "current" : "recent";
+		return raw.archived ? "archived" : raw.ago < D ? "current" : "recent";
 	}
 
 	// A catalog's projects. An unrecognized catalog is a hard error, never a
@@ -1392,7 +1381,8 @@ function fleetAnswers(
 	function catalogProjects(catalog: unknown): NavigationProjectSummary[] {
 		if (catalog === "projects") return projects;
 		if (catalog === "archived_projects") return archivedProjects;
-		if (catalog === "test_runs") return testRunProjects;
+		// The retired catalog stays readable and empty until the next protocol break.
+		if (catalog === "test_runs") return [];
 		throw new Error(`Unknown demonstration catalog: ${String(catalog)}`);
 	}
 
@@ -1449,7 +1439,6 @@ function fleetAnswers(
 	// them: the rows servedTier puts in that tier.
 	function tierRows(projectKey: string, tier: "current" | "recent" | "archived"): NavigationSessionSummary[] {
 		if (tier === "archived") return archivedIn(projectKey).map(rowOf);
-		if (projectKey === "hub-test-env") return testRunRaw.filter((raw) => servedTier(raw) === tier).map(rowOf);
 		return projectSessionsRaw(sessionsList, projectKey)
 			.filter((raw) => servedTier(raw) === tier)
 			.map(rowOf);
@@ -1502,7 +1491,7 @@ function fleetAnswers(
 					catalogs: {
 						projects: { count: projects.length },
 						archived_projects: { count: archivedProjects.length },
-						test_runs: { count: testRunProjects.length },
+						test_runs: { count: 0 },
 					},
 				});
 			case "section": {
