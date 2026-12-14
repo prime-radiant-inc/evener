@@ -28,7 +28,7 @@ func (f *transcriptDisplayReadFaultFs) Open(name string) (afero.File, error) {
 func TestTranscriptDisplayStorePreRenameFailurePreservesOldState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
-	store, err := newTranscriptDisplayStoreFS(fs, root, transcriptDisplayStoreFaults{})
+	store, err := newTranscriptDisplayStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestTranscriptDisplayStorePreRenameFailurePreservesOldState(t *testing.T) {
 	}
 
 	wantFailure := errors.New("before rename failed")
-	failing, err := newTranscriptDisplayStoreFS(fs, root, transcriptDisplayStoreFaults{
+	failing, err := newTranscriptDisplayStoreFS(fs, root, storeFaults{
 		BeforeRename: func() error { return wantFailure },
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func TestTranscriptDisplayStorePreRenameFailurePreservesOldState(t *testing.T) {
 func TestTranscriptDisplayStorePostRenameFailurePublishesNewState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
-	store, err := newTranscriptDisplayStoreFS(fs, root, transcriptDisplayStoreFaults{})
+	store, err := newTranscriptDisplayStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestTranscriptDisplayStorePostRenameFailurePublishesNewState(t *testing.T) 
 	}
 
 	wantFailure := errors.New("after rename failed")
-	failing, err := newTranscriptDisplayStoreFS(fs, root, transcriptDisplayStoreFaults{
+	failing, err := newTranscriptDisplayStoreFS(fs, root, storeFaults{
 		AfterRename: func() error { return wantFailure },
 	})
 	if err != nil {
@@ -105,7 +105,7 @@ func TestTranscriptDisplayStorePostRenameFailurePublishesNewState(t *testing.T) 
 	if got := failing.Snapshot().Mobile; got.Revision != 2 || !reflect.DeepEqual(got.Config, newConfig) {
 		t.Fatalf("post-rename memory=%#v, want revision 2/config %#v", got, newConfig)
 	}
-	reloaded, err := newTranscriptDisplayStoreFS(fs, root, transcriptDisplayStoreFaults{})
+	reloaded, err := newTranscriptDisplayStoreFS(fs, root, storeFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestTranscriptDisplayStoreOnCommittedFiresOnlyForAnAppliedPatch(t *testing.
 func TestTranscriptDisplayStoreOnCommittedFollowsThePublishedState(t *testing.T) {
 	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
 	config.Content.Level = appwire.TranscriptLevelActivity
-	beforeRename, err := newTranscriptDisplayStoreFS(afero.NewOsFs(), t.TempDir(), transcriptDisplayStoreFaults{
+	beforeRename, err := newTranscriptDisplayStoreFS(afero.NewOsFs(), t.TempDir(), storeFaults{
 		BeforeRename: func() error { return errors.New("before rename failed") },
 	})
 	if err != nil {
@@ -208,7 +208,7 @@ func TestTranscriptDisplayStoreWriteValidatesBeforeCreatingState(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	root := "/hub-state"
 	invalid := transcriptDisplaySnapshot{Version: transcriptDisplaySnapshotVersion}
-	if renamed, err := saveTranscriptDisplaySnapshotFS(fs, root, invalid, transcriptDisplayStoreFaults{}); renamed || err == nil {
+	if renamed, err := saveTranscriptDisplaySnapshotFS(fs, root, invalid, storeFaults{}); renamed || err == nil {
 		t.Fatalf("invalid save renamed=%v err=%v, want no publication and error", renamed, err)
 	}
 	if _, err := fs.Stat(filepath.Join(root, transcriptDisplayStateSubdir)); !errors.Is(err, afero.ErrFileNotFound) {
@@ -225,7 +225,7 @@ func TestTranscriptDisplayStoreWriteCleansTempAfterPreRenameFailure(t *testing.T
 		Mobile:  appwire.TranscriptDisplayShippedDefaults().Mobile,
 	}
 	wantFailure := errors.New("before rename failed")
-	if renamed, err := saveTranscriptDisplaySnapshotFS(fs, root, state, transcriptDisplayStoreFaults{BeforeRename: func() error { return wantFailure }}); renamed || !errors.Is(err, wantFailure) {
+	if renamed, err := saveTranscriptDisplaySnapshotFS(fs, root, state, storeFaults{BeforeRename: func() error { return wantFailure }}); renamed || !errors.Is(err, wantFailure) {
 		t.Fatalf("pre-rename save renamed=%v err=%v", renamed, err)
 	}
 	entries, err := afero.ReadDir(fs, filepath.Join(root, transcriptDisplayStateSubdir))
@@ -250,7 +250,7 @@ func TestTranscriptDisplayStoreReadFailureFallsBackAndBlocksPatches(t *testing.T
 		path: transcriptDisplayStatePath(root),
 		err:  wantFailure,
 	}
-	store, loadErr := newTranscriptDisplayStoreFS(faultFS, root, transcriptDisplayStoreFaults{})
+	store, loadErr := newTranscriptDisplayStoreFS(faultFS, root, storeFaults{})
 	if store == nil || !errors.Is(loadErr, wantFailure) {
 		t.Fatalf("store=%#v loadErr=%v, want fallback and %v", store, loadErr, wantFailure)
 	}

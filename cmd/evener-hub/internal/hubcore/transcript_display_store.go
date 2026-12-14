@@ -27,11 +27,6 @@ type transcriptDisplaySnapshot struct {
 	Mobile  appwire.TranscriptDisplayDefault `json:"mobile"`
 }
 
-type transcriptDisplayStoreFaults struct {
-	BeforeRename func() error
-	AfterRename  func() error
-}
-
 // TranscriptDisplayPostApplyError wraps a durable failure that happened AFTER
 // the rename published the new revision: the stored default advanced, but a
 // follow-up directory sync or hook failed. Callers must treat the patch as
@@ -61,7 +56,7 @@ type TranscriptDisplayStore struct {
 	root    string
 	state   transcriptDisplaySnapshot
 	loadErr error
-	faults  transcriptDisplayStoreFaults
+	faults  storeFaults
 	hook    CommitHook[appwire.TranscriptDisplayChangedParams]
 }
 
@@ -69,7 +64,7 @@ type TranscriptDisplayStore struct {
 // A malformed snapshot returns a usable shipped-default fallback together with
 // the load diagnostic; callers must retain both values and report the error.
 func NewTranscriptDisplayStore(stateRoot string) (*TranscriptDisplayStore, error) {
-	return newTranscriptDisplayStoreFS(afero.NewOsFs(), stateRoot, transcriptDisplayStoreFaults{})
+	return newTranscriptDisplayStoreFS(afero.NewOsFs(), stateRoot, storeFaults{})
 }
 
 // NewTranscriptDisplayStoreForTest is NewTranscriptDisplayStore plus a fault
@@ -77,10 +72,10 @@ func NewTranscriptDisplayStore(stateRoot string) (*TranscriptDisplayStore, error
 // package can exercise post-apply failure handling
 // (TranscriptDisplayPostApplyError).
 func NewTranscriptDisplayStoreForTest(stateRoot string, afterRenameFault func() error) (*TranscriptDisplayStore, error) {
-	return newTranscriptDisplayStoreFS(afero.NewOsFs(), stateRoot, transcriptDisplayStoreFaults{AfterRename: afterRenameFault})
+	return newTranscriptDisplayStoreFS(afero.NewOsFs(), stateRoot, storeFaults{AfterRename: afterRenameFault})
 }
 
-func newTranscriptDisplayStoreFS(fs afero.Fs, stateRoot string, faults transcriptDisplayStoreFaults) (*TranscriptDisplayStore, error) {
+func newTranscriptDisplayStoreFS(fs afero.Fs, stateRoot string, faults storeFaults) (*TranscriptDisplayStore, error) {
 	state, err := loadTranscriptDisplaySnapshotFS(fs, stateRoot)
 	if err != nil {
 		state = transcriptDisplayShippedSnapshot()
@@ -256,7 +251,7 @@ func loadTranscriptDisplaySnapshotFS(fs afero.Fs, stateRoot string) (transcriptD
 	return state, nil
 }
 
-func saveTranscriptDisplaySnapshotFS(fs afero.Fs, stateRoot string, state transcriptDisplaySnapshot, faults transcriptDisplayStoreFaults) (renamed bool, err error) {
+func saveTranscriptDisplaySnapshotFS(fs afero.Fs, stateRoot string, state transcriptDisplaySnapshot, faults storeFaults) (renamed bool, err error) {
 	if err := validateTranscriptDisplaySnapshot(state); err != nil {
 		return false, err
 	}
@@ -288,11 +283,11 @@ func validateTranscriptDisplaySnapshot(state transcriptDisplaySnapshot) error {
 // one fact the legacy fixup needs that the canonical struct cannot express.
 func validateTranscriptDisplaySnapshotShape(raw []byte) (map[appwire.TranscriptViewportClass]bool, error) {
 	thinkingOpenPresent := map[appwire.TranscriptViewportClass]bool{}
-	top, err := transcriptDisplaySnapshotObjectFields(raw)
+	top, err := snapshotObjectFields(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireTranscriptDisplaySnapshotFields(top, "version", "desktop", "mobile"); err != nil {
+	if err := requireSnapshotFields(top, "version", "desktop", "mobile"); err != nil {
 		return nil, err
 	}
 	for _, layout := range []string{"desktop", "mobile"} {
@@ -306,39 +301,39 @@ func validateTranscriptDisplaySnapshotShape(raw []byte) (map[appwire.TranscriptV
 }
 
 func validateTranscriptDisplaySnapshotDefaultShape(layout string, raw json.RawMessage) (bool, error) {
-	fields, err := transcriptDisplaySnapshotObjectFields(raw)
+	fields, err := snapshotObjectFields(raw)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", layout, err)
 	}
-	if err := requireTranscriptDisplaySnapshotFields(fields, "revision", "config"); err != nil {
+	if err := requireSnapshotFields(fields, "revision", "config"); err != nil {
 		return false, fmt.Errorf("%s: %w", layout, err)
 	}
 	if bytes.Equal(bytes.TrimSpace(fields["revision"]), []byte("null")) {
 		return false, fmt.Errorf("%s revision must be an unsigned integer", layout)
 	}
-	configFields, err := transcriptDisplaySnapshotObjectFields(fields["config"])
+	configFields, err := snapshotObjectFields(fields["config"])
 	if err != nil {
 		return false, fmt.Errorf("%s config: %w", layout, err)
 	}
-	if err := requireTranscriptDisplaySnapshotFields(configFields, "version", "content", "advanced"); err != nil {
+	if err := requireSnapshotFields(configFields, "version", "content", "advanced"); err != nil {
 		return false, fmt.Errorf("%s config: %w", layout, err)
 	}
-	advancedFields, err := transcriptDisplaySnapshotObjectFields(configFields["advanced"])
+	advancedFields, err := snapshotObjectFields(configFields["advanced"])
 	if err != nil {
 		return false, fmt.Errorf("%s advanced: %w", layout, err)
 	}
-	if err := requireTranscriptDisplaySnapshotFields(advancedFields, "roundTimings", "tokenCounts", "estimatedCost", "systemEvents", "promptEvents", "hookExits"); err != nil {
+	if err := requireSnapshotFields(advancedFields, "roundTimings", "tokenCounts", "estimatedCost", "systemEvents", "promptEvents", "hookExits"); err != nil {
 		return false, fmt.Errorf("%s advanced: %w", layout, err)
 	}
 	if err := requireTranscriptDisplaySnapshotBooleans(advancedFields, "roundTimings", "tokenCounts", "estimatedCost", "systemEvents", "promptEvents"); err != nil {
 		return false, fmt.Errorf("%s advanced: %w", layout, err)
 	}
 
-	contentFields, err := transcriptDisplaySnapshotObjectFields(configFields["content"])
+	contentFields, err := snapshotObjectFields(configFields["content"])
 	if err != nil {
 		return false, fmt.Errorf("%s content: %w", layout, err)
 	}
-	if err := requireTranscriptDisplaySnapshotFields(contentFields, "kind"); err != nil {
+	if err := requireSnapshotFields(contentFields, "kind"); err != nil {
 		return false, fmt.Errorf("%s content: %w", layout, err)
 	}
 	var kind appwire.TranscriptContentKind
@@ -347,24 +342,24 @@ func validateTranscriptDisplaySnapshotDefaultShape(layout string, raw json.RawMe
 	}
 	switch kind {
 	case appwire.TranscriptContentKindPreset:
-		if err := requireTranscriptDisplaySnapshotFields(contentFields, "level"); err != nil {
+		if err := requireSnapshotFields(contentFields, "level"); err != nil {
 			return false, fmt.Errorf("%s content: %w", layout, err)
 		}
 		if _, ok := contentFields["custom"]; ok {
 			return false, fmt.Errorf("%s content cannot contain both preset and custom representations", layout)
 		}
 	case appwire.TranscriptContentKindCustom:
-		if err := requireTranscriptDisplaySnapshotFields(contentFields, "custom"); err != nil {
+		if err := requireSnapshotFields(contentFields, "custom"); err != nil {
 			return false, fmt.Errorf("%s content: %w", layout, err)
 		}
 		if _, ok := contentFields["level"]; ok {
 			return false, fmt.Errorf("%s content cannot contain both custom and preset representations", layout)
 		}
-		customFields, err := transcriptDisplaySnapshotObjectFields(contentFields["custom"])
+		customFields, err := snapshotObjectFields(contentFields["custom"])
 		if err != nil {
 			return false, fmt.Errorf("%s custom: %w", layout, err)
 		}
-		if err := requireTranscriptDisplaySnapshotFields(customFields, "toolIntent", "toolCalls", "reasoning", "expandByDefault"); err != nil {
+		if err := requireSnapshotFields(customFields, "toolIntent", "toolCalls", "reasoning", "expandByDefault"); err != nil {
 			return false, fmt.Errorf("%s custom: %w", layout, err)
 		}
 		if err := requireTranscriptDisplaySnapshotBooleans(customFields, "toolIntent", "toolCalls", "reasoning", "expandByDefault"); err != nil {
@@ -384,26 +379,6 @@ func validateTranscriptDisplaySnapshotDefaultShape(layout string, raw json.RawMe
 		// Semantic validation reports the canonical invalid-kind error.
 	}
 	return false, nil
-}
-
-func transcriptDisplaySnapshotObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	if fields == nil {
-		return nil, errors.New("expected JSON object")
-	}
-	return fields, nil
-}
-
-func requireTranscriptDisplaySnapshotFields(fields map[string]json.RawMessage, names ...string) error {
-	for _, name := range names {
-		if _, ok := fields[name]; !ok {
-			return fmt.Errorf("missing required field %q", name)
-		}
-	}
-	return nil
 }
 
 func requireTranscriptDisplaySnapshotBooleans(fields map[string]json.RawMessage, names ...string) error {

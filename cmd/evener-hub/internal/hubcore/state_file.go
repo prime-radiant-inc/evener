@@ -26,6 +26,13 @@ import (
 // durability contract differs (see recoveryStore.write) and its reader reports
 // its own trailing-data diagnostic.
 
+// storeFaults names the two fault-injection seams a state store's save
+// honors; the save hands them to writeStateFileAtomic around the rename.
+type storeFaults struct {
+	BeforeRename func() error
+	AfterRename  func() error
+}
+
 // writeStateFileAtomic durably publishes data at path. label names the store
 // in wrapped errors ("keybindings", "transcript display", "deletion").
 // beforeRename and afterRename, when non-nil, fire around the rename; an
@@ -72,6 +79,29 @@ func decodeStateFileStrict(data []byte, label string, out any) error {
 			return fmt.Errorf("decode %s state: trailing JSON value", label)
 		}
 		return fmt.Errorf("decode %s state trailing data: %w", label, err)
+	}
+	return nil
+}
+
+// snapshotObjectFields decodes one JSON object's fields for a stored-state
+// shape check.
+func snapshotObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return nil, errors.New("expected JSON object")
+	}
+	return fields, nil
+}
+
+// requireSnapshotFields reports the first of names the object lacks.
+func requireSnapshotFields(fields map[string]json.RawMessage, names ...string) error {
+	for _, name := range names {
+		if _, ok := fields[name]; !ok {
+			return fmt.Errorf("missing required field %q", name)
+		}
 	}
 	return nil
 }

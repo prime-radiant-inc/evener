@@ -27,11 +27,6 @@ type keybindingsSnapshot struct {
 	Config   appwire.KeybindingsConfig `json:"config"`
 }
 
-type keybindingsStoreFaults struct {
-	BeforeRename func() error
-	AfterRename  func() error
-}
-
 // KeybindingsPostRenameError wraps a durable failure that happened AFTER the
 // rename published the new snapshot: the stored overrides advanced to the new
 // revision, but a follow-up directory sync or hook failed. Callers must treat
@@ -54,7 +49,7 @@ type KeybindingsStore struct {
 	root    string
 	state   keybindingsSnapshot
 	loadErr error
-	faults  keybindingsStoreFaults
+	faults  storeFaults
 	hook    CommitHook[appwire.KeybindingsOverrides]
 }
 
@@ -62,17 +57,17 @@ type KeybindingsStore struct {
 // snapshot returns a usable shipped-default fallback together with the load
 // diagnostic; callers must retain both values and report the error.
 func NewKeybindingsStore(stateRoot string) (*KeybindingsStore, error) {
-	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, keybindingsStoreFaults{})
+	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, storeFaults{})
 }
 
 // NewKeybindingsStoreForTest is NewKeybindingsStore plus a fault hook fired
 // after each rename publishes a patch, so tests outside this package can
 // exercise post-rename failure handling (KeybindingsPostRenameError).
 func NewKeybindingsStoreForTest(stateRoot string, afterRenameFault func() error) (*KeybindingsStore, error) {
-	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, keybindingsStoreFaults{AfterRename: afterRenameFault})
+	return newKeybindingsStoreFS(afero.NewOsFs(), stateRoot, storeFaults{AfterRename: afterRenameFault})
 }
 
-func newKeybindingsStoreFS(fs afero.Fs, stateRoot string, faults keybindingsStoreFaults) (*KeybindingsStore, error) {
+func newKeybindingsStoreFS(fs afero.Fs, stateRoot string, faults storeFaults) (*KeybindingsStore, error) {
 	state, err := loadKeybindingsSnapshotFS(fs, stateRoot)
 	if err != nil {
 		state = keybindingsShippedSnapshot()
@@ -228,7 +223,7 @@ func loadKeybindingsSnapshotFS(fs afero.Fs, stateRoot string) (keybindingsSnapsh
 	return state, nil
 }
 
-func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsSnapshot, faults keybindingsStoreFaults) (renamed bool, err error) {
+func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsSnapshot, faults storeFaults) (renamed bool, err error) {
 	if err := validateKeybindingsSnapshot(state); err != nil {
 		return false, err
 	}
@@ -250,21 +245,21 @@ func validateKeybindingsSnapshot(state keybindingsSnapshot) error {
 }
 
 func validateKeybindingsSnapshotShape(raw []byte) error {
-	top, err := keybindingsSnapshotObjectFields(raw)
+	top, err := snapshotObjectFields(raw)
 	if err != nil {
 		return err
 	}
-	if err := requireKeybindingsSnapshotFields(top, "version", "revision", "config"); err != nil {
+	if err := requireSnapshotFields(top, "version", "revision", "config"); err != nil {
 		return err
 	}
 	if bytes.Equal(bytes.TrimSpace(top["revision"]), []byte("null")) {
 		return errors.New("revision must be an unsigned integer")
 	}
-	configFields, err := keybindingsSnapshotObjectFields(top["config"])
+	configFields, err := snapshotObjectFields(top["config"])
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := requireKeybindingsSnapshotFields(configFields, "version", "rules"); err != nil {
+	if err := requireSnapshotFields(configFields, "version", "rules"); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	if bytes.Equal(bytes.TrimSpace(configFields["rules"]), []byte("null")) {
@@ -275,32 +270,12 @@ func validateKeybindingsSnapshotShape(raw []byte) error {
 		return fmt.Errorf("config: rules: %w", err)
 	}
 	for i, rawRule := range rules {
-		ruleFields, err := keybindingsSnapshotObjectFields(rawRule)
+		ruleFields, err := snapshotObjectFields(rawRule)
 		if err != nil {
 			return fmt.Errorf("rule %d: %w", i, err)
 		}
-		if err := requireKeybindingsSnapshotFields(ruleFields, "action", "chord"); err != nil {
+		if err := requireSnapshotFields(ruleFields, "action", "chord"); err != nil {
 			return fmt.Errorf("rule %d: %w", i, err)
-		}
-	}
-	return nil
-}
-
-func keybindingsSnapshotObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	if fields == nil {
-		return nil, errors.New("expected JSON object")
-	}
-	return fields, nil
-}
-
-func requireKeybindingsSnapshotFields(fields map[string]json.RawMessage, names ...string) error {
-	for _, name := range names {
-		if _, ok := fields[name]; !ok {
-			return fmt.Errorf("missing required field %q", name)
 		}
 	}
 	return nil
