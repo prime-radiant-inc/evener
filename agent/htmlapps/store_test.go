@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -354,5 +355,52 @@ func TestCollectReportsMalformedGlob(t *testing.T) {
 	t.Parallel()
 	if err := Collect(t.Context(), filepath.Join(t.TempDir(), "[")); !errors.Is(err, filepath.ErrBadPattern) {
 		t.Fatal("malformed pattern was not reported:", err)
+	}
+}
+
+// TestCollectReleasesOnlyConfirmedDeletedSessions pins the retry contract for
+// pin cleanup a completed deletion could not finish: a startup collection
+// releases refs only with positive evidence, a tombstone beside a definitely
+// absent metadata file. A tombstone with metadata still present is a resumable
+// session, and metadata absence without a tombstone is not a deletion.
+func TestCollectReleasesOnlyConfirmedDeletedSessions(t *testing.T) {
+	ctx, base := t.Context(), t.TempDir()
+	root := filepath.Join(base, "projects", "one-0000000000")
+	sessionsDir := schema.SessionsDir(root)
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSessionsFile := func(session, suffix string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(sessionsDir, session+suffix), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := publishForCollect(ctx, t, root, "deleted", "deleted-source")
+	tombstoned := publishForCollect(ctx, t, root, "tombstoned", "tombstoned-source")
+	absent := publishForCollect(ctx, t, root, "absent", "absent-source")
+	live := publishForCollect(ctx, t, root, "live", "live-source")
+	writeSessionsFile("deleted", schema.SessionMetaTombstoneSuffix)
+	writeSessionsFile("tombstoned", schema.SessionMetaTombstoneSuffix)
+	writeSessionsFile("tombstoned", schema.SessionMetaSuffix)
+	writeSessionsFile("live", schema.SessionMetaSuffix)
+
+	if err := Collect(ctx, filepath.Join(base, "projects", "*")); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if _, _, err := Read(ctx, root, "deleted", deleted.DisplayID); !errors.Is(err, ErrStorage) {
+		t.Fatalf("confirmed deletion kept its pin: %v", err)
+	}
+	for _, retained := range []struct {
+		session string
+		display Display
+	}{
+		{"tombstoned", tombstoned},
+		{"absent", absent},
+		{"live", live},
+	} {
+		if _, _, err := Read(ctx, root, retained.session, retained.display.DisplayID); err != nil {
+			t.Fatalf("%s lost its pin: %v", retained.session, err)
+		}
 	}
 }

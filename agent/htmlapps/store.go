@@ -318,9 +318,53 @@ func Collect(ctx context.Context, glob string) error {
 			continue
 		}
 		if err = repoCheck(repo); err == nil {
-			_, err = git(ctx, repo, nil, "prune", "--expire=2.weeks.ago")
+			err = releaseConfirmedDeleted(ctx, repo)
+			if err == nil {
+				_, err = git(ctx, repo, nil, "prune", "--expire=2.weeks.ago")
+			}
 		}
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// releaseConfirmedDeleted drops the display refs of sessions whose deletion
+// committed but whose pin cleanup could not finish, as when the shared store
+// was unreadable at deletion time. Only positive evidence releases a pin: the
+// session's tombstone exists and its metadata is definitely gone. A tombstone
+// beside surviving metadata is a resumable session, and metadata absence
+// without a tombstone is not a deletion, so neither releases anything.
+func releaseConfirmedDeleted(ctx context.Context, repo string) error {
+	sessionsDir := schema.SessionsDir(filepath.Dir(repo))
+	refs, err := git(ctx, repo, nil, "for-each-ref", "--format=%(refname)", "refs/evener/displays/")
+	if err != nil {
+		return ErrStorage
+	}
+	var commands bytes.Buffer
+	for ref := range strings.SplitSeq(strings.TrimSpace(string(refs)), "\n") {
+		session, ok := strings.CutPrefix(ref, "refs/evener/displays/")
+		if !ok {
+			continue
+		}
+		session, _, ok = strings.Cut(session, "/")
+		if !ok || schema.ValidateSessionID(session) != nil || !confirmedDeleted(sessionsDir, session) {
+			continue
+		}
+		fmt.Fprintf(&commands, "delete %s\n", ref)
+	}
+	if commands.Len() == 0 {
+		return nil
+	}
+	if _, err := git(ctx, repo, commands.Bytes(), "update-ref", "--stdin"); err != nil {
+		return ErrStorage
+	}
+	return nil
+}
+
+func confirmedDeleted(sessionsDir, session string) bool {
+	if _, err := os.Stat(filepath.Join(sessionsDir, session+schema.SessionMetaTombstoneSuffix)); err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(sessionsDir, session+schema.SessionMetaSuffix))
+	return errors.Is(err, fs.ErrNotExist)
 }

@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
@@ -1190,5 +1191,84 @@ func TestSessionDeleteRetainedDelegateAfterParentDeletion(t *testing.T) {
 	response, err = dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(childID)})
 	if err != nil || len(response.Deleted) != 1 {
 		t.Fatalf("delete child: %+v %v", response, err)
+	}
+}
+
+// TestSessionDeleteSucceedsDespiteUnreadableHTMLStore covers both shapes of a
+// completed deletion while the shared preview store cannot be read: the target
+// has its own pinned preview, or it has none and only a sibling does. The
+// response must report the target deleted, the tombstone must fence it, and the
+// retained sibling preview must survive startup collection, which releases the
+// deleted session's pin once the store is readable again.
+func TestSessionDeleteSucceedsDespiteUnreadableHTMLStore(t *testing.T) {
+	for _, pinned := range []bool{true, false} {
+		name := "target-without-app"
+		if pinned {
+			name = "target-with-app"
+		}
+		t.Run(name, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, entry, journal := seedIndexedPastSession(t,
+				execution("turn_1", schema.NewTurn(schema.TurnUserInput, llm.User("q"))),
+				execution("turn_1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("a"))), completedExecution("turn_1"))
+			id, dir, sibling := entry.Row().ID, entry.StateDir, hubtest.SessionID(t)
+			cfg.StateDir = filepath.Dir(filepath.Dir(dir))
+			cfg.HubStateRoot, cfg.RunDir = t.TempDir(), t.TempDir()
+			cfg.Roster = hubcore.NewRoster(cfg.RunDir, nil)
+			cfg.Log = silentLogger() // the deferred pin release logs an expected line
+			t.Chdir(cfg.StateDir)
+			writeRelFile(t, cfg.StateDir, "chart.html", "<p>42</p>")
+			siblingDisplay, err := htmlapps.Publish(t.Context(), dir, sibling, "chart", "chart.html", os.Open)
+			must(err)
+			var targetDisplay htmlapps.Display
+			if pinned {
+				targetDisplay, err = htmlapps.Publish(t.Context(), dir, id, "chart", "chart.html", os.Open)
+				must(err)
+			}
+			web := NewWebServer(cfg)
+			store := filepath.Join(dir, "html-apps.git")
+			testperm.RequireUnreadablePathEnforced(t)
+			t.Cleanup(func() { must(os.Chmod(store, 0o700)) })
+			must(os.Chmod(store, 0))
+			if _, err := os.ReadDir(store); !os.IsPermission(err) {
+				t.Fatalf("store permission probe: %v", err)
+			}
+
+			resp := mustDeleteSession(t, web, id)
+			if len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
+				t.Fatalf("delete = %+v, want the target deleted", resp)
+			}
+			for _, path := range []string{schema.SessionMetaPath(dir, id), journal} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("%s: %v", path, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(schema.SessionsDir(dir), id+schema.SessionMetaTombstoneSuffix)); err != nil {
+				t.Fatalf("completed deletion lost its tombstone: %v", err)
+			}
+			disk, err := hubcore.NewDeletionStore(cfg.HubStateRoot)
+			must(err)
+			if state, ok := disk.TargetState(localAppRef(id), id); !ok || state != hubcore.DeletionStateDeleted {
+				t.Fatalf("deletion state = %q, %v, want durable deleted", state, ok)
+			}
+
+			must(os.Chmod(store, 0o700))
+			if err := htmlapps.Collect(t.Context(), filepath.Join(cfg.StateDir, "projects", "*")); err != nil {
+				t.Fatalf("startup collection: %v", err)
+			}
+			if _, _, err := htmlapps.Read(t.Context(), dir, sibling, siblingDisplay.DisplayID); err != nil {
+				t.Fatalf("retained sibling preview: %v", err)
+			}
+			if pinned {
+				if _, _, err := htmlapps.Read(t.Context(), dir, id, targetDisplay.DisplayID); !errors.Is(err, htmlapps.ErrStorage) {
+					t.Fatalf("deleted session's pin survived collection: %v", err)
+				}
+			}
+		})
 	}
 }
