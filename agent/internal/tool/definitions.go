@@ -271,7 +271,7 @@ func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinit
 	// without read_transcript gets the retention fact without the recipe.
 	retention := "retaining the output on disk"
 	if canReadTranscript {
-		retention = "retaining the output on disk for `read_transcript(output_match=...)`"
+		retention = "retaining the output on disk for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=...)`"
 	}
 	return defShell(detachAvailable, retention)
 }

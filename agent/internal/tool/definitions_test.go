@@ -1751,7 +1751,7 @@ func TestDefShellWithDetach_DescriptionTeachesRunBare(t *testing.T) {
 	for _, detach := range []bool{false, true} {
 		def := DefShellWithDetach(detach, true)
 		for _, want := range []string{
-			"retaining the output on disk for `read_transcript(output_match=...)`",
+			"retaining the output on disk for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=...)`",
 			"run commands bare",
 			"piping through `head`/`tail`",
 		} {
