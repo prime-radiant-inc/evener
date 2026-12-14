@@ -2303,7 +2303,7 @@ function SpawnForm({
   const knownEffortLevels = catalogEffortLevels(modelDecision.entry);
   const effortLevels = knownEffortLevels ?? FALLBACK_EFFORT_LEVELS;
   const effortDisabled = !usesEvenerModels || (knownEffortLevels !== null && knownEffortLevels.length === 0);
-  const automaticFallback = modelDecision.automatic;
+  const automaticFallback = modelDecision.automatic || slashPreviewModel !== null;
   const advancedEffort =
     typeof advancedOverrides.reasoningEffort === "string" ? advancedOverrides.reasoningEffort.trim() : "";
   const winningReasoningEffort =
@@ -2697,12 +2697,13 @@ function SpawnForm({
       if (launch.kind === "scalars") slashScalars = launch.scalars;
     }
     if (builtinMatch?.command.id === "model") markModelChoice(draft);
+    const slashLaunchModel =
+      builtinMatch?.command.id === "model" && slashScalars?.modelProvider && slashScalars.model
+        ? `${slashScalars.modelProvider}/${slashScalars.model}`
+        : null;
     const submittedDecision = resolveSessionLaunchModel({
       ...latestDecisionInput,
-      slashModel:
-        builtinMatch?.command.id === "model" && slashScalars?.modelProvider && slashScalars.model
-          ? `${slashScalars.modelProvider}/${slashScalars.model}`
-          : null,
+      slashModel: slashLaunchModel,
     });
     let overrides = pluginSelectionSupported
       ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
@@ -2726,7 +2727,7 @@ function SpawnForm({
     const effectiveEffort = slashScalars?.reasoningEffort ?? resolved.reasoningEffort;
     const finalEffortLevels = catalogEffortLevels(submittedDecision.entry);
     const launchEffort =
-      submittedDecision.automatic &&
+      (submittedDecision.automatic || slashLaunchModel !== null) &&
       effectiveEffort !== undefined &&
       effectiveEffort !== "" &&
       effectiveEffort !== "none" &&

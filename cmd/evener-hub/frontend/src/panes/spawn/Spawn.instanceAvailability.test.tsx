@@ -388,6 +388,48 @@ test("a slash model decision drives display and effort metadata", async () => {
   expect(effortOptionValues()).toEqual(["", "low", "none"]);
 });
 
+test("a slash model preserves the draft effort for the restored model", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/instance/list", () => ({
+    instances: [
+      { ...hubInstance("openai"), disabled: false },
+      { ...hubInstance("anthropic"), disabled: false },
+    ],
+    availableProviders: [],
+  }));
+  fake.on("model/list", () => ({
+    data: [
+      { provider: "openai", model: "gpt-5", supportsReasoning: true, reasoningEffortLevels: ["low"] },
+      { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
+    ],
+  }));
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await user.selectOptions(effortSelect(), "high");
+  await fillPrompt(user, "/model openai/gpt-5");
+  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(effortSelect().value).toBe("");
+  expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
+    "reasoningEffort",
+    "high",
+  );
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  expect(effortSelect().value).toBe("high");
+});
+
 test("a valid slash model overrides an excluded Advanced primary model", async () => {
   const user = setupUser();
   const fake = availabilityClient();
