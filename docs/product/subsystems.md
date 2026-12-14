@@ -422,6 +422,11 @@ presentation and retained-row recovery contracts.
 
 ## Hub, hosts and sessions
 
+S06 groups projects by archive status. The browser, React Native and iPhone
+clients use the same grouping even when an older hub supplies a separate
+catalog. See the [navigation boundary](session-activity.md#navigation-boundary)
+for how clients route reads back to the right project.
+
 See [ACP harnesses](acp-harnesses.md) for host-owned installation and registration
 from External harnesses in Settings, manual profile precedence, detached session
 ownership, permission requests on connected hubs, vendor session recovery, and

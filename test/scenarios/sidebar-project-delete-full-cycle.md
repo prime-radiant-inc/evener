@@ -48,16 +48,16 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
 5 needs a browser.
 
 1. **(a) Path-mismatch guard.** Spawn and let finish a session in `$W`; read
-   its project `key` and canonical `working_dir` back from the AppWire navigation manifest (see
+   its project `key` and canonical `working_dir` from the `projects` catalog (see
    Sharp edges on symlink resolution). Then request
    `evener/project/delete {"key":"<key>","workingDir":"$OTHER"}`.
 2. **(b) Live refusal.** Do **not** shut the session down. With it still live,
    request `evener/project/delete {"key":"<key>","workingDir":"<real working_dir>"}`.
-3. **(c) Successful delete.** `POST /api/sessions/local:$SID/shutdown`, confirm
+3. **(c) Successful delete.** Send `thread/shutdown` with `{"ref":"local:$SID"}`, confirm
    the shutdown landed, then repeat step 2's exact AppWire request.
-4. **(e) Tree no longer lists it.** Read the AppWire navigation manifest; `<key>` must be gone from
-   `projects[]` — and not merely moved into `archived_projects[]` or
-   `test_runs[]`.
+4. **(e) Tree no longer lists it.** Use `evener/navigation/read` with
+   `{"representationVersion":3,"resource":"catalog","catalog":"projects"}`.
+   Repeat with `archived_projects`. Check `data.projects` on both pages.
 5. **(d) Open pane, then delete its project.** In `$W2`, spawn and let finish a
    session; navigate the browser to `/auth/$TOKEN?next=/s/local:$SID2`
    and confirm the session pane is up. Then delete that project — either from
@@ -73,8 +73,8 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
    })
    ```
 6. **(f) Re-creation is not silent-archive.** Spawn a brand-new session at
-   `$W2`'s exact working dir. Read the AppWire navigation manifest; `$W2`'s project key must
-   reappear in `projects[]` containing only the new session.
+   `$W2`'s exact working dir. Repeat the catalog reads. Expand `$W2` in
+   Projects and check that it contains only the new session.
 
 ## Expected
 
@@ -98,8 +98,7 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
   gone — `find "$HOME/.local/state/evener/projects" -name "<SID>*"` (the isolated
   state root from the Setup checklist) returns nothing. Falsify: `deleted`
   empty on a genuine delete, or files surviving a successful response.
-- **Step 4 (exact)**: `<key>` absent from `projects[]`, `archived_projects[]`,
-  and `test_runs[]`.
+- **Step 4 (exact)**: `<key>` absent from both catalog pages.
 - **Step 5**: `location.pathname` is **still** `/s/local:<SID2>` — unchanged,
   in both snapshots. The rail row for that session is gone (the tree refetched
   and the session no longer exists). The pane itself stays mounted with no
@@ -115,13 +114,13 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
   a failure. Falsify for real: the rail row survives a completed delete (the
   refetch/reconcile didn't run), or the whole app errors out rather than
   leaving one stranded pane.
-- **Step 6 (exact)**: `$W2`'s key is back in `projects[]` with only the new
-  session; `archived_projects[]` has no matching entry. This is the
+- **Step 6 (exact)**: `$W2`'s key is back in `projects` with only the new
+  session; `archived_projects` has no matching entry. This is the
   decision-scrubbing half: on a whole-project delete with nothing skipped, the
   project's own archive and favorite decision rows are deleted
   (`project_delete.go`), so the same path starts clean rather
   than inheriting a stale "archived" decision. Falsify: the re-created project
-  landing in `archived_projects[]`.
+  landing in `archived_projects`.
 
 ## Cleanup
 
@@ -145,9 +144,9 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
   the way the single-session path does) is a product call, not a test failure;
   file it rather than asserting the old `/new` behaviour, which no version of
   this code performs.
-- **`mktemp -d` gives `/var/folders/…` on macOS; the navigation manifest's `working_dir` is
+- **`mktemp -d` gives `/var/folders/…` on macOS; the catalog's `working_dir` is
   symlink-resolved to `/private/var/folders/…`.** Always read `working_dir`
-  back from the AppWire manifest before putting it in a delete request. A raw shell
+  back from the catalog before putting it in a delete request. A raw shell
   variable produces the *same* invalid-params error as step 1's intentional mismatch, which will
   falsely validate step 1 for the wrong reason unless steps 2/3 separately
   prove the correct value works.

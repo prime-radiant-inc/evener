@@ -1638,6 +1638,16 @@ Navigation uses representation version 3 independently of connection protocol
 `evener-appwire-v7`. Clients request version 3 and the hub advertises that
 representation. There is no version 2 emission or fallback path.
 
+The hub lists each project in `projects` or `archived_projects` according to
+its archive status. Saved session origins do not affect placement. Older clients
+require the `test_runs` descriptor, so the hub keeps its count at zero and
+returns an empty page for that catalog until the next protocol break.
+
+Older hubs can send both active and archived projects in `test_runs`. Clients
+place those rows by `is_archived`, keeping the original catalog for paging,
+project reads and archived sessions. A project key alone can be ambiguous.
+Keep this reader until the minimum supported hub no longer sends those rows.
+
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.

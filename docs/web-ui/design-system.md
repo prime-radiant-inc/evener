@@ -1742,8 +1742,8 @@ session already being read.
 
 **The tablet board and phone drawer keep the same groups.** Live folds Needs you,
 Working and Idle, in that order. Each user-named pin category has its own disclosure
-and Rename and Delete actions. There is no umbrella Pinned section. Projects or
-Hosts, Test runs and Archived sessions follow.
+and Rename and Delete actions. There is no umbrella Pinned section. Projects
+(or Hosts) and Archived sessions follow.
 
 ## 12. Phone session controls
 
