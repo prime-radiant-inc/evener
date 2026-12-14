@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -39,26 +38,28 @@ const (
 // under it), line- and block-capped so a failed gate's evidence stays a
 // bounded digest of the full retained output.
 const (
-	terminalShellFailureBytes           = 2048
-	terminalShellFailureSerializedBytes = 16 << 10
-	terminalShellFailureHits            = 6
-	terminalShellFailureContext         = 2
-	terminalShellFailureLineChars       = 300
+	terminalShellFailureBytes     = 2048
+	terminalShellFailureHits      = 6
+	terminalShellFailureContext   = 2
+	terminalShellFailureLineChars = 300
 )
 
 // failureMarkerRe matches the line shapes gate and test runners print when a
-// run fails: go test's "--- FAIL:" blocks and ".go:42:" assertion lines,
-// compiler and lint findings, pytest/cargo error lines, and the shell-level
-// diagnostics a failed command leaves in the log. The broad alternatives
-// ("error", "FAILED", "fatal") match whole words only, so a passing test
-// whose name carries one of them (TestApplyError, TestFailedRetry) is
-// routine progress and cannot spend the block's hit budget. It is
-// recall-biased: a stray line like "0 errors" costs one of the block's
-// capped hits, while a missed true failure costs the diagnosis the block
-// exists to deliver. The failed-job instruction interpolates this same
-// pattern, so the evidence block and the search it points the model at
-// recognize the same diagnostics.
-var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
+// run fails: go test's "--- FAIL:" blocks, unindented compiler and lint
+// findings ("file.go:42:"), pytest/cargo error lines, and the shell-level
+// diagnostics a failed command leaves in the log. A location line is a
+// marker only at the start of an unindented line: go test indents a passing
+// test's t.Log locations ("    file_test.go:42:"), and that progress noise
+// must not spend the block's hit budget before the real failure appears. The
+// broad alternatives ("error", "FAILED", "fatal") match whole words only, so
+// a passing test whose name carries one of them (TestApplyError,
+// TestFailedRetry) is routine progress and cannot spend the block's hit
+// budget either. It is recall-biased: a stray line like "0 errors" costs one
+// of the block's capped hits, while a missed true failure costs the
+// diagnosis the block exists to deliver. The failed-job instruction
+// interpolates this same pattern, so the evidence block and the search it
+// points the model at recognize the same diagnostics.
+var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -270,42 +271,37 @@ func attachFailedShellEvidence(excerpt *notificationExcerpt, path string, n jobN
 
 // failedJobFailureLines returns the first failure-marker lines from a failed
 // job's retained output, searched from the reader's visible start so the
-// notice never shows bytes the model cannot retrieve. The visible window is
-// read and validated once — the per-window reader re-validates the whole file
-// for every 16 KiB page a search touches. Its bytes are clipped to the block's
-// per-line cap before feeding the ReaderAt-backed searcher: the searcher's
-// serialized-match cap counts raw context bytes, so an unclipped huge line
-// beside a small marker would drop the marker match entirely, and the block
-// clips every emitted line to that same cap anyway. The partial first line
-// is skipped exactly as every reader skips it. Each match keeps its
-// terminalShellFailureContext lines of what printed under it; a line already
-// emitted under an earlier match's context is not repeated, so the block
-// never spends its byte budget on duplicates. Lines and the whole block are
-// capped. A marker-free log or unreadable output returns "".
+// notice never shows bytes the model cannot retrieve. The search runs over
+// the retained file itself through the same windowed source read_transcript's
+// output_match uses, so the block and the search it teaches surface the same
+// matches under the same caps. The partial first line is skipped exactly as
+// every reader skips it. Each match keeps its terminalShellFailureContext
+// lines of what printed under it; a line already emitted under an earlier
+// match's context is not repeated, so the block never spends its byte budget
+// on duplicates. Emitted lines are clipped to the block's per-line cap with
+// a marker-aware window, so a marker deep inside a huge line stays visible
+// in one slot. Lines and the whole block are capped. A marker-free log or
+// unreadable output returns "".
 func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobRecord, visibleStart int64) string {
 	target := localJobRetainedTarget{
 		JobID:      n.JobID,
 		Record:     rec,
 		OutputPath: path,
 	}
-	snapshot, err := readLocalJobOutputWindowSnapshot(path, visibleStart, int(rec.OutputBytes-visibleStart))
+	metadata, err := readLocalJobRetainedMetadata(target)
 	if err != nil {
 		return ""
 	}
-	if err := validateLocalJobRetainedTotal(target, snapshot.TotalBytes); err != nil {
+	if visibleStart < metadata.RetainedStart {
 		return ""
 	}
-	clipped := clipFailureEvidenceLines(string(snapshot.Content))
-	envelope, err := searchRetainedOutput(
-		artifactSearchSource{reader: bytes.NewReader([]byte(clipped)), total: int64(len(clipped))},
-		retainedSearchOptions{
-			Regexp:             failureMarkerRe,
-			SkipPartialPrefix:  snapshot.RetainedStartPartial,
-			MaxMatches:         terminalShellFailureHits,
-			MaxSerializedBytes: terminalShellFailureSerializedBytes,
-			ContextLines:       terminalShellFailureContext,
-		},
-	)
+	envelope, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
+		Regexp:            failureMarkerRe,
+		StartOffset:       visibleStart,
+		SkipPartialPrefix: metadata.RetainedStartPartial && visibleStart == metadata.RetainedStart,
+		MaxMatches:        terminalShellFailureHits,
+		ContextLines:      terminalShellFailureContext,
+	})
 	if err != nil {
 		return ""
 	}
@@ -320,32 +316,12 @@ func failedJobFailureLines(path string, n jobNotification, rec *jobstore.JobReco
 				continue
 			}
 			emitted[off] = true
-			line = limitWatchText(line, terminalShellFailureLineChars)
+			line = failureEvidenceLine(line, terminalShellFailureLineChars)
 			if b.Len()+len(line)+1 > terminalShellFailureBytes {
 				return b.String()
 			}
 			b.WriteString(line)
 			b.WriteByte('\n')
-		}
-	}
-	return b.String()
-}
-
-// clipFailureEvidenceLines bounds every line of the visible window to the
-// failure block's per-line cap, preserving line count and order so the
-// searcher's line offsets stay valid. Empty lines and terminators survive
-// untouched; only too-long lines change, bounded by failureEvidenceLine.
-func clipFailureEvidenceLines(content string) string {
-	if content == "" {
-		return content
-	}
-	var b strings.Builder
-	for _, line := range strings.SplitAfter(content, "\n") {
-		if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
-			b.WriteString(failureEvidenceLine(trimmed, terminalShellFailureLineChars))
-			b.WriteByte('\n')
-		} else if line != "" {
-			b.WriteString(failureEvidenceLine(line, terminalShellFailureLineChars))
 		}
 	}
 	return b.String()

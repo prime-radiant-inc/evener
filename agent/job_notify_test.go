@@ -1034,7 +1034,7 @@ func TestTerminalNotificationFailedShellJobInstructsOutputMatch(t *testing.T) {
 	}
 
 	text := deliveredNotificationText(t, adapter)
-	markerPattern := `(?i)(--- FAIL|^FAIL|\bFAILED\b|\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`
+	markerPattern := `(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`
 	for _, want := range []string{
 		`The retained output is searchable; search failures with read_transcript(transcript_ref="job:job_fmatch", `,
 		`output_match="` + markerPattern + `", context_lines=5) instead of paging the whole log.`,
@@ -1505,6 +1505,50 @@ func TestTerminalNotificationFailedShellJobIgnoresPassingTestNames(t *testing.T)
 	}
 }
 
+// A passing test's indented "file.go:line:" log lines are progress noise:
+// only an unindented location line (the shape compilers and linters print)
+// is a marker on its own, so a wall of passing-test t.Log output cannot
+// spend the block's whole hit budget before the real failure appears.
+func TestTerminalNotificationFailedShellJobSkipsPassingTestLocationLog(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newNotificationExcerptSession(t)
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"=== RUN   TestPassA\n" +
+		strings.Repeat("    session_memory_test.go:416: progress note\n", 6) +
+		"    still just progress\n" +
+		"    more progress\n" +
+		"    padding before the failure\n" +
+		"--- FAIL: TestReal (0.01s)\n" +
+		"    real_test.go:99: expected 1 got 2\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	exit := 1
+	writeFinishedJobWithResult(t, sess.jobManager, "job_passloc", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+
+	text := deliveredNotificationText(t, adapter)
+	blockStart := strings.Index(text, "first failure lines:\n")
+	if blockStart == -1 {
+		t.Fatalf("failed job's notice must carry a failure block:\n%s", text)
+	}
+	blockStart += len("first failure lines:\n")
+	blockEnd := strings.Index(text[blockStart:], "\nexcerpt:\n")
+	if blockEnd == -1 {
+		t.Fatalf("failure block must close with its excerpt label:\n%s", text)
+	}
+	block := text[blockStart : blockStart+blockEnd]
+	if !strings.Contains(block, "--- FAIL: TestReal") {
+		t.Errorf("the real failure must lead the block, not passing-test log lines:\n%s", block)
+	}
+	if strings.Contains(block, "progress note") {
+		t.Errorf("a passing test's indented location lines are progress, not failure evidence:\n%s", block)
+	}
+}
+
 // A too-long assertion line must hold exactly one slot in the clipped
 // window: a standalone truncation-marker line would take the place of a real
 // context line, so the details printed under a truncated assertion stay in
@@ -1513,7 +1557,7 @@ func TestTerminalNotificationFailedShellJobTruncatesLongLinesInline(t *testing.T
 	t.Parallel()
 	sess, adapter := newNotificationExcerptSession(t)
 	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
-	assertion := "    widget_test.go:42: want 3, got 4: " + strings.Repeat("a", 400)
+	assertion := "widget_test.go:42: want 3, got 4: " + strings.Repeat("a", 400)
 	middle := strings.Repeat("filler line\n", 200) +
 		assertion + "\n" +
 		"    detail one\n" +

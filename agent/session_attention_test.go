@@ -3998,6 +3998,32 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 	})
 }
 
+// A prior release saved a delegate notice durably and lost the delivery
+// event; after an upgrade, replay regenerates the notice with new wording
+// under the same stable attention ID. The durable notice wins: the append
+// reuses it instead of erroring, so restore fills the gap the lost event
+// left rather than refusing to boot.
+func TestAppendColdDelegateNotificationReusesDurableNoticeOnContentDrift(t *testing.T) {
+	t.Parallel()
+	fixture := newColdDelegateFixture(t, "")
+	const attentionID = "watch:content-drift:reuse"
+	childPath := transcriptPath(fixture.stateDir, fixture.childID)
+	now := time.Unix(1_700_000_400, 0).UTC()
+	if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "former release wording", now, transcript.OpenWriterForSession); err != nil || !appended {
+		t.Fatalf("first append = appended:%t err:%v", appended, err)
+	}
+	if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "upgraded release wording", now.Add(time.Minute), transcript.OpenWriterForSession); err != nil || appended {
+		t.Fatalf("drifted re-append = appended:%t err:%v, want the durable notice reused", appended, err)
+	}
+	fold, err := readDelegateAttentionFold(childPath, fixture.childID)
+	if err != nil {
+		t.Fatalf("read drifted attention fold: %v", err)
+	}
+	if persisted, ok := fold.content[attentionID]; !ok || !reflect.DeepEqual(persisted, llm.User("former release wording")) {
+		t.Fatalf("the durable notice's wording must win over the regenerated one: %+v", persisted)
+	}
+}
+
 // newStrandedStopFixture builds a running delegate generation that is
 // recovery-required with no runner, plus update deliveries whose process-local
 // admissions the stop tracks. The deliveries are owned by dlg_owner, which the

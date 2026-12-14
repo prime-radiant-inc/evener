@@ -284,7 +284,7 @@ func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinit
 func DefShellNestedReader(detachAvailable, readerInCatalog bool) llm.ToolDefinition {
 	retention := "retaining the output on disk"
 	if readerInCatalog {
-		retention = "retaining the output on disk for `tools.read_transcript(output_match=...)`"
+		retention = "retaining the output on disk for `tools.read_transcript({transcript_ref, output_match})`"
 	}
 	return defShell(detachAvailable, retention)
 }

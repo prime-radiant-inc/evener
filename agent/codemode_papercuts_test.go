@@ -157,10 +157,15 @@ func TestCodeCatalogShellSummaryRoutesTheNestedReader(t *testing.T) {
 	if !ok {
 		t.Fatal("code_mode_only catalog must list shell")
 	}
-	if !strings.Contains(entry.Summary, "tools.read_transcript") {
-		t.Errorf("the nested surface's shell summary must route the reader through run_code: %q", entry.Summary)
+	if !strings.Contains(entry.Summary, "tools.read_transcript({") {
+		t.Errorf("the nested surface's shell summary must route the reader through run_code's bridge call: %q", entry.Summary)
 	}
-	if strings.Contains(entry.Summary, "`read_transcript(output_match=...)`") {
+	for _, want := range []string{"transcript_ref", "output_match"} {
+		if !strings.Contains(entry.Summary, want) {
+			t.Errorf("the bridge call must name %s: %q", want, entry.Summary)
+		}
+	}
+	if strings.Contains(entry.Summary, "read_transcript(output_match=") {
 		t.Errorf("the nested surface's summary must not teach the direct call the surface rejects: %q", entry.Summary)
 	}
 
